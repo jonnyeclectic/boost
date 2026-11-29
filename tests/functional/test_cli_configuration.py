@@ -2175,6 +2175,13 @@ class TestMcp:
         # discover exists to stop an empty search reading as "nobody solved
         # this" -- the reading that makes an agent give up rather than widen.
         assert "empty" in specs["boost_discover_github"]
+        # ...but an empty search is the rare miss: once dense is built, or
+        # once one query term is indexed, search returns rows for a query
+        # nothing here answers. Gating discover on "empty" kept it from the
+        # misses that happen (recommendation F7), so the trigger is fit.
+        assert "do not fit" in specs["boost_discover_github"]
+        assert "not only when" in specs["boost_discover_github"]
+        assert "one line per repository" in specs["boost_discover_github"]
 
         # install is the one place an agent gets the mechanism wrong: Gemini is
         # NOT symlinked, it reads the canonical store directly, and a
@@ -2205,13 +2212,168 @@ class TestMcp:
         text, is_err = configuration._mcp_tool("boost_discover_github",
                                                {"query": "react", "limit": 5})
         assert is_err is False
-        assert "octo/skills — great skills" in text
-        assert "acme/pack — b/SKILL.md" in text          # falls back to path
-        # No tool taps a repo: the reply says whose step it is, and how.
+        # Every row names the matched skill file. It used to show the repo's
+        # GitHub blurb and fall back to the path only when that was empty, so
+        # 11% of real rows named what had matched (recommendation F1).
+        assert text == (
+            "octo/skills — 1 matching SKILL.md: a/SKILL.md — great skills\n"
+            "acme/pack — 1 matching SKILL.md: b/SKILL.md"
+            + configuration._TAP_IT)
+        # Tapping is the user's call: the reply says whose step it is, and how.
         assert text.endswith(
             "\nTo add one, ask the user to run `boost tap <owner/repo>` — it "
             "clones over the network and changes their tap list; boost_search "
             "covers it afterwards.")
+
+    def test_discover_github_collapses_a_repo_and_names_its_skills(
+            self, sandbox, monkeypatch):
+        # The probe's "mutation testing" reply listed simota/agent-skills
+        # twice — radar/ and siege/, two different skills — as two rows
+        # carrying the same blurb, and named neither (F1, F2).
+        from boost_cli.commands import configuration, discovery
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            discovery, "github_skill_search",
+            lambda query="", limit=20: [
+                {"repo": "simota/agent-skills", "path": "radar/SKILL.md",
+                 "url": "u1", "description": "agent skills"},
+                {"repo": "mbj/mutant", "path": "SKILL.md", "url": "u2",
+                 "description": "Mutation testing for Ruby"},
+                {"repo": "simota/agent-skills", "path": "siege/SKILL.md",
+                 "url": "u3", "description": "agent skills"}])
+        text, is_err = configuration._mcp_tool(
+            "boost_discover_github", {"query": "mutation testing"})
+        assert is_err is False
+        rows = text[:-len(configuration._TAP_IT)].split("\n")
+        assert rows == [
+            "simota/agent-skills — 2 matching SKILL.md: radar/SKILL.md, "
+            "siege/SKILL.md — agent skills",
+            "mbj/mutant — 1 matching SKILL.md: SKILL.md — Mutation testing "
+            "for Ruby"]
+
+    def test_discover_github_limit_counts_repositories(self, sandbox,
+                                                       monkeypatch):
+        # `limit` is documented as "max repositories", and it bounded files:
+        # the page size went to GitHub as `limit`, and the tapped filter ran
+        # after that cut, so limit=10 returned 7-10 rows (F3).
+        from boost_cli.commands import configuration, discovery
+        from boost_cli.core import config
+        config.save({"taps": [{"name": "skills",
+                               "url": "https://github.com/tap/ped"}]})
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        asked = []
+
+        def search(query="", limit=20):
+            asked.append(limit)
+            hits = [{"repo": "tap/ped", "path": "a/SKILL.md", "url": "t",
+                     "description": ""}]
+            hits += [{"repo": "r%d/pack" % i, "path": "SKILL.md",
+                      "url": "u%d" % i, "description": ""} for i in range(5)]
+            return hits
+        monkeypatch.setattr(discovery, "github_skill_search", search)
+        text, is_err = configuration._mcp_tool("boost_discover_github",
+                                               {"query": "x", "limit": 2})
+        assert is_err is False
+        assert asked == [discovery._GH_PAGE] == [100]
+        assert text == (
+            "r0/pack — 1 matching SKILL.md: SKILL.md\n"
+            "r1/pack — 1 matching SKILL.md: SKILL.md\n"
+            "(1 already-tapped repo(s) not shown — boost_search covers them)"
+            + configuration._TAP_IT)
+
+    def test_discover_github_drops_files_that_are_not_skill_md(
+            self, sandbox, monkeypatch):
+        # `filename:SKILL.md` matches loosely; no tap indexes these (F4).
+        from boost_cli.commands import configuration, discovery
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            discovery, "github_skill_search",
+            lambda query="", limit=20: [
+                {"repo": "f/flutter", "path": "x/flutter-skill.md",
+                 "url": "u1", "description": "flutter"},
+                {"repo": "o/r", "path": "x/flutter-skill.md", "url": "u2",
+                 "description": ""},
+                {"repo": "o/r", "path": "skills/golden/SKILL.md", "url": "u3",
+                 "description": ""}])
+        text, is_err = configuration._mcp_tool("boost_discover_github",
+                                               {"query": "flutter"})
+        assert is_err is False
+        assert "flutter-skill.md" not in text
+        assert "f/flutter" not in text
+        assert text == (
+            "o/r — 1 matching SKILL.md: skills/golden/SKILL.md\n"
+            "(2 file(s) not named SKILL.md dropped)" + configuration._TAP_IT)
+
+    def test_discover_github_says_why_nothing_is_left(self, sandbox,
+                                                      monkeypatch):
+        # GitHub matched three files; every one was filtered out here. Saying
+        # "no SKILL.md repositories found on GitHub" reads as "GitHub has
+        # nothing", which is false and stops the agent looking.
+        from boost_cli.commands import configuration, discovery
+        from boost_cli.core import config
+        config.save({"taps": [{"name": "skills",
+                               "url": "https://github.com/octo/skills"}]})
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            discovery, "github_skill_search",
+            lambda query="", limit=20: [
+                {"repo": "octo/skills", "path": "a/SKILL.md", "url": "u"},
+                {"repo": "f/flutter", "path": "flutter-skill.md", "url": "u"},
+                {"repo": "r/ros", "path": "x/ros2-skill.md", "url": "u"}])
+        text, is_err = configuration._mcp_tool("boost_discover_github",
+                                               {"query": "react"})
+        assert is_err is False
+        assert "no SKILL.md repositories found on GitHub" not in text
+        assert text == (
+            "no untapped SKILL.md repositories in GitHub's 3 match(es) for "
+            "'react'\n(1 already-tapped repo(s) not shown — boost_search "
+            "covers them; 2 file(s) not named SKILL.md dropped)")
+
+    def test_discover_github_failure_names_the_rate_limit(self, sandbox,
+                                                          monkeypatch):
+        # Code search allows 10 calls a minute; the 11th failed as "check
+        # `gh auth status`" whatever gh had said, because its stderr was
+        # thrown away (F5). The real github_skill_search runs here, so the
+        # stderr travels the whole way.
+        import types
+
+        from boost_cli.commands import configuration
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            "boost_cli.commands.discovery.subprocess.run",
+            lambda cmd, **kw: types.SimpleNamespace(
+                returncode=1, stdout="",
+                stderr="gh: API rate limit exceeded for user ID 1. (HTTP 403)"))
+        text, is_err = configuration._mcp_tool("boost_discover_github",
+                                               {"query": "react"})
+        assert is_err is True
+        assert text == (
+            "GitHub code search failed — GitHub rate limit hit — wait a minute "
+            "or authenticate: `gh auth login` / GH_TOKEN")
+        assert "check `gh auth status`" not in text
+
+    def test_discover_github_failure_stays_one_line(self, sandbox,
+                                                    monkeypatch):
+        # A failure gh_failure_hint does not recognise comes back as gh's own
+        # last lines; the reply still has to be a single line.
+        import types
+
+        from boost_cli.commands import configuration
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            "boost_cli.commands.discovery.subprocess.run",
+            lambda cmd, **kw: types.SimpleNamespace(
+                returncode=1, stdout="",
+                stderr="gh: Bad gateway\n(HTTP 502)"))
+        text, is_err = configuration._mcp_tool("boost_discover_github", {})
+        assert is_err is True
+        assert text == "GitHub code search failed — gh: Bad gateway (HTTP 502)"
 
     def test_discover_github_leaves_out_tapped_repos(self, sandbox,
                                                       monkeypatch):
@@ -2231,9 +2393,9 @@ class TestMcp:
         text, is_err = configuration._mcp_tool("boost_discover_github",
                                                {"query": "react"})
         assert is_err is False
-        assert text == ("acme/pack — b/SKILL.md\n(1 already-tapped repo(s) "
-                        "not shown — boost_search covers them)"
-                        + configuration._TAP_IT)
+        assert text == ("acme/pack — 1 matching SKILL.md: b/SKILL.md\n"
+                        "(1 already-tapped repo(s) not shown — boost_search "
+                        "covers them)" + configuration._TAP_IT)
 
     def test_discover_github_only_tapped_repos(self, sandbox, monkeypatch):
         from boost_cli.commands import configuration, discovery
@@ -2249,9 +2411,11 @@ class TestMcp:
         text, is_err = configuration._mcp_tool("boost_discover_github",
                                                {"query": "react"})
         assert is_err is False
-        assert text == ("no SKILL.md repositories found on GitHub for 'react'"
-                        "\n(1 already-tapped repo(s) not shown — boost_search "
-                        "covers them)")
+        # GitHub did match: the one hit is a repo tapped here, so the reply
+        # says that rather than "found nothing on GitHub".
+        assert text == ("no untapped SKILL.md repositories in GitHub's 1 "
+                        "match(es) for 'react'\n(1 already-tapped repo(s) not "
+                        "shown — boost_search covers them)")
 
     def test_discover_github_no_results(self, sandbox, monkeypatch):
         from boost_cli.commands import configuration, discovery

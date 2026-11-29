@@ -1048,6 +1048,24 @@ class TestIndex:
         boost("index", expect=1)
         assert cleared == [True]
 
+    def test_skips_files_not_named_skill_md(self, boost, sandbox, monkeypatch):
+        # `filename:SKILL.md` matches loosely; the index is what `discover
+        # --local` reads, so it keeps only what a tap would index too.
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            "boost_cli.commands.discovery.subprocess.run",
+            lambda cmd, **kw: types.SimpleNamespace(
+                returncode=0, stderr="", stdout=_gh_page(
+                    [_gh_item("octo/skills", "a/SKILL.md"),
+                     _gh_item("f/flutter", "x/flutter-skill.md"),
+                     _gh_item("acme/pack", "SKILL.md.bak")])))
+        r = boost("index", "--limit", "100")
+        assert "indexed 1 skill files across 1 repos" in r.out
+        data = json.loads((paths.cache_dir() / "discovery.json").read_text(
+            encoding="utf-8"))
+        assert [it["path"] for it in data["items"]] == ["a/SKILL.md"]
+
 
 class TestGithubSkillSearch:
     """The one-shot reach-out helper behind the boost_discover_github MCP tool."""
@@ -1142,6 +1160,62 @@ class TestGithubSkillSearch:
 
         monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
         assert discovery.github_skill_search("x") is None
+
+    def test_a_failure_keeps_what_gh_said(self, sandbox, monkeypatch):
+        # The return stays `list | None` (callers and tests patch it), so the
+        # reason travels beside it: the next call's failure, never a stale one.
+        from boost_cli.commands import discovery
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        runs = iter([
+            types.SimpleNamespace(returncode=1, stdout="",
+                                  stderr="gh: API rate limit exceeded"),
+            types.SimpleNamespace(returncode=1, stdout="from stdout",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout=_gh_page([]),
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="not json", stderr="")])
+        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run",
+                            lambda cmd, **kw: next(runs))
+        assert discovery.github_skill_search("x") is None
+        assert discovery.github_skill_search_error() == (
+            "gh: API rate limit exceeded")
+        assert discovery.github_skill_search("x") is None
+        assert discovery.github_skill_search_error() == "from stdout"
+        assert discovery.github_skill_search("x") == []
+        assert discovery.github_skill_search_error() == ""
+        assert discovery.github_skill_search("x") is None
+        assert "unparseable" in discovery.github_skill_search_error()
+
+    def test_an_exec_failure_keeps_its_reason(self, sandbox, monkeypatch):
+        from boost_cli.commands import discovery
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+
+        def boom(cmd, **kw):
+            raise OSError("no exec")
+        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        assert discovery.github_skill_search("x") is None
+        assert discovery.github_skill_search_error() == "no exec"
+
+    def test_the_tapped_predicate_agrees_with_untapped_repos(self, sandbox):
+        # Discover filters with a per-repo predicate now; `boost discover
+        # --local` still uses registry.untapped_repos. One answer for both, or
+        # a repo is "new" on one path and "tapped" on the other.
+        from boost_cli.commands import discovery
+        from boost_cli.core import config, registry
+        config.save({"taps": [
+            {"name": "a", "url": "https://github.com/Octo/Skills.git"},
+            {"name": "b", "url": "https://github.com/acme/pack/"},
+            {"name": "local", "url": "/srv/skills"}]})
+        rows = [{"repo": r} for r in ("octo/skills", "OCTO/SKILLS",
+                                      "acme/pack", "acme/pack2", "srv/skills",
+                                      "other/repo")]
+        is_tapped = discovery.tapped_predicate()
+        assert [r for r in rows if not is_tapped(r["repo"])] == (
+            registry.untapped_repos(rows)[0])
+        assert [r["repo"] for r in rows if is_tapped(r["repo"])] == [
+            "octo/skills", "OCTO/SKILLS", "acme/pack"]
 
 
 # ---------------------------------------------------------------- discover
@@ -1295,14 +1369,14 @@ class TestDiscoverLive:
     `boost index` happened to cache.
     """
 
-    def _gh(self, monkeypatch, items, rc=0, stdout=None):
+    def _gh(self, monkeypatch, items, rc=0, stdout=None, stderr=""):
         seen = []
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
             "boost_cli.commands.discovery.subprocess.run",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
-                returncode=rc, stderr="",
+                returncode=rc, stderr=stderr,
                 stdout=_gh_page(items) if stdout is None else stdout))
         return seen
 
@@ -1454,6 +1528,60 @@ class TestDiscoverLive:
         # The notice belongs on stderr — see test_json_survives_a_fallback.
         assert "GitHub code search failed" in r.err
         assert "1 repo(s) across 2 of 3 indexed skill files" in r.out
+
+    def test_live_discover_failure_uses_gh_hint(self, boost, sandbox,
+                                                monkeypatch):
+        # Every gh failure used to read "check `gh auth status`", with gh's
+        # stderr discarded, so a rate limit sent the user to fix their auth.
+        self._gh(monkeypatch, [], rc=1,
+                 stderr="gh: API rate limit exceeded for user ID 1. (HTTP 403)")
+        _write_index(_ITEMS)
+        r = boost("discover", "acme")
+        assert "GitHub code search failed" in r.err
+        assert ("GitHub rate limit hit — wait a minute or authenticate: "
+                "`gh auth login` / GH_TOKEN") in " ".join(r.err.split())
+        assert "check `gh auth status`" not in r.err
+        assert "1 repo(s) across 2 of 3 indexed skill files" in r.out
+
+    def test_live_discover_drops_files_that_are_not_skill_md(self, boost,
+                                                             sandbox,
+                                                             monkeypatch):
+        # `filename:SKILL.md` matches loosely: `flutter-skill.md` is no skill
+        # any tap would index, so it is neither a row nor a "(N)" count.
+        self._gh(monkeypatch, [
+            _gh_item("o/r", "x/flutter-skill.md"),
+            _gh_item("o/r", "skills/golden/SKILL.md"),
+            _gh_item("f/only", "docs/ros2-skill.md")])
+        r = boost("discover", "flutter")
+        assert "o/r" in r.out
+        assert "flutter-skill.md" not in r.out
+        assert "f/only" not in r.out
+        assert "o/r (2)" not in r.out
+        assert "1 repo(s) across the top 3 code-search hits" in r.out
+        assert "2 file(s) not named SKILL.md dropped" in r.out
+        rows = json.loads(boost("discover", "flutter", "--json").out)
+        # The keys a script already reads stay; `paths` and `files` are new.
+        assert rows == [{
+            "repo": "o/r", "description": "Skill repo",
+            "paths": ["skills/golden/SKILL.md"],
+            "url": "https://github.com/o/r/skills/golden/SKILL.md",
+            "files": 1, "path": "skills/golden/SKILL.md", "source": "github"}]
+
+    def test_live_discover_names_every_path_in_json(self, boost, sandbox,
+                                                    monkeypatch):
+        self._gh(monkeypatch, [
+            _gh_item("o/r", "deep/er/SKILL.md"),
+            _gh_item("o/r", "top/SKILL.md")])
+        rows = json.loads(boost("discover", "x", "--json").out)
+        assert rows[0]["paths"] == ["top/SKILL.md", "deep/er/SKILL.md"]
+        assert rows[0]["path"] == "top/SKILL.md"
+        assert rows[0]["files"] == 2
+
+    def test_live_discover_when_every_hit_is_filtered(self, boost, sandbox,
+                                                      monkeypatch):
+        self._gh(monkeypatch, [_gh_item("f/only", "flutter-skill.md")])
+        r = boost("discover", "flutter")
+        assert "1 file(s) not named SKILL.md dropped" in r.out
 
     def test_missing_gh_falls_back_to_the_index(self, boost, sandbox, monkeypatch):
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
