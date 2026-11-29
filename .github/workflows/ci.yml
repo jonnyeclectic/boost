@@ -831,6 +831,11 @@ jobs:
         # `-n` lives here and never in pyproject's addopts: mutmut drives the
         # same pytest and must keep one process
         # (tests/unit/test_ci_coverage_single_cell.py pins both).
+        #
+        # `--durations=30` puts the slowest tests in the log and `--junitxml`
+        # writes the report the next step totals per tier and per file. No
+        # `-q` of its own: addopts carries one, and a second made `-qq`, which
+        # hides even the "N passed in Ts" line.
         env:
           MEASURE_COVERAGE: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.12' }}
         run: |
@@ -840,10 +845,27 @@ jobs:
           if [ "$MEASURE_COVERAGE" = true ]; then
             cov=(--cov=boost_cli --cov-report=term-missing --cov-report=json --cov-report=xml)
           fi
-          "$VENV_BIN/pytest" tests/unit tests/functional -n auto "${cov[@]}" -q \
+          "$VENV_BIN/pytest" tests/unit tests/functional -n auto "${cov[@]}" \
+            --durations=30 --junitxml="$RUNNER_TEMP/junit.xml" \
             | tee /tmp/pytest.out || rc=$?
           grep -E '^(FAILED|ERROR) ' /tmp/pytest.out | sed 's/^/::error::/' || true
           exit "$rc"
+      - name: summarise test time
+        # Per-tier totals, then every file by summed time, from the report the
+        # step above wrote (scripts/test_time_summary.py): the slowest single
+        # tests are in --durations, but a cost spread thin over hundreds of
+        # fixture setups shows only in totals. Into the step summary and,
+        # through `tee`, the log, since step summaries have no REST endpoint.
+        # `always()` so a red suite still says where its time went, and
+        # `|| true` because this step reports, it does not gate: under
+        # `bash -eo pipefail` a missing interpreter (an earlier step died
+        # before the venv existed) exits 127 through the pipe, which the
+        # script's own exit 0 cannot cover -- the bug the job summary step
+        # below records. tests/unit/test_ci_tests_extended.py runs this line
+        # with no venv and with no report.
+        if: always()
+        run: |
+          "$VENV_BIN/python" scripts/test_time_summary.py "$RUNNER_TEMP/junit.xml" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: publish coverage report (for patch-coverage and the badge)
         # Default `success()` on purpose, never `always()`: a red suite must
         # leave NO artifact, so patch-coverage fails on the missing download
@@ -986,10 +1008,15 @@ jobs:
           if [ "$MEASURE_COVERAGE" = true ]; then
             cov=(--cov=boost_cli --cov-report=term-missing --cov-report=json --cov-report=xml)
           fi
-          "$VENV_BIN/pytest" tests/unit tests/functional -n auto "${cov[@]}" -q \
+          "$VENV_BIN/pytest" tests/unit tests/functional -n auto "${cov[@]}" \
+            --durations=30 --junitxml="$RUNNER_TEMP/junit.xml" \
             | tee /tmp/pytest.out || rc=$?
           grep -E '^(FAILED|ERROR) ' /tmp/pytest.out | sed 's/^/::error::/' || true
           exit "$rc"
+      - name: summarise test time
+        if: always()
+        run: |
+          "$VENV_BIN/python" scripts/test_time_summary.py "$RUNNER_TEMP/junit.xml" | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: publish coverage report (for patch-coverage and the badge)
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

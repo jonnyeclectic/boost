@@ -14,7 +14,9 @@ losing any of them would change no colour on any run, so each is pinned here:
 * ``tests-extended`` reads nothing from ``proven`` and cannot continue on
   error, so a proven push cannot skip it and a red leg holds the release;
 * it is not a required check (it reports on no pull request), and every
-  blocking leg of the PR matrix still is.
+  blocking leg of the PR matrix still is;
+* every cell of both says where its test time went, through a step that
+  cannot fail on its own.
 
 When it runs, event by event, is in tests/unit/test_ci_proven_tree.py's
 table; its timeout is held to its twin's in test_workflow_timeouts.py.
@@ -23,6 +25,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -31,6 +39,16 @@ ROOT = Path(__file__).resolve().parents[2]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 REQUIRED = ROOT / ".github" / "required-checks.txt"
 CHECKER = ROOT / "scripts" / "check_required_checks.py"
+PYPROJECT = ROOT / "pyproject.toml"
+
+#: The one line each cell's `summarise test time` step runs. `|| true` is what
+#: makes it unable to fail on its own: the step is `if: always()` under `bash
+#: -eo pipefail`, so it also runs after an earlier step died, and a missing
+#: interpreter exits 127 through the pipe -- the bug `job summary (coverage +
+#: counts)` records in its own comment. The script's `main` returning 0 cannot
+#: cover a python that is not there.
+TIME_SUMMARY = ('"$VENV_BIN/python" scripts/test_time_summary.py '
+                '"$RUNNER_TEMP/junit.xml" | tee -a "$GITHUB_STEP_SUMMARY" || true')
 
 #: The grid every pull request ran before the split (3.15 aside).
 FULL_GRID = {(os_, py) for os_ in ("ubuntu-latest", "macos-latest", "windows-latest")
@@ -152,3 +170,96 @@ def test_an_extended_only_fix_can_be_tested_before_it_merges(jobs):
     matrix = compat["jobs"]["compat"]["strategy"]["matrix"]
     assert matrix["os"] == extended["os"]
     assert matrix["python"] == ["${{ inputs.python || '3.15' }}"]
+
+
+def _suite_step(steps: list[dict]) -> int:
+    """Index of the one ``unit + functional`` step."""
+    found = [i for i, s in enumerate(steps)
+             if s.get("name", "").startswith("unit + functional")]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _pytest_line(run: str) -> str:
+    """The pytest command of a ``run:`` block, its continuations joined."""
+    lines = [line for line in run.replace("\\\n", " ").splitlines()
+             if '"$VENV_BIN/pytest"' in line]
+    assert len(lines) == 1, run
+    return lines[0]
+
+
+def test_every_suite_cell_reports_its_time(jobs):
+    # Each cell writes a junit report and summarises it, so where the time
+    # goes (per tier, per file) is read off the step summary and the log
+    # rather than re-measured. Both jobs, though the twins are held equal
+    # above: this is the property, that is only how it is kept.
+    for name in ("tests", "tests-extended"):
+        steps = jobs[name]["steps"]
+        i = _suite_step(steps)
+        command = _pytest_line(steps[i]["run"])
+        assert '--durations=30 --junitxml="$RUNNER_TEMP/junit.xml"' in command, name
+        words = shlex.split(command)
+        # addopts carries one -q; a second on the step made it -qq, which
+        # hides even the "N passed in Ts" line.
+        assert "-q" not in words and "--quiet" not in words, (name, command)
+        summary = steps[i + 1]
+        assert summary.get("name") == "summarise test time", name
+        assert summary.get("if") == "always()", name
+        assert "continue-on-error" not in summary, name
+        lines = [line.strip() for line in summary["run"].splitlines()
+                 if line.strip() and not line.strip().startswith("#")]
+        assert lines == [TIME_SUMMARY], (name, lines)
+    ini = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    addopts = ini["tool"]["pytest"]["ini_options"]["addopts"]
+    args = shlex.split(addopts if isinstance(addopts, str) else " ".join(addopts))
+    assert args.count("-q") == 1, args
+    assert not [a for a in args if a == "--quiet" or a.startswith("-qq")], args
+
+
+needs_bash = pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"),
+    reason="runs a workflow step's bash")
+
+
+def _run_summary(tmp_path: Path, run: str, venv_bin: Path) -> tuple[int, str]:
+    """Run a ``summarise test time`` block as GitHub's ``shell: bash`` does.
+
+    ``bash --noprofile --norc -eo pipefail {0}``, from the checkout root so
+    the script's relative path resolves. Returns the exit code and what
+    landed in the step summary.
+    """
+    script = tmp_path / "step.sh"
+    script.write_text(run, encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    summary.write_text("", encoding="utf-8")
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path),
+           "VENV_BIN": str(venv_bin), "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_STEP_SUMMARY": str(summary)}
+    proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail",
+                           str(script)], cwd=ROOT, env=env, capture_output=True,
+                          text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
+    return proc.returncode, summary.read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_the_time_summary_step_never_fails_on_its_own(jobs, tmp_path):
+    step = jobs["tests"]["steps"][_suite_step(jobs["tests"]["steps"]) + 1]
+    run = step["run"]
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable, encoding="utf-8")
+    python.chmod(0o755)
+    # An earlier step died before the venv existed: no interpreter at all.
+    assert _run_summary(tmp_path, run, tmp_path / "no-venv") == (0, "")
+    # The interpreter is there but pytest never wrote its report.
+    rc, written = _run_summary(tmp_path, run, python.parent)
+    assert rc == 0 and len(written.splitlines()) == 1, written
+    # The control: without `|| true` the same block fails, so the pin bites.
+    bare = run.replace(" || true", "")
+    assert _run_summary(tmp_path, bare, tmp_path / "no-venv")[0] != 0
+    # And with a report, the table reaches the step summary.
+    (tmp_path / "junit.xml").write_text(
+        '<testsuites><testsuite><testcase classname="tests.unit.test_a" '
+        'name="test_one" time="1.5" /></testsuite></testsuites>', encoding="utf-8")
+    rc, written = _run_summary(tmp_path, run, python.parent)
+    assert rc == 0 and "tests/unit/test_a.py" in written, written
