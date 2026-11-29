@@ -2683,9 +2683,10 @@ def _tool_discover_github(args: dict):
     # network and rewrites the user's tap list, so this reply, which only
     # lists candidates, leaves that step to the user and says how. It used
     # to end at the list, under a description promising registries "you can
-    # add", with nothing saying how.
-    return ("\n".join(discovery_core.mcp_row(r) for r in rows)
-            + note + _TAP_IT), False
+    # add", with nothing saying how. A row may quote the text that matched;
+    # mcp_rows then ends the block with the line saying that text is
+    # unreviewed.
+    return discovery_core.mcp_rows(rows) + note + _TAP_IT, False
 
 
 def _discover_note(tapped: int, dropped: int) -> str:

@@ -1155,11 +1155,17 @@ def github_skill_search_error() -> str:
 def github_skill_search(query="", limit=20):
     """One-shot GitHub code search for SKILL.md repos (Phase-3 MCP reach-out).
 
-    Returns a list of ``{repo, path, url, description}`` dicts, or ``None`` when
-    the `gh` CLI is unavailable or the search fails — so callers degrade
-    gracefully instead of raising; :func:`github_skill_search_error` then says
-    why. Unlike :func:`cmd_index` this fetches a single page and writes no
-    cache: it is sized for an interactive call, not a full corpus build.
+    Returns a list of ``{repo, path, url, description, fragment}`` dicts, or
+    ``None`` when the `gh` CLI is unavailable or the search fails — so callers
+    degrade gracefully instead of raising; :func:`github_skill_search_error`
+    then says why. Unlike :func:`cmd_index` this fetches a single page and
+    writes no cache: it is sized for an interactive call, not a full corpus
+    build.
+
+    It asks for the text-match media type, which adds GitHub's excerpt of
+    each matched file to the same response. ``fragment`` is the first
+    non-empty one, raw, or ``""``: :func:`discovery_core.clean_fragment`
+    decides what of it may be shown.
     """
     global _last_failure
     _last_failure = ""
@@ -1172,7 +1178,8 @@ def github_skill_search(query="", limit=20):
     try:
         proc = subprocess.run(
             util.resolve_exe(
-                ["gh", "api", "-H", "Accept: application/vnd.github+json",
+                ["gh", "api", "-H",
+                 "Accept: application/vnd.github.text-match+json",
                  "search/code?q=%s&per_page=%d&page=1"
                  % (urllib.parse.quote(q, safe=":"), per_page)]),
             capture_output=True, text=True, encoding="utf-8",
@@ -1196,8 +1203,24 @@ def github_skill_search(query="", limit=20):
             "path": it.get("path", ""),
             "url": it.get("html_url", ""),
             "description": repo.get("description") or "",
+            "fragment": _first_fragment(it.get("text_matches")),
         })
     return items
+
+
+def _first_fragment(matches) -> str:
+    """The first non-empty string ``fragment`` in a hit's ``text_matches``.
+
+    Parsed JSON from the network: a list is expected, and anything else in
+    it (a non-dict entry, a null or numeric fragment) is skipped, not fatal.
+    """
+    if not isinstance(matches, list):
+        return ""
+    for m in matches:
+        fragment = m.get("fragment") if isinstance(m, dict) else None
+        if isinstance(fragment, str) and fragment:
+            return fragment
+    return ""
 
 
 def _with_path(rows):
