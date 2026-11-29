@@ -115,9 +115,10 @@ def main(argv: list[str] | None = None) -> int:
     generated = args.generated
     if not generated and OUT.exists():
         try:
-            generated = json.loads(OUT.read_text(encoding="utf-8")).get("generated", "")
+            prior = json.loads(OUT.read_text(encoding="utf-8"))
         except ValueError:
-            generated = ""
+            prior = None
+        generated = prior.get("generated", "") if isinstance(prior, dict) else ""
 
     fresh = build(args.results, generated)
     text = json.dumps(fresh, indent=2) + "\n"

@@ -121,3 +121,13 @@ def test_main_writes_when_the_committed_file_is_missing_or_unparsable(env, commi
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["generated"] == NEW_STAMP
     assert data["commit"] == "cafe123"
+
+
+@pytest.mark.parametrize("committed", ["[]", '"x"', "null", "3", "{"])
+def test_main_without_generated_rewrites_a_non_object_committed_file(env, committed):
+    out, write_results = env
+    out.write_text(committed, encoding="utf-8")
+    assert pub.main(["--results", write_results()]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["generated"] == ""
+    assert data["commit"] == "cafe123"
