@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decide whether a push to ``main`` may skip the full mutation run.
 
-A PR's mutation gate scores only the functions it changed (plus their direct
-callers), so the whole-codebase run on ``main`` is what guards the rest. It is
-also the slowest job, and most pushes to ``main`` are a PR that was already
-tested: a squash-merge of an up-to-date PR produces a new commit SHA over the
-*same tree*, and the check below is exactly that equality. Skipping is allowed
-only when all three facts hold:
+Until the diff gate binds (docs/superpowers/plans/2026-10-31-ci-speed.md,
+Task 8), a PR's mutation gate scores the full set and runs the diff set (the
+functions it changed, plus their direct callers) only as a shadow. Once it
+binds, a PR scores only that diff set, so the whole-codebase run on ``main``
+is what guards the rest. It is also the slowest job, and most pushes to
+``main`` are a PR that was already tested: a squash-merge of an up-to-date PR
+produces a new commit SHA over the *same tree*, and the check below is exactly
+that equality. Skipping is allowed only when all three facts hold:
 
 1. an associated PR *into main* has a head commit whose tree is byte-identical
    to this commit's tree (so the code on ``main`` is the code that PR's CI ran).

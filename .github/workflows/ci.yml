@@ -112,15 +112,18 @@ concurrency:
 
 # WHICH JOB RUNS ON WHICH EVENT. A nightly or a dispatch is the whole-codebase
 # mutation run plus `tests-extended` and nothing else, so every job outside
-# mutation-plan, mutation-shard, mutation and tests-extended carries
-# `github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'`,
-# or is pull_request-only already -- except `idle-nightly`, which runs on
-# `schedule` alone and only asks the API whether tonight's plan may be none,
-# and the two jobs of the nightly diff shadow, `nightly-shadow-base` and
-# `mutation-advisory-shard`, which run on `schedule` alone and carry
-# job-level `continue-on-error: true`, so neither can change the conclusion
-# the idle walk reads. `tests-extended` is the reverse: it never runs on a
-# pull request or the merge queue, and nothing about an idle night skips it.
+# mutation-plan, mutation-shard, mutation and tests-extended runs on every
+# event except schedule and workflow_dispatch (it carries
+# `github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'`),
+# or only on push and/or pull_request (patch-coverage, proven, coverage-badge,
+# and mutation-ledger, the last only while vars.MUTATION_LEDGER is set) --
+# except `idle-nightly`, which runs on `schedule` alone and only asks the API
+# whether tonight's plan may be none, and the two jobs of the nightly diff
+# shadow, `nightly-shadow-base` and `mutation-advisory-shard`, which run on
+# `schedule` alone and carry job-level `continue-on-error: true`, so neither
+# can change the conclusion the idle walk reads. `tests-extended` is the
+# reverse: it never runs on a pull request or the merge queue, and nothing
+# about an idle night skips it.
 # On a push to main, `proven` decides whether the suite, the shards and the
 # coverage collection have already been done by the PR run; lint (with
 # zizmor), evals, install-smoke, bdd, onnx-inference and tests-extended run
@@ -2193,7 +2196,7 @@ jobs:
   # reports INCOMPLETE.
   #
   # Cost: up to MAX_SHARDS (16) more legs on a nightly, queued under the same
-  # concurrency cap as the full set's 24, so a shadowed nightly takes longer
+  # concurrency cap as the full set's 26, so a shadowed nightly takes longer
   # end to end. Schedule only; never a dispatch, and never a pull request.
   #
   # Do NOT re-run a red leg of this job. A second attempt is not a first

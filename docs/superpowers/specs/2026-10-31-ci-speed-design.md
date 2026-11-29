@@ -294,6 +294,18 @@ adds a kill. Design:
 - Fixing the drift between `.github/required-checks.txt`, classic protection
   and the ruleset is noted, not in scope.
 
+## Notes since approval
+
+**2026-11-28.** The code has moved past two statements above, which stay as
+approved:
+
+- The full set is 26 shards since b1bdbe1e (2026-11-23), not 24.
+- Any `conftest.py` and the test tree's shared support (`tests/_*.py`,
+  `tests/make_fixture.py`) are full-run triggers, stricter than Part 2's
+  "Full-run triggers" paragraph, which says "Test-only changes no longer run
+  the gate". Whether to keep them as triggers is an open owner decision (D10
+  in the 2026-11-24 mutation determinism and speed plan).
+
 ## Sources
 
 Research output (all six investigations, with commands and file:line

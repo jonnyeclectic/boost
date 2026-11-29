@@ -81,7 +81,7 @@ switched on separately (see "Rollout"):
 
 | where | says today | becomes | the selected option's words |
 |---|---|---|---|
-| spec 2026-10-31, lines 196-200 | the whole-codebase run is "the only trusted writer of a mutation baseline (... `actions/cache/save` ... never restored by a release workflow)" | A green, unledgered `schedule` or `workflow_dispatch` run on `main` writes the ledger, as an artifact, not a cache. PR runs and push runs read it, including the push run whose success `publish.yml` releases from. `publish.yml` itself stays cache-free and reads nothing new. | "The nightly records which mutants survived; PR and push runs skip unchanged ones." Not in them: `workflow_dispatch` as a writer, timeout verdicts, and that one of those push runs gates a release. |
+| spec 2026-10-31, Part 3, the "only trusted writer" paragraph | the whole-codebase run is "the only trusted writer of a mutation baseline (... `actions/cache/save` ... never restored by a release workflow)" | A green, unledgered `schedule` or `workflow_dispatch` run on `main` writes the ledger, as an artifact, not a cache. PR runs and push runs read it, including the push run whose success `publish.yml` releases from. `publish.yml` itself stays cache-free and reads nothing new. | "The nightly records which mutants survived; PR and push runs skip unchanged ones." Not in them: `workflow_dispatch` as a writer, timeout verdicts, and that one of those push runs gates a release. |
 | plan 2026-10-31, line 26 | "No PR run ever writes a mutation baseline or cache. This plan writes none at all" | The first sentence still holds, and no push writes one either. The second is superseded by this design. | "The nightly records which mutants survived." |
 | `scripts/mutation_diff.py:20` | the diff shards name every mutant "so no cached verdict is ever trusted" | Still true of the diff set, which this design does not touch. The full set may carry recorded survived verdicts. | "reverses 'never trust a cached verdict'" |
 
@@ -102,9 +102,9 @@ decision:
 
 | token | switches on | reversal it needs |
 |---|---|---|
-| `write` | a green, plain `schedule` or `workflow_dispatch` run on `main` writes, self-checks and uploads `mutation-ledger` | spec 2026-10-31:196-200 (a baseline written outside the nightly's cache rules) |
-| `pull_request` | attempt 1 of a PR run may carry survivors into its full set. **This alone can already put a ledgered verdict under a release:** a green first-attempt PR run proves its merge push (`ci_proven_tree.py`, fact 2), which then skips the mutation run and releases. Fact 3 still needs a green plain whole-codebase run within 48 h. | plan 2026-10-31:26, `mutation_diff.py:20`, and the release reversal below (spec 2026-10-31:196-200) through the proven push. Not built: `ci_proven_tree` refusing a ledgered PR run as proof, which would close this and cost every such merge a full run. |
-| `push` | attempt 1 of an unproven push run to `main` may carry survivors. **That is the run whose success `publish.yml` releases from** (`publish.yml:70-72`), so a release would be gated directly on a score that re-ran no recorded survivor. | spec 2026-10-31:196-200 ("never restored by a release workflow") |
+| `write` | a green, plain `schedule` or `workflow_dispatch` run on `main` writes, self-checks and uploads `mutation-ledger` | spec 2026-10-31, Part 3, the "only trusted writer" paragraph (a baseline written outside the nightly's cache rules) |
+| `pull_request` | attempt 1 of a PR run may carry survivors into its full set. **This alone can already put a ledgered verdict under a release:** a green first-attempt PR run proves its merge push (`ci_proven_tree.py`, fact 2), which then skips the mutation run and releases. Fact 3 still needs a green plain whole-codebase run within 48 h. | plan 2026-10-31:26, `mutation_diff.py:20`, and the release reversal below (spec 2026-10-31, Part 3, the "only trusted writer" paragraph) through the proven push. Not built: `ci_proven_tree` refusing a ledgered PR run as proof, which would close this and cost every such merge a full run. |
+| `push` | attempt 1 of an unproven push run to `main` may carry survivors. **That is the run whose success `publish.yml` releases from** (`publish.yml:70-72`), so a release would be gated directly on a score that re-ran no recorded survivor. | spec 2026-10-31, Part 3, the "only trusted writer" paragraph ("never restored by a release workflow") |
 
 Unset, empty or anything else: the reader job is skipped by its `if`, the
 planner stamps and applies nothing, and no run writes a ledger.
@@ -216,10 +216,10 @@ one (see Test plan):
   when the shards' `.meta` files list it (mutmut generated it at this commit)
   and every shard has it as `None`. It never adds, removes or overwrites a key.
 - **I3. Every key that is not carried is run.** The merge's existing
-  fail-closed `None` check (`scripts/mutation_shards.py:1173-1178`) still
-  applies after injection. If a shard also ran a carried key, the merge
-  refuses it rather than reconciling: the plan and the shards then disagree
-  about what ran.
+  fail-closed `None` check (the `unrun` check in `scripts/mutation_shards.py`
+  `cmd_merge`) still applies after injection. If a shard also ran a carried
+  key, the merge refuses it rather than reconciling: the plan and the shards
+  then disagree about what ran.
 - **I4. The gate checks the injection.** It scores the merged `.meta` exactly
   as today, re-reads every carried key, and exits 2 unless each one is 0 and
   the installed mutmut reads 0 as `survived`.
@@ -270,7 +270,7 @@ The ledger is one JSON file, `mutation-ledger.json`, in an artifact named
 - `ms_rerun` sums `durations_by_key` over the function's mutants that are not
   carried, and `ms_carried` sums it over those that are. The merge already
   carries `durations_by_key` into the merged `.meta`
-  (`mutation_shards.py:1158-1162`).
+  (`mutation_shards.py` `cmd_merge`, its loop over the per-key maps).
 - `score` is provenance only.
 
 ### The key identifies a mutant, never the tests
@@ -282,8 +282,8 @@ mutant when the same generator ran over the same function:
 |---|---|---|
 | `mutmut`, `libcst` | installed versions (`importlib.metadata`), read by the planner under `.venv` and stamped into the plan (`mutation_ledger.py stamp`); the writer copies them from the plan, so it never reads its own job's interpreter (review minor) | the generator, and the parser it walks |
 | `python` | major.minor of the running interpreter | the function hash is `sha256(ast.dump(node))[:12]` (`mutmut/mutation/file_mutation.py:43-60`), and `ast.dump` is version-specific |
-| `config` | sha256 of mutmut's settings, read with the parsers `full_run_reasons` already uses for setup.cfg `[mutmut]` and pyproject `[tool.mutmut]` (`mutation_diff.py:139-187`) | settings such as `source_paths` and `do_not_mutate` change what is generated |
-| per-function `hash` | the merged `.meta`'s `hash_by_function_name`, which the merge already keeps (`mutation_shards.py:1182-1183`) | an edited function regenerates all its mutants, exactly as mutmut resets them itself (`mutmut/__main__.py:200-215`, 3.8.1) |
+| `config` | sha256 of mutmut's settings, read with the parsers `full_run_reasons` already uses for setup.cfg `[mutmut]` and pyproject `[tool.mutmut]` (`mutation_diff.py` `_mutmut_section` and `_mutmut_table`) | settings such as `source_paths` and `do_not_mutate` change what is generated |
+| per-function `hash` | the merged `.meta`'s `hash_by_function_name`, which the merge already keeps (`mutation_shards.py` `cmd_merge`, the merged `payload`) | an edited function regenerates all its mutants, exactly as mutmut resets them itself (`mutmut/__main__.py:200-215`, 3.8.1) |
 | per-function `mutants` | the function's key count | a `# pragma: no mutate` edit leaves the AST hash alone (comments are not in the AST) but renumbers mutants, and a count mismatch catches most of those |
 
 A mismatch in a global part means nothing is carried. A mismatch in a
@@ -292,7 +292,8 @@ per-function part means that function is not carried.
 **Nothing about the tests is in the key, on purpose.**
 
 - Keying on `tests/` is why #801's cache was restored 0 times in 263 saves. It
-  was removed in ce3c7088, and `tests/unit/test_mutation_plan.py:1032` forbids
+  was removed in ce3c7088, and
+  `tests/unit/test_mutation_plan.py::test_no_shard_restores_a_cache` forbids
   an `actions/cache` step in the shards.
 - Tests decide a verdict, not which mutant it is. Stale tests can only leave a
   carried survivor under-credited.
@@ -311,7 +312,7 @@ Some gaps remain, and each one costs freshness, never soundness:
 - the bytes of every `scripts/mutation_*.py`;
 - `requirements/mutation-tools.txt`;
 - the canonical JSON of ci.yml's `jobs.mutation*`, read with `_mutation_jobs`
-  (`mutation_diff.py:189-200`).
+  (in `mutation_diff.py`).
 
 A run may use a ledger only when its own digest equals the ledger's. So every
 ledgered verdict comes from the same planner, merge, gate and pins that a
@@ -346,7 +347,7 @@ The `mutation` job of a `ci` run writes a ledger only when all of these hold:
 
 1. **Event and ref.** The event is `schedule` or `workflow_dispatch` on
    `refs/heads/main`. These are `WHOLE_CODEBASE_EVENTS`
-   (`ci_proven_tree.py:258`), the one definition of a whole-codebase run that
+   (in `ci_proven_tree.py`), the one definition of a whole-codebase run that
    fact 3, the idle walk and `nightly-watch.yml` already share.
 2. **A plain full plan.** The gate set is `full` and the plan carried
    nothing, so every verdict in it was measured on this commit.
@@ -362,7 +363,7 @@ minor):
    $RUNNER_TEMP/mutation-ledger.json` builds the ledger from the merged
    `.meta`.
    - It carries only codes whose status is `survived` or `timeout`
-     (`mutation_diff.status_of`, `mutation_diff.py:482-494`). Killed, no
+     (`mutation_diff.status_of`). Killed, no
      tests, skipped, suspicious, segfault and type-check codes are never
      carried.
    - It refuses a plan with a `carried` list or no generator stamp, an event,
@@ -404,7 +405,9 @@ measurement of `main`, but:
 - it may itself be ledgered;
 - push is not one of `WHOLE_CODEBASE_EVENTS`;
 - the refresh it would add is available on demand: a dispatch on `main` is
-  always a plain full run (ci.yml:1533), and writes a ledger when green.
+  always a plain full run (ci.yml job `mutation-plan`, step `write the plan`,
+  which runs `apply` on `pull_request` and `push` only), and writes a ledger
+  when green.
 
 **Retention, and what it has to outlive.** Retention is 30 days, longer than
 the reader's 14-day age bound, so a ledger always stops being used at the
@@ -465,7 +468,7 @@ Its steps:
    `workflow_dispatch` runs of ci.yml on `main` created in the last
    `MAX_LEDGER_AGE = 14` days, newest first. Each run must name the event and
    branch it was listed under, as `_whole_window` checks
-   (`ci_proven_tree.py:907-933`). For each run:
+   (in `ci_proven_tree.py`). For each run:
    - **Its `mutation` job (latest attempt) is not `success`:** no ledger,
      *"whole-codebase run R is red (mutation: failure)"*. This is risk 2's red
      rule: no ledger is used past a red whole-codebase verdict.
@@ -488,8 +491,8 @@ Its steps:
 
 **Why 14 days.** *My call.*
 
-- An idle nightly inherits a real run up to 7 days old (`MAX_INHERIT_AGE`,
-  `ci_proven_tree.py:315`), so a quiet week must not switch the ledger off.
+- An idle nightly inherits a real run up to 7 days old (`MAX_INHERIT_AGE`
+  in `ci_proven_tree.py`), so a quiet week must not switch the ledger off.
 - 14 is that week plus one week of missing nightlies.
 - `nightly-watch.yml` alarms after 36 h, so by day 14 a stopped nightly has
   been reported for twelve days.
@@ -498,7 +501,8 @@ Its steps:
 does not import `ci_proven_tree.py`.
 
 - Its name puts it under `scripts/mutation_*.py`, so editing it is a full-run
-  trigger (`mutation_diff.py:249-254`) and changes the machinery digest.
+  trigger (`full_run_reasons` in `mutation_diff.py`) and changes the
+  machinery digest.
   Importing `ci_proven_tree.py`'s helpers would put code that decides ledger
   use outside both.
 - Any exception, unexpected shape, rate limit or timeout means "no ledger",
@@ -544,7 +548,8 @@ as data: `full_plan(..., ledger_eligible=...)` writes a top-level
 
 **Why a re-run never uses a ledger.** On "re-run failed jobs" GitHub keeps the
 outputs of jobs that succeeded, which is why the scope step already guards
-idle-nightly's answer on the attempt number (ci.yml:1300-1302). "Re-run all
+idle-nightly's answer on the attempt number (ci.yml job `mutation-plan`,
+step `can the mutation score have changed?`, id `scope`). "Re-run all
 jobs" is also the escape from a ledgered red (see Escapes).
 
 `stamp` and `apply` run with `.venv/bin/python`, which exists whenever a run
@@ -554,7 +559,8 @@ which the stats run (`mutmut run <one mutant>`) has just written for every file
 (`create_mutants_for_file` saves all keys and `hash_by_function_name` before
 running anything). Anything that goes wrong inside ledgered planning gives the
 plain plan plus a reason that starts `ledger not used:`. That mirrors how `nightly_plan` falls back to
-`full_plan` (`mutation_plan.py:366-367, 383-384`). Ledger trouble never fails
+`full_plan` (`mutation_plan.py`: `nightly_plan`'s `alone` helper, and the
+`except` around its `diff_plan` call). Ledger trouble never fails
 the planner.
 
 ### Which functions are carried
@@ -566,27 +572,28 @@ and `keep` is the shadow plan's own `sets.diff.functions`.
 
 | call site | what triggered it | ledger |
 |---|---|---|
-| `mutation_plan.py:247` | `full_run_reasons` fired | **none.** Risk 3: a PR that hits any full-run trigger never uses the ledger. That means the mutation machinery, and also conftest, pytest config and test support (`mutation_diff.py:216-225`). `ledger_eligible: false`, and `apply` records *"ledger not used: this plan is not eligible"*. |
-| `:284` | a changed function with no mutants | may be used, nothing kept back |
-| `:302` | the scope is too big to pack | may be used, nothing kept back |
-| `:319` | the scope is empty under shadow | may be used, nothing kept back |
-| `:335` | the shadow plan | may be used, with `keep` = the diff scope (changed functions plus their direct callers) |
+| `mutation_plan.py` `diff_plan`, `if reasons:` | `full_run_reasons` fired | **none.** Risk 3: a PR that hits any full-run trigger never uses the ledger. That means the mutation machinery, and also conftest, pytest config and test support (`full_run_reasons` in `mutation_diff.py`: `PYTEST_FILES`, `TEST_SUPPORT`, `TEST_FIXTURE_BUILDER`). `ledger_eligible: false`, and `apply` records *"ledger not used: this plan is not eligible"*. |
+| `if blind:` | a changed function with no mutants | may be used, nothing kept back |
+| `if widest > md.MAX_NAMES:` | the scope is too big to pack | may be used, nothing kept back |
+| `if shadow and not total:` | the scope is empty under shadow | may be used, nothing kept back |
+| `if shadow:` | the shadow plan | may be used, with `keep` = the diff scope (changed functions plus their direct callers) |
 
-At 284, 302 and 319 there is no diff set to compare, and soundness does not
-depend on the scope. In the shadow plan, changed functions never match a hash
-anyway. Their callers do match, but they run in full in the full set, so the
-shadow's per-mutant comparison still compares two measurements.
+At the `blind`, `widest` and empty-shadow returns there is no diff set to
+compare, and soundness does not depend on the scope. In the shadow plan,
+changed functions never match a hash anyway. Their callers do match, but they
+run in full in the full set, so the shadow's per-mutant comparison still
+compares two measurements.
 
-**The 247 rule is broader than soundness needs.** It follows the commissioning
-task, which defines the machinery as "the existing full_run_reasons infra
-triggers". That set includes the test-support triggers, but a conftest or
-`tests/_*.py` edit changes only how fresh a carried survivor is, never whether
-the score is sound. A push with the same edit computes no diff and stays
-ledgered.
+**The `full_run_reasons` rule is broader than soundness needs.** It follows
+the commissioning task, which defines the machinery as "the existing
+full_run_reasons infra triggers". That set includes the test-support
+triggers, but a conftest or `tests/_*.py` edit changes only how fresh a
+carried survivor is, never whether the score is sound. A push with the same
+edit computes no diff and stays ledgered.
 
 The cost is real: `tests/conftest.py` changed in 10 of 30 trains (spec
-2026-10-31, line 48), and each such PR plans plain. Narrowing 247 to the
-machinery triggers is a one-line change, keeping unparsable source and
+2026-10-31, line 48), and each such PR plans plain. Narrowing that rule to
+the machinery triggers is a one-line change, keeping unparsable source and
 core-subpackage files plain. That choice is the owner's.
 
 A function is carried only when all of these hold:
@@ -660,7 +667,7 @@ cap), and the model's median job time per shard
 (`mutation_shards.runner_minutes`) 31.1-35.4 min. That is the
 `shard_minutes` list the plan records, for comparison with the first real run.
 
-**The name cap stays at `MAX_NAMES = 1500`** (`mutation_diff.py:318-325`), the
+**The name cap stays at `MAX_NAMES = 1500`** (`mutation_diff.MAX_NAMES`), the
 bound the diff shards already run under: about 110 KB of argv, and mutmut's
 filter (`key in names or any(fnmatch(...))`, `__main__.py:813`) costs a
 ledgered shard what it costs a 1,500-name diff shard.
@@ -700,9 +707,10 @@ or `{"used": true}`. On a ledgered plan, `sets.full` gains:
   from the plan with `jq`; `mutation` only echoes it.
 - The plan's reason line names the ledger's run, its age and the carried
   count.
-- `matrix` and `patterns` do not change (`mutation_plan.py:414-438, 559-586`).
-  The shards already take any mix of patterns and exact names, NUL-separated,
-  after `--`.
+- `matrix` and `patterns` do not change (`mutation_plan.py`: `matrix`, and
+  `shard_patterns` behind the `patterns` command in `main`). The shards
+  already take any mix of patterns and exact names, NUL-separated, after
+  `--`.
 
 ## Shards
 
@@ -712,11 +720,12 @@ on the committed pack all keep describing the nightly, the heaviest workload.
 
 ## Merge (`mutation_shards.py merge`)
 
-Today the merge rebuilds ownership from `pack(root, args.shards)`
-(`mutation_shards.py:1112-1119`), and ci.yml:2441 passes it no plan. A
-ledgered repack moves units between shards, so that ownership would read moved
-mutants as unrun. That is red rather than unsound, but it would make every
-ledgered run red.
+Before this design the merge rebuilt ownership from pack(); it now takes
+--plan (ci.yml job `mutation`), reads ownership from the plan
+(`plan_ownership`, `_plan_set`), and refuses a plain plan whose ownership is
+not `pack_ownership`'s. A ledgered repack moves units between shards, so
+pack()'s ownership would read moved mutants as unrun. That is red rather than
+unsound, but it would make every ledgered run red.
 
 **Ownership comes from the plan.**
 
@@ -726,15 +735,15 @@ ledgered run red.
   only under shadow.
 - Each shard's selectors map to files: `<module>.*`,
   `<module>.<mangled>__mutmut_*`, `<module>.xǁ*` and exact names each resolve
-  to one file (`split_qualified`, `mutation_diff.py:330-342`).
+  to one file (`mutation_diff.split_qualified`).
 - On a plan with no `carried` list, the plan-derived ownership must equal
   `pack()`'s, or the merge refuses. That keeps today's guarantee that the
   planner and the merge agree. The check is keyed on the list's absence, and
   `apply` never writes an empty one or repacks without one (review minor), so
   no ledgered plan can trip it.
 
-**Injection** happens after the per-file union (1145-1162) and before the
-unrun check (1173). For each carried name of the file:
+**Injection** happens in `cmd_merge`, after the per-file union and before
+the `unrun` check. For each carried name of the file:
 
 - If the name is not a key that the shards' `.meta` lists, the merge refuses:
   *"carried mutant X is not generated at this commit"*.
@@ -795,8 +804,8 @@ anything:
 - **Re-run all jobs.** Attempt 2 never uses a ledger, on a PR or a push.
   - "Re-run failed jobs" is not enough, because it reuses the ledgered plan.
   - On a PR this route costs the proven-tree skip later. Fact 2 accepts only a
-    first-attempt PR run (`ci_proven_tree.py:17-18`), so the merge's push runs
-    in full.
+    first-attempt PR run (fact 2 in `ci_proven_tree.py`'s module docstring),
+    so the merge's push runs in full.
 - **Add the label `mutation-no-ledger` and push a commit** (PR only). Attempt 1
   of the new head is plain, and a green one still proves the merge's push.
 
@@ -810,7 +819,8 @@ Carried rows never enter a comparison:
 
 - A shadow plan never carries a diff-scope function (`keep`).
 - `compare` reads the full shards only over the diff scope's functions
-  (`mutation_diff.py:1032-1033`).
+  (`mutation_diff.py` `cmd_compare`: `_collect_full`, then only the keys
+  under the scope's `prefixes`).
 
 If `sets.full.carried` does name a mutant of a diff-scope function, `compare`
 refuses with INCOMPLETE, rather than reading the shards' `None` as a missing
@@ -881,7 +891,7 @@ beyond `proven`; on a PR it is the planner's one extra dependency. On the
 | 1 | the only writer was down for 12 days | The reader decides on the newest real run within 14 days, and a red one, or one with no ledger, means plain. 11-13 to 11-23 would have been plain throughout. Retention is 30 days, longer than the 14-day bound. |
 | 2 | red-gate deadlock | No ledger is used past a red whole-codebase run. A ledgered FAIL says it is ledgered and prints the escapes: re-run all jobs, the label, the repository variable. |
 | 3 | a PR judging its own machinery | `full_run_reasons` gives `ledger_eligible: false`, as data rather than read from reason strings. The machinery digest keeps PRs and pushes off a ledger until a nightly under the same machinery has passed the self-check, which dry-runs the ledgered planner and merge. The reader is itself a `scripts/mutation_*.py` file. Push is a separate token, added after the A/B. |
-| 4 | documented constraints | "What this reverses", plus dated pointers in the 2026-10-31 spec (196-200) and plan (26) |
+| 4 | documented constraints | "What this reverses", plus dated pointers in the 2026-10-31 spec (the amendment after Part 3's "only trusted writer" paragraph) and plan (26) |
 | 5 | exact names are required | Only the non-carried mutants of functions with carried ones are named, with patterns everywhere else. The cap stays at 1,500, enforced by a two-constraint pack that splits named functions and un-carries before it would exceed it. |
 | 6 | merge ownership, injection, weights, compare, permissions, key | `merge --plan` and its injection rules; invariants I1-I6; the weights guard; compare's `keep` and its refusal; a reader job with `actions: read`; a key that identifies the mutant and never the tests |
 
@@ -916,7 +926,7 @@ an affected run gains is **wall clock on the blocking path and slots under the
     - the 11 shadow and 9 empty-scope PR full runs;
     - those of the 4 "other" PR runs that were forced by a changed function
       with no mutants. The conftest and test-support ones stay plain under the
-      247 rule.
+      `full_run_reasons` rule.
     - the 7 pushes that were not proven.
 
     Fewer of those runs completed, and the machinery digest switches some off.
@@ -1036,7 +1046,8 @@ carried subsets. The test asserts:
   - The `ledgered` step refuses a ledgered plan on a whole-codebase run, and
     an unreadable plan.
 - **Caches.** No `actions/cache` in any `mutation*` job. This widens the
-  existing shard-only test at `test_mutation_plan.py:1032`.
+  existing shard-only test,
+  `test_mutation_plan.py::test_no_shard_restores_a_cache`.
 
 **The unset path** (`test_mutation_plan.py`, `test_mutation_ledger.py`).
 
@@ -1091,8 +1102,8 @@ machinery:
    - Open a throwaway draft PR with a test-only change, which is no trigger.
    - After its ledgered attempt 1, and **before re-running**, download
      attempt 1's `mutation-full-shard-*` and `mutation-plan` artifacts. Shard
-     results are kept for 1 day (ci.yml:2013), and a re-run uploads under the
-     same names.
+     results are kept for 1 day (ci.yml job `mutation-shard`, step
+     `upload shard results`), and a re-run uploads under the same names.
    - Then choose "Re-run all jobs". Attempt 2 is plain on the same merge
      commit.
    - Compare the two attempts' per-mutant codes, **per key, over the
