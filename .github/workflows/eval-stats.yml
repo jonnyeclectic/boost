@@ -74,8 +74,13 @@ jobs:
 
       # ---- publish the numbers -------------------------------------------
       # docs/eval-latest.json is the small public payload the docs site and the
-      # portfolio read, so the figures either page shows are the ones this run
-      # measured rather than whatever was hand-typed when the page was written.
+      # portfolio read, so the figures either page shows come from a committed
+      # measurement rather than whatever was hand-typed when the page was written.
+      # The numbers are evals/baseline.json's (the hermetic `make evals` run), NOT
+      # the stats.json above: `eval_retrieval.py --stats --json` emits
+      # {k, results, significance}, none of the primary/arms/corpus/golden keys
+      # publish_eval_json.py reads. The script keeps the file as-is when those
+      # numbers have not moved, so a run with nothing new opens no PR.
       # Scheduled runs only: a pull_request run must not commit to main, and a
       # PR's numbers are not "the current state" anyway.
       - name: refresh docs/eval-latest.json
@@ -100,12 +105,12 @@ jobs:
         run: |
           {
             echo "text<<PRBODY"
-            echo "The weekly significance run measured new numbers for"
+            echo "\`evals/baseline.json\` now reduces to different numbers than"
             echo "\`docs/eval-latest.json\`, the payload the docs site and the"
             echo "portfolio read. Merging republishes the figures those pages"
             echo "show; declining leaves them at the previous run's."
             echo
-            echo "Measured by: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "Published by: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo
             echo "**This PR arrives with no check runs.** \`create-pull-request\`"
             echo "pushes with \`GITHUB_TOKEN\`, and a \`GITHUB_TOKEN\` push never"
