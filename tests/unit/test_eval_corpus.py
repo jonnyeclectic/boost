@@ -37,6 +37,7 @@ import re
 import shlex
 import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import ClassVar
 
@@ -1783,6 +1784,216 @@ class TestRefreshPinsARowThatArrivedBare:
                             {"short/x": 1, "much-longer-owner/repo": 2},
                             {"short/x": "a" * 40, "much-longer-owner/repo": "b" * 40})
         assert "short/x                %s     1" % ("a" * 40) in out
+
+
+@pytest.fixture()
+def refresh_harness(tmp_path, monkeypatch, sandbox):
+    """`_refresh` over a three-row list, with every clone and scan replaced.
+
+    Nothing reached `_refresh` itself before this; its tests went through
+    `relock_text`, so how a row's tree is chosen was untested. Here the git
+    and the scanner are stand-ins that remember which commit each clone is on:
+    `registry.get` returns a clone at its old pin, `registry.add` clones the
+    default branch, `gitutil.pull` moves to upstream HEAD and `pin_clone`
+    moves to the SHA it is given. A rescan reads ``measured[(repo, commit)]``,
+    so a count says which tree was measured.
+
+    The list stands in for taps.txt, the one `--refresh` that may move the
+    required pins, so `frozen_rows` must return nothing for it. Re-pointing
+    `DEFAULT_TAPS` is not enough for that: `frozen_rows` takes it as a default
+    argument, bound when the module loads, so its default is re-pointed too.
+
+    The held row is the first real `HELD` repo, so these tests follow what
+    `HELD` says. Every row's upstream HEAD differs from its pin, and the held
+    repo at HEAD is over both ceilings, as in #1019. So a held row that keeps
+    its pin is not keeping it by accident.
+    """
+    from boost_cli.core import catalog, gitutil, registry
+    m = _load()
+    held = sorted(m.HELD)[0]
+    pins = {held: "a" * 40, "other/one": "b" * 40, "other/two": "c" * 40}
+    heads = {held: "d" * 40, "other/one": "e" * 40, "other/two": "f" * 40}
+    taps = tmp_path / "taps.txt"
+    taps.write_text("%s %s 60 30\nother/one %s 30 30\nother/two %s 20 20\n"
+                    % (held, pins[held], pins["other/one"], pins["other/two"]),
+                    encoding="utf-8")
+    h = types.SimpleNamespace(
+        m=m, taps=taps, held=held, pins=pins, heads=heads,
+        tapped=set(pins), gone=set(), on={},
+        calls={"add": [], "pull": [], "head": [], "pin": []},
+        # (entries, distinct) per (repo, commit its clone is on). At HEAD the
+        # held repo is 300 of 360 rows and 150 of 210 distinct items.
+        measured={(held, pins[held]): (60, 30),
+                  (held, heads[held]): (300, 150),
+                  ("other/one", heads["other/one"]): (35, 35),
+                  ("other/two", heads["other/two"]): (25, 25)})
+
+    def clone(repo, commit):
+        path = tmp_path / "repos" / repo.replace("/", "__")
+        h.on[path] = [repo, commit]
+        return types.SimpleNamespace(name=repo, path=path)
+
+    def get(repo):
+        if repo not in h.tapped:
+            raise KeyError(repo)  # registry.BoostError, in real life
+        return clone(repo, pins[repo])  # where the last materialise left it
+
+    def add(repo):
+        h.calls["add"].append(repo)
+        return clone(repo, heads[repo])  # `boost tap` clones the default branch
+
+    def pull(path, verify=None):
+        h.calls["pull"].append(h.on[path][0])
+        h.on[path][1] = heads[h.on[path][0]]
+        return ""
+
+    def head_commit(path):
+        h.calls["head"].append(h.on[path][0])
+        return h.on[path][1]
+
+    def pin_clone(path, sha):
+        h.calls["pin"].append((h.on[path][0], sha))
+        if sha in h.gone:
+            raise m.CorpusError(m.UNAVAILABLE, path.name,
+                                "commit %s is not reachable" % sha)
+        h.on[path][1] = sha
+
+    def rebuild_tap(tap):
+        n, d = h.measured[(tap.name, h.on[tap.path][1])]
+        return [{"content": "c%d" % (i % d)} for i in range(n)]
+
+    monkeypatch.setattr(registry, "get", get)
+    monkeypatch.setattr(registry, "add", add)
+    monkeypatch.setattr(gitutil, "pull", pull)
+    monkeypatch.setattr(gitutil, "head_commit", head_commit)
+    monkeypatch.setattr(catalog, "rebuild_tap", rebuild_tap)
+    monkeypatch.setattr(catalog, "distinct_content",
+                        lambda entries: len({e["content"] for e in entries}))
+    monkeypatch.setattr(m, "pin_clone", pin_clone)
+    monkeypatch.setattr(m, "DEFAULT_TAPS", taps)
+    monkeypatch.setattr(m.frozen_rows, "__defaults__", (taps,))
+    assert m.frozen_rows(taps) == set()
+    h.run = lambda summary=None: m._refresh(
+        taps, None if summary is None else str(summary))
+    return h
+
+
+class TestTheRefreshHoldsAHeldRowAtItsPin:
+    """#1019: one repo grew past both ceilings at upstream HEAD.
+
+    A refresh run (job 124844481508) measured
+    `sickn33/antigravity-awesome-skills` at 66.9% of the rows and 42.6% of the
+    distinct content, over MAX_ROW_SHARE (0.65) and MAX_CONTENT_SHARE (0.40),
+    so the monthly refresh fails its own concentration gate. Kept at its pin,
+    with every other row moved, it is 60.1% and 35.1%.
+
+    A held row is still a row, though. Freezing it the way the scale list
+    freezes the rows taps.txt owns would mean never tapping it, so the
+    refresh would score and re-baseline a corpus without its largest repo,
+    and that corpus scores HIGHER. A held row is tapped, pinned, measured,
+    written back and gated like any other. Only the tree differs.
+    """
+
+    @pytest.mark.parametrize("tapped", [True, False],
+                             ids=["existing-clone", "fresh-home"])
+    def test_the_refresh_taps_a_held_row_at_its_pin(
+            self, refresh_harness, capsys, tapped):
+        # The cron starts from an empty .eval-home, so `registry.add` clones
+        # the default branch first, and the pin has to move it back.
+        h = refresh_harness
+        if not tapped:
+            h.tapped.discard(h.held)
+        # The scanner finds one more item in the same tree, so the row is
+        # re-measured and not just carried forward.
+        h.measured[(h.held, h.pins[h.held])] = (61, 31)
+        assert h.run() == 0, capsys.readouterr().out
+        assert h.calls["pin"] == [(h.held, h.pins[h.held])]
+        assert h.held not in h.calls["pull"]
+        assert h.held not in h.calls["head"]
+        assert h.calls["add"] == ([] if tapped else [h.held])
+        rows = {r: (s, n, d) for r, s, n, d in
+                h.m._rows(h.taps.read_text(encoding="utf-8"))}
+        assert rows[h.held] == (h.pins[h.held], 61, 31)
+        out = capsys.readouterr().out
+        assert "held at %s" % h.pins[h.held][:7] in out
+        assert "HELD (#1019" in out
+        assert "owned by" not in out, "the required list froze a row"
+
+    def test_a_held_row_keeps_its_pin_through_a_refresh(
+            self, refresh_harness, capsys, tmp_path):
+        h = refresh_harness
+        summary = tmp_path / "summary.md"
+        assert h.run(summary) == 0, capsys.readouterr().out
+        rows = {r: (s, n, d) for r, s, n, d in
+                h.m._rows(h.taps.read_text(encoding="utf-8"))}
+        assert rows[h.held] == (h.pins[h.held], 60, 30)
+        # Holding one row must not turn the refresh into a no-op.
+        assert rows["other/one"] == (h.heads["other/one"], 35, 35)
+        assert rows["other/two"] == (h.heads["other/two"], 25, 25)
+        table = summary.read_text(encoding="utf-8")
+        assert "| `%s` | unchanged | 60 |" % h.held in table
+        assert "**2 of 3 repositories moved.**" in table
+
+    def test_every_held_repo_is_a_row_of_taps_txt(self, tmp_path):
+        m = _load()
+        assert m.held_rows(_TAPS) == set(m.HELD)
+        pins = {r: s for r, s, _n in m.parse_taps(_TAPS.read_text(encoding="utf-8"))}
+        for repo, reason in m.HELD.items():
+            # A hold with no pin has no tree to hold the row at.
+            assert pins[repo], "%s is held but taps.txt pins no commit" % repo
+            # The reason has to say why, and when, so it can be lifted.
+            assert re.search(r"#\d+\b", reason), reason
+            assert re.search(r"\b\d{4}-\d{2}-\d{2}\b", reason), reason
+            assert "MAX_ROW_SHARE" in reason and "MAX_CONTENT_SHARE" in reason
+        # Membership of the list, not of the dict.
+        other = tmp_path / "other.txt"
+        other.write_text("a/b %s 1\n" % ("1" * 40), encoding="utf-8")
+        assert m.held_rows(other) == set()
+
+    @pytest.mark.parametrize("at_pin, verdict", [
+        ((250, 30), "is 250 of 310 entries"),
+        ((90, 90), "This is the content ceiling"),
+    ], ids=["rows", "content"])
+    def test_a_held_row_still_counts_toward_both_ceilings(
+            self, refresh_harness, capsys, at_pin, verdict):
+        # The gate returns on the first ceiling breached, so each ceiling
+        # needs its own case: 250 of 310 rows is over 0.65, and 90 of 150
+        # rows (60%) is under it while 90 of 150 distinct items is over 0.40.
+        # Neither is the held repo's count at HEAD (300 of 360), so the
+        # verdict names the tree at the pin, not the one a pull would reach.
+        h = refresh_harness
+        h.measured[(h.held, h.pins[h.held])] = at_pin
+        assert h.run() == h.m.EXIT_DRIFT
+        out = capsys.readouterr().out
+        problem = out.split("CORPUS CONCENTRATION — ", 1)[1]
+        assert problem.startswith(h.held + " ")
+        assert verdict in problem
+
+    @pytest.mark.parametrize("via", ["refresh", "ensure"])
+    def test_a_held_row_whose_commit_is_gone_still_fails_closed(
+            self, request, monkeypatch, capsys, via):
+        if via == "refresh":
+            h = request.getfixturevalue("refresh_harness")
+            h.gone.add(h.pins[h.held])
+            before = h.taps.read_text(encoding="utf-8")
+            assert h.run() == h.m.EXIT_UNAVAILABLE
+            assert h.taps.read_text(encoding="utf-8") == before
+            # Unreachable must not mean "take upstream HEAD instead".
+            assert h.held not in h.calls["head"]
+            name = h.held
+        else:
+            # `--ensure` does not consult HELD at all. This pins that
+            # holding a row never makes its materialise lenient.
+            m, taps, origins = request.getfixturevalue("pinned_corpus")
+            name = sorted(origins)[0]
+            monkeypatch.setattr(m, "HELD", {name: "#1019 held for the test"})
+            taps.write_text(taps.read_text(encoding="utf-8").replace(
+                origins[name][1], "e" * 40), encoding="utf-8")
+            capsys.readouterr()
+            assert m.main(["--ensure", "--taps", str(taps)]) \
+                == m.EXIT_UNAVAILABLE
+        out = capsys.readouterr().out
+        assert "CORPUS UNAVAILABLE" in out and name in out
 
 
 class TestPrintConcentration:
