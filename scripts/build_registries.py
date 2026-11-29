@@ -73,6 +73,12 @@ RETIRED = {
     "GDvega/super-android-kotlin-firebase-skill": "404 on 2026-10-16",
     "klovaaxel/web-a11y-agent-skills": "404 on 2026-10-16",
     "besoeasy/open-skills": "404 on 2026-10-16",
+    "SchneiderSam/awesome-windsurfrules":
+        "404 on 2026-11-15 — failed the scheduled eval-scale materialise "
+        "(job 132842655538, exit 75)",
+    "loulanyue/awesome-claude-notes":
+        "404 on 2026-09-15 (eval-scale job 104378192858); its row went in "
+        "8712e1e0 without this record",
 }
 
 # Rows moved to the name GitHub now redirects to, and the names they had. A
@@ -915,7 +921,6 @@ RULES = [
     ("PatrickJS/awesome-cursorrules", "meta", "Canonical curated collection of .cursorrules/.mdc by framework/language/domain (256 rules)", 256, "high"),
     ("sanjeed5/awesome-cursor-rules-mdc", "meta", "LLM-generated .mdc rules for hundreds of libraries plus a generator", 879, "high"),
     ("cursor/community-plugins", "meta", "Cursor's community plugins repo (formerly pontusab/directories, the cursor.directory backing repo)", 1, "high"),
-    ("SchneiderSam/awesome-windsurfrules", "meta", "Curated global_rules.md and .windsurfrules files for Windsurf", 120, "med"),
     ("balqaasem/awesome-windsurfrules", "meta", "Collection of .windsurfrules and global_rules files for Windsurf", 120, "med"),
     ("JhonMA82/awesome-clinerules", "meta", "Curated list of .cursorrules files (Cline-adapted fork)", 150, "med"),
     ("tugkanboz/awesome-cursorrules", "meta", "Curated list of .cursorrules files for Cursor AI, MDC format", 120, "med"),

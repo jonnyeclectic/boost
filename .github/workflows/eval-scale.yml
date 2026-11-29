@@ -12,8 +12,8 @@ name: eval-scale
 # validated at a scale users leave behind after their third tap.
 #
 # WHY IT IS SCHEDULED AND NEVER REQUIRED. Two reasons, and neither is timidity.
-# It taps 183 repositories over the network, which is not something to put in
-# front of every pull request. And its numbers are expected to be worse than the
+# It taps the ~80 distractor rows of tests/eval/taps-scale.txt over the network,
+# which is not something to put in front of every pull request. And its numbers are expected to be worse than the
 # required gate's — that IS the finding — so wiring it into merge protection
 # would block work on a fact about corpus size rather than about the change.
 #
@@ -47,7 +47,7 @@ jobs:
   # alone, and scripts/check_required_checks.py fails the build on a collision.
   scale:
     runs-on: ubuntu-latest
-    # 183 shallow clones, a full scan and a BM25 build. The 20-repo required
+    # ~80 shallow clones, a full scan and a BM25 build. The 20-repo required
     # corpus materialises in ~30 s locally, so this is minutes, not tens of
     # minutes; 60 is slack for a cold, rate-limited runner.
     timeout-minutes: 60
