@@ -1803,14 +1803,20 @@ def refresh_harness(tmp_path, monkeypatch, sandbox):
     `DEFAULT_TAPS` is not enough for that: `frozen_rows` takes it as a default
     argument, bound when the module loads, so its default is re-pointed too.
 
-    The held row is the first real `HELD` repo, so these tests follow what
-    `HELD` says. Every row's upstream HEAD differs from its pin, and the held
-    repo at HEAD is over both ceilings, as in #1019. So a held row that keeps
-    its pin is not keeping it by accident.
+    The held row is a stand-in, `held/repo`, in a `HELD` patched to hold it
+    alone, so the harness does not depend on what the real `HELD` holds. The
+    hold on #1019 is meant to be lifted by deleting its entry, and that must
+    not break a fixture; `test_every_held_repo_is_a_row_of_taps_txt` is what
+    ties the real `HELD` to taps.txt. Every row's upstream HEAD differs from
+    its pin, and the held repo at HEAD is over both ceilings, as in #1019. So
+    a held row that keeps its pin is not keeping it by accident.
     """
     from boost_cli.core import catalog, gitutil, registry
     m = _load()
-    held = sorted(m.HELD)[0]
+    held = "held/repo"
+    monkeypatch.setattr(m, "HELD", {held: (
+        "#1019, since 2026-11-28: at upstream HEAD it is over MAX_ROW_SHARE "
+        "(0.65) and MAX_CONTENT_SHARE (0.40); held at this pin")})
     pins = {held: "a" * 40, "other/one": "b" * 40, "other/two": "c" * 40}
     heads = {held: "d" * 40, "other/one": "e" * 40, "other/two": "f" * 40}
     taps = tmp_path / "taps.txt"
@@ -1933,6 +1939,25 @@ class TestTheRefreshHoldsAHeldRowAtItsPin:
         table = summary.read_text(encoding="utf-8")
         assert "| `%s` | unchanged | 60 |" % h.held in table
         assert "**2 of 3 repositories moved.**" in table
+
+    def test_the_harness_runs_once_the_real_hold_is_lifted(
+            self, request, monkeypatch, capsys):
+        # #1019 is temporary, and HELD says how it ends: delete the entry.
+        # The PR that does that must not go red on a fixture, so the harness
+        # is built here from a module whose real HELD is empty.
+        load = _load
+
+        def lifted():
+            mod = load()
+            mod.HELD = {}
+            return mod
+
+        monkeypatch.setitem(globals(), "_load", lifted)
+        h = request.getfixturevalue("refresh_harness")
+        assert h.run() == 0, capsys.readouterr().out
+        rows = {r: s for r, s, _n, _d in
+                h.m._rows(h.taps.read_text(encoding="utf-8"))}
+        assert rows[h.held] == h.pins[h.held]
 
     def test_every_held_repo_is_a_row_of_taps_txt(self, tmp_path):
         m = _load()
