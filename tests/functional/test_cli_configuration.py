@@ -1788,6 +1788,44 @@ class TestMcp:
         assert "brainstorming" in text
         assert "(fixture-tap)" in text
 
+    def test_boost_search_hit_closes_with_how_far_it_reached(self, boost,
+                                                             tapped):
+        # The handoff to discover used to fire only on an empty result, which
+        # never comes once vectors are built; the hit reply now carries it.
+        from boost_cli.commands import configuration
+        from boost_cli.core import mcp
+        boost("reindex")
+        text, is_err = configuration._mcp_tool(
+            "boost_search", {"query": "brainstorming"})
+        assert is_err is False
+        assert text.splitlines()[-1] == (
+            "searched 1 tapped registry; boost_discover_github searches "
+            "GitHub for SKILL.md repositories beyond them")
+        assert text.splitlines()[-1] == mcp.reach_note(1)
+
+    @pytest.mark.parametrize("query", [
+        "set up code review", "boost first", "find a skill"])
+    def test_a_builtin_only_hit_says_nothing_is_tapped(self, sandbox, query):
+        # The state `boost mcp`'s onboarding leaves behind: boost's own tap
+        # and nothing else. Its two long descriptions answer almost any task,
+        # and no_results never runs on a hit, so this line is the only thing
+        # telling the agent the shelf behind those rows is empty.
+        from boost_cli.commands import configuration
+        from boost_cli.core import builtin, mcp
+        builtin.ensure_tap()
+        text, is_err = configuration._mcp_tool("boost_search",
+                                               {"query": query})
+        assert is_err is False
+        assert "(boost/builtin)" in text              # a hit, not the empty reply
+        lines = text.splitlines()
+        assert lines[-1] == (
+            "searched only boost's own built-in items — nothing is tapped "
+            "yet, so ask the user to run `boost tap --defaults` to add the "
+            "recommended registries; boost_discover_github searches GitHub "
+            "for SKILL.md repositories beyond them")
+        assert lines[-1] == mcp.reach_note(0)
+        assert lines[-2] == ""
+
     def test_boost_search_indexed_no_match(self, boost, tapped):
         from boost_cli.commands import configuration
         boost("reindex")
@@ -1796,6 +1834,9 @@ class TestMcp:
         assert is_err is False
         assert "no skills, rules or workflows match 'zzzznothing'" in text
         assert "call boost_discover_github with the same query" in text
+        # Named once: the miss already is the pointer, so no reach note.
+        assert text.count("boost_discover_github") == 1
+        assert "tapped registr" not in text
 
     def test_boost_search_says_when_the_query_never_reached_the_index(
             self, boost, tapped):
@@ -1809,6 +1850,22 @@ class TestMcp:
         assert "no skills, rules or workflows match" not in text
         assert "nothing was searched" in text
         assert "2 or more" in text
+        # Nothing was searched, so neither "searched N" nor a GitHub search
+        # for a term nothing reads.
+        assert "tapped registr" not in text
+        assert "boost_discover_github" not in text
+
+    def test_boost_search_points_a_non_ascii_query_at_github(self, boost,
+                                                             tapped):
+        from boost_cli.commands import configuration
+        boost("reindex")
+        text, is_err = configuration._mcp_tool(
+            "boost_search", {"query": "代码审查"})
+        assert is_err is False
+        assert "nothing was searched" in text
+        assert "'代码审查'" in text
+        assert text.count("boost_discover_github") == 1
+        assert "tapped registr" not in text
 
     @pytest.mark.parametrize("q", ["", "   "])
     def test_boost_search_refuses_a_blank_query(self, boost, tapped, q):
@@ -1829,6 +1886,7 @@ class TestMcp:
         assert is_err is False
         assert "no skills, rules or workflows match" not in text
         assert "only common words and punctuation" in text
+        assert "tapped registr" not in text
 
     def test_boost_search_stays_quiet_when_vectors_read_the_query(
             self, boost, tapped, monkeypatch):
@@ -1856,6 +1914,9 @@ class TestMcp:
         assert "no skills, rules or workflows match" not in text
         assert "nothing is tapped yet" in text
         assert "boost tap --defaults" in text
+        # The setup-state reply stays as it was: no reach note on top.
+        from boost_cli.core import mcp
+        assert text == mcp.no_results("q", tapped=0)
 
     def test_boost_doctor_does_not_call_an_untapped_machine_healthy(
             self, sandbox):

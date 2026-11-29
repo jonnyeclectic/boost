@@ -254,6 +254,65 @@ class TestSearch:
         assert "○ no matches" in r.out
         assert "→ try `boost discover" in r.out
 
+    REACH_1 = ("searched 1 tapped registry; `boost discover <terms>` searches "
+               "GitHub for SKILL.md repositories beyond them")
+
+    def test_a_hit_says_how_far_it_reached(self, boost, tapped):
+        # The miss always pointed at discover; a hit never did, and on a
+        # machine with vectors built a miss is never empty. So the line rides
+        # under every result table, right after the footer that counts it.
+        r = boost("search", "brainstorming")
+        flat = " ".join(r.out.split())
+        assert self.REACH_1 in flat
+        row = flat.index("brainstorming")
+        footer = flat.index("1 match · ranked by")
+        assert row < footer < flat.index(self.REACH_1)
+
+    # Negative checks read whitespace-flattened text: the line is wrapped to
+    # the pane, and a phrase split across two lines would pass `not in` for
+    # the wrong reason.
+    @staticmethod
+    def _flat(text):
+        return " ".join(text.split())
+
+    def test_the_reach_line_is_said_once(self, boost, tapped):
+        r = boost("search", "commit", "messages")
+        assert self._flat(r.out).count("tapped registr") == 1
+        assert "tapped registr" not in self._flat(r.err)
+
+    def test_json_omits_the_reach_line(self, boost, tapped):
+        # Chrome, like the footer and the hints: --json prints none of them,
+        # and stderr there is kept for notices that change what stdout means.
+        r = boost("search", "brainstorming", "--json")
+        assert [e["name"] for e in json.loads(r.out)] == ["brainstorming"]
+        assert "tapped registr" not in self._flat(r.out)
+        assert "tapped registr" not in self._flat(r.err)
+
+    def test_a_miss_names_discover_once(self, boost, tapped):
+        # The empty state already is the pointer; no reach line repeats it.
+        r = boost("search", "zzzznothing")
+        assert self._flat(r.out).count("boost discover") == 1
+        assert "tapped registr" not in self._flat(r.out)
+
+    CLI_SETUP = ("searched only boost's own built-in items — nothing is "
+                 "tapped yet, so add the recommended registries with `boost "
+                 "quickstart`; `boost discover <terms>` searches GitHub for "
+                 "SKILL.md repositories beyond them")
+
+    def test_a_builtin_only_machine_is_told_what_it_searched(self, boost,
+                                                             sandbox):
+        # boost's own tap answers, so the hit path runs and the no-taps error
+        # never does: without this line the table read as the whole shelf.
+        from boost_cli.core import builtin
+        builtin.ensure_tap()
+        r = boost("search", "boost", "first")
+        flat = self._flat(r.out)
+        assert self.CLI_SETUP in flat
+        assert flat.index("ranked by") < flat.index(self.CLI_SETUP)
+        assert flat.count("nothing is tapped yet") == 1
+        assert "tapped registr" not in flat
+        assert "nothing is tapped" not in self._flat(r.err)
+
     def test_rows_carry_the_kind_column(self, boost, tapped):
         r = boost("search", "commit", "messages")
         top = next(ln for ln in r.out.splitlines() if "commit-messages" in ln)
@@ -591,6 +650,22 @@ class TestSearchDroppedTerms:
     def test_non_latin_reaches_the_same_branch(self, boost, tapped):
         r = boost("search", "代码审查")
         assert "no searchable terms" in r.out
+
+    def test_non_latin_is_the_drop_github_can_read(self, boost, tapped):
+        # Unlike `R`, a non-ASCII script has a measured remedy: GitHub's code
+        # search answered a Chinese query with Chinese-language skills.
+        r = boost("search", "代码审查")
+        flat = " ".join(r.out.split())
+        assert ("a term needs 2 or more ASCII letters or digits — '代码审查'; "
+                "`boost discover 代码审查` searches GitHub, whose code search "
+                "reads non-ASCII text") in flat
+        assert flat.count("boost discover") == 1
+        assert "tapped registr" not in flat
+
+    def test_an_ascii_drop_keeps_its_exact_hint(self, boost, tapped):
+        r = boost("search", "R")
+        assert ("→ a term needs 2 or more ASCII letters or digits — 'R'\n"
+                in r.out)
 
     def test_a_surviving_term_still_searches_and_says_what_was_dropped(
             self, boost, tapped):

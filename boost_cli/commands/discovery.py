@@ -27,6 +27,7 @@ from ..core import (
     agents,
     ai,
     browse,
+    builtin,
     catalog,
     config,
     gitutil,
@@ -36,6 +37,7 @@ from ..core import (
     journal,
     jsonstate,
     lockfile,
+    mcp,
     paths,
     prereq,
     rag,
@@ -251,11 +253,18 @@ def cmd_search(argv):
             # this command never checked, and `boost discover` spends a network
             # round trip on a query that never reached an index. Measured: a
             # bare `C++` gave the empty state below on a corpus holding 45
-            # entries naming the language.
+            # entries naming the language. A non-ASCII script is the exception
+            # (mcp.has_non_ascii_letter): GitHub's code search does read it.
+            # Only that longer hint is folded to the pane, so the `C++` state
+            # stays byte-identical at every width.
+            script = mcp.has_non_ascii_letter(dropped)
             print(out.empty_state(
                 "no searchable terms in %r" % query,
-                "a term needs 2 or more ASCII letters or digits — %s"
-                % _quoted(dropped)))
+                "a term needs 2 or more ASCII letters or digits — %s%s"
+                % (_quoted(dropped),
+                   "; `boost discover %s` searches GitHub, whose code search "
+                   "reads non-ASCII text" % query if script else ""),
+                wrap=script))
         elif matched_before_filter and hit_cap:
             # The filter only ever saw the top k: retrieval stopped at its
             # cap, so a match in the category may sit past it, and "it
@@ -364,6 +373,7 @@ def cmd_search(argv):
     # pane-width gate only passed because its fixture returned one match.
     for line in out.wrap(footer, max(out.term_width() - 2, 20)):
         out.info(out.role(line, "muted"))
+    _note_reach(args)
     if shown and not (sys.stdout.isatty() or sys.stderr.isatty()):
         # No terminal on either stream: an agent's shell is reading, so say
         # how to read and install the top hit. On stderr, so the rows stay
@@ -383,6 +393,26 @@ def cmd_search(argv):
     _hint_semantic_search(engine, collapse_note)
     _hint_stale_taps()
     return 0
+
+
+def _note_reach(args) -> None:
+    """How far this search reached, under the footer (``mcp.cli_reach_note``).
+
+    Hit path only, and never under ``--json``: like the footer and the hints
+    it is chrome, and stderr there carries only notices that change what
+    stdout means. The empty states keep their own wording — the miss already
+    names `boost discover`, and the rest searched nothing or matched locally.
+    A machine with only boost's own tap reaches this path too (the no-taps
+    error counts the builtin), so its line says nothing is tapped yet.
+    Wrapped before colouring, as the footer above it is, so the backtick
+    command stays whole and every line carries its own reset.
+    """
+    keep = catalog.source_filter(args.tap, args.owner)
+    note = mcp.cli_reach_note(
+        builtin.configured_tap_count(),
+        kept=None if keep is None else builtin.configured_tap_count(keep))
+    for line in out.wrap(note, max(out.term_width() - 2, 20)):
+        out.info(out.role(line, "muted"))
 
 
 def _skills_sh_section(query: str, args) -> None:

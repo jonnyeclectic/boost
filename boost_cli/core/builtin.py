@@ -31,6 +31,7 @@ open a file the unregistered tap does not hold. ``boost info``, ``boost cat``,
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 
 from . import config, paths, registry
@@ -233,8 +234,12 @@ def no_history_note(name: str) -> str:
             "does)" % name)
 
 
-def configured_tap_count() -> int:
+def configured_tap_count(keep: Callable[[str], bool] | None = None) -> int:
     """Taps the USER configured — the builtin does not count.
+
+    ``keep`` narrows the count to the taps a ``--tap``/``--owner`` filter
+    kept (``catalog.source_filter``), which is what a filtered search read:
+    the search reach note says "searched N", and N must be this search's.
 
     Every surface that asks "has this user configured anything yet" counts
     here and prints the one-command setup path when the answer is zero:
@@ -253,7 +258,8 @@ def configured_tap_count() -> int:
     about the literal clone list — is it cloned, is its cache built, what is
     its commit — still wants :func:`registry.list_taps`.
     """
-    return sum(1 for tap in registry.list_taps() if not is_builtin(tap.name))
+    return sum(1 for tap in registry.list_taps() if not is_builtin(tap.name)
+               and (keep is None or keep(tap.name)))
 
 
 def ensure_tap() -> registry.Tap:

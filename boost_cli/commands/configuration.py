@@ -1798,6 +1798,18 @@ def _tool_search(args: dict):
         lines.append(note)
     lines.append(_ranking_note(ranker))
     lines.extend(skillssh.section(query, owner=owner, tap=tap))
+    # Last, after skills.sh: how far the local search reached and what reaches
+    # further (mcp.reach_note). Hit replies only — every empty branch above
+    # either names boost_discover_github already or searched nothing. A
+    # tap/owner filter narrowed the corpus, so the count is the taps it kept.
+    # A machine with nothing tapped gets a line too: boost's own tap answers
+    # there, and no_results — the only reply naming its setup — never runs on
+    # a hit.
+    reach = mcp.reach_note(
+        tapped, kept=None if keep is None else builtin.configured_tap_count(keep),
+        config_error=config.check())
+    if reach:
+        lines.append("\n" + reach)
     return "\n".join(lines), False
 
 
