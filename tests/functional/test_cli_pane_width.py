@@ -77,6 +77,17 @@ class TestChromeOnlyCommandsFitAnyPane:
         assert _widest(r.out) <= cols
 
     @pytest.mark.parametrize("cols", NARROW)
+    def test_search_with_no_searchable_terms(self, boost, tapped, pane, cols):
+        # The non-ASCII hint names `boost discover <query>` and ran to ~140
+        # columns for a four-character query. It folds; the command does not.
+        pane(cols)
+        r = boost("search", "代码审查", expect=None)
+        assert _widest(r.out) <= cols
+        assert "`boost discover 代码审查`" in r.out
+        for line in r.out.splitlines():
+            assert line.count("`") % 2 == 0
+
+    @pytest.mark.parametrize("cols", NARROW)
     def test_who(self, boost, tapped, pane, cols):
         boost("install", "brainstorming")
         pane(cols)

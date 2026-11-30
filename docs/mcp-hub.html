@@ -680,12 +680,17 @@ REGISTRY.specs()                <span class="cm"># rendered per call</span></pre
         <details class="card tech">
           <summary>First reach-out tool <span class="topic-tag">gh code search</span></summary>
           <div class="body"><p><code>_tool_discover_github</code> probes <code>shutil.which("gh")</code>,
-            then calls <code>discovery.github_skill_search(query, limit)</code> — a single
-            <code>gh api search/code?q=filename:SKILL.md…</code> page (no cache write, limit clamped
-            to 100, query URL-encoded and appended to the filename filter). Results map to
-            <code>{repo, path, url, description}</code> and render one per line. Every failure mode
+            then calls <code>discovery.github_skill_search(query, 100)</code> — always one full
+            <code>gh api search/code?q=filename:SKILL.md…</code> page, with text matches, and no cache
+            write. <code>core/discovery.shape</code> then drops files not named exactly
+            <code>SKILL.md</code> and repos already tapped, groups the rest into one row per repo naming
+            its matched skills, and cuts to <code>limit</code> (clamped to 100) last, so
+            <code>limit</code> counts repos you can tap. A row may quote the matched text: it is
+            folded to one line, cut to 160 characters and scanned, withheld on any scan finding, and
+            the block ends with a line saying the text is unreviewed. Every failure mode
             (<code>TimeoutExpired</code>, <code>OSError</code>, non-zero exit, bad JSON) returns
-            <code>None</code> so the handler emits a hint instead of raising.</p></div>
+            <code>None</code>, so the handler emits a hint worded from what <code>gh</code> said
+            instead of raising.</p></div>
         </details>
 
         <!-- graceful degradation -->

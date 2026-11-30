@@ -52,85 +52,85 @@ anthropics/claude-agent-sdk-python      9597fc956a2a18ff8a6dc5675d9823b457e8264f
 eclosion-labs/terraform-cursor-plugin   bcaad7033598c7bbb4efd73483b49962bd3398d9    41    41
 
 # --- distractors, curated registries (bare until the first --refresh pins them) ---
-sanjeed5/awesome-cursor-rules-mdc                 8fbf26908531c127a6076be0e55fbe17b57fb2d8  1121
-davepoon/buildwithclaude                          a9fa86d0c6af0b12775211aff4188fdf6c3d9d0d  1125
-github/awesome-copilot                            318066d2213b510e89b500ed0d53506c54093ddc   664
-PatrickJS/awesome-cursorrules                     b044f956f021b6e8877f16781bcfc466a6a120e9   257
-gtmagents/gtm-agents
-mukul975/Anthropic-Cybersecurity-Skills           4c0b700ac5d280ba46695062077f0fe922ce3602   817
-JhonMA82/awesome-clinerules                       dbd7a7c5e1aa5bff144f350801d49f86a21daab0   131
-wshobson/agents                                   d6837ae274c2cd817acad3fb98f193a4390a4c3e   493
-alirezarezvani/claude-skills                      aa8d778811a557a2c28ccadda4cf3d0bd028a4cc  1209
-balqaasem/awesome-windsurfrules                   60797134e0d35338472adac269da851e474a9f8b   127
-aitytech/agentkits-marketing
-openai/plugins
-tugkanboz/awesome-cursorrules                     c2216ad56ceaef6a1455cbe85627c339d5148b42    20
-Community-Access/accessibility-agents             161c60c7493ad657f371ad8f91253d33c3b12044   677
-HoangNguyen0403/agent-skills-standard
-nedcodes-ok/cursorrules-collection                af98cf4915b88101bdd84253fb526ef08e352944   114
-GRCEngClub/claude-grc-engineering
-TheBushidoCollective/han
-sparesparrow/cursor-rules                         53c530729aa2b5d37d3f7b7a065fa022db813626    64
-CharlesWiltgen/Axiom
-vibeeval/vibecosystem                             3b763b1fb288f57bfa3cce76ef18184b96461a78   486
-flyeric0212/cursor-rules                          f7a354d1185e065715168b08f6439845d5fb391c    42
-qdhenry/Claude-Command-Suite                      e89b2f0b54f536a695ed7ae2e6e75e760b7a849e   358
-NVIDIA/skills
-survivorforge/cursor-rules                        ea0b7f5c702ad5336b11a994fd7ac13dad4f4f50    95
-microsoft/hve-core
-j4flmao/agent-skills                              5da14236e30797df76bc1131a20c7ca43d770c46   576
-jesseoue/cursor-rules                             fb3b82e120a5e4bd358ea807a24ee15ac1832054    45
-msitarzewski/agency-agents
-Microck/ordinary-claude-skills                    1056d293d41a3a3b86518d8ab6ec0a79091ccedb  2148
-thehimel/cursor-rules-and-prompts
-xu-xiang/everything-claude-code-zh                dfbf9467b90dfd29bffa842c4e0a6977112900e2   379
-PramodDutta/qaskills                              287bbfb352a6384e95db04996d4d92cbe40669f0   426
-steipete/agent-rules
-FlorianBruniaux/claude-code-ultimate-guide
-aliyun/alibabacloud-aiops-skills
-madebyaris/advance-minimax-m3-cursor-rules
-athola/claude-night-market                        90037391d2db6536f67a7ccc8dee7c6819f170b7   444
-thedaviddias/Front-End-Checklist                  30756a79b2f7d4363ac592710146c8e28fa9f1b5   390
-ivangrynenko/cursorrules                          8f652d24057ca37feae1c4a7185662f5589b0f5c    90
-rohitg00/awesome-claude-code-toolkit              ebdf1d596d2cde5c5cceb32177e8d1cf4829e7d9   438
-ruvnet/ruflo
-Qwertic/cursorrules                               cd412562041fdd096bd706462c588a4ae1f69a9b   101
-zebbern/claude-code-guide                         8428a63d016b2c2f92c54c2c6df3c46a0b9bfaf9    87
-asgard-ai-platform/skills                         4e7f4f8e389847757a5a4236c2f1ed9813359179   314
-matank001/cursor-security-rules                   ebbe0abd48ba08cadfaa3723ebfdf4914081e682    16
-Donchitos/Claude-Code-Game-Studios                984023ddac0d5e27624f2baacde6105e45de375f   171
-rmyndharis/antigravity-skills                     3eff4af253b3a15e2ba6edf2c2b743b53fd81211   307
-obviousworks/vibe-coding-ai-rules
-VoltAgent/awesome-claude-code-subagents           c9e51ec0b3d43f5dcdd0b558a6cd28ba6ada97c1   158
-nWave-ai/nWave                                    1d0f13c79e9383c96a01b1a63e9a5bfd616c53d9   406
-pekral/cursor-rules                               158fbfa8dc63c0302c2f21293d97a6e97881ce2b    85
-jaktestowac/awesome-copilot-for-testers
-lawve-ai/awesome-legal-skills
-DVC2/cursor-agent-configs
-trailofbits/skills
-PostHog/skills
-BlueBirdBack/godot-cursorrules                    74ef10c6f96ed28a7e789dabdeb183c1086cf6d9     1
-anthropics/financial-services
-anthropics/knowledge-work-plugins
-digitalchild/cursor-best-practices                3296fb1ceb280b0fa801a270af1bce9b54dbcd45     5
-Galaxy-Dawn/claude-scholar                        2f7766fd541a723d4ddc6230b3277f948d61b093   115
-oliver-kriska/claude-elixir-phoenix
-wandb/agentic-support-bot-demo                    f9d4bb2394d3963eacccb3cdce3f5f4dfdb669aa     2
-agentlas-ai/Agentlas-OS                           e378c0addf67527b4ad3934dd3229b224dbc146e   329
-microsoft/skills                                  e20084b9d230c6f3b46ce36f011e6c3e50f79f8a   220
-cursor/community-plugins
-anthropics/claude-plugins-official
-nyldn/claude-octopus
-ddd-crew/ai-ddd-prompts-and-rules                 95201874c6f4db08e84751bdb4a71f2a3aa9bcce     1
-secondsky/claude-skills                           84802a4841cb632eee14175f5abe5276f4cb9596   303
-pproenca/dot-skills                               cf93c57cac89d6fc3e4194686000411567f5caf3   211
-Yeachan-Heo/oh-my-claudecode                      5aa678c6f7a769df84561d9486d8e9e30b68c3dc   103
-LeadMagic/gtm-skills
-giuseppe-trisciuoglio/developer-kit               306f428f278d83722afdea44a7398dc46dab967f   220
-indranilbanerjee/digital-marketing-pro            fa4ccd0a4afc1b902ef8de8d297b180aa148d46a   205
-chusri/claude-code-agents                         167009899925732840059cdb2eca2c2c5aacd7f7    73
-doccker/cc-use-exp                                448997909221b18dc45b3deced1c4c4f2039aa36   198
-nth5693/gemini-kit                                f3db206869f6f98b43c1207836a51f425527b763    73
-adobe/skills
-SuperClaude-Org/SuperClaude_Framework
-huaweicloud/huaweicloud-skills
+sanjeed5/awesome-cursor-rules-mdc          10e950d5be38157309da2a56659c238d7bc5026d  1121  1121
+davepoon/buildwithclaude                   5330a917056aebc24abf27b3a7173ae3de38eea7  1231   934
+github/awesome-copilot                     15befe8a46d477ad87e654669482cd3efe238ba2   922   922
+PatrickJS/awesome-cursorrules              b044f956f021b6e8877f16781bcfc466a6a120e9   257   257
+gtmagents/gtm-agents                       78e0419f4440bcb43bc80127e174ecf5adef1753   653   653
+mukul975/Anthropic-Cybersecurity-Skills    54a798831d2266a3ca61ce68a7acb80b81160d57   818   818
+JhonMA82/awesome-clinerules                dbd7a7c5e1aa5bff144f350801d49f86a21daab0   131   131
+wshobson/agents                            c96b5f6552dba32e4492307493ee613581430715   493   481
+alirezarezvani/claude-skills               d3cc4c620288c571a95efc898edc91f522acaa7f   826   731
+balqaasem/awesome-windsurfrules            60797134e0d35338472adac269da851e474a9f8b   127   127
+aitytech/agentkits-marketing               651201edf940a4ce78d36258347835f0bb8f1b9e   399   399
+openai/plugins                             981b02c0c44058b595f3b4180002c3ae3c806d40   592   592
+tugkanboz/awesome-cursorrules              c2216ad56ceaef6a1455cbe85627c339d5148b42    20    20
+Community-Access/accessibility-agents      a538edc9edfb98cdd8bae96d6b79542874b478f7   113   113
+HoangNguyen0403/agent-skills-standard      7167727be0ddf5dfa2d496dc84c6ea0dc043bda2   973   566
+nedcodes-ok/cursorrules-collection         af98cf4915b88101bdd84253fb526ef08e352944   114   114
+GRCEngClub/claude-grc-engineering          2f142d51f8e041495ca7c76623fd094bacf864a9   356   356
+TheBushidoCollective/han                   162b86b81857c0acca9fdccfcf499120e9c6d85c   513   511
+sparesparrow/cursor-rules                  53c530729aa2b5d37d3f7b7a065fa022db813626    64    64
+CharlesWiltgen/Axiom                       ffafd3b3e0dbaaa60b753ca4a835ae6603b873e1   345   332
+vibeeval/vibecosystem                      9ef6d7266b2d4e9ee1d3460a3e2f3bda8a9c187a   486   486
+flyeric0212/cursor-rules                   f7a354d1185e065715168b08f6439845d5fb391c    42    42
+qdhenry/Claude-Command-Suite               e89b2f0b54f536a695ed7ae2e6e75e760b7a849e   353   316
+NVIDIA/skills                              de63a5c968f10bf5c03870bb3cceda7959c3fc19   646   563
+survivorforge/cursor-rules                 ea0b7f5c702ad5336b11a994fd7ac13dad4f4f50    95    95
+microsoft/hve-core                         b4c08a58c480417709d73c47fcbb16a03a6d5e76   297   295
+j4flmao/agent-skills                       bee4cfce58544ee4cb602cd12a4be61ee8956886   611   611
+jesseoue/cursor-rules                      fb3b82e120a5e4bd358ea807a24ee15ac1832054    45    45
+msitarzewski/agency-agents                 8ae6164602c95ca78828b148b9052460ee426885   284   284
+Microck/ordinary-claude-skills             1056d293d41a3a3b86518d8ab6ec0a79091ccedb  2148   485
+thehimel/cursor-rules-and-prompts          92d5db18b9051247cae5c643889f03dc4bc16792    33    33
+xu-xiang/everything-claude-code-zh         dfbf9467b90dfd29bffa842c4e0a6977112900e2   380   380
+PramodDutta/qaskills                       8d6cf5f6db54e56d14bd0ea2c9cfe7a097fb07ee   453   451
+steipete/agent-rules                       42993e48c165d8dfe44baacef7daee1edb38f0c6    32    32
+FlorianBruniaux/claude-code-ultimate-guide 71b37871e142dd4e3ef618fce5f4a386938e8a58   210   208
+aliyun/alibabacloud-aiops-skills           4d9e3b1457a7e6225ea3caef2a7f9325eef48fda   416   416
+madebyaris/advance-minimax-m3-cursor-rules 4d6c552fe132b92dd4a93f6e37dc42bb269e0438    29    29
+athola/claude-night-market                 77b5cabe7deb127ab98dc09df31f9f3ece02f3ad   440   440
+thedaviddias/Front-End-Checklist           e8d14d049010e2ce25afcd5e8609dfcbbe63e47e   393   392
+ivangrynenko/cursorrules                   8f652d24057ca37feae1c4a7185662f5589b0f5c    90    90
+rohitg00/awesome-claude-code-toolkit       ebdf1d596d2cde5c5cceb32177e8d1cf4829e7d9   440   440
+ruvnet/ruflo                               c2f4d419ca9e55b8087421c31e74e928ecf1ebe7   403   369
+Qwertic/cursorrules                        cd412562041fdd096bd706462c588a4ae1f69a9b   101   101
+zebbern/claude-code-guide                  5646e347228cfc4fbeec516fa9c0a4f7eb750d2d    86    86
+asgard-ai-platform/skills                  4e7f4f8e389847757a5a4236c2f1ed9813359179   314   314
+matank001/cursor-security-rules            ebbe0abd48ba08cadfaa3723ebfdf4914081e682    16    16
+Donchitos/Claude-Code-Game-Studios         abc0de79d6ceb0b5d7aa693945849b3937afbe6a   176   176
+rmyndharis/antigravity-skills              2ee2cf79b99035fbdabdfe0b1057034195e7571e   308   307
+obviousworks/vibe-coding-ai-rules          79e3b7ff1f9dc72a147e8c804ebcc4a8b2d6fccb    23    23
+VoltAgent/awesome-claude-code-subagents    ed74d115b7fb7026a22a4f816a8e3250f425e3b4   166   166
+nWave-ai/nWave                             7b3b42bedfaf53c0c47058a3924dfd39068b0bca   260   260
+pekral/cursor-rules                        947a51ccc007c9111489d4cba6c41c2afd932823    79    79
+jaktestowac/awesome-copilot-for-testers    8910672e674853caf0e68dbffc59c39869990203   202   150
+lawve-ai/awesome-legal-skills              f9f28cdccbeb98bbdde010042ea9f525ca427c72   281   281
+DVC2/cursor-agent-configs                  39c160eb7285d825139675f802ec27a5a9102085    11    11
+trailofbits/skills                         149d7b21f4067765b82e67029730b42d228ef4b4   140   140
+PostHog/skills                             bf9546b015866c24b1ee8ea53fd1a59947c7dfd1   370   292
+BlueBirdBack/godot-cursorrules             74ef10c6f96ed28a7e789dabdeb183c1086cf6d9     1     1
+anthropics/financial-services              3e32c2287dcb637c184c01cc0ad82d6af7e9bb0f   172   124
+anthropics/knowledge-work-plugins          5e504ae11498f2b8daa30d86b7dab97b2ecd8092   272   272
+digitalchild/cursor-best-practices         3296fb1ceb280b0fa801a270af1bce9b54dbcd45     5     5
+Galaxy-Dawn/claude-scholar                 a37613ce49bd3e1fafce05cd47ac804bc9d5d04f   117   117
+oliver-kriska/claude-elixir-phoenix        4621ae486f3ef3270cc5871685c9b13735ad5e60   368   287
+wandb/agentic-support-bot-demo             f9d4bb2394d3963eacccb3cdce3f5f4dfdb669aa     2     2
+agentlas-ai/Agentlas-OS                    d35501658a1d0a6388a4ad6ac598c432d7080901   368   157
+microsoft/skills                           47eb3888eb42aef074fcb617931bf6e5934e45d9   244   243
+cursor/community-plugins                   87e60a4b0b678771d9decd5f171ffd5651ac6e84     2     2
+anthropics/claude-plugins-official         0fbfda5a91f4adc311daca25acc99132f40f0b6e   140   140
+nyldn/claude-octopus                       9d6f0d10b9d660ddbe48fc341207f16e3d9bed31   368   312
+ddd-crew/ai-ddd-prompts-and-rules          95201874c6f4db08e84751bdb4a71f2a3aa9bcce     1     1
+secondsky/claude-skills                    14966c3024f48eea0386eb970b230ea0f4bebd33   214   214
+pproenca/dot-skills                        cf93c57cac89d6fc3e4194686000411567f5caf3   211   210
+Yeachan-Heo/oh-my-claudecode               b8fe8682ae5b3696d96ef43225c06b7461327a26   138   134
+LeadMagic/gtm-skills                       2b7ec0f9e7044f46e4c77b536f486303fd863e28   211   211
+giuseppe-trisciuoglio/developer-kit        fe73fb33a09ee6562eeec7415a3f9a3bcf795177   198   198
+indranilbanerjee/digital-marketing-pro     be4142b25bba6d424962a7788432dd813e6b768c   193   193
+chusri/claude-code-agents                  167009899925732840059cdb2eca2c2c5aacd7f7    73    73
+doccker/cc-use-exp                         64470cb5c2b0c86163147d832706f340cf9b1eef   213   152
+nth5693/gemini-kit                         f3db206869f6f98b43c1207836a51f425527b763    74    74
+adobe/skills                               1cfb00a0a61f8e5e84e87f1c009e5bea3e8af09e   205   205
+SuperClaude-Org/SuperClaude_Framework      82caa9e669217854692c8f9041e96503f39aff24   110    72
+huaweicloud/huaweicloud-skills             b1fc519ae156cc6e212fc5c1ab436db954dcd967   201   201

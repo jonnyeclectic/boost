@@ -267,9 +267,12 @@ The flat `if/elif` dispatcher is now an **extensible registry** (`boost_cli/core
 2. **First reach-out tool (done), behind graceful degradation** (the `core/ai.py` pattern — probe, else a
    helpful message, never raise):
    - **`boost_discover_github`** — GitHub code-search for `SKILL.md` repos to grow the corpus, via the
-     one-shot `discovery.github_skill_search(query, limit)` helper. No `gh` CLI → returns an install hint
-     with `is_error=True`; a failed search → a retry hint; otherwise a ranked repo list. It never writes a
-     cache and never crashes the server.
+     one-shot `discovery.github_skill_search(query, 100)` helper, shaped by `core/discovery.shape` the
+     same way `boost discover` shapes it: exact `SKILL.md` files only, untapped repos only, one row per
+     repo naming its matched skills, cut to `limit` last. A row may quote the matched text, scanned and
+     labelled as text nobody here has reviewed. No `gh` CLI → returns an install hint with
+     `is_error=True`; a failed search → a hint worded from what `gh` said. It never writes a cache and
+     never crashes the server.
    - Future tools (Phase-2 vector store / a database query, a generic external API) plug in the same way.
 
 **Extension contract** — to add an MCP tool, no dispatcher or server edit is needed:

@@ -197,6 +197,26 @@ class TestTheBuiltinTapDoesNotAnswerHasThisUserConfiguredAnything:
                      registry.Tap(name="someone/theirs", url="https://x/y")])
         assert builtin.configured_tap_count() == 1
 
+    def test_a_source_filter_counts_only_the_user_taps_it_keeps(
+            self, monkeypatch):
+        # What a `--tap`/`--owner` search actually read: the reach line says
+        # "searched N", and the unfiltered count overstates a filtered search.
+        monkeypatch.setattr(
+            registry, "list_taps",
+            lambda: [registry.Tap(name=builtin.BUILTIN_TAP, url="builtin:boost"),
+                     registry.Tap(name="a/one", url="https://x/1"),
+                     registry.Tap(name="a/two", url="https://x/2"),
+                     registry.Tap(name="b/three", url="https://x/3")])
+        assert builtin.configured_tap_count() == 3
+        assert builtin.configured_tap_count(None) == 3
+        assert builtin.configured_tap_count(lambda n: n.startswith("a/")) == 2
+        assert builtin.configured_tap_count(lambda n: n == "b/three") == 1
+        assert builtin.configured_tap_count(lambda n: False) == 0
+        # The builtin stays out even when the filter keeps it.
+        assert builtin.configured_tap_count(lambda n: True) == 3
+        assert builtin.configured_tap_count(
+            lambda n: n == builtin.BUILTIN_TAP) == 0
+
     def test_is_builtin_matches_only_the_builtin_name(self):
         assert builtin.is_builtin(builtin.BUILTIN_TAP)
         assert not builtin.is_builtin("anthropics/skills")
