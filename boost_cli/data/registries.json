@@ -1,8 +1,8 @@
 {
   "generated_note": "Curated skill/rule/workflow registries for boost. est_items are research estimates; verify by tapping. list_only repos are index/awesome lists that link out.",
-  "count": 687,
-  "est_items_total": 55863,
-  "est_items_scannable": 49725,
+  "count": 686,
+  "est_items_total": 55743,
+  "est_items_scannable": 49605,
   "registries": [
     {
       "name": "Aaronontheweb/dotnet-cursor-rules",
@@ -278,17 +278,6 @@
       "focus": "LLM-generated .mdc rules for hundreds of libraries plus a generator",
       "est_items": 879,
       "confidence": "high",
-      "list_only": false,
-      "curated": false
-    },
-    {
-      "name": "SchneiderSam/awesome-windsurfrules",
-      "url": "https://github.com/SchneiderSam/awesome-windsurfrules",
-      "type": "rule",
-      "category": "meta",
-      "focus": "Curated global_rules.md and .windsurfrules files for Windsurf",
-      "est_items": 120,
-      "confidence": "med",
       "list_only": false,
       "curated": false
     },

@@ -173,6 +173,23 @@ MAX_ROW_SHARE = 0.65
 # things and there is no reason the same threshold suits both.
 MAX_CONTENT_SHARE = 0.40
 
+# Repos `--refresh` keeps at their committed pin instead of moving to upstream
+# HEAD, each with the reason, the issue and the date the hold began. A held row
+# is not frozen: it is still tapped, pinned, rescanned and written back, so the
+# refresh indexes and re-baselines the whole corpus, and its counts still face
+# both ceilings above. Holding is not exempting, and it is not trimming either:
+# the corpus keeps the repo, at a tree it was measured on, while breadth
+# catches up. A held pin that can no longer be fetched is UNAVAILABLE (75),
+# like any other. Lift a hold by deleting its entry; the next refresh moves
+# the row.
+HELD: dict[str, str] = {
+    "sickn33/antigravity-awesome-skills": (
+        "#1019, since 2026-11-28: at upstream HEAD it is 66.9% of the rows "
+        "and 42.6% of the distinct content, over MAX_ROW_SHARE (0.65) and "
+        "MAX_CONTENT_SHARE (0.40); held at this pin, with every other row "
+        "moved, it is 60.1% and 35.1%"),
+}
+
 # taps.txt states its own size between these two lines, and every rewrite of
 # the rows (`relock_text`, so `--relock` and `--refresh`) rewrites it. It used
 # to be a sentence someone typed, and the first monthly refresh (cbc0a58b)
@@ -744,6 +761,17 @@ def frozen_rows(taps: Path, required: Path = DEFAULT_TAPS) -> set[str]:
             parse_taps(required.read_text(encoding="utf-8"))}
 
 
+def held_rows(taps: Path) -> set[str]:
+    """The :data:`HELD` repos that are rows of ``taps``.
+
+    Membership of the list decides, as in :func:`frozen_rows`, so a list that
+    does not carry a held repo holds nothing. Not merged into ``frozen``: a
+    frozen row is never tapped, and a held one must be (see :data:`HELD`).
+    """
+    return set(HELD) & {repo for repo, _sha, _n in
+                        parse_taps(taps.read_text(encoding="utf-8"))}
+
+
 def refresh_summary(rows: Sequence[tuple[Any, ...]], shas: dict[str, str],
                     counts: dict[str, int],
                     distinct: dict[str, int] | None = None) -> str:
@@ -887,6 +915,10 @@ def _refresh(taps: Path, summary_path: str | None = None) -> int:
     and representative are different properties, and nothing here was moving
     the pins.
 
+    A :data:`HELD` row is the exception, and only in which tree it gets: it is
+    tapped and pinned at its committed SHA rather than pulled, then measured,
+    written back and gated like the rest.
+
     This deliberately does NOT run the eval. The refresh and the judgement
     about what it did to the numbers are separate steps, because the numbers
     can legitimately go down — a larger corpus scores lower, measured — and a
@@ -902,6 +934,10 @@ def _refresh(taps: Path, summary_path: str | None = None) -> int:
     # tiers pinned to one set of trees. It also saves re-cloning the required
     # corpus, most of which is one repository.
     frozen = frozen_rows(taps)
+    # Held rows are NOT frozen: they are tapped and measured like the rest, so
+    # the refresh still indexes them; only the commit they are measured at
+    # differs. A held row with no pin has nothing to hold it at, and moves.
+    held = held_rows(taps)
     failures: list[CorpusError] = []
     shas: dict[str, str] = {}
     counts: dict[str, int] = {}
@@ -912,6 +948,7 @@ def _refresh(taps: Path, summary_path: str | None = None) -> int:
     for repo, old_sha, _n, _d in rows:
         if repo in frozen:
             continue
+        hold = old_sha if repo in held else None
         try:
             try:
                 tap = registry.get(repo)
@@ -921,9 +958,17 @@ def _refresh(taps: Path, summary_path: str | None = None) -> int:
                 # An existing clone is pinned to a detached commit, so it has to
                 # be moved back onto the default branch before HEAD means
                 # "current upstream" again.
-                gitutil.pull(tap.path)
-            sha = gitutil.head_commit(tap.path)
-        except Exception as exc:  # any failure to reach the current tree
+                if hold is None:
+                    gitutil.pull(tap.path)
+            if hold is not None:
+                # After either branch: a fresh tap is on the default branch.
+                # A held commit that cannot be fetched raises UNAVAILABLE,
+                # caught below like any unreachable repository.
+                pin_clone(tap.path, hold)
+                sha = hold
+            else:
+                sha = gitutil.head_commit(tap.path)
+        except Exception as exc:  # any failure to reach the tree it needs
             # This is where a deleted, renamed or privatised repository is
             # discovered — the scheduled job is the only thing that asks.
             failures.append(CorpusError(UNAVAILABLE, repo, str(exc)))
@@ -938,9 +983,13 @@ def _refresh(taps: Path, summary_path: str | None = None) -> int:
         entries = catalog.rebuild_tap(tap)
         counts[repo] = len(entries)
         distinct[repo] = catalog.distinct_content(entries)
-        print("  %-44s %s -> %s  %5d entries (%5d distinct)%s"
-              % (repo, (old_sha or "?")[:7], sha[:7], len(entries),
-                 distinct[repo], "" if sha == old_sha else "   MOVED"))
+        if hold is not None:
+            print("  %-44s held at %s  %5d entries (%5d distinct)   HELD (%s)"
+                  % (repo, sha[:7], len(entries), distinct[repo], HELD[repo]))
+        else:
+            print("  %-44s %s -> %s  %5d entries (%5d distinct)%s"
+                  % (repo, (old_sha or "?")[:7], sha[:7], len(entries),
+                     distinct[repo], "" if sha == old_sha else "   MOVED"))
     if failures:
         return _report_failures(failures, len(rows))
     taps.write_text(
@@ -991,7 +1040,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--relock", action="store_true",
                    help="re-measure entry counts and write them into taps.txt")
     p.add_argument("--refresh", action="store_true",
-                   help="move every pin to current upstream HEAD, then re-measure")
+                   help="move every pin to current upstream HEAD (a HELD "
+                        "row stays at its pin), then re-measure")
     p.add_argument("--summary-md", metavar="PATH",
                    help="with --refresh, also write the Markdown summary here")
     p.add_argument("--audit", action="store_true",

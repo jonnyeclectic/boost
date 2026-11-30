@@ -82,6 +82,18 @@ def build(source: Path, generated: str) -> dict:
     }
 
 
+def same_measurement(a: dict, b: dict) -> bool:
+    """True when two payloads differ at most in the stamp (`generated`, `commit`).
+
+    The stamp moves on every run, so comparing whole payloads would call every
+    refresh news. What a reader can act on is the metrics and the corpus,
+    query and judgment counts: any of those moving is a new measurement.
+    """
+    def core(d: dict) -> dict:
+        return {k: v for k, v in d.items() if k not in ("generated", "commit")}
+    return core(a) == core(b)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--results", type=Path, default=BASELINE,
@@ -103,9 +115,10 @@ def main(argv: list[str] | None = None) -> int:
     generated = args.generated
     if not generated and OUT.exists():
         try:
-            generated = json.loads(OUT.read_text(encoding="utf-8")).get("generated", "")
+            prior = json.loads(OUT.read_text(encoding="utf-8"))
         except ValueError:
-            generated = ""
+            prior = None
+        generated = prior.get("generated", "") if isinstance(prior, dict) else ""
 
     fresh = build(args.results, generated)
     text = json.dumps(fresh, indent=2) + "\n"
@@ -119,6 +132,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print("eval-latest.json is up to date.")
         return 0
+
+    # A refresh that measured nothing new publishes nothing: the committed file
+    # stays byte-identical, so the scheduled run has no diff and opens no PR.
+    # Only a committed payload that parses to a dict can be "the same"; a
+    # missing, unparsable or non-object file is rewritten.
+    if OUT.exists():
+        try:
+            committed = json.loads(OUT.read_text(encoding="utf-8"))
+        except ValueError:
+            committed = None
+        if isinstance(committed, dict) and same_measurement(committed, fresh):
+            print("metrics unchanged; docs/eval-latest.json kept")
+            return 0
 
     OUT.write_text(text, encoding="utf-8")
     print("wrote %s (%d bytes)" % (OUT.relative_to(ROOT), len(text)))
