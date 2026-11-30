@@ -121,7 +121,7 @@ jobs:
     # boost's runtime is stdlib-only, so this should stay green.
     name: canary (3.14t free-threaded)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -158,6 +158,6 @@ jobs:
           # ModuleNotFoundErrors and a real no-GIL regression would not change
           # its colour. tests/unit/test_canary_deps.py keeps this list in step
           # with what the suite imports unguarded.
-          .venv/bin/pip -q install pytest pytest-cov coverage hypothesis setuptools pyyaml
+          .venv/bin/pip -q install pytest pytest-cov pytest-xdist coverage hypothesis setuptools pyyaml
           .venv/bin/pip -q install -e .
-          .venv/bin/pytest tests/unit tests/functional -q
+          .venv/bin/pytest tests/unit tests/functional -n auto
