@@ -359,7 +359,7 @@ class TestTheScheduledJobCannotOpenAnUnmergeablePR:
 
     @pytest.mark.skipif(not _WORKFLOW.exists(), reason="workflow not reachable")
     def test_the_check_is_not_allowed_to_fail_quietly(self):
-        # `score it` is continue-on-error by design; the selection check is not.
+        # Nor is `score it` (TestTheScaleJobScoresTheCorpusItTapped).
         text = self._WORKFLOW.read_text(encoding="utf-8")
         tail = text[text.rindex("build_scale_corpus.py --check"):]
         head = text[:text.rindex("build_scale_corpus.py --check")]
@@ -438,3 +438,70 @@ class TestEveryPinRefreshingJobRegeneratesTheScaleList:
                     + tail.split("      - name:")[0])
             assert "continue-on-error" not in step, (
                 "%s lets the selection check fail quietly" % path.name)
+
+
+class TestTheScaleJobScoresTheCorpusItTapped:
+    """`eval-scale.yml` must tap every golden target before it scores.
+
+    The refresh leaves the rows `taps.txt` owns alone (`frozen_rows`, #537):
+    it neither measures nor rewrites them, and it never taps them either. Every
+    golden exemplar lives in those rows, so the home the job scored held the
+    distractors and none of the targets, and `score it` stopped on the first
+    exemplar ("resolves to no indexed entry"). `continue-on-error` on that step
+    turned the stop into a green run that published no numbers — the run that
+    opened #1404 was one.
+    """
+
+    _WORKFLOW = _ROOT / ".github" / "workflows" / "eval-scale.yml"
+
+    def _steps(self):
+        yaml = pytest.importorskip("yaml")
+        if not self._WORKFLOW.exists():
+            pytest.skip("workflow not reachable")
+        job = yaml.safe_load(self._WORKFLOW.read_text(encoding="utf-8"))
+        return job["jobs"]["scale"]["steps"]
+
+    def _index(self, steps, needle):
+        found = [i for i, s in enumerate(steps) if needle in s.get("run", "")]
+        assert len(found) == 1, "expected one step running %r, found %d" % (
+            needle, len(found))
+        return found[0]
+
+    def test_every_row_is_tapped_at_its_pin_before_scoring(self):
+        steps = self._steps()
+        refresh = self._index(steps, "eval_corpus.py --refresh")
+        ensure = self._index(steps, "eval_corpus.py --ensure")
+        score = self._index(steps, "eval_retrieval.py")
+        assert refresh < ensure < score, (
+            "the required rows must be tapped after the refresh re-pins the "
+            "distractors and before the corpus is scored")
+        # The scale list, not taps.txt: `--ensure` refuses a home holding taps
+        # its list does not pin, and this home holds every distractor.
+        assert "--taps tests/eval/taps-scale.txt" in steps[ensure]["run"]
+
+    def test_the_tap_and_the_score_share_one_home(self):
+        steps = self._steps()
+        homes = {steps[self._index(steps, n)].get("env", {}).get("BOOST_HOME")
+                 for n in ("eval_corpus.py --refresh", "eval_corpus.py --ensure",
+                           "eval_retrieval.py")}
+        assert len(homes) == 1 and None not in homes, homes
+
+    def test_scoring_cannot_fail_quietly_while_it_has_no_floors(self):
+        # With no floor and `--regression-eps 1`, a worse number cannot make
+        # the step exit non-zero, so a non-zero exit only ever means the
+        # corpus could not be scored. A floor added later brings
+        # `continue-on-error` back with it, and this test lets it.
+        steps = self._steps()
+        score = steps[self._index(steps, "eval_retrieval.py")]
+        floored = "--floor" in score["run"] or "--fail-under" in score["run"]
+        assert floored or not score.get("continue-on-error"), (
+            "score it has no floor, so continue-on-error only hides a run "
+            "that measured nothing")
+
+    def test_the_summary_is_written_when_scoring_fails(self):
+        # The step after a failed score is where its diagnosis reaches anyone.
+        steps = self._steps()
+        publish = [s for s in steps if "GITHUB_STEP_SUMMARY" in s.get("run", "")]
+        assert len(publish) == 1
+        cond = str(publish[0].get("if", ""))
+        assert "!cancelled()" in cond or "always()" in cond, cond

@@ -80,11 +80,38 @@ jobs:
         # construction, every month, and the diff looked like ordinary pin
         # movement. Failing here says so at the point it happens.
         run: python scripts/build_scale_corpus.py --check
+      - name: tap the required rows at their pins
+        # The refresh leaves the rows taps.txt owns alone (`frozen_rows`,
+        # #537), and that includes never tapping them. Every golden exemplar
+        # lives in those rows, so without this step the home scored below
+        # held the distractors and none of the targets, and scoring stopped
+        # on the first exemplar ("resolves to no indexed entry").
+        #
+        # `--ensure` over the SCALE list, not taps.txt: it taps any row this
+        # home lacks at the pin the list records, checks every row's counts,
+        # and refuses a home holding taps its list does not pin — which,
+        # pointed at taps.txt, is every distractor.
+        env:
+          BOOST_HOME: ${{ github.workspace }}/.scale-home
+        run: |
+          PYTHONPATH=. python scripts/eval_corpus.py --ensure \
+            --taps tests/eval/taps-scale.txt
       - name: score it
         id: gate
-        # Non-blocking on purpose: worse numbers here are the finding, and a
-        # failed job reports them to nobody.
-        continue-on-error: true
+        # Blocking, because no number can fail it: there is no floor yet and
+        # `--regression-eps 1` cannot trip, so a non-zero exit only ever means
+        # the corpus could not be scored at all — an exemplar that resolves to
+        # nothing, or no engine to evaluate. `continue-on-error` here turned
+        # exactly that into a green run with no numbers in it. (An index
+        # missing its bodies is not refused here, only warned about, because
+        # this call floors nothing; a fresh runner home cannot hold one, since
+        # every cache is built from a clone made minutes earlier.) A floor
+        # added later brings `continue-on-error` back with it, and then has to
+        # tell the two kinds of exit apart the way eval-corpus-refresh.yml
+        # does.
+        #
+        # A run that cannot score opens no re-pin PR: the next run retries,
+        # and the failure reaches ci-failure-issue.yml instead.
         env:
           BOOST_HOME: ${{ github.workspace }}/.scale-home
         run: |
@@ -92,6 +119,8 @@ jobs:
           PYTHONPATH=. python scripts/eval_retrieval.py --build -k 10 \
             --regression-eps 1 2>&1 | tee "$RUNNER_TEMP/scale-gate.txt"
       - name: publish the measurement
+        # Also after a failed score: the summary is where its diagnosis is read.
+        if: ${{ !cancelled() }}
         run: |
           {
             echo "## Tier 1b — retrieval at install scale"
