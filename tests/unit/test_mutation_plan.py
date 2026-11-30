@@ -845,6 +845,129 @@ def test_an_empty_shadow_scope_plans_full_alone(tmp_path, git_repo):
                                                       "; ".join(plan["reasons"])))
 
 
+# -- a pull request that mutates nothing plans none (owner decision D12, 2026-11-30)
+
+@pytest.mark.parametrize("path", [
+    "tests/unit/test_store.py", "tests/functional/test_install.py", "tests/test_.py",
+    "tests/unit/data/fixture.json", "tests/eval/golden.jsonl", "tests/eval/taps.txt",
+    "tests/smoke.sh", "tests/visual/page.html", mp.CI_YML,
+    # paths `is_relevant` already ignores
+    "README.md", "docs/roadmap/items/x.md", "scripts/mutation_weights.json",
+    ".github/workflows/publish.yml", "scripts/ci_proven_tree.py",
+])
+def test_a_path_that_mutates_nothing_is_exempt(path):
+    assert mp.mutated_inputs([path]) == []
+
+
+@pytest.mark.parametrize("path", [
+    "boost_cli/core/store.py", "boost_cli/core/sub/x.py", "boost_cli/commands/install.py",
+    # boost_cli/data stays full until the owner decides D13.
+    "boost_cli/data/registries.json", "boost_cli/data/x.txt",
+    # Python under tests/ that is not a test module reaches every test that
+    # imports it; full_run_reasons knows tests/_*.py alone.
+    "tests/unit/_helpers.py", "tests/_support.py", "tests/make_fixture.py",
+    "tests/unit/__init__.py", "tests/visual/harness.py", "tests/unit/data/gen.py",
+    "tests/unit/Test_x.py", "tests/unit/x_test.py",
+    # pytest's rootdir search reads these from tests/unit/ upwards, so one
+    # under tests/ wins over the root's; tox.ini no other check names.
+    "tests/conftest.py", "tests/unit/conftest.py", "tests/unit/tox.ini",
+    "tests/pyproject.toml", "tests/unit/setup.cfg", "tests/pytest.ini", "tox.ini",
+    # relevant whether or not a full-run trigger fired for them
+    "pyproject.toml", "setup.cfg", "pytest.ini", "requirements/mutation-tools.txt",
+    "scripts/mutation_plan.py",
+])
+def test_a_path_that_reaches_the_mutants_holds_the_full_run(path):
+    assert mp.mutated_inputs([path]) == [path]
+
+
+def test_one_held_path_holds_the_whole_change():
+    assert mp.mutated_inputs(["tests/unit/test_a.py", "boost_cli/data/x.json",
+                              "README.md"]) == ["boost_cli/data/x.json"]
+
+
+_TEST_MODULE = "def test_a():\n    assert True\n"
+_CI = ("name: ci\non: [push]\npermissions:\n  contents: read\njobs:\n"
+       "  tests:\n    runs-on: ubuntu-latest\n"
+       "  mutation:\n    runs-on: ubuntu-latest\n")
+
+
+def plan_exempt(tmp_path, repo: GitRepo, head: str) -> dict:
+    return plan_diff(tmp_path, repo, head, "--shadow", "--exempt-unmutated")
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_ci_yml_is_named_as_mutation_diff_names_it():
+    assert mp.CI_YML == mp._load_diff().CI_YML
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_an_exempt_pr_that_changed_only_tests_plans_none(tmp_path, git_repo):
+    head = git_repo.head({"tests/unit/test_m.py": _TEST_MODULE,
+                          "tests/unit/data/case.json": "{}\n", "README.md": "x\n"})
+    plan = plan_exempt(tmp_path, git_repo, head)
+    assert plan == {"gate_set": None, "sets": {}, "reasons": [
+        "diff scope: no boost_cli/core function changed", mp.EXEMPT_REASON]}
+    assert mp.matrix(plan) == [] and mp.matrix(plan, advisory=True) == []
+    # Without the flag -- the merge queue, and every plan before D12 -- the
+    # same change runs the full set alone, as it did.
+    plain = plan_diff(tmp_path, git_repo, head, "--shadow")
+    assert set(plain["sets"]) == {"full"} and plain["gate_set"] == "full"
+    assert plain["reasons"][-1].startswith("shadow: the diff scope is empty")
+    # The nightly never passes the flag: tonight's whole-codebase run is the
+    # one these exemptions lean on.
+    tonight = nightly(tmp_path, git_repo, git_repo.base, head)
+    assert tonight["gate_set"] == "full" and set(tonight["sets"]) == {"full"}
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("files", [
+    {"tests/unit/_helper.py": "X = 1\n"},
+    {"tests/_support.py": "X = 1\n"},
+    {"tests/unit/tox.ini": "[pytest]\naddopts = -x\n"},
+    {"boost_cli/data/x.json": "{}\n"},
+    {"boost_cli/commands/x.py": "X = 1\n"},
+    {"boost_cli/core/m.py": _M_BASE + "\nLIMIT = 3\n"},
+    {"boost_cli/core/n.py": None},
+    {"pyproject.toml": "[project]\nname = 'x'\n"},
+], ids=["helper", "shared-support", "nested-pytest-config", "core-data", "non-core",
+        "core-module-level", "core-deleted", "pyproject"])
+def test_an_exempt_pr_that_reaches_the_mutants_still_runs_full(tmp_path, git_repo, files):
+    # A second core module, so deleting one leaves the full pack something.
+    git_repo.base = git_repo.head({"boost_cli/core/n.py": "def z(x):\n    return x + 1\n"})
+    head = git_repo.head({"tests/unit/test_m.py": _TEST_MODULE, **files})
+    plan = plan_exempt(tmp_path, git_repo, head)
+    assert plan["gate_set"] == "full" and "full" in plan["sets"], plan["reasons"]
+    assert mp.EXEMPT_REASON not in plan["reasons"]
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_an_exempt_pr_with_no_changed_path_runs_full(tmp_path, git_repo):
+    # A diff git describes as empty is not proof that nothing mutated changed.
+    plan = plan_exempt(tmp_path, git_repo, git_repo.head({}))
+    assert plan["gate_set"] == "full"
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_an_exempt_pr_may_change_the_jobs_mutation_never_reads(tmp_path, git_repo):
+    git_repo.base = git_repo.head({mp.CI_YML: _CI})
+    head = git_repo.head({mp.CI_YML: _CI.replace("tests:\n    runs-on: ubuntu-latest",
+                                                 "tests:\n    runs-on: macos-latest")})
+    assert plan_exempt(tmp_path, git_repo, head)["gate_set"] is None
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("edit", [
+    ("mutation:\n    runs-on: ubuntu-latest", "mutation:\n    runs-on: macos-latest"),
+    ("permissions:\n", "env:\n  PYTHONHASHSEED: '1'\npermissions:\n"),
+    ("on: [push]\n", "on: [push]\ndefaults:\n  run:\n    shell: sh\n"),
+], ids=["mutation-job", "workflow-env", "workflow-defaults"])
+def test_an_exempt_pr_that_changes_what_a_mutation_job_runs_under_runs_full(
+        tmp_path, git_repo, edit):
+    git_repo.base = git_repo.head({mp.CI_YML: _CI})
+    head = git_repo.head({mp.CI_YML: _CI.replace(*edit)})
+    assert plan_exempt(tmp_path, git_repo, head)["gate_set"] == "full"
+
+
 @pytest.mark.usefixtures("needs_mutmut")
 def test_nightly_runs_as_a_script(tmp_path, git_repo):
     head = git_repo.head({"boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
@@ -1501,6 +1624,9 @@ exit 0
         assert plan.startswith(".venv/bin/python scripts/mutation_plan.py diff "), plan
         assert " --shadow " in plan + " "
         assert " --shards 26 " in plan
+        # Only a pull request may plan none for a change that mutates
+        # nothing (D12); the queue keeps the shadow's full run.
+        assert (" --exempt-unmutated " in plan + " ") == (event == "pull_request"), plan
         # The base comes from `mutation_plan.py base`, given the event's facts ...
         assert any("mutation_plan.py base --event %s --sha mergecommit0 --base-sha basetip0 "
                    "--head-sha prhead0" % event in line for line in log), log

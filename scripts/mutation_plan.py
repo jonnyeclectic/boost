@@ -34,8 +34,10 @@ of the functions a PR changed plus their direct callers, see
 clean-run tests from exact names and falls back to the whole unit suite for a
 ``__mutmut_*`` glob). ``gate_set`` names the set the required ``mutation``
 check scores. Two plans mean "nothing to score": ``null`` (``none``: nothing
-mutable changed) and ``"diff"`` with ``sets.diff.shards == []`` (core changed,
-but no function body did). A changed function with no mutants plans ``full``:
+mutable changed, or -- ``diff --exempt-unmutated``, a pull request's only --
+an empty scope over paths that mutate nothing, see ``mutated_inputs``) and
+``"diff"`` with ``sets.diff.shards == []`` (core changed, but no function body
+did). A changed function with no mutants plans ``full``:
 mutmut records no callers for it, so the diff scope cannot be known.
 ``matrix`` and ``patterns`` are generic over set names on purpose, so a new set
 needs a planner change and nothing else.
@@ -56,7 +58,8 @@ Usage
   mutation_plan.py base --event E --sha SHA --base-sha B --head-sha H
                                                     # the diff base, on stdout
   mutation_plan.py diff --base SHA --head SHA --stats mutants/mutmut-stats.json \
-                        [--shadow] --out PLAN       # the PR's functions, or full
+                        [--shadow] [--exempt-unmutated] --out PLAN
+                                                    # the PR's functions, full, or none
   mutation_plan.py nightly --base B --head H --stats S --reason R [--base-run ID] \
                            --shards 26 --out PLAN   # full, plus the advisory diff shadow
   mutation_plan.py matrix --plan PLAN [--advisory]  # [{"set":..,"index":..}, ...]
@@ -66,15 +69,19 @@ Usage
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import importlib.util
 import json
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
+#: mutation_diff.CI_YML, spelled here so ``mutated_inputs`` needs no mutmut;
+#: tests/unit/test_mutation_plan.py pins the two equal.
+CI_YML = ".github/workflows/ci.yml"
 
 
 def _load_shards():
@@ -233,9 +240,71 @@ def diff_base(root: Path, event: str, sha: str, *, base_sha: str,
     raise ValueError("no diff base for event %r" % event)
 
 
+#: Config files pytest's rootdir search can read, by base name, wherever they
+#: sit. It walks up from the test paths' common ancestor (``tests/unit/``), so
+#: one under ``tests/`` is read before the root's; ``tox.ini`` ([pytest]) is a
+#: name neither ``is_relevant`` nor ``full_run_reasons`` knows. A conftest.py
+#: changes how every test below it runs.
+_CONFIG_NAMES = frozenset((*ms.PYTEST_CONFIG_NAMES, "conftest.py", "pyproject.toml",
+                           "setup.cfg", "tox.ini"))
+
+#: The second reason of an exempt plan (see ``mutated_inputs``). It names who
+#: holds the 80% for the tree instead, so the `mutation` summary of a skip
+#: says whose green it is.
+EXEMPT_REASON = ("exempt: only test modules, test data or non-mutation CI changed, "
+                 "which mutate nothing; the nightly whole-codebase run scores this tree, "
+                 "and while it is red or stale every push to main runs the full set")
+
+
+def mutated_inputs(changed: list[str]) -> list[str]:
+    """The changed paths that keep a pull request with an empty diff scope on the full run.
+
+    The approved design (docs/superpowers/specs/2026-10-31-ci-speed-design.md,
+    Part 2; owner decision D12, 2026-11-30) runs nothing for a change that
+    mutates no source: before the diff gate binds, a shadow plan with an empty
+    scope ran all 26 full shards, about 130 min of wall time for a PR that
+    changed one test file. ``diff --exempt-unmutated`` plans ``none`` for such
+    a PR when this returns ``[]``, and the four guards a skip already has hold
+    the score: the nightly whole-codebase run, ``base_mutation_green``, the
+    nightly's 48 h freshness and the red-nightly fallback (ci_proven_tree.py,
+    fact 3). A test change can still lower the score; that is the design's
+    accepted gap, and the nightly is where it shows.
+
+    An allowlist, so a path nobody thought of keeps the full run. Only these
+    are exempt:
+
+    * a path ``is_relevant`` already ignores (docs, other workflows, ...);
+    * under ``tests/``, a file that is not Python (fixture data, golden sets,
+      ``smoke.sh``, the visual harness's pages) or a test module ``test_*.py``;
+    * ``.github/workflows/ci.yml`` -- valid only beside ``full_run_reasons``
+      finding ``jobs.mutation*`` unchanged and ``diff_plan`` finding the rest
+      of the file outside the other jobs unchanged.
+
+    Everything else is returned: anything under ``boost_cli/`` (a data file
+    too, until the owner approves D13; a non-core module changes which core
+    mutants the suite reaches), every other ``.py`` under ``tests/`` (a helper
+    such as ``tests/unit/_x.py`` or an ``__init__.py`` reaches every test that
+    imports it, and ``full_run_reasons`` only knows ``tests/_*.py``), a pytest
+    or mutmut config file by base name wherever it sits (``_CONFIG_NAMES``),
+    and every remaining relevant path (``pyproject.toml``, ``setup.cfg``,
+    ``requirements/mutation-tools.txt``, ``scripts/mutation_*.py``) whether or
+    not it tripped a full-run trigger.
+    """
+    def exempt(path: str) -> bool:
+        name = PurePosixPath(path).name
+        if name in _CONFIG_NAMES:
+            return False
+        if path.startswith("tests/"):
+            return not path.endswith(".py") or fnmatch.fnmatchcase(name, "test_*.py")
+        return path == CI_YML or not ms.is_relevant([path])
+
+    return [path for path in changed if not exempt(path)]
+
+
 def diff_plan(root: Path, base: str, head: str, stats: Path, *,
               shadow: bool = False, shards: int = FULL_SHARDS,
-              per_shard: int | None = None) -> dict[str, Any]:
+              per_shard: int | None = None,
+              exempt_unmutated: bool = False) -> dict[str, Any]:
     """The diff-scoped plan for ``base..head``, or the full one when forced.
 
     A full-run trigger (``mutation_diff.full_run_reasons``) returns exactly
@@ -245,6 +314,10 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
     at ``head`` and packed by measured time; ``--shadow`` also carries the
     full set and gates on it, so the two can be compared on one SHA before
     the diff gate binds.
+
+    ``exempt_unmutated`` (a pull request's plan only, never a nightly's) turns
+    a shadow plan with an empty scope into ``none`` when ``mutated_inputs``
+    finds nothing that is mutated or changes how the mutants are run.
     """
     md = _load_diff()
     read = git_reader(root, base, head)
@@ -324,6 +397,14 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
     # run alone instead. Without --shadow the empty diff plan stays: it is the
     # "core changed, no function body did" answer the binding gate needs.
     if shadow and not total:
+        # `changed` empty is a diff git could not describe: never exempt.
+        if exempt_unmutated and changed and not mutated_inputs(changed) and (
+                CI_YML not in changed
+                or md.ci_outside_mutation_jobs(read("base", CI_YML))
+                == md.ci_outside_mutation_jobs(read("head", CI_YML))):
+            exempt = none_plan(why)
+            exempt["reasons"].append(EXEMPT_REASON)
+            return exempt
         return full_plan(root, shards, [why, "shadow: the diff scope is empty, "
                                              "nothing to compare; full only"],
                          ledger_eligible=True)
@@ -484,6 +565,9 @@ def main(argv: list[str]) -> int:
     d.add_argument("--stats", required=True, help="mutants/mutmut-stats.json")
     d.add_argument("--shadow", action="store_true",
                    help="also plan the full set, and gate on it")
+    d.add_argument("--exempt-unmutated", action="store_true",
+                   help="pull requests only: a shadow plan with an empty scope whose "
+                        "paths mutate nothing (see mutated_inputs) plans none")
     d.add_argument("--shards", type=int, default=FULL_SHARDS,
                    help="full set's width when forced or shadowed")
     d.add_argument("--root", default=str(ROOT), help="repo root (default: this checkout)")
@@ -537,7 +621,8 @@ def main(argv: list[str]) -> int:
             ap.error("--shards must be at least 1")
         _write(args.out, diff_plan(Path(args.root), args.base, args.head,
                                    Path(args.stats), shadow=args.shadow,
-                                   shards=args.shards))
+                                   shards=args.shards,
+                                   exempt_unmutated=args.exempt_unmutated))
         return 0
     if args.cmd == "base":
         # The SHA alone on stdout, because ci.yml captures it with $(...); the

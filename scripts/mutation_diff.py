@@ -203,6 +203,24 @@ def _mutation_jobs(text: str | None):
     return {k: v for k, v in jobs.items() if k.startswith("mutation")}
 
 
+def ci_outside_mutation_jobs(text: str | None):
+    """ci.yml less its jobs: every top-level key a mutation job inherits or runs under.
+
+    Paired with `_mutation_jobs`, which compares `jobs.mutation*`: a pull
+    request that changed ci.yml is exempt from the full run (mutation_plan's
+    `mutated_inputs`) only when both are equal at base and head, so a new
+    workflow-level `env:` or `defaults:` -- which every mutation job would
+    inherit -- keeps the full run. Raises like `_mutation_jobs` on a ci.yml
+    that is not a mapping.
+    """
+    if text is None:
+        return None
+    doc = yaml.safe_load(text) or {}
+    if not isinstance(doc, dict):
+        raise ValueError("ci.yml is not a mapping")
+    return {k: v for k, v in doc.items() if k != "jobs"}
+
+
 def full_run_reasons(
     changed_paths: list[str], read: Callable[[str, str], str | None]
 ) -> list[str]:

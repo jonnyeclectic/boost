@@ -1565,7 +1565,10 @@ jobs:
       # trigger in the diff (a mutation script, this job, setup.cfg [mutmut],
       # ...) makes `diff --shadow` return the full plan alone -- including on
       # the PR that edits these lines -- and so does an empty diff scope, so
-      # no shadow report compares nothing.
+      # no shadow report compares nothing. A pull request with an empty scope
+      # that changed only test modules, test data or non-mutation CI plans
+      # none instead (`--exempt-unmutated`); its push is proven only while
+      # the nightly is green and fresh (ci_proven_tree.py, fact 3).
       #
       # A full nightly (not idle, first attempt) plans `nightly`: the same full
       # set, plus the diff set since `nightly-shadow-base`'s commit marked
@@ -1632,10 +1635,21 @@ jobs:
                 # else the merge base of the event's base and head (wider);
                 # the queue's is its base_sha. `base` logs which it chose.
                 # No base (unfetched, or an empty SHA) widens to full.
+                #
+                # A pull request whose scope is empty and whose paths mutate
+                # nothing (test modules, test data, non-mutation CI: see
+                # mutated_inputs) plans none (owner decision D12, 2026-11-30);
+                # the nightly holds the score. A pull request only: the queue
+                # keeps today's plan.
+                EXEMPT=""
+                if [ "$EVENT" = pull_request ]; then
+                  EXEMPT=1
+                fi
                 if DIFF_BASE="$(python3 scripts/mutation_plan.py base --event "$EVENT" \
                     --sha "$GITHUB_SHA" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA")"; then
                   # .venv: the diff planner imports mutmut, libcst and PyYAML.
                   .venv/bin/python scripts/mutation_plan.py diff --shadow --shards 26 \
+                    ${EXEMPT:+--exempt-unmutated} \
                     --base "$DIFF_BASE" --head "$GITHUB_SHA" \
                     --stats mutants/mutmut-stats.json --out mutation-plan.json
                 else
@@ -2412,7 +2426,9 @@ jobs:
       # Reached only past the step above, so the planner succeeded: an empty
       # gate set here is the planner's own `none`, never a failed planner's
       # empty output. Its reason is "no change under boost_cli/ ...", "proven
-      # by PR run <id>", or "idle nightly: ..." naming the real run inherited
+      # by PR run <id>", "diff scope: ...; exempt: only test modules, ..."
+      # naming the nightly that scores the tree instead (a pull request with
+      # nothing mutated), or "idle nightly: ..." naming the real run inherited
       # (id, created_at, tree) and until when -- so the summary of a skip says
       # whose green it is, never a bare one.
       - name: nothing to mutate
