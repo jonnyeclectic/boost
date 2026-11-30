@@ -24,13 +24,17 @@ that equality. Skipping is allowed only when all three facts hold:
    kept 14 days, so an older run cannot stand in for this push's tests. A full
    run then measures its own. And that run carries a live (unexpired)
    artifact named ``tested-tree-<this commit's tree>``. Every ``pull_request``
-   run uploads one (ci.yml's ``lint`` job), named for ``HEAD^{tree}`` of the
-   merge commit it checked out -- the tree it actually built. A run is found
-   by its head SHA, and a head SHA does not say which base the run merged it
-   into: a PR retargeted to ``main`` after its run (a base change starts no
-   new run) or the same head open into a second base can leave a green run
-   that built ``head + another branch``, whose head tree still equals the
-   tree that lands. Fact 1 cannot see that; this name can;
+   run into ``main`` uploads one (ci.yml's ``lint`` job), named for
+   ``HEAD^{tree}`` of the merge commit it checked out -- the tree it actually
+   built. A run is found by its head SHA, and a head SHA does not say which
+   base the run merged it into: a PR retargeted to ``main`` after its run (a
+   base change starts no new run) or the same head open into a second base can
+   leave a green run that built ``head + another branch``, whose head tree
+   still equals the tree that lands. Fact 1 cannot see that; this name can.
+   A run into another base uploads none, because even the same tree is not
+   proof there: a stacked PR holding ``main`` and its lower branch builds one
+   tree into either base, but its plan diffed against the lower branch, so a
+   docs-only diff scored none of that branch's core changes;
 3. the newest completed whole-codebase run on ``main`` (``schedule`` or
    ``workflow_dispatch``, whichever is newer) was created at most 48 hours
    before now, and its ``mutation`` job (latest attempt) concluded

@@ -4175,28 +4175,38 @@ def _tested_tree_upload(jobs):
     return name, steps, upload, tree_step
 
 
-def _event_lookup(event):
+def _event_lookup(event, base):
     def lookup(ident):
         if ident == "github.event_name":
             return event
+        if ident == "github.base_ref":
+            return base
         raise KeyError(ident)
     return lookup
 
 
-def test_every_pull_request_run_uploads_the_tree_it_built(jobs):
+def test_every_pull_request_run_into_main_uploads_the_tree_it_built(jobs):
     name, steps, upload, tree_step = _tested_tree_upload(jobs)
     job = jobs[name]
     # A job that runs on every pull request and counts toward the run's verdict.
     assert simulate(jobs, SCENARIOS["pull_request"])[name] == "success"
     assert not job.get("continue-on-error")
     assert "strategy" not in job, "an artifact name is unique per run: no matrix"
-    # The record, and the step that computes it, on a pull_request run only.
+    # The record, and the step that computes it, on a pull_request run into
+    # main only. A run into another base proves nothing about a push to main,
+    # even when it built the tree that lands: a stacked PR whose branch holds
+    # main and its lower branch builds one tree into either base, but its plan
+    # diffed against the lower branch, so a docs-only diff there scored none
+    # of that branch's core changes. Retargeted to main (no new run), a record
+    # would let that run prove the push that releases them.
     for step in (tree_step, upload):
         assert not step.get("continue-on-error")
         for event in ("pull_request", "push", "merge_group", "schedule",
                       "workflow_dispatch"):
-            assert _truthy(evaluate(step["if"], _event_lookup(event))) is (
-                event == "pull_request"), (step.get("name"), event)
+            for base in ("main", "loop/foo", ""):
+                assert _truthy(evaluate(step["if"], _event_lookup(event, base))) is (
+                    event == "pull_request" and base == "main"), (
+                    step.get("name"), event, base)
     # Pinned to the commit every other upload in ci.yml uses.
     assert upload["uses"] == UPLOAD_ARTIFACT_V7_0_2
     others = {s["uses"] for j in jobs.values() for s in j.get("steps", [])

@@ -166,6 +166,13 @@ jobs:
       # its run (a base change starts no new run), or one head open into two
       # bases, leaves a green run that built head + another branch.
       #
+      # Only a run into main records anything. A stacked PR whose branch
+      # already holds main and its lower branch builds the same tree into
+      # either base, so the name alone cannot tell them apart -- but its plan
+      # diffed against the lower branch, and a docs-only diff there scores
+      # none of the lower branch's core changes. Retargeted to main, a record
+      # from that run would prove the push that releases them.
+      #
       # Here, in `lint`, because lint runs on every pull_request, once per
       # run (no matrix: an artifact name is unique per run), and its result
       # is part of the run's conclusion. Kept 14 days, at least as long as a
@@ -174,13 +181,13 @@ jobs:
       # never through `${{ }}` inside `run:`.
       - name: record the tree this pull_request run builds
         id: tested
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
         run: |
           tree="$(git rev-parse --verify 'HEAD^{tree}')"
           printf '%s\n' "$tree" > "$RUNNER_TEMP/tested-tree"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: publish the tree this run builds (proves a push of it)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tested-tree-${{ steps.tested.outputs.tree }}
@@ -465,8 +472,9 @@ jobs:
   # publish.yml could release. scripts/ci_proven_tree.py answers yes only when
   # that tree equality holds, the PR head's own first-attempt pull_request run
   # succeeded and carries a live `tested-tree-<this commit's tree>` artifact
-  # (uploaded by `lint`: the run built exactly this tree, not the head merged
-  # into some other base), and the newest nightly on main has a green
+  # (uploaded by `lint`, and only on a PR into main: the run built exactly
+  # this tree, not the head merged into some other base), and the newest
+  # nightly on main has a green
   # `mutation` job (an idle one only while its inheritance still holds) and
   # is under 48 h old; any missing fact, API error or rate limit is
   # `skip=false`. The artifact listing needs `actions: read`, which the job
