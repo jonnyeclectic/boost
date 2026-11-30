@@ -1650,6 +1650,20 @@ exit 0
         assert plan.startswith(".venv/bin/python scripts/mutation_plan.py diff "), plan
         assert " --exempt-unmutated " not in plan + " ", plan
 
+    def test_an_exempt_pr_writes_the_outputs_of_a_pr_that_plans_nothing(self, planner):
+        # The exempt plan is the first `none` the diff planner hands a
+        # relevant run. Every downstream job reads these outputs, so they
+        # must be the ones a docs-only PR already writes.
+        exempt = mp.none_plan("diff scope: no boost_cli/core function changed")
+        exempt["reasons"].append(mp.EXEMPT_REASON)
+        _, _, nothing = planner("pull_request", relevant="false")
+        plan, _, got = planner("pull_request", PLAN_OVERRIDE=json.dumps(exempt))
+        assert " --exempt-unmutated " in plan + " ", plan
+        for key in ("gate_set", "shadow", "ledgered"):
+            assert got[key] == nothing[key], key
+        assert (got["gate_set"], got["shadow"]) == ("", "false")
+        assert got["reason"] == "diff scope: no boost_cli/core function changed; " + mp.EXEMPT_REASON
+
     @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
     def test_everything_else_plans_full(self, planner, event):
         plan, log, outputs = planner(event)
