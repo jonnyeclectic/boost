@@ -1602,6 +1602,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          # The branch a pull request merges into. Only a PR into main may
+          # plan none (see the exemption below).
+          PR_BASE_REF: ${{ github.base_ref }}
           # The survivor ledger (see `mutation-ledger`). Empty: nothing below
           # stamps, reads or carries anything.
           MUTATION_LEDGER: ${{ vars.MUTATION_LEDGER }}
@@ -1640,9 +1643,12 @@ jobs:
                 # nothing (test modules, test data, non-mutation CI: see
                 # mutated_inputs) plans none (owner decision D12, 2026-11-30);
                 # the nightly holds the score. A pull request only: the queue
-                # keeps today's plan.
+                # keeps today's plan. And only one into main: a stacked PR's
+                # diff is against its lower branch, whose core changes main
+                # has never scored, and a retarget to main starts no new run,
+                # so its green check would prove the push that releases them.
                 EXEMPT=""
-                if [ "$EVENT" = pull_request ]; then
+                if [ "$EVENT" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
                   EXEMPT=1
                 fi
                 if DIFF_BASE="$(python3 scripts/mutation_plan.py base --event "$EVENT" \

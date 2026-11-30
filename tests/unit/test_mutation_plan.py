@@ -1604,7 +1604,8 @@ exit 0
                    "GITHUB_SHA": "mergecommit0", "GITHUB_RUN_ATTEMPT": "1",
                    "EVENT": event, "RELEVANT": relevant,
                    "BASE_SHA": "basetip0" if event != "push" else "",
-                   "HEAD_SHA": "prhead0" if event != "push" else ""}
+                   "HEAD_SHA": "prhead0" if event != "push" else "",
+                   "PR_BASE_REF": "main" if event == "pull_request" else ""}
             env.update(extra)
             proc = _bash(step, tmp_path, env)
             assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -1638,6 +1639,16 @@ exit 0
         assert " --stats mutants/mutmut-stats.json " in plan
         assert outputs["shadow"] == "true"
         assert outputs["gate_set"] == "full"
+
+    @pytest.mark.parametrize("base_ref", ["feature", ""])
+    def test_a_pr_into_another_branch_keeps_the_full_run(self, planner, base_ref):
+        # A stacked PR's diff is against its lower branch, so a tests-only
+        # upper PR would plan none over core changes main has never scored.
+        # Retargeted to main, its green run then proves the push (a base
+        # change starts no new run) and the release ships unscored code.
+        plan, _, _ = planner("pull_request", PR_BASE_REF=base_ref)
+        assert plan.startswith(".venv/bin/python scripts/mutation_plan.py diff "), plan
+        assert " --exempt-unmutated " not in plan + " ", plan
 
     @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
     def test_everything_else_plans_full(self, planner, event):
