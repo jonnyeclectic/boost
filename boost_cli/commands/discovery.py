@@ -27,6 +27,7 @@ from ..core import (
     agents,
     ai,
     browse,
+    builtin,
     catalog,
     config,
     gitutil,
@@ -36,6 +37,7 @@ from ..core import (
     journal,
     jsonstate,
     lockfile,
+    mcp,
     paths,
     prereq,
     rag,
@@ -251,11 +253,18 @@ def cmd_search(argv):
             # this command never checked, and `boost discover` spends a network
             # round trip on a query that never reached an index. Measured: a
             # bare `C++` gave the empty state below on a corpus holding 45
-            # entries naming the language.
+            # entries naming the language. A non-ASCII script is the exception
+            # (mcp.has_non_ascii_letter): GitHub's code search does read it.
+            # Only that longer hint is folded to the pane, so the `C++` state
+            # stays byte-identical at every width.
+            script = mcp.has_non_ascii_letter(dropped)
             print(out.empty_state(
                 "no searchable terms in %r" % query,
-                "a term needs 2 or more ASCII letters or digits — %s"
-                % _quoted(dropped)))
+                "a term needs 2 or more ASCII letters or digits — %s%s"
+                % (_quoted(dropped),
+                   "; `boost discover %s` searches GitHub, whose code search "
+                   "reads non-ASCII text" % query if script else ""),
+                wrap=script))
         elif matched_before_filter and hit_cap:
             # The filter only ever saw the top k: retrieval stopped at its
             # cap, so a match in the category may sit past it, and "it
@@ -364,6 +373,7 @@ def cmd_search(argv):
     # pane-width gate only passed because its fixture returned one match.
     for line in out.wrap(footer, max(out.term_width() - 2, 20)):
         out.info(out.role(line, "muted"))
+    _note_reach(args)
     if shown and not (sys.stdout.isatty() or sys.stderr.isatty()):
         # No terminal on either stream: an agent's shell is reading, so say
         # how to read and install the top hit. On stderr, so the rows stay
@@ -383,6 +393,26 @@ def cmd_search(argv):
     _hint_semantic_search(engine, collapse_note)
     _hint_stale_taps()
     return 0
+
+
+def _note_reach(args) -> None:
+    """How far this search reached, under the footer (``mcp.cli_reach_note``).
+
+    Hit path only, and never under ``--json``: like the footer and the hints
+    it is chrome, and stderr there carries only notices that change what
+    stdout means. The empty states keep their own wording — the miss already
+    names `boost discover`, and the rest searched nothing or matched locally.
+    A machine with only boost's own tap reaches this path too (the no-taps
+    error counts the builtin), so its line says nothing is tapped yet.
+    Wrapped before colouring, as the footer above it is, so the backtick
+    command stays whole and every line carries its own reset.
+    """
+    keep = catalog.source_filter(args.tap, args.owner)
+    note = mcp.cli_reach_note(
+        builtin.configured_tap_count(),
+        kept=None if keep is None else builtin.configured_tap_count(keep))
+    for line in out.wrap(note, max(out.term_width() - 2, 20)):
+        out.info(out.role(line, "muted"))
 
 
 def _skills_sh_section(query: str, args) -> None:
@@ -1089,6 +1119,10 @@ def cmd_index(argv):
             total = int(data.get("total_count") or 0)
         batch = data.get("items") or []
         for it in batch:
+            # `filename:SKILL.md` also matches `flutter-skill.md`; the index
+            # keeps only the file a tap would index as a skill.
+            if not discovery_core.is_skill_file(it.get("path", "")):
+                continue
             repo = it.get("repository") or {}
             items.append({
                 "repo": repo.get("full_name", "?"),
@@ -1130,15 +1164,41 @@ def cmd_index(argv):
     return 0
 
 
+# What the last :func:`github_skill_search` failure said, for its caller to
+# word. Beside the return value rather than in it: the function's `list | None`
+# shape is what the tests (and any caller) patch, and the MCP server is long
+# running, so every call resets it before it can fail.
+_last_failure = ""
+
+
+def github_skill_search_error() -> str:
+    """What `gh` said when the last :func:`github_skill_search` returned None.
+
+    `gh`'s stderr (or stdout, or the exec error), for
+    :func:`discovery_core.gh_failure_hint` to word: a rate limit and a missing
+    login used to read alike, as "check `gh auth status`". Empty after a
+    success, and when `gh` is not installed — callers check that themselves.
+    """
+    return _last_failure
+
+
 def github_skill_search(query="", limit=20):
     """One-shot GitHub code search for SKILL.md repos (Phase-3 MCP reach-out).
 
-    Returns a list of ``{repo, path, url, description}`` dicts, or ``None`` when
-    the `gh` CLI is unavailable or the search fails — so callers degrade
-    gracefully instead of raising. Unlike :func:`cmd_index` this fetches a single
-    page and writes no cache: it is sized for an interactive MCP call, not a full
-    corpus build.
+    Returns a list of ``{repo, path, url, description, fragment}`` dicts, or
+    ``None`` when the `gh` CLI is unavailable or the search fails — so callers
+    degrade gracefully instead of raising; :func:`github_skill_search_error`
+    then says why. Unlike :func:`cmd_index` this fetches a single page and
+    writes no cache: it is sized for an interactive call, not a full corpus
+    build.
+
+    It asks for the text-match media type, which adds GitHub's excerpt of
+    each matched file to the same response. ``fragment`` is the first
+    non-empty one, raw, or ``""``: :func:`discovery_core.clean_fragment`
+    decides what of it may be shown.
     """
+    global _last_failure
+    _last_failure = ""
     if not shutil.which("gh"):
         return None
     q = "filename:SKILL.md"
@@ -1148,18 +1208,22 @@ def github_skill_search(query="", limit=20):
     try:
         proc = subprocess.run(
             util.resolve_exe(
-                ["gh", "api", "-H", "Accept: application/vnd.github+json",
+                ["gh", "api", "-H",
+                 "Accept: application/vnd.github.text-match+json",
                  "search/code?q=%s&per_page=%d&page=1"
                  % (urllib.parse.quote(q, safe=":"), per_page)]),
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=120)
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _last_failure = str(e)
         return None
     if proc.returncode != 0:
+        _last_failure = proc.stderr or proc.stdout or ""
         return None
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:
+        _last_failure = "gh api returned unparseable JSON"
         return None
     items = []
     for it in (data.get("items") or [])[:per_page]:
@@ -1169,33 +1233,58 @@ def github_skill_search(query="", limit=20):
             "path": it.get("path", ""),
             "url": it.get("html_url", ""),
             "description": repo.get("description") or "",
+            "fragment": _first_fragment(it.get("text_matches")),
         })
     return items
 
 
+def _first_fragment(matches) -> str:
+    """The first non-empty string ``fragment`` in a hit's ``text_matches``.
+
+    Parsed JSON from the network: a list is expected, and anything else in
+    it (a non-dict entry, a null or numeric fragment) is skipped, not fatal.
+    """
+    if not isinstance(matches, list):
+        return ""
+    for m in matches:
+        fragment = m.get("fragment") if isinstance(m, dict) else None
+        if isinstance(fragment, str) and fragment:
+            return fragment
+    return ""
+
+
+def _with_path(rows):
+    """Give each :func:`discovery_core.group_by_repo` row its ``path`` column.
+
+    The table's path cell and a ``--json`` row's ``path`` key predate
+    ``paths``: both name the shallowest match, which ``paths`` leads with.
+    """
+    return [r | {"path": r["paths"][0]} for r in rows]
+
+
 def _by_repo(hits):
-    """Collapse per-file code-search hits into one row per repository.
+    """Collapse per-file hits into one row per repository (with ``path``).
 
     Code search returns a row per matching SKILL.md, so a repo carrying several
     skills — or mirroring them into per-agent plugin directories — can fill the
     whole limit with itself. What `discover` is for is naming a repo worth
-    tapping, so the repo is the unit that belongs on screen.
+    tapping, so the repo is the unit that belongs on screen. The grouping is
+    :func:`discovery_core.group_by_repo`, shared with the MCP tool.
     """
-    rows: dict[str, dict] = {}
-    for h in hits:
-        row = rows.get(h["repo"])
-        if row is None:
-            rows[h["repo"]] = h | {"files": 1}
-            continue
-        row["files"] += 1
-        if not row.get("description"):
-            row["description"] = h.get("description") or ""
-        # Show the shallowest copy: `skills/x` is the one a registry means,
-        # and the per-agent mirrors below it are the same skill again.
-        if (str(h.get("path", "")).count("/")
-                < str(row.get("path", "")).count("/")):
-            row["path"], row["url"] = h.get("path", ""), h.get("url", "")
-    return list(rows.values())
+    return _with_path(discovery_core.group_by_repo(hits))
+
+
+def tapped_predicate():
+    """``repo -> bool``: whether a GitHub ``owner/repo`` is tapped here.
+
+    The test :func:`registry.untapped_repos` applies, as a predicate for
+    :func:`discovery_core.shape`, with the tap list read once per call rather
+    than once per hit. Same key, so `Octo/Skills` from GitHub is the tap of
+    `https://github.com/octo/skills.git` on both paths.
+    """
+    keys = registry.tapped_source_keys()
+    return lambda repo: registry._source_key(
+        "https://github.com/%s" % repo) in keys
 
 
 # Code search caps a page at 100, and the whole page is what we want. `--limit`
@@ -1240,6 +1329,12 @@ def _note_tapped(n: int) -> None:
                           "covers them" % n, "muted"))
 
 
+def _note_dropped(n: int) -> None:
+    """Say how many code-search hits were dropped for not being a SKILL.md."""
+    if n:
+        out.info(out.role("%d file(s) not named SKILL.md dropped" % n, "muted"))
+
+
 def _discover_live(args, tokens):
     """Search GitHub itself — the same reach-out the MCP tool makes.
 
@@ -1257,10 +1352,15 @@ def _discover_live(args, tokens):
         return None, "the `gh` CLI is not installed"
     hits = github_skill_search(" ".join(tokens), _GH_PAGE)
     if hits is None:
-        _fall_back("GitHub code search failed", "check `gh auth status`")
+        # gh's own words, worded: a rate limit is not an auth problem.
+        _fall_back("GitHub code search failed",
+                   discovery_core.gh_failure_hint(github_skill_search_error()))
         return None, "GitHub code search failed"
-    fresh, tapped = registry.untapped_repos(hits)
-    rows = _by_repo(fresh)[:args.limit]
+    # One shaping path with the MCP tool: SKILL.md basenames only, tapped repos
+    # out, one row per repo, and the cut to --limit last.
+    rows, tapped, dropped = discovery_core.shape(hits, tapped_predicate(),
+                                                 args.limit)
+    rows = _with_path(rows)
     if args.as_json:
         # `source` on every row, in both paths, because the fall-through above
         # switches corpus *and* row shape. Without it a script cannot tell
@@ -1271,6 +1371,7 @@ def _discover_live(args, tokens):
         out.info("no SKILL.md repositories on GitHub match %r"
                  % " ".join(tokens))
         _note_tapped(tapped)
+        _note_dropped(dropped)
         out.info(out.role("try broader terms, or `boost search` for the "
                           "registries already tapped", "muted"))
         return 0, None
@@ -1288,6 +1389,7 @@ def _discover_live(args, tokens):
     out.info(out.role("%d repo(s) across the top %d code-search hits · live "
                       "GitHub Code Search" % (len(rows), len(hits)), "muted"))
     _note_tapped(tapped)
+    _note_dropped(dropped)
     out.info(out.role("add one with `boost tap <repo>`, then `boost install "
                       "<skill>`", "muted"))
     return 0, None

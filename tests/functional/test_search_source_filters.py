@@ -66,6 +66,28 @@ class TestTapFilter:
         assert "no tap named 'nope/nothing' is configured" in r.err
         assert "`boost taps` lists them" in r.err
 
+    def test_the_reach_line_counts_the_taps_the_filter_kept(self, boost,
+                                                            two_taps):
+        # "searched N" is a claim about this search, so a filtered one
+        # counts what it read, not everything configured.
+        flat = " ".join(boost("search", "commit").out.split())
+        assert "searched 2 tapped registries; `boost discover" in flat
+        r = boost("search", "commit", "--tap", "extra-tap")
+        flat = " ".join(r.out.split())
+        assert "searched 1 tapped registry; `boost discover" in flat
+
+    def test_a_filter_to_boosts_own_tap_is_not_called_a_fresh_machine(
+            self, boost, two_taps):
+        # Zero taps kept is not zero tapped: "nothing is tapped yet" would
+        # be false on this machine.
+        from boost_cli.core import builtin
+        builtin.ensure_tap()
+        r = boost("search", "boost", "first", "--tap", builtin.BUILTIN_TAP)
+        flat = " ".join(r.out.split())
+        assert "ranked by" in flat                # a hit, so the hit path ran
+        assert "nothing is tapped yet" not in flat
+        assert "tapped registr" not in flat
+
     def test_a_filter_that_empties_the_list_names_itself(self, boost,
                                                          two_taps):
         r = boost("search", "jira", "--tap", "extra-tap")
@@ -226,6 +248,23 @@ class TestMcpSearch:
     def test_unfiltered_sees_both(self, two_taps):
         text, _err = self._call(query="commit")
         assert "python-style" in text and "commit-messages" in text
+
+    def test_the_reach_note_counts_the_taps_the_filter_kept(self, two_taps):
+        from boost_cli.core import mcp
+        text, _err = self._call(query="commit")
+        assert text.splitlines()[-1] == mcp.reach_note(2)
+        text, _err = self._call(query="commit", tap="extra-tap")
+        assert text.splitlines()[-1] == mcp.reach_note(1)
+
+    def test_a_filter_to_boosts_own_tap_is_not_called_a_fresh_machine(
+            self, two_taps):
+        from boost_cli.core import builtin
+        builtin.ensure_tap()
+        text, err = self._call(query="boost first", tap=builtin.BUILTIN_TAP)
+        assert err is False
+        assert "(boost/builtin)" in text          # a hit, so the hit path ran
+        assert text.splitlines()[-1].startswith("(ranked by ")
+        assert "nothing is tapped yet" not in text
 
     def test_an_unknown_tap_is_an_error(self, two_taps):
         text, err = self._call(query="commit", tap="nope")

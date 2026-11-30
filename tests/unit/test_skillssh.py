@@ -360,6 +360,33 @@ class TestWiredIn:
         text, err = configuration._tool_search({"query": "zzqx"})
         assert not err and "On skills.sh" in text
         assert "review-pr  warpdotdev/common-skills" in text
+        # The miss names boost_discover_github itself; no reach note follows.
+        assert "tapped registr" not in text
+
+    def test_mcp_reach_note_closes_the_reply_after_the_block(self, asked,
+                                                             monkeypatch):
+        # The pinned order: local hits, ranking note, skills.sh, then how far
+        # the local search reached, as the reply's last line.
+        from boost_cli.commands import configuration
+        from boost_cli.core import mcp
+        monkeypatch.setenv("BOOST_SKILLS_SH", "1")
+        text, err = configuration._tool_search({"query": "jira"})
+        assert not err
+        assert text.splitlines()[-1] == mcp.reach_note(1)
+        assert (text.index("jira-integration") < text.index("On skills.sh")
+                < text.index("review-pr") < text.index(mcp.reach_note(1)))
+
+    def test_cli_reach_line_sits_with_the_footer_before_the_block(
+            self, asked, capsys):
+        # The CLI's order: rows, footer, reach line, then skills.sh. The
+        # reach line describes the local search, so it stays beside the
+        # footer that counts it rather than after another source's rows.
+        from boost_cli.commands import discovery
+        assert discovery.cmd_search(["jira", "--skills-sh"]) == 0
+        flat = " ".join(capsys.readouterr().out.split())
+        reach = flat.index("searched 1 tapped registry; `boost discover "
+                           "<terms>` searches GitHub")
+        assert flat.index("ranked by") < reach < flat.index("On skills.sh")
 
     def test_cli_json_says_the_flag_was_ignored(self, asked, capsys):
         from boost_cli.commands import discovery

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from ..errors import BoostError
 
@@ -483,7 +483,7 @@ COMPANIONS_SHOWN = 8
 
 
 def unreranked_note(ranker: str, cause: str, reason: str) -> str:
-    """boost_search's closing line when the LLM rerank did not run.
+    """boost_search's ranking line when the LLM rerank did not run.
 
     ``cause`` and ``reason`` are :func:`ai.unavailable_cause` and
     :func:`ai.unavailable_reason`. The line used to end "Configure
@@ -712,6 +712,73 @@ def overlap_note(installed_hits: int, total_hits: int) -> str:
             % (installed_hits, total_hits))
 
 
+def reach_note(tapped: int, *, kept: int | None = None,
+               config_error: str | None = None) -> str:
+    """How far a ``boost_search`` hit reply reached, and what reaches further.
+
+    The only search -> discover handoff was :func:`no_results`, and an empty
+    result never happens once dense vectors are built: measured on the 7
+    default taps, it pointed at discover for 0 of 10 true misses. A hit reply
+    is no evidence the right item was among the taps searched, so it carries
+    the pointer unconditionally, with the count that bounds what it saw — no
+    threshold, so nothing here needs calibrating.
+
+    ``tapped`` is the user's configured taps (:func:`builtin.configured_tap_count`),
+    and ``kept`` how many of them a ``tap``/``owner`` filter kept — what a
+    filtered search read; ``None`` means no filter, so all ``tapped``.
+
+    Zero tapped still gets a line, and it is the one that matters most. boost's
+    own tap answers a search there, and its two long descriptions match almost
+    any task, so the reply is two hits — and :func:`no_results` never runs on a
+    hit, while :func:`coverage_line` reaches only an agent that calls
+    boost_list. So the line says the search read boost's own items alone and
+    names the same setup command as those two, addressed to the user the same
+    way. That is the hit reply only: the empty reply on that machine is
+    :func:`no_results`' setup state, unchanged.
+
+    Two zeros say nothing. A filter that kept none of the user's taps (``tap``
+    naming boost's own) on a tapped machine: "nothing is tapped yet" would be
+    false, and the agent chose that source itself. And an unreadable
+    config.json (``config_error``): the tap list then reads as empty while an
+    index built from the user's real taps can still answer, and the setup
+    command is the advice :func:`config_problem` exists to refuse.
+    """
+    if config_error:
+        return ""
+    return _reach(tapped, kept, "boost_discover_github",
+                  "ask the user to run `boost tap --defaults` to add the "
+                  "recommended registries")
+
+
+def cli_reach_note(tapped: int, *, kept: int | None = None) -> str:
+    """:func:`reach_note` for `boost search`, naming its own commands.
+
+    The command is a placeholder rather than the query: this is chrome under
+    every result table, and echoing the query would make its width the
+    user's. The backtick span stays one token when ``output.wrap`` folds it.
+    The setup command is ``config.setup_hint``'s, the one CLI spelling of it.
+    No ``config_error``: `boost search` refuses an unreadable config.json
+    before it searches anything.
+    """
+    from . import config
+    return _reach(tapped, kept, "`boost discover <terms>`",
+                  config.setup_hint())
+
+
+def _reach(tapped: int, kept: int | None, discover: str, setup: str) -> str:
+    if tapped <= 0:
+        return ("searched only boost's own built-in items — nothing is tapped "
+                "yet, so %s; %s searches GitHub for SKILL.md repositories "
+                "beyond them" % (setup, discover))
+    searched = tapped if kept is None else kept
+    if searched <= 0:
+        return ""
+    return ("searched %d tapped %s; %s searches GitHub for SKILL.md "
+            "repositories beyond them"
+            % (searched, "registry" if searched == 1 else "registries",
+               discover))
+
+
 # What an agent is allowed to have read back to it out of its own query.
 #
 # The miss reply is the one an agent hits repeatedly while it rephrases, and
@@ -766,6 +833,19 @@ def echo(text: str, *, limit: int = QUERY_ECHO_CHARS) -> str:
     return (head.rsplit(" ", 1)[0] if " " in head else head[:limit]) + " …"
 
 
+def has_non_ascii_letter(terms: Iterable[str]) -> bool:
+    """True when a term the index dropped holds a letter outside ASCII.
+
+    The one dropped-term case with a remedy: ``rag.tokenize`` keeps ASCII runs
+    only, so a Chinese or Cyrillic query is a guaranteed local miss, while
+    GitHub's code search answered a Chinese query with Chinese-language
+    skills. ``C++`` and ``R`` are not that case — nothing reads them, so a
+    GitHub search for them spends a round trip on nothing. A letter, not any
+    non-ASCII character: a non-ASCII digit or dash is not a word in a script.
+    """
+    return any(ch.isalpha() and not ch.isascii() for t in terms for ch in t)
+
+
 def no_results(query: str, *, tapped: int,
                dropped: Sequence[str] = (), ignored: bool = False,
                config_error: str | None = None) -> str:
@@ -788,7 +868,9 @@ def no_results(query: str, *, tapped: int,
     that name the language — and an agent has no second query to try, which is
     what makes the wrong answer worse here than on the CLI. It reports what
     happened and the rule, so a retry is possible. The setup branch still wins:
-    an untapped machine could not have matched anything either way.
+    an untapped machine could not have matched anything either way. When a
+    dropped term is in a non-ASCII script (:func:`has_non_ascii_letter`) it
+    also names boost_discover_github, whose GitHub search does read it.
 
     ``ignored`` is the fourth: the query held only stopwords and punctuation
     (``rag.ignored_by_design``), which ``dropped`` leaves out on purpose, so
@@ -808,9 +890,12 @@ def no_results(query: str, *, tapped: int,
         shown = ", ".join("%r" % echo(t) for t in dropped[:ECHO_TERMS])
         if len(dropped) > ECHO_TERMS:
             shown += " and %d more" % (len(dropped) - ECHO_TERMS)
+        github = (", or call boost_discover_github with the same query — "
+                  "GitHub's code search reads non-ASCII text"
+                  if has_non_ascii_letter(dropped) else "")
         return ("%s did not reach the index, so nothing was searched — a term "
                 "needs 2 or more ASCII letters or digits. Retry with a "
-                "plain-word description of the task." % shown)
+                "plain-word description of the task%s." % (shown, github))
     if tapped > 0 and ignored:
         return ("%r holds only common words and punctuation, which the index "
                 "ignores, so nothing was searched. Retry with a plain-word "

@@ -307,7 +307,8 @@ class TestGhUnderCp1252:
         assert discovery.github_skill_search("lint", limit=5) == [{
             "repo": "o/r", "path": "skills/lint/SKILL.md",
             "url": "https://github.com/o/r/blob/main/skills/lint/SKILL.md",
-            "description": "\u041b\u0438\u043d\u0442\u0435\u0440 \u0434\u043b\u044f"}]
+            "description": "\u041b\u0438\u043d\u0442\u0435\u0440 \u0434\u043b\u044f",
+            "fragment": ""}]
         assert [a[:2] for a in launched] == [["gh", "api"]]
 
     def test_invalid_bytes_in_gh_output_are_replaced(self, cp1252, sandbox,

@@ -966,6 +966,33 @@ class TestTheEmptyCatalogAnswersDifferentlyFromAMiss:
         reply = mcp.no_results("R", tapped=4, dropped=["R"])
         assert "2 or more" in reply
 
+    def test_an_ascii_drop_keeps_its_wording_and_stays_off_github(self):
+        # `boost discover` on a query that never reached an index spends a
+        # network round trip on nothing (commands/discovery.py's empty state).
+        assert mcp.no_results("C++", tapped=4, dropped=["C++"]) == (
+            "'C++' did not reach the index, so nothing was searched — a term "
+            "needs 2 or more ASCII letters or digits. Retry with a plain-word "
+            "description of the task.")
+
+    def test_a_non_ascii_query_is_pointed_at_github(self):
+        # GitHub's code search answered a Chinese query with Chinese-language
+        # skills; the local tokenizer reads none of it.
+        assert mcp.no_results("代码审查", tapped=4, dropped=["代码审查"]) == (
+            "'代码审查' did not reach the index, so nothing was searched — a "
+            "term needs 2 or more ASCII letters or digits. Retry with a "
+            "plain-word description of the task, or call "
+            "boost_discover_github with the same query — GitHub's code "
+            "search reads non-ASCII text.")
+
+    def test_one_non_ascii_term_among_ascii_drops_is_enough(self):
+        reply = mcp.no_results("R 代码", tapped=4, dropped=["R", "代码"])
+        assert "boost_discover_github" in reply
+
+    def test_setup_state_outranks_a_non_ascii_query(self):
+        reply = mcp.no_results("代码", tapped=0, dropped=["代码"])
+        assert "boost tap --defaults" in reply
+        assert "boost_discover_github" not in reply
+
     def test_a_real_miss_is_unchanged_by_the_new_argument(self):
         assert (mcp.no_results("widgets", tapped=4, dropped=[])
                 == MISS % "'widgets'")
@@ -1431,6 +1458,125 @@ class TestOverlapNote:
         assert "5 of 5" in mcp.overlap_note(5, 5)
 
 
+class TestReachNote:
+    """Every search reply says how far it reached, and what reaches further.
+
+    The search -> discover handoff fired only on a literally empty result,
+    which never happens once dense vectors are built: it pointed at discover
+    for 0 of 10 true misses on the 7 default taps. So the hit reply carries
+    the pointer unconditionally, with the count that bounds what it saw.
+    """
+
+    def test_one_registry_is_singular(self):
+        assert mcp.reach_note(1) == (
+            "searched 1 tapped registry; boost_discover_github searches "
+            "GitHub for SKILL.md repositories beyond them")
+
+    def test_many_registries_are_plural(self):
+        assert mcp.reach_note(471) == (
+            "searched 471 tapped registries; boost_discover_github searches "
+            "GitHub for SKILL.md repositories beyond them")
+
+    def test_two_is_already_plural(self):
+        assert mcp.reach_note(2).startswith("searched 2 tapped registries; ")
+
+    SETUP = ("searched only boost's own built-in items — nothing is tapped "
+             "yet, so ask the user to run `boost tap --defaults` to add the "
+             "recommended registries; boost_discover_github searches GitHub "
+             "for SKILL.md repositories beyond them")
+    CLI_SETUP = ("searched only boost's own built-in items — nothing is "
+                 "tapped yet, so add the recommended registries with `boost "
+                 "quickstart`; `boost discover <terms>` searches GitHub for "
+                 "SKILL.md repositories beyond them")
+
+    @pytest.mark.parametrize("n", [0, -1])
+    def test_nothing_tapped_says_what_it_searched(self, n):
+        # boost's own tap still answers, and its two long descriptions match
+        # almost any task, so the hit reply is the one that most needs to
+        # say the shelf behind it is empty. The empty reply is no_results'.
+        assert mcp.reach_note(n) == self.SETUP
+        assert mcp.cli_reach_note(n) == self.CLI_SETUP
+
+    def test_each_surface_names_its_own_setup_command(self):
+        # MCP keys on the command no_results and coverage_line relay to the
+        # user; the CLI on config.setup_hint, the one CLI spelling.
+        from boost_cli.core import config
+        assert "`boost tap --defaults`" in mcp.no_results("q", tapped=0)
+        assert "`boost tap --defaults`" in mcp.reach_note(0)
+        assert config.setup_hint() in mcp.cli_reach_note(0)
+        assert "tap --defaults" not in mcp.cli_reach_note(0)
+
+    def test_a_filter_counts_the_taps_it_kept(self):
+        assert mcp.reach_note(5, kept=2) == mcp.reach_note(2)
+        assert mcp.reach_note(5, kept=1) == mcp.reach_note(1)
+        assert mcp.reach_note(3, kept=None) == mcp.reach_note(3)
+        assert mcp.cli_reach_note(5, kept=2) == mcp.cli_reach_note(2)
+        assert mcp.cli_reach_note(3, kept=None) == mcp.cli_reach_note(3)
+
+    @pytest.mark.parametrize("tapped", [1, 5])
+    @pytest.mark.parametrize("kept", [0, -1])
+    def test_a_filter_that_kept_only_the_builtin_says_nothing(self, tapped,
+                                                              kept):
+        # `tap="boost/builtin"` on a tapped machine: "nothing is tapped yet"
+        # would be false there, and the agent named the source itself.
+        assert mcp.reach_note(tapped, kept=kept) == ""
+        assert mcp.cli_reach_note(tapped, kept=kept) == ""
+
+    def test_nothing_tapped_wins_over_the_filter(self):
+        assert mcp.reach_note(0, kept=0) == self.SETUP
+        assert mcp.cli_reach_note(0, kept=0) == self.CLI_SETUP
+
+    @pytest.mark.parametrize("tapped", [0, 3])
+    def test_an_unreadable_config_says_nothing(self, tapped):
+        # The tap list then reads as empty while an index built from the
+        # user's real taps may still answer, and the setup command is the
+        # advice config_problem exists to refuse.
+        assert mcp.reach_note(tapped, config_error="invalid JSON") == ""
+
+    def test_the_cli_names_its_own_command(self):
+        assert mcp.cli_reach_note(1) == (
+            "searched 1 tapped registry; `boost discover <terms>` searches "
+            "GitHub for SKILL.md repositories beyond them")
+        assert mcp.cli_reach_note(471) == (
+            "searched 471 tapped registries; `boost discover <terms>` "
+            "searches GitHub for SKILL.md repositories beyond them")
+
+    def test_the_cli_line_names_no_mcp_tool(self):
+        assert "boost_discover_github" not in mcp.cli_reach_note(3)
+
+
+class TestNonAsciiLetter:
+    """The dropped terms a GitHub search could still read.
+
+    `rag.tokenize` keeps ASCII runs only, so a Chinese or Cyrillic query
+    tokenizes to nothing and is a guaranteed local miss; GitHub's code search
+    answered a Chinese query with Chinese-language skills. `C++` is a different
+    case: nothing reads it, so it is not sent anywhere.
+    """
+
+    def test_a_cjk_term_is_one(self):
+        assert mcp.has_non_ascii_letter(["代码审查"]) is True
+
+    def test_cyrillic_is_one(self):
+        assert mcp.has_non_ascii_letter(["тест"]) is True
+
+    def test_ascii_punctuation_and_short_words_are_not(self):
+        assert mcp.has_non_ascii_letter(["C++", "R", "c#"]) is False
+
+    def test_one_term_in_a_list_is_enough(self):
+        assert mcp.has_non_ascii_letter(["C++", "R", "代码"]) is True
+
+    def test_one_letter_inside_a_term_is_enough(self):
+        assert mcp.has_non_ascii_letter(["++é"]) is True
+
+    def test_a_non_ascii_digit_or_symbol_is_not_a_letter(self):
+        # Arabic-Indic digits and an em dash: non-ASCII, and not words.
+        assert mcp.has_non_ascii_letter(["١٢", "—", "★"]) is False
+
+    def test_nothing_is_nothing(self):
+        assert mcp.has_non_ascii_letter([]) is False
+
+
 class TestHitLineMarksWhatIsAlreadyInstalled:
     """A search reply that cannot tell you what you already have is what makes
     "I already have something" a guess rather than a reading."""
@@ -1555,10 +1701,16 @@ class TestSearchSaysHowTheOrderWasProduced:
                 self._run(monkeypatch, rag_result=None, frontmatter=entries,
                           **kw))
 
-    def test_both_branches_end_with_a_ranking_note(self, monkeypatch):
+    def test_both_branches_close_with_a_ranking_note_then_the_reach(
+            self, monkeypatch):
+        # The ranking note used to be the last line; the reach note
+        # (`mcp.reach_note`, one tap here) now follows it on both branches.
         for text in self._both_branches(monkeypatch,
                                         [self._entry("langchain-rag")]):
-            assert text.strip().splitlines()[-1].startswith("(ranked by ")
+            lines = text.strip().splitlines()
+            assert lines[-1] == mcp.reach_note(1)
+            assert lines[-2] == ""
+            assert lines[-3].startswith("(ranked by ")
 
     def test_the_fallback_names_the_scorer_that_actually_ran(self, monkeypatch):
         # Naming a specific wrong engine is worse than naming none — rag.rerank
@@ -1581,7 +1733,10 @@ class TestSearchSaysHowTheOrderWasProduced:
         text = self._run(monkeypatch, rag_result=None,
                          frontmatter=[self._entry("langchain-rag")])
         assert "did NOT run" in text
-        assert "description" not in text.splitlines()[-1]
+        ranking = [ln for ln in text.splitlines()
+                   if ln.startswith("(ranked by ")]
+        assert len(ranking) == 1
+        assert "description" not in ranking[0]
 
     def test_the_fallback_does_not_borrow_the_reranked_shape(self, monkeypatch):
         # The whole risk: ten lines that look exactly like a reranked ten, so
@@ -1629,6 +1784,96 @@ class TestSearchSaysHowTheOrderWasProduced:
         # branch. Neither the marker nor the overlap note may bolt onto it.
         for text in self._both_branches(monkeypatch, []):
             assert text == MISS % "'rag'"
+
+
+class TestSearchSaysHowFarItReached:
+    """`_tool_search` closes a hit reply with `mcp.reach_note`.
+
+    The count is the user's configured taps, the same number `no_results`
+    keys its setup sentence on, narrowed to the ones a ``tap``/``owner``
+    filter kept, since that is all the search read.
+    """
+
+    def _run(self, monkeypatch, *, taps, entries, **args):
+        from boost_cli.commands import configuration
+        monkeypatch.setattr(configuration.rag, "ensure", lambda: True)
+        monkeypatch.setattr(
+            configuration.rag, "search", lambda *_a, **_k: (
+                [{"entry": e} for e in entries], "BM25 full-content"))
+        monkeypatch.setattr(
+            configuration.registry, "list_taps",
+            lambda: [configuration.registry.Tap(name=n, url="https://x/" + n)
+                     for n in taps])
+        monkeypatch.setattr(configuration.catalog, "load_tap", lambda _t: [])
+        monkeypatch.setattr(configuration.lockfile, "all_installed", lambda: {
+            "skill": {}, "rule": {}, "workflow": {}})
+        text, is_err = configuration._tool_search({"query": "rag", **args})
+        assert is_err is False
+        return text
+
+    HIT: ClassVar[dict] = {"name": "langchain-rag", "kind": "skill",
+                           "description": "d", "tap": "a/x"}
+
+    def test_the_hit_reply_closes_with_it(self, monkeypatch):
+        text = self._run(monkeypatch, taps=["a/x"], entries=[self.HIT])
+        assert text.splitlines()[-1] == mcp.reach_note(1)
+        assert text.splitlines()[-2] == ""
+
+    def test_it_counts_the_user_taps_not_the_builtin(self, monkeypatch):
+        from boost_cli.core import builtin
+        text = self._run(monkeypatch,
+                         taps=[builtin.BUILTIN_TAP, "a/x", "b/y"],
+                         entries=[self.HIT])
+        assert text.splitlines()[-1] == mcp.reach_note(2)
+
+    def test_a_builtin_only_machine_is_told_what_it_searched(self,
+                                                             monkeypatch):
+        # boost's own tap answers almost any query, and no_results never runs
+        # on a hit: without this line the reply read as "the shelf has these
+        # two" on a machine whose shelf is empty.
+        from boost_cli.core import builtin
+        text = self._run(monkeypatch, taps=[builtin.BUILTIN_TAP],
+                         entries=[self.HIT])
+        lines = text.splitlines()
+        assert lines[-1] == mcp.reach_note(0)
+        assert lines[-2] == ""
+        assert lines[-3].startswith("(ranked by ")
+        assert text.count("boost tap --defaults") == 1
+
+    def test_a_filter_to_the_builtin_on_a_tapped_machine_says_nothing(
+            self, monkeypatch):
+        from boost_cli.core import builtin
+        text = self._run(monkeypatch, taps=[builtin.BUILTIN_TAP, "a/x"],
+                         entries=[self.HIT], tap=builtin.BUILTIN_TAP)
+        assert text.splitlines()[-1].startswith("(ranked by ")
+        assert "nothing is tapped yet" not in text
+
+    def test_an_unreadable_config_never_names_the_setup_command(
+            self, monkeypatch):
+        # An index built before the file broke can still answer while the tap
+        # list reads empty; config_problem is why the setup command is wrong.
+        from boost_cli.commands import configuration
+        monkeypatch.setattr(configuration.config, "check",
+                            lambda: "invalid JSON")
+        text = self._run(monkeypatch, taps=[], entries=[self.HIT])
+        assert text.splitlines()[-1].startswith("(ranked by ")
+        assert "boost tap --defaults" not in text
+
+    def test_a_tap_filter_counts_the_taps_it_searched(self, monkeypatch):
+        taps = ["a/x", "b/y", "a/z"]
+        text = self._run(monkeypatch, taps=taps, entries=[self.HIT],
+                         tap="a/x")
+        assert text.splitlines()[-1] == mcp.reach_note(1)
+        text = self._run(monkeypatch, taps=taps, entries=[self.HIT],
+                         owner="a")
+        assert text.splitlines()[-1] == mcp.reach_note(2)
+
+    def test_an_empty_reply_does_not_repeat_the_pointer(self, monkeypatch):
+        # The miss already names boost_discover_github; a second sentence
+        # saying so is the duplicate the empty branch must not carry.
+        text = self._run(monkeypatch, taps=["a/x"], entries=[])
+        assert text == MISS % "'rag'"
+        assert text.count("boost_discover_github") == 1
 
 
 class TestDoctorCountsWithoutBuildingTheList:

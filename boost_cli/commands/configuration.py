@@ -59,6 +59,7 @@ from ..core import (
 from ..core import (
     compact as compactplan,
 )
+from ..core import discovery as discovery_core
 from ..core import output as out
 from ..errors import AlreadyInstalled, BoostError
 from ._common import _s
@@ -1797,6 +1798,18 @@ def _tool_search(args: dict):
         lines.append(note)
     lines.append(_ranking_note(ranker))
     lines.extend(skillssh.section(query, owner=owner, tap=tap))
+    # Last, after skills.sh: how far the local search reached and what reaches
+    # further (mcp.reach_note). Hit replies only — every empty branch above
+    # either names boost_discover_github already or searched nothing. A
+    # tap/owner filter narrowed the corpus, so the count is the taps it kept.
+    # A machine with nothing tapped gets a line too: boost's own tap answers
+    # there, and no_results — the only reply naming its setup — never runs on
+    # a hit.
+    reach = mcp.reach_note(
+        tapped, kept=None if keep is None else builtin.configured_tap_count(keep),
+        config_error=config.check())
+    if reach:
+        lines.append("\n" + reach)
     return "\n".join(lines), False
 
 
@@ -2653,23 +2666,53 @@ def _tool_discover_github(args: dict):
     raw = args.get("limit")
     limit = int(raw) if isinstance(raw, (int, float)) and int(raw) > 0 else 20
     limit = min(limit, 100)
-    hits = discovery.github_skill_search(query, limit)
+    # The whole page, always: `limit` counts repositories, and code search
+    # ranks files with no per-repo cap, so asking GitHub for `limit` files
+    # and filtering afterwards returned fewer rows than asked for.
+    hits = discovery.github_skill_search(query, discovery._GH_PAGE)
     if hits is None:
-        return ("GitHub code search failed — check `gh auth status` and retry."), True
-    # The description promises repos nobody here has tapped yet.
-    hits, tapped = registry.untapped_repos(hits)
-    note = (("\n(%d already-tapped repo(s) not shown — boost_search covers "
-             "them)" % tapped) if tapped else "")
+        # What gh said, worded by gh_failure_hint and kept to one line: every
+        # failure used to read "check `gh auth status`", a rate limit too.
+        return ("GitHub code search failed — %s" % out.plain(
+            discovery_core.gh_failure_hint(
+                discovery.github_skill_search_error()))), True
+    # The same shaping as `boost discover`: real SKILL.md files only, repos
+    # nobody here has tapped (as the description promises), one row per repo
+    # naming its matched skills, and the cut to `limit` last.
+    rows, tapped, dropped = discovery_core.shape(
+        hits, discovery.tapped_predicate(), limit)
+    note = _discover_note(tapped, dropped)
     if not hits:
         return ("no SKILL.md repositories found on GitHub for %r%s"
                 % (query.strip() or "any query", note)), False
-    # No tool taps a repository, and tapping clones over the network and
-    # rewrites the user's tap list, so the reply says whose step it is. It
-    # used to end at the list, under a description promising registries
-    # "you can add", with nothing saying how.
-    return ("\n".join("%s — %s" % (h["repo"], h.get("description")
-                                   or h.get("path", "")) for h in hits)
-            + note + _TAP_IT), False
+    if not rows:
+        # GitHub did match; everything it matched was filtered out here. The
+        # wording above would read as "GitHub has nothing", which is false.
+        return ("no untapped SKILL.md repositories in GitHub's %d match(es) "
+                "for %r%s" % (len(hits), query.strip() or "any query",
+                              note)), False
+    # boost_install can tap (with `tap: true`), but tapping clones over the
+    # network and rewrites the user's tap list, so this reply, which only
+    # lists candidates, leaves that step to the user and says how. It used
+    # to end at the list, under a description promising registries "you can
+    # add", with nothing saying how. A row may quote the text that matched;
+    # mcp_rows then ends the block with the line saying that text is
+    # unreviewed.
+    return discovery_core.mcp_rows(rows) + note + _TAP_IT, False
+
+
+def _discover_note(tapped: int, dropped: int) -> str:
+    """The line saying what `boost_discover_github` left out, or "".
+
+    Only the nonzero parts, so a reply never carries "0 file(s) dropped".
+    """
+    parts = []
+    if tapped:
+        parts.append("%d already-tapped repo(s) not shown — boost_search "
+                     "covers them" % tapped)
+    if dropped:
+        parts.append("%d file(s) not named SKILL.md dropped" % dropped)
+    return ("\n(%s)" % "; ".join(parts)) if parts else ""
 
 
 _TAP_IT = ("\nTo add one, ask the user to run `boost tap <owner/repo>` — it "
@@ -2929,18 +2972,21 @@ REGISTRY.register(
     _tool_doctor)
 REGISTRY.register(
     "boost_discover_github",
-    "The move when boost_search comes back empty: search GitHub itself for "
-    "SKILL.md repositories nobody here has tapped yet, and get back registries "
-    "the user can add with `boost tap` to widen every future search. An empty "
-    "result means the corpus "
-    "has not caught up yet, not that the problem is unsolved (needs the `gh` "
-    "CLI; degrades to a hint when unavailable).",
+    "Search GitHub (code search) for SKILL.md files in repositories nobody "
+    "here has tapped yet, and get back one line per repository naming the "
+    "matched skill files: registries the user can add with `boost tap` to "
+    "widen every future search. boost_search reads only the registries "
+    "already tapped, so this is the move when its results do not fit the "
+    "task, not only when it comes back empty: a weak or empty search means "
+    "the corpus has not caught up yet, not that the problem is unsolved "
+    "(needs the `gh` CLI; degrades to a hint when unavailable).",
     {"type": "object",
      "properties": {
          "query": {"type": "string",
                    "description": "optional extra search terms (topic, language)"},
          "limit": {"type": "integer",
-                   "description": "max repositories to return (default 20)"}}},
+                   "description": "max repositories to return (default 20, "
+                                  "at most 100)"}}},
     _tool_discover_github)
 
 # Back-compat shim: the functional tests reference this name. The `_MCP_TOOLS`
