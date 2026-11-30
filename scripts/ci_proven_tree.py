@@ -14,8 +14,10 @@ that equality. Skipping is allowed only when all three facts hold:
 
 1. an associated PR *into main* has a head commit whose tree is byte-identical
    to this commit's tree (so the code on ``main`` is the code that PR's CI ran).
-   A PR aimed at another branch is not counted: its ``pull_request`` run built
-   the PR merged into *that* base, a different tree from the one that landed;
+   A PR aimed at another branch is not counted: its ``pull_request`` run merged
+   the PR into *that* base and planned against it, so the tree it built may
+   differ from the one that landed, and even an identical one proves nothing
+   about ``main`` (fact 2);
 2. that head's newest ``ci`` run, on the ``pull_request`` event, is a
    first-attempt run (but see THE MUTATION VERDICT OF A RE-RUN below) that
    concluded ``success`` and was created at most 13 days
@@ -316,9 +318,9 @@ MAX_NIGHTLY_AGE = timedelta(hours=48)
 # young enough to prove never loses the record of what it built first.
 MAX_PR_RUN_AGE = timedelta(days=13)
 
-# The artifact every `pull_request` run of ci.yml uploads, suffixed with the
-# tree of the merge commit it checked out. ci.yml spells the same prefix; the
-# test of that step reads it from here.
+# The artifact every `pull_request` run of ci.yml into main uploads,
+# suffixed with the tree of the merge commit it checked out. ci.yml spells
+# the same prefix; the test of that step reads it from here.
 TESTED_TREE_ARTIFACT = "tested-tree-"
 
 # How far ahead of the runner's clock a run's created_at may be before it is

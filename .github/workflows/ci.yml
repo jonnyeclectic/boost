@@ -182,12 +182,20 @@ jobs:
       - name: record the tree this pull_request run builds
         id: tested
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          # Compared again in bash: an expression's `==` ignores case, and a
+          # lower branch named `Main` is not main.
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          if [ "$BASE_REF" != main ]; then
+            echo "base $BASE_REF is not main: this run records no tree"
+            exit 0
+          fi
           tree="$(git rev-parse --verify 'HEAD^{tree}')"
           printf '%s\n' "$tree" > "$RUNNER_TEMP/tested-tree"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: publish the tree this run builds (proves a push of it)
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        if: steps.tested.outputs.tree != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tested-tree-${{ steps.tested.outputs.tree }}
