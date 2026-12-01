@@ -251,8 +251,8 @@ _CONFIG_NAMES = frozenset((*ms.PYTEST_CONFIG_NAMES, "conftest.py", "pyproject.to
 #: The second reason of an exempt plan (see ``mutated_inputs``). It names who
 #: holds the 80% for the tree instead, so the `mutation` summary of a skip
 #: says whose green it is.
-EXEMPT_REASON = ("exempt: only test modules, test data or non-mutation CI changed, "
-                 "which mutate nothing; the nightly whole-codebase run scores this tree, "
+EXEMPT_REASON = ("exempt: only test modules, test or package data, or non-mutation CI "
+                 "changed, which mutate nothing; the nightly whole-codebase run scores this tree, "
                  "and while it is red or stale every push to main runs the full set")
 
 
@@ -276,12 +276,16 @@ def mutated_inputs(changed: list[str]) -> list[str]:
     * a path ``is_relevant`` already ignores (docs, other workflows, ...);
     * under ``tests/``, a file that is not Python (fixture data, golden sets,
       ``smoke.sh``, the visual harness's pages) or a test module ``test_*.py``;
+    * under ``boost_cli/data/``, a file that is not Python (owner decision
+      D13, 2026-12-01): the registry, rule and skill files the wheel ships. A
+      data file adds no mutant; it can move a verdict only the way a test
+      edit can, and the nightly scores that;
     * ``.github/workflows/ci.yml`` -- valid only beside ``full_run_reasons``
       finding ``jobs.mutation*`` unchanged and ``diff_plan`` finding the rest
       of the file outside the other jobs unchanged.
 
-    Everything else is returned: anything under ``boost_cli/`` (a data file
-    too, until the owner approves D13; a non-core module changes which core
+    Everything else is returned: anything else under ``boost_cli/`` (Python
+    under ``boost_cli/data/`` included; a non-core module changes which core
     mutants the suite reaches), every other ``.py`` under ``tests/`` (a helper
     such as ``tests/unit/_x.py`` or an ``__init__.py`` reaches every test that
     imports it, and ``full_run_reasons`` only knows ``tests/_*.py``), a pytest
@@ -296,6 +300,8 @@ def mutated_inputs(changed: list[str]) -> list[str]:
             return False
         if path.startswith("tests/"):
             return not path.endswith(".py") or fnmatch.fnmatchcase(name, "test_*.py")
+        if path.startswith("boost_cli/data/"):
+            return not path.endswith(".py")
         return path == CI_YML or not ms.is_relevant([path])
 
     return [path for path in changed if not exempt(path)]

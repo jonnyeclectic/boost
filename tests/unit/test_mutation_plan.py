@@ -854,6 +854,9 @@ def test_an_empty_shadow_scope_plans_full_alone(tmp_path, git_repo):
     # paths `is_relevant` already ignores
     "README.md", "docs/roadmap/items/x.md", "scripts/mutation_weights.json",
     ".github/workflows/publish.yml", "scripts/ci_proven_tree.py",
+    # package data that is not Python (owner decision D13, 2026-12-01)
+    "boost_cli/data/registries.json", "boost_cli/data/x.txt",
+    "boost_cli/data/rules/boost-first.mdc", "boost_cli/data/skills/x/SKILL.md",
 ])
 def test_a_path_that_mutates_nothing_is_exempt(path):
     assert mp.mutated_inputs([path]) == []
@@ -861,8 +864,12 @@ def test_a_path_that_mutates_nothing_is_exempt(path):
 
 @pytest.mark.parametrize("path", [
     "boost_cli/core/store.py", "boost_cli/core/sub/x.py", "boost_cli/commands/install.py",
-    # boost_cli/data stays full until the owner decides D13.
-    "boost_cli/data/registries.json", "boost_cli/data/x.txt",
+    # Python under boost_cli/data is code, not data (D13 exempts only the
+    # rest), and a pytest config file is one wherever it sits; anything
+    # else under boost_cli/ that is not boost_cli/data is not data either.
+    "boost_cli/data/x.py", "boost_cli/data/sub/__init__.py", "boost_cli/data/conftest.py",
+    "boost_cli/data/pytest.ini", "boost_cli/x.json", "boost_cli/core/x.json",
+    "boost_cli/database/x.json", "boost_cli/data",
     # Python under tests/ that is not a test module reaches every test that
     # imports it; full_run_reasons knows tests/_*.py alone.
     "tests/unit/_helpers.py", "tests/_support.py", "tests/make_fixture.py",
@@ -882,7 +889,7 @@ def test_a_path_that_reaches_the_mutants_holds_the_full_run(path):
 
 def test_one_held_path_holds_the_whole_change():
     assert mp.mutated_inputs(["tests/unit/test_a.py", "boost_cli/data/x.json",
-                              "README.md"]) == ["boost_cli/data/x.json"]
+                              "boost_cli/data/x.py", "README.md"]) == ["boost_cli/data/x.py"]
 
 
 _TEST_MODULE = "def test_a():\n    assert True\n"
@@ -920,16 +927,32 @@ def test_an_exempt_pr_that_changed_only_tests_plans_none(tmp_path, git_repo):
 
 
 @pytest.mark.usefixtures("needs_mutmut")
+def test_an_exempt_pr_that_changed_only_package_data_plans_none(tmp_path, git_repo):
+    # Owner decision D13 (2026-12-01): a data file adds no mutant. It can move
+    # a verdict only the way a test edit can, and the nightly scores that.
+    head = git_repo.head({"boost_cli/data/registries.json": "{}\n",
+                          "boost_cli/data/rules/x.mdc": "x\n",
+                          "tests/unit/test_m.py": _TEST_MODULE})
+    plan = plan_exempt(tmp_path, git_repo, head)
+    assert plan == {"gate_set": None, "sets": {}, "reasons": [
+        "diff scope: no boost_cli/core function changed", mp.EXEMPT_REASON]}
+    assert "package data" in mp.EXEMPT_REASON
+    # Without the flag (the merge queue, the nightly) it runs in full, as before.
+    plain = plan_diff(tmp_path, git_repo, head, "--shadow")
+    assert plain["gate_set"] == "full" and set(plain["sets"]) == {"full"}
+
+
+@pytest.mark.usefixtures("needs_mutmut")
 @pytest.mark.parametrize("files", [
     {"tests/unit/_helper.py": "X = 1\n"},
     {"tests/_support.py": "X = 1\n"},
     {"tests/unit/tox.ini": "[pytest]\naddopts = -x\n"},
-    {"boost_cli/data/x.json": "{}\n"},
+    {"boost_cli/data/x.py": "X = 1\n"},
     {"boost_cli/commands/x.py": "X = 1\n"},
     {"boost_cli/core/m.py": _M_BASE + "\nLIMIT = 3\n"},
     {"boost_cli/core/n.py": None},
     {"pyproject.toml": "[project]\nname = 'x'\n"},
-], ids=["helper", "shared-support", "nested-pytest-config", "core-data", "non-core",
+], ids=["helper", "shared-support", "nested-pytest-config", "data-python", "non-core",
         "core-module-level", "core-deleted", "pyproject"])
 def test_an_exempt_pr_that_reaches_the_mutants_still_runs_full(tmp_path, git_repo, files):
     # A second core module, so deleting one leaves the full pack something.

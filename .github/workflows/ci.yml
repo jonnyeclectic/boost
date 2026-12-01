@@ -1582,8 +1582,8 @@ jobs:
       # ...) makes `diff --shadow` return the full plan alone -- including on
       # the PR that edits these lines -- and so does an empty diff scope, so
       # no shadow report compares nothing. A pull request with an empty scope
-      # that changed only test modules, test data or non-mutation CI plans
-      # none instead (`--exempt-unmutated`); its push is proven only while
+      # that changed only test modules, test or package data, or non-mutation
+      # CI plans none instead (`--exempt-unmutated`); its push is proven only while
       # the nightly is green and fresh (ci_proven_tree.py, fact 3).
       #
       # A full nightly (not idle, first attempt) plans `nightly`: the same full
@@ -1656,8 +1656,9 @@ jobs:
                 # No base (unfetched, or an empty SHA) widens to full.
                 #
                 # A pull request whose scope is empty and whose paths mutate
-                # nothing (test modules, test data, non-mutation CI: see
-                # mutated_inputs) plans none (owner decision D12, 2026-11-30);
+                # nothing (test modules, test or package data, non-mutation CI:
+                # see mutated_inputs) plans none (owner decisions D12, 2026-11-30,
+                # and D13, 2026-12-01);
                 # the nightly holds the score. A pull request only: the queue
                 # keeps today's plan. And only one into main: a stacked PR's
                 # diff is against its lower branch, whose core changes main
