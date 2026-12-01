@@ -36,6 +36,10 @@ from boost_cli.core import (
 from boost_cli.errors import BoostError
 
 ISO = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+# A stamp no test run can produce as `now`: a test that checks a stored
+# `installed_at` survives seeds this, because comparing two `now` stamps of
+# one-second resolution passes whenever both land in the same second.
+PAST = "2019-06-06T06:06:06Z"
 # Keep insertion order in step with config.DEFAULTS["agents"] — several tests
 # assert the linked list exactly, and that list follows enabled_agents() order.
 AGENT_DIRS = {"claude-code": ".claude", "windsurf": ".windsurf",
@@ -3088,9 +3092,14 @@ class TestProjectSkills:
         from boost_cli.core import projectlock
         repo = self._repo(tmp_path)
         store.install(entry, scope="project", base=str(repo))
-        first = projectlock.get_skill(repo, "brainstorming")["installed_at"]
+        # A fixed past stamp, not the first install's own: the two installs
+        # usually land in the same second (stamps have 1 s resolution), so a
+        # reinstall that wrongly took `now` matched anyway, and the mutant
+        # that drops the stored value was killed only when the clock ticked.
+        row = projectlock.get_skill(repo, "brainstorming")
+        projectlock.set_skill(repo, "brainstorming", {**row, "installed_at": PAST})
         store.install(entry, scope="project", base=str(repo), force=True)
-        assert projectlock.get_skill(repo, "brainstorming")["installed_at"] == first
+        assert projectlock.get_skill(repo, "brainstorming")["installed_at"] == PAST
 
     def test_symlinked_agent_dir_cannot_escape_the_repo(self, entry, tmp_path):
         """A committed ``.claude/skills`` symlink pointing outside the repo must

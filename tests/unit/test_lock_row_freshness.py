@@ -327,7 +327,12 @@ class TestReinstallCarriesTheFreshRow:
     def test_a_tag_and_pin_landed_during_the_copy_survive(self, boost,
                                                           installed,
                                                           monkeypatch):
-        installed_at = _row()["installed_at"]
+        # A fixed past stamp, not the install's own `now`: a reinstall that
+        # wrongly stamped `now` would match that whenever both land in the
+        # same second (stamps have 1 s resolution).
+        installed_at = "2019-06-06T06:06:06Z"
+        lockfile.update_skill("brainstorming",
+                              lambda row: row.update(installed_at=installed_at))
         _interleave(monkeypatch, store, "check_existing",
                     _set(tags=["keep"], pinned=True, commit_pin="abc"))
         boost("reinstall", "brainstorming")
@@ -364,7 +369,10 @@ class TestReinstallCarriesTheFreshRow:
             "---\nname: keep-local\ndescription: keep\n---\n# keep\n",
             encoding="utf-8")
         store.install_from_path(src)
-        installed_at = lockfile.get_skill("keep-local")["installed_at"]
+        # A fixed past stamp, for the reason in the test above.
+        installed_at = "2019-06-06T06:06:06Z"
+        lockfile.update_skill("keep-local",
+                              lambda row: row.update(installed_at=installed_at))
         _interleave(monkeypatch, store, "_copy_skill",
                     lambda: lockfile.update_skill(
                         "keep-local", lambda row: row.update(tags=["keep"])))
