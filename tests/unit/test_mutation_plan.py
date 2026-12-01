@@ -969,7 +969,8 @@ def test_no_exemption_while_the_tree_tracks_a_symlink(tmp_path, git_repo, link, 
 
 
 def test_tracked_symlinks_reads_the_mode_not_the_name(tmp_path, git_repo):
-    head = git_repo.head({"boost_cli/data/120000 x.txt": "x\n", "tests/a\tb.txt": "y\n"})
+    # Names every platform can create (Windows refuses a tab in a path).
+    head = git_repo.head({"boost_cli/data/120000 x.txt": "x\n", "tests/120000": "y\n"})
     assert mp.tracked_symlinks(git_repo.root, head) == []
 
 
