@@ -2338,6 +2338,9 @@ def _copy_skill(src: Path, dest: Path, *, within: Path | None = None,
     With ``keep_old`` a list, the moved-aside original is appended to it
     rather than deleted, so a caller whose later step fails can swap it back
     (:func:`_restore_old_copy`); deleting it is then that caller's job.
+
+    A store it cannot write raises :class:`BoostError` naming the directory,
+    never a raw ``PermissionError``.
     """
     dest = Path(dest)
     # Staging needs to *write* next to dest, and a store that cannot be written
