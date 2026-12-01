@@ -1266,7 +1266,8 @@ jobs:
   # whole-codebase run on main has a green `mutation` -- fact 3's reading,
   # an idle one only while its inheritance holds). Either `proven` vouches
   # for this tree's mutation verdict (`mutation_proven`: `skip`, or a re-run
-  # PR run whose mutation jobs all ran once, in attempt 1, and passed) -- the
+  # PR run whose mutation verdict, and every leg its plan emitted (if any),
+  # ran once, in attempt 1, and passed) -- the
   # plan is `none` with the reason "proven by PR run
   # <id>", no stats are collected, no shard starts and `mutation` reports the
   # planner's reason -- or the diff from github.event.before cannot move the
@@ -1400,13 +1401,15 @@ jobs:
           #
           # MUTATION_PROVEN is the same proof for the mutation verdict alone,
           # with the same base rule: the PR run is a re-run whose mutation
-          # jobs all ran once, in attempt 1, and passed (approved
-          # 2026-11-24). `tests` reads SKIP only, so that push runs its suite;
+          # verdict, and every leg its plan emitted (if any), ran once, in
+          # attempt 1, and passed (approved 2026-11-24; D3c, 2026-12-01, for
+          # diff legs and a plan of none). `tests` reads SKIP only, so that
+          # push runs its suite;
           # this step is the one place MUTATION_PROVEN is read.
           if [ "$EVENT" = push ] && { [ "$SKIP" = true ] || [ "$MUTATION_PROVEN" = true ]; }; then
             if [ "$BASE_GREEN" = true ]; then
               if [ "$SKIP" != true ]; then
-                echo "mutation proven by PR run $PR_RUN_ID, a re-run whose mutation jobs all ran in its first attempt (its tests run here)"
+                echo "mutation proven by PR run $PR_RUN_ID, a re-run whose mutation verdict and planned legs, if any, all ran in its first attempt (its tests run here)"
               fi
               echo "proven by PR run $PR_RUN_ID — nothing to collect"
               echo "relevant=false" >> "$GITHUB_OUTPUT"

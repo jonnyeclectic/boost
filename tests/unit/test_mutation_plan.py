@@ -943,6 +943,37 @@ def test_an_exempt_pr_that_changed_only_package_data_plans_none(tmp_path, git_re
 
 
 @pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("link, target", [
+    ("boost_cli/core/x.py", "boost_cli/data/x.txt"),     # D13's directory
+    ("tests/unit/_x.py", "tests/unit/data/x.txt"),        # D12's
+])
+def test_no_exemption_while_the_tree_tracks_a_symlink(tmp_path, git_repo, link, target):
+    # mutmut and pytest follow a symlink, so changing its target, a path the
+    # exemption calls data, changes the code it points from. No symlink is
+    # tracked today; one present makes every empty-scope PR run full.
+    src = git_repo.root / link
+    try:
+        src.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(os.path.relpath(git_repo.root / target, src.parent), src)
+    except OSError:
+        pytest.skip("this platform cannot create a symlink")
+    git_repo.base = git_repo.head({target: "def f(x):\n    return x + 1\n"})
+    assert mp.tracked_symlinks(git_repo.root, git_repo.base) == [link]
+    head = git_repo.head({target: "def f(x):\n    return x * 2 + 1\n"})
+    plan = plan_exempt(tmp_path, git_repo, head)
+    assert plan["gate_set"] == "full" and "full" in plan["sets"]
+    assert mp.EXEMPT_REASON not in plan["reasons"]
+    assert plan["reasons"][-1] == (
+        "not exempt: the tree tracks a symlink, through which a change to a path "
+        "that mutates nothing can change code: %s" % link)
+
+
+def test_tracked_symlinks_reads_the_mode_not_the_name(tmp_path, git_repo):
+    head = git_repo.head({"boost_cli/data/120000 x.txt": "x\n", "tests/a\tb.txt": "y\n"})
+    assert mp.tracked_symlinks(git_repo.root, head) == []
+
+
+@pytest.mark.usefixtures("needs_mutmut")
 @pytest.mark.parametrize("files", [
     {"tests/unit/_helper.py": "X = 1\n"},
     {"tests/_support.py": "X = 1\n"},

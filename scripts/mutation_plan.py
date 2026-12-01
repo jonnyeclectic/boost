@@ -200,6 +200,25 @@ def changed_paths(root: Path, base: str, head: str) -> list[str]:
     return [p for p in out.decode("utf-8").split("\0") if p]
 
 
+def tracked_symlinks(root: Path, rev: str) -> list[str]:
+    """Every path ``rev`` tracks as a symlink (git mode ``120000``), sorted.
+
+    Read from the mode, never the name. A symlink defeats ``mutated_inputs``:
+    mutmut and pytest follow it, so a change to its target -- a path the
+    exemption calls data, ``boost_cli/data/x.txt`` or ``tests/unit/data/x`` --
+    changes the module or helper it is linked from, whose own path git
+    reports unchanged. The repo tracks none (2026-12-01), so ``diff_plan``
+    simply gives up the exemption while any exists.
+    """
+    out = _git(root, "ls-tree", "-r", "-z", "--full-tree", rev)
+    links = []
+    for entry in out.decode("utf-8").split("\0"):
+        meta, _, path = entry.partition("\t")
+        if meta.split(" ")[0] == "120000":
+            links.append(path)
+    return sorted(links)
+
+
 def diff_base(root: Path, event: str, sha: str, *, base_sha: str,
               head_sha: str) -> tuple[str, str]:
     """The commit to diff ``sha`` against, and a line saying how it was chosen.
@@ -404,15 +423,20 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
     # "core changed, no function body did" answer the binding gate needs.
     if shadow and not total:
         # `changed` empty is a diff git could not describe: never exempt.
+        held: list[str] = []
         if exempt_unmutated and changed and not mutated_inputs(changed) and (
                 CI_YML not in changed
                 or md.ci_outside_mutation_jobs(read("base", CI_YML))
                 == md.ci_outside_mutation_jobs(read("head", CI_YML))):
-            exempt = none_plan(why)
-            exempt["reasons"].append(EXEMPT_REASON)
-            return exempt
+            links = tracked_symlinks(root, head)
+            if not links:
+                exempt = none_plan(why)
+                exempt["reasons"].append(EXEMPT_REASON)
+                return exempt
+            held = ["not exempt: the tree tracks a symlink, through which a change to a "
+                    "path that mutates nothing can change code: %s" % ", ".join(links[:5])]
         return full_plan(root, shards, [why, "shadow: the diff scope is empty, "
-                                             "nothing to compare; full only"],
+                                             "nothing to compare; full only", *held],
                          ledger_eligible=True)
     plan: dict[str, Any] = {
         "gate_set": "diff",
