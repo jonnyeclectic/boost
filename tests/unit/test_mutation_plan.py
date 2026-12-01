@@ -29,6 +29,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 
 import _tapped_support
 import pytest
@@ -617,30 +618,71 @@ def test_diff_plan_never_emits_an_empty_shard(tmp_path, git_repo):
 
 @pytest.mark.usefixtures("needs_mutmut")
 def test_no_diff_shard_names_more_than_max_names(tmp_path, git_repo, monkeypatch):
-    # The cap on one shard's argv. Lowered so a small fixture reaches it: the
-    # scope (a, b) packs one function per shard when MAX_NAMES is the larger
-    # function's count, and goes full when it is below it.
+    # The cap on one shard's argv. Lowered so a small fixture reaches it:
+    # names split across legs (Task 4), so at one name per leg the scope
+    # (a, b) still fits 16 legs, and goes full only once the legs are capped
+    # below its count.
     md = mp._load_diff()
     monkeypatch.setattr(mp, "_load_diff", lambda: md)
     head = git_repo.head({"boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
     counts = mp.diff_plan(git_repo.root, git_repo.base, head,
                           git_repo.stats)["sets"]["diff"]["counts"]
-    widest = max(counts.values())
-    assert sum(counts.values()) > widest, "the fixture must need two shards"
+    total = sum(counts.values())
+    assert 2 < total <= md.MAX_SHARDS, "the fixture must fit 16 one-name legs"
 
-    monkeypatch.setattr(md, "MAX_NAMES", widest)
+    monkeypatch.setattr(md, "MAX_NAMES", 1)
     plan = mp.diff_plan(git_repo.root, git_repo.base, head, git_repo.stats)
     assert plan["gate_set"] == "diff"
-    assert len(plan["sets"]["diff"]["shards"]) == 2
-    assert all(len(s) <= widest for s in plan["sets"]["diff"]["shards"])
+    assert sorted(len(s) for s in plan["sets"]["diff"]["shards"]) == [1] * total
 
-    monkeypatch.setattr(md, "MAX_NAMES", widest - 1)
+    monkeypatch.setattr(md, "MAX_SHARDS", 2)
     plan = mp.diff_plan(git_repo.root, git_repo.base, head, git_repo.stats, shards=2)
     assert plan["gate_set"] == "full"
     assert plan["reasons"] == [
-        "diff scope: %d mutants in 2 functions do not pack into %d shards of at "
-        "most %d mutant names" % (sum(counts.values()), md.MAX_SHARDS, widest - 1)]
+        "diff scope: %d mutants in 2 functions do not pack into 2 shards of at "
+        "most 1 mutant names" % total]
     assert plan["ledger_eligible"] is True
+
+
+def _timed(monkeypatch, ms_per_name):
+    """Every scoped function measured at `ms_per_name`, and the global mean too."""
+    md = mp._load_diff()
+    monkeypatch.setattr(mp, "_load_diff", lambda: md)
+    monkeypatch.setattr(md, "ms_per_mutant",
+                        lambda root, functions: dict.fromkeys(functions, ms_per_name))
+    monkeypatch.setattr(md, "global_ms_per_mutant", lambda root: ms_per_name)
+    return md
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_diff_plan_says_how_long_its_slowest_leg_should_take(tmp_path, git_repo, monkeypatch):
+    head = git_repo.head({"boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
+    untimed = plan_diff(tmp_path, git_repo, head)
+    assert untimed["reasons"][0].endswith("; slowest leg not predicted (no recorded times)")
+    md = _timed(monkeypatch, 60000.0 * 4)
+    plan = mp.diff_plan(git_repo.root, git_repo.base, head, git_repo.stats)
+    total = plan["sets"]["diff"]["mutants"]
+    slowest = max(md.ms.runner_minutes(60000.0 * 4 * len(leg))
+                  for leg in plan["sets"]["diff"]["shards"])
+    assert slowest <= md.LEG_BUDGET_MINUTES
+    assert plan["reasons"] == [
+        "diff scope: %d mutants in 2 functions (changed + direct callers), %d shards; "
+        "slowest leg predicted %.0f min" % (total, len(plan["sets"]["diff"]["shards"]),
+                                            slowest)]
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_scope_too_heavy_for_its_legs_names_the_overshoot(tmp_path, git_repo, monkeypatch):
+    # Every name alone outlasts the budget: the plan stays diff, and says so.
+    head = git_repo.head({"boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
+    md = _timed(monkeypatch, 10.0 ** 9)
+    plan = mp.diff_plan(git_repo.root, git_repo.base, head, git_repo.stats)
+    assert plan["gate_set"] == "diff"
+    legs = plan["sets"]["diff"]["shards"]
+    assert sorted(len(leg) for leg in legs) == [1] * plan["sets"]["diff"]["mutants"]
+    assert plan["reasons"][0].endswith(
+        "slowest leg predicted %.0f min, over the 26-min budget at the 16-leg cap"
+        % md.ms.runner_minutes(10.0 ** 9))
 
 
 @pytest.mark.usefixtures("needs_mutmut")
@@ -769,12 +811,15 @@ def test_a_diff_plan_that_is_not_a_shadow_plans_full_alone(tmp_path, git_repo, m
            "the diff since %s plans no shadow: r" % git_repo.base[:12])
 
 
-def test_a_full_run_trigger_since_the_base_plans_full_alone(tmp_path, git_repo):
-    # No mutmut needed: the trigger answers before any mutant is counted.
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_full_run_trigger_with_no_core_change_since_the_base_plans_full_alone(
+        tmp_path, git_repo):
+    # A trigger still shadows the diff scope (D14), and here that scope is empty.
     head = git_repo.head({"scripts/mutation_new.py": "x = 1\n"})
     _alone(nightly(tmp_path, git_repo, git_repo.base, head), git_repo,
-           "the diff since %s plans no shadow: scripts/mutation_new.py changed"
-           % git_repo.base[:12])
+           "the diff since %s plans no shadow: scripts/mutation_new.py changed; no diff "
+           "shadow: diff scope: no boost_cli/core function changed; shadow: the diff scope "
+           "is empty, nothing to compare; full only" % git_repo.base[:12])
 
 
 def test_a_nightly_shadow_marks_the_diff_set_advisory(tmp_path, git_repo, monkeypatch):
@@ -843,6 +888,105 @@ def test_an_empty_shadow_scope_plans_full_alone(tmp_path, git_repo):
     _alone(nightly(tmp_path, git_repo, git_repo.base, head), git_repo,
            "the diff since %s plans no shadow: %s" % (git_repo.base[:12],
                                                       "; ".join(plan["reasons"])))
+
+
+# -- a forced full run still shadows its diff scope (owner decision D14, 2026-12-01)
+
+_D14 = ("shadow (owner decision D14): the full run is forced, so the diff set runs "
+        "alongside it as a comparison only")
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_forced_full_run_still_shadows_its_diff_scope(tmp_path, git_repo):
+    head = git_repo.head({"scripts/mutation_new.py": "x = 1\n",
+                          "boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
+    plan = plan_diff(tmp_path, git_repo, head, "--shadow")
+    assert plan["gate_set"] == "full"
+    assert set(plan["sets"]) == {"full", "diff"}
+    # The gating set is exactly the full run the trigger forced.
+    assert plan["sets"]["full"] == mp.full_plan(git_repo.root, 2, [])["sets"]["full"]
+    assert plan["sets"]["diff"]["counts"] == {"boost_cli.core.m.x_a": mock.ANY,
+                                              "boost_cli.core.m.x_b": mock.ANY}
+    assert plan["reasons"][0] == "scripts/mutation_new.py changed"
+    assert plan["reasons"][1].startswith("diff scope: ")
+    assert plan["reasons"][-1] == _D14
+    # A full-run trigger never uses the survivor ledger (its design, risk 3).
+    assert plan["ledger_eligible"] is False
+    assert mp._load_diff().validate_plan(plan)[1] == []
+    # Without --shadow (a binding diff gate) a trigger is still the full run alone.
+    assert set(plan_diff(tmp_path, git_repo, head)["sets"]) == {"full"}
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_forced_shadow_of_an_empty_scope_plans_full_alone(tmp_path, git_repo):
+    head = git_repo.head({"scripts/mutation_new.py": "x = 1\n"})
+    plan = plan_diff(tmp_path, git_repo, head, "--shadow", "--exempt-unmutated")
+    assert set(plan["sets"]) == {"full"} and plan["gate_set"] == "full"
+    assert plan["reasons"] == [
+        "scripts/mutation_new.py changed",
+        "no diff shadow: diff scope: no boost_cli/core function changed; shadow: the "
+        "diff scope is empty, nothing to compare; full only"]
+    assert plan["ledger_eligible"] is False
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_forced_shadow_of_a_blind_function_plans_full_alone(tmp_path, git_repo):
+    # A changed function with no mutants has unknown callers: no honest shadow.
+    head = git_repo.head({"scripts/mutation_new.py": "x = 1\n",
+                          "boost_cli/core/m.py": _M_BASE + "\n\ndef d():\n    pass\n"})
+    plan = plan_diff(tmp_path, git_repo, head, "--shadow")
+    assert set(plan["sets"]) == {"full"}
+    assert plan["reasons"] == [
+        "scripts/mutation_new.py changed",
+        "no diff shadow: changed function has no mutants, so its callers are unknown: "
+        "boost_cli.core.m.x_d"]
+    assert plan["ledger_eligible"] is False
+
+
+def test_a_forced_shadow_whose_planner_fails_plans_full_alone(tmp_path, git_repo, monkeypatch):
+    md = mp._load_diff()
+    monkeypatch.setattr(mp, "_load_diff", lambda: md)
+
+    def boom(*a, **k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(md, "diff_scope", boom)
+    head = git_repo.head({"scripts/mutation_new.py": "x = 1\n",
+                          "boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
+    plan = mp.diff_plan(git_repo.root, git_repo.base, head, git_repo.stats, shadow=True,
+                        shards=2)
+    assert plan == mp.full_plan(git_repo.root, 2, [
+        "scripts/mutation_new.py changed",
+        "no diff shadow: the diff planner failed (RuntimeError)"])
+    # Unforced, the same failure still fails the planner: never under-scope.
+    plain = git_repo.head({"boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 3")})
+    with pytest.raises(RuntimeError):
+        mp.diff_plan(git_repo.root, head, plain, git_repo.stats, shadow=True)
+
+
+def test_an_unparsable_core_source_never_shadows(tmp_path, git_repo, monkeypatch):
+    md = mp._load_diff()
+    monkeypatch.setattr(mp, "_load_diff", lambda: md)
+    monkeypatch.setattr(md, "diff_scope", lambda *a, **k: pytest.fail("scoped"))
+    head = git_repo.head({"boost_cli/core/m.py": "def (\n"})
+    plan = mp.diff_plan(git_repo.root, git_repo.base, head, git_repo.stats, shadow=True,
+                        shards=2)
+    assert plan == mp.full_plan(git_repo.root, 2, [
+        "unparsable source: boost_cli/core/m.py (head)",
+        "no diff shadow: a changed core source does not parse, so its scope cannot be read"])
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_nightly_shadows_across_a_machinery_change(tmp_path, git_repo):
+    head = git_repo.head({"scripts/mutation_new.py": "x = 1\n",
+                          "boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
+    plan = nightly(tmp_path, git_repo, git_repo.base, head, base_run="41682296301")
+    assert plan["advisory"] == ["diff"] and plan["gate_set"] == "full"
+    assert plan["ledger_eligible"] is False
+    assert plan["reasons"][1].startswith(
+        "nightly shadow against %s (run 41682296301): scripts/mutation_new.py changed; "
+        "diff scope: " % git_repo.base[:12])
+    assert plan["reasons"][1].endswith(_D14)
 
 
 # -- a pull request that mutates nothing plans none (owner decision D12, 2026-11-30)
@@ -2886,7 +3030,9 @@ def test_every_plain_plan_the_planner_writes_is_the_committed_pack(tmp_path, git
     md = mp._load_diff()
     with monkeypatch.context() as patch:
         patch.setattr(mp, "_load_diff", lambda: md)
+        # Names split across legs (Task 4): too wide needs the legs capped too.
         patch.setattr(md, "MAX_NAMES", 1)
+        patch.setattr(md, "MAX_SHARDS", 1)
         wide = mp.diff_plan(root, git_repo.base, changed, git_repo.stats, shards=2)
     assert wide["reasons"][0].startswith("diff scope: ")
     check("diff, too wide", wide)

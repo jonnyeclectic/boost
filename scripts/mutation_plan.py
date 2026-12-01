@@ -333,12 +333,14 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
     """The diff-scoped plan for ``base..head``, or the full one when forced.
 
     A full-run trigger (``mutation_diff.full_run_reasons``) returns exactly
-    the ``full`` plan with those reasons, and so does a changed function that
-    has no mutants (its callers cannot be known, see below). Otherwise every
-    mutant of every in-scope function is counted with mutmut's own generator
-    at ``head`` and packed by measured time; ``--shadow`` also carries the
-    full set and gates on it, so the two can be compared on one SHA before
-    the diff gate binds.
+    the ``full`` plan with those reasons -- with ``--shadow``, plus its diff
+    scope as an ungated shadow (owner decision D14, ``_forced_shadow``) --
+    and so does a changed function that has no mutants (its callers cannot
+    be known, see below). Otherwise every mutant of every in-scope function
+    is counted with mutmut's own generator at ``head`` and packed into legs
+    of predicted minutes (``mutation_diff.pack_mutants``); ``--shadow`` also
+    carries the full set and gates on it, so the two can be compared on one
+    SHA before the diff gate binds.
 
     ``exempt_unmutated`` (a pull request's plan only, never a nightly's) turns
     a shadow plan with an empty scope into ``none`` when ``mutated_inputs``
@@ -347,10 +349,64 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
     md = _load_diff()
     read = git_reader(root, base, head)
     changed = changed_paths(root, base, head)
-    reasons = md.full_run_reasons(changed, read)
-    if reasons:
-        return full_plan(root, shards, reasons)
+    forced = md.full_run_reasons(changed, read)
+    if not forced:
+        return _scoped_plan(root, base, head, stats, md, read, changed, shadow=shadow,
+                            shards=shards, per_shard=per_shard,
+                            exempt_unmutated=exempt_unmutated)
+    if not shadow:
+        return full_plan(root, shards, forced)
+    return _forced_shadow(root, base, head, stats, md, read, changed, forced,
+                          shards=shards, per_shard=per_shard)
 
+
+#: The last reason of a forced full run that still carries its diff scope.
+D14_REASON = ("shadow (owner decision D14): the full run is forced, so the diff set "
+              "runs alongside it as a comparison only")
+
+
+def _forced_shadow(root: Path, base: str, head: str, stats: Path, md: Any, read: Any,
+                   changed: list[str], forced: list[str], *, shards: int,
+                   per_shard: int | None) -> dict[str, Any]:
+    """The full run a trigger forced, plus its diff scope as a shadow (D14).
+
+    Owner decision D14 (2026-12-01): a change that forces the full run --
+    the mutation machinery, a conftest, pytest or mutmut config -- still
+    runs its diff scope beside it, so the evidence the diff gate needs before
+    it binds is not thrown away by every such PR and nightly. The full set
+    gates, exactly as it would alone; the comparison only tells whether the
+    diff legs reproduce its verdicts for the scoped functions, which a
+    forced change leaves just as meaningful (both sets run the same tree).
+    The ledger is never read, as for any forced run.
+
+    Anything that keeps the scope from being an honest shadow -- a changed
+    core source that does not parse (its functions cannot be read), a
+    planner that raises, or a scope that plans no shadow of its own (empty,
+    a changed function with no mutants, too wide to pack) -- returns the
+    forced full plan alone and says why. Nothing here raises past
+    ``full_plan``: a forced run must never fail on its optional half.
+    """
+    def alone(why: str) -> dict[str, Any]:
+        return full_plan(root, shards, [*forced, "no diff shadow: " + why])
+
+    if any(r.startswith("unparsable source: ") for r in forced):
+        return alone("a changed core source does not parse, so its scope cannot be read")
+    try:
+        got = _scoped_plan(root, base, head, stats, md, read, changed, shadow=True,
+                           shards=shards, per_shard=per_shard, exempt_unmutated=False)
+    except Exception as exc:  # any failure is "no shadow", never "no plan"
+        return alone("the diff planner failed (%s)" % type(exc).__name__)
+    if set(got.get("sets") or {}) != {"full", "diff"} or got.get("gate_set") != "full":
+        return alone("; ".join(got.get("reasons") or []))
+    got["reasons"] = [*forced, *got["reasons"], D14_REASON]
+    got["ledger_eligible"] = False
+    return got
+
+
+def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: Any,
+                 changed: list[str], *, shadow: bool, shards: int, per_shard: int | None,
+                 exempt_unmutated: bool) -> dict[str, Any]:
+    """`diff_plan` past the full-run triggers: the diff scope, counted and packed."""
     # A stats file without the key would scope no callers at all; refuse
     # rather than under-scope (a KeyError fails the planner, so `mutation`).
     deps = json.loads(Path(stats).read_text(encoding="utf-8"))["function_dependencies"]
@@ -390,30 +446,32 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
             "changed function has no mutants, so its callers are unknown: %s" % q
             for q in blind], ledger_eligible=True)
 
-    # `matrix` keeps an empty shard on purpose (it would be a slice of the full
-    # pack that nobody ran). Here an empty bin is only arithmetic — one
-    # function can't be split across shards — and every function is already
-    # in a non-empty bin, so dropping it loses nothing and keeps `patterns`
-    # from failing that shard.
-    bins = [b for b in md.pack_functions(counts, md.ms_per_mutant(root, list(counts)),
-                                         per_shard=per_shard or md.PER_SHARD,
-                                         max_names=md.MAX_NAMES) if b]
+    # Legs of exact names, each sized to `LEG_BUDGET_MINUTES` of predicted
+    # time; a heavy function's names are split across legs by stride
+    # (`pack_mutants`). `matrix` keeps an empty shard on purpose (it would be
+    # a slice of the full pack that nobody ran); `pack_mutants` drops its own,
+    # which are only arithmetic, so `patterns` never fails one.
+    ms_per = md.ms_per_mutant(root, list(names))
+    fallback = md.global_ms_per_mutant(root)
+    shard_names = md.pack_mutants(names, ms_per, fallback, cap=md.MAX_SHARDS,
+                                  max_names=md.MAX_NAMES,
+                                  per_shard=per_shard or md.PER_SHARD)
     total = sum(counts.values())
     # Each name is one argument to `mutmut run`, so a shard's argv is bounded
-    # by MAX_NAMES. A scope too big to pack under it is most of the core, and
-    # the full run is the plan for that.
-    widest = max((sum(counts[q] for q in b) for b in bins), default=0)
+    # by MAX_NAMES. A scope too big to pack under it in MAX_SHARDS legs is
+    # most of the core, and the full run is the plan for that.
+    widest = max((len(leg) for leg in shard_names), default=0)
     if widest > md.MAX_NAMES:
         return full_plan(root, shards, [
             "diff scope: %d mutants in %d functions do not pack into %d shards of "
             "at most %d mutant names" % (total, len(counts), md.MAX_SHARDS, md.MAX_NAMES)],
             ledger_eligible=True)
-    shard_names = [[n for q in b for n in names[q]] for b in bins]
     # Every changed function has mutants by now (see `blind`), so a scope
     # with none is one where no function changed.
     if total:
         why = ("diff scope: %d mutants in %d functions (changed + direct callers), "
-               "%d shards" % (total, len(counts), len(shard_names)))
+               "%d shards; %s" % (total, len(counts), len(shard_names),
+                                  _forecast(md, shard_names, ms_per, fallback)))
     else:
         why = "diff scope: no boost_cli/core function changed"
     # A shadow of nothing is a report of nothing: the only shadow report on
@@ -460,6 +518,18 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
         plan["reasons"].append("shadow: gating on the full run; the diff set "
                                "runs alongside for comparison")
     return plan
+
+
+def _forecast(md: Any, legs: list[list[str]], ms_per: dict[str, float],
+              fallback: float | None) -> str:
+    """How long the slowest leg should take, for the plan's reason line."""
+    slowest = md.slowest_leg_minutes(legs, ms_per, fallback)
+    if slowest is None:
+        return "slowest leg not predicted (no recorded times)"
+    if slowest > md.LEG_BUDGET_MINUTES:
+        return ("slowest leg predicted %.0f min, over the %.0f-min budget at the "
+                "%d-leg cap" % (slowest, md.LEG_BUDGET_MINUTES, md.MAX_SHARDS))
+    return "slowest leg predicted %.0f min" % slowest
 
 
 def none_plan(reason: str) -> dict[str, Any]:

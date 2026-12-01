@@ -391,59 +391,170 @@ def test_rename_as_delete_plus_add_scopes_only_the_new_file():
 # --------------------------------------------------------------------------
 
 
+def _names(q, count):
+    return [f"{q}__mutmut_{i}" for i in range(1, count + 1)]
+
+
+def _scope(**counts):
+    """`{function: its exact names}` for `pack_mutants`, functions under `m.`."""
+    return {f"m.x_{f}": _names(f"m.x_{f}", n) for f, n in counts.items()}
+
+
+def _leg_minutes(leg, ms_per, fallback):
+    return md.ms.runner_minutes(sum(ms_per.get(md.function_of(n), fallback) for n in leg))
+
+
+#: The most weight one leg may hold under the 26-minute budget.
+_L = (md.LEG_BUDGET_MINUTES - md.ms.FIXED_MINUTES) * 60000 * md.ms.RUNNER_WORKERS \
+    * md.ms.RUNNER_EFFICIENCY
+
+
+def _ms_for(minutes, names):
+    """Per-mutant milliseconds that make `names` mutants `minutes` of parallel work."""
+    return minutes * 60000 * md.ms.RUNNER_WORKERS * md.ms.RUNNER_EFFICIENCY / names
+
+
 def test_shard_count_follows_the_work():
-    assert len(md.pack_functions({"f": 1500}, {})) == 1
-    assert len(md.pack_functions({"f": 1501}, {})) == 2
-    assert len(md.pack_functions({f"f{i}": 1500 for i in range(40)}, {})) == 16
-    assert md.pack_functions({}, {}) == []
+    # With no time model every name weighs the same, and count decides.
+    assert len(md.pack_mutants({"f": _names("f", 1500)}, {}, None)) == 1
+    assert len(md.pack_mutants({"f": _names("f", 1501)}, {}, None)) == 2
+    assert len(md.pack_mutants({f"f{i}": _names(f"f{i}", 1500) for i in range(40)},
+                               {}, None)) == 16
+    assert md.pack_mutants({}, {}, None) == []
 
 
 def test_packing_is_deterministic():
-    c = {f"m.x_{i}": i + 1 for i in range(50)}
-    assert md.pack_functions(c, {}, per_shard=100) == md.pack_functions(
-        dict(reversed(c.items())), {}, per_shard=100
+    c = {f"m.x_{i}": _names(f"m.x_{i}", i + 1) for i in range(50)}
+    assert md.pack_mutants(c, {}, None, per_shard=100) == md.pack_mutants(
+        dict(reversed(c.items())), {}, None, per_shard=100
     )
 
 
 def test_packing_balances_on_measured_time_not_count():
-    # `slow` is a third of the mutants but most of the time: it gets a shard
-    # to itself, and the unmeasured ones fall back to the mean per-mutant cost.
-    counts = {"m.x_slow": 100, "m.x_a": 100, "m.x_b": 100}
-    bins = md.pack_functions(counts, {"m.x_slow": 50.0, "m.x_a": 1.0}, per_shard=150)
-    assert sorted(sorted(b) for b in bins) == [["m.x_a", "m.x_b"], ["m.x_slow"]]
-    # Unmeasured `b` takes the mean (25.5 ms), so it outweighs measured `a`
-    # and is placed first within its bin.
-    assert bins[1] == ["m.x_b", "m.x_a"]
+    # `slow` is a third of the mutants but most of the time: it gets a leg
+    # to itself, and the unmeasured `b` falls back to the mean (25.5 ms).
+    scope = _scope(slow=100, a=100, b=100)
+    legs = md.pack_mutants(scope, {"m.x_slow": 50.0, "m.x_a": 1.0}, None, per_shard=150)
+    assert legs == [scope["m.x_slow"], scope["m.x_b"] + scope["m.x_a"]]
 
 
-def test_packing_keeps_every_function_once():
-    c = {f"m.x_{i}": (i % 7) + 1 for i in range(30)}
-    bins = md.pack_functions(c, {}, per_shard=10)
-    assert sorted(f for b in bins for f in b) == sorted(c)
+def test_packing_keeps_every_name_once():
+    c = {f"m.x_{i}": _names(f"m.x_{i}", (i % 7) + 1) for i in range(30)}
+    legs = md.pack_mutants(c, {}, None, per_shard=10)
+    assert sorted(n for leg in legs for n in leg) == sorted(n for v in c.values() for n in v)
 
 
-def test_no_bin_takes_more_mutant_names_than_max_names():
+def test_no_leg_takes_more_mutant_names_than_max_names():
     # `slow` is most of the time, so balancing on time alone hands all twenty
-    # cheap functions to the other bin: 2000 names in one shard's argv.
-    counts = {"m.x_slow": 100} | {f"m.x_{i:02}": 100 for i in range(20)}
-    ms_per = {"m.x_slow": 50.0} | {f"m.x_{i:02}": 1.0 for i in range(20)}
-    unbounded = md.pack_functions(counts, ms_per, max_names=10**9)
-    assert max(sum(counts[f] for f in b) for b in unbounded) == 2000
-    bins = md.pack_functions(counts, ms_per)
-    assert max(sum(counts[f] for f in b) for b in bins) <= md.MAX_NAMES == 1500
-    assert sorted(f for b in bins for f in b) == sorted(counts)
+    # cheap functions to the other leg: 2000 names in one shard's argv.
+    scope = _scope(slow=100, **{f"c{i:02}": 100 for i in range(20)})
+    ms_per = {"m.x_slow": 50.0} | {f"m.x_c{i:02}": 1.0 for i in range(20)}
+    unbounded = md.pack_mutants(scope, ms_per, None, max_names=10**9)
+    assert max(len(leg) for leg in unbounded) == 2000
+    legs = md.pack_mutants(scope, ms_per, None)
+    assert max(len(leg) for leg in legs) <= md.MAX_NAMES == 1500
+    assert sorted(n for leg in legs for n in leg) == sorted(n for v in scope.values() for n in v)
 
 
-def test_packing_adds_a_bin_when_no_bin_has_room():
-    # ceil(3000 / 1500) is 2, but no two of these fit one 1500-name shard.
-    bins = md.pack_functions({"a": 1000, "b": 1000, "c": 1000}, {})
-    assert sorted(sorted(b) for b in bins) == [["a"], ["b"], ["c"]]
+def test_packing_adds_a_leg_when_no_leg_has_room():
+    # ceil(3000 / 1500) is 2, but no two of these fit one 1500-name leg.
+    scope = _scope(a=1000, b=1000, c=1000)
+    legs = md.pack_mutants(scope, {}, None)
+    assert sorted(legs) == sorted(scope.values())
 
 
-def test_packing_past_the_shard_cap_overflows_for_the_planner_to_refuse():
-    bins = md.pack_functions({f"f{i:02}": 1500 for i in range(17)}, {})
-    assert len(bins) == md.MAX_SHARDS
-    assert max(len(b) for b in bins) == 2  # 3000 names: mutation_plan goes full
+def test_packing_past_the_leg_cap_overflows_for_the_planner_to_refuse():
+    legs = md.pack_mutants({f"f{i:02}": _names(f"f{i:02}", 1500) for i in range(17)}, {}, None)
+    assert len(legs) == md.MAX_SHARDS
+    assert max(len(leg) for leg in legs) == 3000  # mutation_plan goes full
+
+
+def test_legs_meet_the_budget_for_the_171_minute_scope():
+    # The three functions of run 42901267398's scope, timed at 21f4562e.
+    rows = {"boost_cli.core.store.x_install": (14_555_573, 214),
+            "boost_cli.core.store.x__install_rule": (11_680_108, 497),
+            "boost_cli.core.store.x__install_workflow": (14_158_276, 582)}
+    scope = {q: _names(q, n) for q, (_, n) in rows.items()}
+    ms_per = {q: spent / n for q, (spent, n) in rows.items()}
+    assert md.ms.parallel_minutes(sum(spent for spent, _ in rows.values())) > 171
+    legs = md.pack_mutants(scope, ms_per, 6354.0)
+    assert all(_leg_minutes(leg, ms_per, 0) <= 26.0 for leg in legs)
+    assert len(legs) <= 12
+    assert sorted(n for leg in legs for n in leg) == sorted(n for v in scope.values() for n in v)
+
+
+def test_uneven_functions_repack_until_the_heaviest_leg_fits():
+    scope = _scope(a=700, b=500, c=310)
+    ms_per = {"m.x_a": _ms_for(70, 700), "m.x_b": _ms_for(50, 500), "m.x_c": _ms_for(31, 310)}
+    legs = md.pack_mutants(scope, ms_per, None)
+    assert all(_leg_minutes(leg, ms_per, 0) <= 26.0 for leg in legs)
+
+
+def test_a_scope_too_heavy_for_16_legs_keeps_16():
+    scope = _scope(a=1000, b=1000, c=1000, d=1000)
+    ms_per = {q: _ms_for(100, 1000) for q in scope}
+    legs = md.pack_mutants(scope, ms_per, None)
+    assert len(legs) == 16
+    assert max(_leg_minutes(leg, ms_per, 0) for leg in legs) > 26.0
+
+
+def test_an_unmeasured_scope_uses_the_global_mean():
+    scope = {f"m.x_{i:02}": _names(f"m.x_{i:02}", 50) for i in range(62)}
+    legs = md.pack_mutants(scope, {}, 6354.0)
+    assert len(legs) == md.leg_count(3100 * 6354.0, 3100) == 6
+    assert len(legs) > -(-3100 // 1500)
+    # Every unmeasured name weighs exactly the global mean.
+    assert legs == md.pack_mutants(scope, dict.fromkeys(scope, 6354.0), None)
+
+
+def test_with_no_time_model_legs_fall_back_to_count():
+    scope = {f"m.x_{i:02}": _names(f"m.x_{i:02}", 100) for i in range(31)}
+    assert len(md.pack_mutants(scope, {}, None)) == -(-3100 // 1500) == 3
+
+
+def test_a_heavy_function_is_split_by_stride():
+    # 1.5 legs of work: two chunks, name i (in mutmut's order) to chunk i % 2.
+    names = _names("m.x_f", 10)
+    legs = md.pack_mutants({"m.x_f": names}, {"m.x_f": 1.5 * _L / 10}, None)
+    assert legs == [names[0::2], names[1::2]]
+
+
+def test_the_same_scope_packs_identically():
+    scope = _scope(a=700, b=500, c=310, d=3, e=1)
+    ms_per = {"m.x_a": _ms_for(70, 700), "m.x_b": _ms_for(50, 500), "m.x_c": _ms_for(31, 310)}
+    first = md.pack_mutants(scope, ms_per, 500.0)
+    assert md.pack_mutants(dict(reversed(scope.items())), dict(reversed(ms_per.items())),
+                           500.0) == first
+
+
+def test_leg_count_takes_the_most_of_count_and_time_up_to_the_cap():
+    assert md.leg_count(0, 0) == 1
+    assert md.leg_count(0, 1501) == 2
+    assert md.leg_count(_L * 3.5, 10) == 4
+    assert md.leg_count(_L * 100, 10) == md.MAX_SHARDS
+    assert md.leg_count(_L * 100, 10, cap=5) == 5
+
+
+@pytest.mark.parametrize("budget", [md.ms.FIXED_MINUTES, md.ms.FIXED_MINUTES - 1])
+def test_leg_count_refuses_a_budget_the_fixed_minutes_use_up(budget):
+    with pytest.raises(ValueError, match="budget"):
+        md.leg_count(1000.0, 10, budget=budget)
+
+
+def test_global_ms_per_mutant_is_recorded_time_over_recorded_mutants(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    weights = tmp_path / "scripts" / "mutation_weights.json"
+    assert md.global_ms_per_mutant(tmp_path) is None
+    weights.write_text(json.dumps({
+        "mutants_by_symbol": {"store.py": {"install": 10, "untimed": 5},
+                              "m.py": {"xǁKǁm": 30}},
+        "millis_by_symbol": {"store.py": {"install": 1000, "uncounted": 7},
+                             "m.py": {"xǁKǁm": 3000}}}), encoding="utf-8")
+    # Only functions with both a time and a count: (1000 + 3000) / (10 + 30).
+    assert md.global_ms_per_mutant(tmp_path) == 100.0
+    weights.write_text(json.dumps({"mutants_by_symbol": {"store.py": {"x": 1}}}),
+                       encoding="utf-8")
+    assert md.global_ms_per_mutant(tmp_path) is None
 
 
 @pytest.mark.usefixtures("needs_mutmut")
@@ -938,9 +1049,6 @@ _PA = "boost_cli.core.m.x_a__mutmut_1"
           "functions": [_A], "counts": {_A: 1}}, None, "not an exact mutant name"),
         ({"shards": [[_PA, _PA]], "mutants": 2, "functions": [_A],
           "counts": {_A: 2}}, None, "named twice"),
-        # The gate reads a function from the one shard that ran it.
-        ({"shards": [[_PA], [f"{_A}__mutmut_2"]], "mutants": 2, "functions": [_A],
-          "counts": {_A: 2}}, None, "split across shards 0 and 1"),
     ],
 )
 def test_gate_refuses_a_malformed_diff_set(tmp_path, head_tree, capsys, spec, meta, complaint):
@@ -993,6 +1101,69 @@ def test_gate_reads_exactly_the_planned_names(tmp_path, head_tree, monkeypatch, 
     out = capsys.readouterr().out
     assert f"never named: {_A}__mutmut_3" in out
     assert "INCOMPLETE" in out
+
+
+def _split_spec(shards, counts=None):
+    flat = [n for leg in shards for n in leg]
+    return {"shards": shards, "mutants": len(flat), "functions": [_A],
+            "counts": counts or {_A: len(flat)}}
+
+
+def test_validate_plan_accepts_a_split_function():
+    # A heavy function is split by name across legs (Task 4): each name is
+    # read from the leg that ran it, so one function in two legs is legal.
+    spec = _split_spec([[_PA], [f"{_A}__mutmut_2"]])
+    assert md.validate_plan({"sets": {"diff": spec}}) == (spec, [])
+
+
+def test_validate_plan_still_refuses_a_name_twice():
+    spec = _split_spec([[_PA], [_PA]], counts={_A: 2})
+    got, problems = md.validate_plan({"sets": {"diff": spec}})
+    assert got is None
+    assert problems == [f"shard 1: {_PA} is named twice"]
+
+
+def test_collect_diff_reads_each_name_from_the_leg_that_ran_it(tmp_path):
+    # Each leg's .meta holds every key of the file; the leg that did not run
+    # a name holds None for it, and that None must never be the name's code.
+    spec = _split_spec([[_PA, f"{_A}__mutmut_3"], [f"{_A}__mutmut_2"]])
+    keys = [f"{_A}__mutmut_{i}" for i in (1, 2, 3)]
+    _meta(tmp_path, "leg-", 0, dict(zip(keys, [1, None, 0], strict=True)))
+    _meta(tmp_path, "leg-", 1, dict(zip(keys, [None, 3, None], strict=True)))
+    codes, problems = md.collect_diff(spec, tmp_path, "leg-")
+    assert problems == []
+    assert codes == dict(zip(keys, [1, 3, 0], strict=True))
+
+
+def test_collect_diff_reports_a_missing_leg_of_a_split_function(tmp_path):
+    spec = _split_spec([[_PA], [f"{_A}__mutmut_2"]])
+    _meta(tmp_path, "leg-", 0, {_PA: 1, f"{_A}__mutmut_2": None})
+    codes, problems = md.collect_diff(spec, tmp_path, "leg-")
+    assert codes == {_PA: 1}
+    assert problems == [f"shard 1: no artifact at {tmp_path}/leg-1 (it runs {_A})",
+                        "planner counted 2 mutants; shards hold 1"]
+
+
+def test_collect_diff_reports_a_generated_mutant_no_leg_named(tmp_path):
+    spec = _split_spec([[_PA], [f"{_A}__mutmut_2"]])
+    keys = {f"{_A}__mutmut_{i}": None for i in (1, 2, 3)}
+    _meta(tmp_path, "leg-", 0, keys | {_PA: 1})
+    _meta(tmp_path, "leg-", 1, keys | {f"{_A}__mutmut_2": 1})
+    codes, problems = md.collect_diff(spec, tmp_path, "leg-")
+    assert codes == {_PA: 1, f"{_A}__mutmut_2": 1}
+    assert problems == [f"{_A}: shards 0, 1 hold 1 mutants the planner never named: "
+                        f"{_A}__mutmut_3"]
+
+
+def test_collect_diff_reports_a_leg_that_lacks_a_name_it_was_given(tmp_path):
+    spec = _split_spec([[_PA], [f"{_A}__mutmut_2", f"{_A}__mutmut_3"]])
+    _meta(tmp_path, "leg-", 0, {_PA: 1, f"{_A}__mutmut_2": None})
+    _meta(tmp_path, "leg-", 1, {_PA: None, f"{_A}__mutmut_2": 1})
+    codes, problems = md.collect_diff(spec, tmp_path, "leg-")
+    assert codes == {_PA: 1, f"{_A}__mutmut_2": 1}
+    assert problems == [f"{_A}: planner counted 2 mutants in shard 1; it holds 1 of them, "
+                        f"missing {_A}__mutmut_3",
+                        "planner counted 3 mutants; shards hold 2"]
 
 
 @pytest.mark.parametrize(
