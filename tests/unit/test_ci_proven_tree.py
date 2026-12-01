@@ -2790,9 +2790,13 @@ def diff_legs(n, overrides=None, entry=G1):
     return [("mutation-shard (diff, %d)" % i, overrides.get(i, entry)) for i in range(n)]
 
 
-#: A plan of none, as GitHub lists it: no legs, and the matrix-less job
-#: listed bare, ``skipped``, and re-evaluated with a fresh start in every
-#: attempt (the recorded ``("skipped", 2)`` shape).
+#: A plan of none: no legs, and the matrix-less job listed bare and
+#: ``skipped`` in every attempt, re-evaluated each time with a fresh start.
+#: No recorded re-run planned none, so this is modelled on the job every
+#: recorded re-run does show skipped -- ``mutation-advisory-shard``, which
+#: every PR run skips and every attempt lists afresh (see ``pr_attempts``).
+#: The rule does not lean on the fresh start: it holds the bare job to
+#: ``skipped`` alone, carried or not.
 def no_legs(attempt, **row):
     return {**CARRIED, "shards": None,
             "extra": [("mutation-shard", ("skipped", attempt))], **row}
@@ -2808,7 +2812,7 @@ def test_carried_accepts_diff_legs_0_to_n():
 def test_carried_accepts_a_plan_with_no_legs(attempts):
     listings = pr_attempts(7, RERUN_CREATED, 0,
                            [no_legs(n) for n in range(1, attempts + 1)])
-    # The bare shard really is re-evaluated: a fresh start in each attempt.
+    # As modelled, a fresh start in each attempt: the carry test would refuse it.
     bare = [j for jobs in parsed(listings) for j in jobs if j.name == "mutation-shard"]
     assert len({j.started_at for j in bare}) == attempts
     assert pt._mutation_carried(7, parsed(listings)) is None
@@ -2914,6 +2918,27 @@ def test_a_mutation_job_missing_a_field_the_rule_reads_proves_nothing(attempt, f
     assert pt._mutation_carried(7, parsed(listings)) is not None
 
 
+@pytest.mark.parametrize("attempt", [0, 1])
+@pytest.mark.parametrize("field, value", [
+    ("status", "absent"), ("status", None), ("status", "in_progress"), ("status", "queued"),
+    ("conclusion", "absent"), ("conclusion", None), ("conclusion", "success"),
+    ("conclusion", "cancelled"),
+])
+def test_a_no_legs_bare_shard_that_is_not_a_finished_skip_proves_nothing(attempt, field,
+                                                                          value):
+    # The bare shard of a plan of none is held to completed/skipped, both
+    # halves: it is exempt from the carry test, so this is all that checks it.
+    listings = pr_attempts(7, RERUN_CREATED, 0, [no_legs(1), no_legs(2)])
+    job = next(j for j in listings[attempt] if j["name"] == "mutation-shard")
+    if value == "absent":
+        del job[field]
+    else:
+        job[field] = value
+    assert pt._mutation_carried(7, parsed(listings)) == (
+        "attempt %d's bare mutation-shard is %s/%s, not skipped" % (
+            attempt + 1, pt._word(job.get("status")), pt._word(job.get("conclusion"))))
+
+
 @pytest.mark.parametrize("field, value", [
     ("run_id", 8), ("run_id", True), ("run_id", "7"),
     ("run_attempt", 1), ("run_attempt", 3), ("run_attempt", True),
@@ -2987,7 +3012,7 @@ def test_a_proven_re_run_behind_a_red_or_missing_nightly_proves_nothing(last):
     # Fact 3 is about the mutation score: exactly what a re-run proves.
     decision = pt.decide("T", [rerun_candidate(carried_rerun())], last, now=NOW)
     assert decision == pt.Decision(False, ANY, None)
-    assert "every mutation job ran once, in attempt 1" in decision.reason
+    assert "every leg its plan emitted (if any), ran once, in attempt 1" in decision.reason
 
 
 def test_a_stale_nightly_behind_a_proven_re_run_proves_nothing():

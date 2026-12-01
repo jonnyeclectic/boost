@@ -214,6 +214,16 @@ missing field or API error. The red-nightly fallback applies unchanged. Letting
 a full-gated PR run override a red nightly was proposed alongside and was not
 approved.
 
+**Amendment: the legs a re-run carries (owner decision D3c, 2026-12-01).**
+"Full shards `0..n-1`" above now reads: the legs the plan emitted, for each set
+present (`full`, `diff`) exactly `0..n-1`, or no legs at all. A plan of `none`
+lists its matrix-less shard bare and `skipped`; that job is held to `skipped`
+in every attempt instead of the carry test, while `mutation-plan` and
+`mutation` must still be green in attempt 1 and carried. Since D12 a tests-only
+PR plans `none`, so without this one flaky test cell sent its merge push to the
+full run. A re-run never proves more than a first attempt of the same plan
+would, and still proves only the mutation half.
+
 In either option, the run that checks the whole codebase is the only trusted
 writer of a mutation baseline (`.meta` files plus `mutmut-stats.json`, saved
 with `actions/cache/save` under `push`/`schedule` on `main` only, never

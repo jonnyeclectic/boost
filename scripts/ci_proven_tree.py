@@ -348,7 +348,7 @@ MUTATION_JOB = "mutation"
 #: them: the planner (no matrix) and each shard leg, a matrix job with no
 #: `name:` over ``{"set": ..., "index": N}``, so ``mutation-shard (full, 3)``
 #: -- the shape every recorded PR run's attempts listed. ``_is_mutation_job``
-#: says which jobs a re-run must have carried over;
+#: says which jobs the re-run rule reads (``_mutation_carried``);
 #: test_the_rerun_rules_job_names_are_ci_ymls ties both names to ci.yml.
 PLAN_JOB = "mutation-plan"
 SHARD_JOB = "mutation-shard"
@@ -548,7 +548,8 @@ class Decision:
     push skips its tests and its mutation run alike. ``mutation_only`` is the
     narrower one, only ever beside ``skip=False``: the PR run is a re-run, so
     its tests are not first-attempt evidence and this push runs them, but its
-    mutation jobs all ran once, in attempt 1, and passed (``_mutation_carried``).
+    mutation verdict, and every leg its plan emitted (if any), ran once, in
+    attempt 1, and passed (``_mutation_carried``).
     ``pr_run_id`` names the PR run in both cases and is ``None`` otherwise.
     """
 
@@ -577,7 +578,9 @@ def _is_mutation_job(name: str) -> bool:
     skipped on every pull request, and a re-run re-evaluates a skipped job
     with a fresh ``started_at`` -- matched, it would refuse every re-run.
     Matching every shard name, not only ``full`` ones, is the strict
-    direction: each one matched must be green in attempt 1 and carried after.
+    direction: each one matched must be green in attempt 1 and carried after,
+    except the bare ``mutation-shard`` of a plan that emitted no legs, which
+    must be skipped in every attempt (``_mutation_carried``).
     """
     return (name in (PLAN_JOB, MUTATION_JOB, SHARD_JOB)
             or name.startswith(SHARD_JOB + " ("))
@@ -604,7 +607,7 @@ def _mutation_jobs(jobs: tuple[Job, ...], run_id: int, attempt: int) -> dict[str
 
 
 def _mutation_carried(run_id: int, attempts: tuple[tuple[Job, ...], ...]) -> str | None:
-    """Did every mutation job of this re-run execute once, in attempt 1, and pass?
+    """Did this re-run's mutation verdict and planned legs run once, in attempt 1, and pass?
 
     None when it did; otherwise why not, as a clause. ``attempts`` holds every
     attempt's job listing, attempt 1 first. The rule (approved 2026-11-24,
@@ -800,9 +803,10 @@ def _judge(merge_tree: str, cand: Candidate, now: datetime) -> tuple[str | None,
         return None, "%s: its %s%s artifact has expired" % (
             where, TESTED_TREE_ARTIFACT, merge_tree[:12])
     if proof == MUTATION_ONLY:
-        return proof, ("%s succeeded on this exact tree at attempt %d: every mutation "
-                       "job ran once, in attempt 1, and passed, so its mutation verdict "
-                       "counts and its tests do not" % (where, cand.run_attempt))
+        return proof, ("%s succeeded on this exact tree at attempt %d: its mutation "
+                       "verdict, and every leg its plan emitted (if any), ran once, in "
+                       "attempt 1, and passed, so its mutation verdict counts and its "
+                       "tests do not" % (where, cand.run_attempt))
     return proof, "%s succeeded on this exact tree" % where
 
 
@@ -895,8 +899,9 @@ def decide(merge_tree: str, candidates: list[Candidate],
         return Decision(
             False,
             "mutation only: tree %s is PR head %s's tree, and ci run %s succeeded on "
-            "it at attempt %d with every mutation job run once, in attempt 1, and "
-            "green; the latest whole-codebase run on main passed mutation. A re-run's "
+            "it at attempt %d with its mutation verdict, and every leg its plan "
+            "emitted (if any), run once, in attempt 1, and green; the latest "
+            "whole-codebase run on main passed mutation. A re-run's "
             "tests are not first-attempt proof, so this push runs them"
             % (merge_tree[:12], partial.head_sha[:12], partial.run_id, partial.run_attempt),
             partial.run_id, mutation_only=True)
