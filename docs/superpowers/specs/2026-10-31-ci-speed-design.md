@@ -146,11 +146,20 @@ relevant that is not a `core` source file — `setup.cfg [mutmut]`,
 `requirements/mutation-tools.txt`, `scripts/mutation_*.py`, the mutation jobs in
 `ci.yml` — forces the full 24-shard run on the PR, so a mutmut bump or a planner
 edit is never gated on zero mutants. Test-only changes no longer run the gate
-(see the accepted gap). *My call.*
+(see the accepted gap). *My call.* *Amended 2026-12-01 (owner decision D14):* while
+the diff gate is a shadow, such a run still carries its diff scope beside the
+full set, so a planner or config PR is not lost as evidence. The full set
+decides the score; on a pull request a diff leg that fails or is lost still
+fails `mutation`, as with every shadow there. A pull request that edits the
+comparison itself (`mutation_diff.py`, `mutation_shards.py`, the mutation jobs)
+carries none, because its own unmerged comparator would grade it.
 
 **Shard count follows the work.** A planner job lists in-scope mutants, packs
 them by measured duration into `ceil(N / ~1500)` shards, capped at 16, and
-emits indexes only (`fromJSON`). The plan itself travels as an artifact.
+emits indexes only (`fromJSON`). *Amended 2026-12-01 (owner decision D3):*
+the count is the larger of that and what keeps each leg at or under 26
+predicted minutes, still capped at 16, and a function heavier than one leg
+is split across legs by exact mutant name. The plan itself travels as an artifact.
 Empty scope means zero shards. The zero-shard path and the aggregator's
 "skipped counts as a pass only when scope says irrelevant" rule already exist
 (`ci.yml:530-571`, `950-985`); the change is that the planner, not the path

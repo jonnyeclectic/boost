@@ -16,9 +16,10 @@ backstop for those.
 The scope functions are pure: the caller supplies file text through
 `read(rev, path)` and the dependency map from `mutants/mutmut-stats.json`.
 `mutation_plan.py diff` is that caller; it packs the scope with
-`pack_functions` and names every mutant a shard runs exactly, as
-`mutant_names` lists them, so no cached verdict is ever trusted in the diff
-set. (The survivor ledger, `mutation_ledger.py`, carries recorded survivors
+`pack_mutants` into legs sized by predicted minutes (a heavy function's
+names split across legs by stride) and names every mutant a leg runs
+exactly, as `mutant_names` lists them, so no cached verdict is ever trusted
+in the diff set. (The survivor ledger, `mutation_ledger.py`, carries recorded survivors
 into a PR's *full* set only, never a diff-scope function's; `compare` refuses
 a plan that does, so the shadow always compares two measurements.)
 
@@ -421,7 +422,7 @@ def ms_per_mutant(root: Path, functions: list[str]) -> dict[str, float]:
     `mutation_weights.json` records a function's total time and its mutant
     count from the same full run, so the ratio is that run's per-mutant cost —
     which ranges 14x across one file (see `load_symbol_durations`). Methods are
-    not recorded there and fall back to the mean in `pack_functions`.
+    not recorded there and fall back to `global_ms_per_mutant` in `pack_mutants`.
     """
     durations = ms.load_symbol_durations(root)
     recorded = ms.load_symbol_weights(root)
@@ -437,53 +438,188 @@ def ms_per_mutant(root: Path, functions: list[str]) -> dict[str, float]:
         spent = durations.get(rel, {}).get(mangled[2:])
         count = recorded.get(rel, {}).get(mangled[2:])
         if spent and count:
-            out[q] = spent / count
+            try:
+                out[q] = spent / count
+            except OverflowError:  # an absurd record is no record
+                continue
     return out
 
 
-def pack_functions(
-    counts: dict[str, int],
+#: The most predicted wall-clock minutes one diff leg may take
+#: (``ms.runner_minutes``, so it includes ``FIXED_MINUTES``). Shard jobs ran
+#: 0.49-1.67x their predicted minutes (push 45416765036), and every diff leg
+#: should finish under 45 minutes (the 10-31 plan), so 45 / 1.67 = 26.9,
+#: rounded down.
+LEG_BUDGET_MINUTES = 26.0
+
+
+def global_ms_per_mutant(root: Path) -> float | None:
+    """Recorded milliseconds over recorded mutants, across every timed function.
+
+    Only functions with both a time and a count, as `ms_per_mutant` reads
+    them, so the mean is one full run's own ratio. `None` when nothing is
+    recorded: then no name has a measured weight and `pack_mutants` sizes
+    legs by count alone.
+    """
+    durations = ms.load_symbol_durations(root)
+    spent = total = 0
+    for rel, syms in ms.load_symbol_weights(root).items():
+        for sym, count in syms.items():
+            took = durations.get(rel, {}).get(sym)
+            if took and count:
+                spent += took
+                total += count
+    try:
+        mean = spent / total if total else None
+    except OverflowError:  # an absurd record: no mean rather than no plan
+        return None
+    return mean if _sane_ms(mean) else None
+
+
+def leg_count(total_weight_ms: float, names: int, budget: float = LEG_BUDGET_MINUTES,
+              cap: int = MAX_SHARDS, per_shard: int = PER_SHARD) -> int:
+    """How many legs a scope starts from: enough by count, and enough by time.
+
+    By time is the scope's parallel minutes over what one leg may spend after
+    its fixed preamble, so a leg sized to it lands at the budget. Capped:
+    a scope too heavy for `cap` legs keeps `cap`, and says so in its plan.
+    """
+    if budget <= ms.FIXED_MINUTES:
+        raise ValueError("a leg budget of %.1f min leaves nothing after the %.1f fixed minutes"
+                         % (budget, ms.FIXED_MINUTES))
+    return min(cap, max(1, math.ceil(names / per_shard),
+                        math.ceil(ms.parallel_minutes(total_weight_ms)
+                                  / (budget - ms.FIXED_MINUTES))))
+
+
+#: The most milliseconds one mutant may be recorded at before the record is
+#: read as corrupt (about 11.6 days; the slowest real one is about a minute).
+#: It also bounds every weight the packer divides, so nothing overflows.
+MAX_MS_PER_MUTANT = 1e9
+
+
+def _sane_ms(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 < value <= MAX_MS_PER_MUTANT)
+
+
+def _weights(names: dict[str, list[str]], ms_per_mutant: dict[str, float],
+             fallback_ms: float | None) -> dict[str, float]:
+    """Each function's milliseconds per name.
+
+    Its own measurement, else `fallback_ms` (the global mean), else the mean
+    of what was measured, else 1.0 -- and 1.0 only when nothing was, so it is
+    never mixed with real milliseconds. `mutation_weights.json` is a hint a
+    pull request may edit, so a value that is not a finite time in
+    (0, MAX_MS_PER_MUTANT] is dropped, as if never recorded: a corrupt hint
+    costs balance, never the plan.
+    """
+    measured = {q: v for q, v in ms_per_mutant.items() if _sane_ms(v)}
+    if not _sane_ms(fallback_ms):
+        fallback_ms = (sum(measured.values()) / len(measured) if measured else 1.0)
+    return {q: measured.get(q, fallback_ms) for q in names}
+
+
+def slowest_leg_minutes(legs: list[list[str]], ms_per_mutant: dict[str, float],
+                        fallback_ms: float | None) -> float | None:
+    """The predicted `runner_minutes` of the heaviest leg; `None` with no time model."""
+    if not legs or (not any(map(_sane_ms, ms_per_mutant.values()))
+                    and not _sane_ms(fallback_ms)):
+        return None
+    per = _weights({function_of(n): [] for leg in legs for n in leg},
+                   ms_per_mutant, fallback_ms)
+    return max(ms.runner_minutes(sum(per[function_of(n)] for n in leg)) for leg in legs)
+
+
+def pack_mutants(
+    names: dict[str, list[str]],
     ms_per_mutant: dict[str, float],
-    per_shard: int = PER_SHARD,
+    fallback_ms: float | None,
+    budget: float = LEG_BUDGET_MINUTES,
     cap: int = MAX_SHARDS,
     max_names: int = MAX_NAMES,
+    per_shard: int = PER_SHARD,
 ) -> list[list[str]]:
-    """Pack qualified functions into `min(cap, ceil(total / per_shard))` shards.
+    """Pack exact mutant names into legs that each fit `budget` predicted minutes.
 
-    Longest-processing-time first on `count * ms_per_mutant` (the mean for an
-    unmeasured function), ties broken by name, so the same scope always packs
-    the same way. A bin can come back empty when one function outweighs the
-    shard size — a function cannot be split — and the planner drops those.
+    `names` maps a qualified function to its names in mutmut's order. A
+    function heavier than one leg may hold is cut by stride (name `i` to
+    chunk `i % c`), so no leg waits on one function's whole cost; the gate
+    reads each name from the leg that ran it. Chunks pack longest-first,
+    ties by first name, so the same scope always packs the same way. A
+    chunk goes only to a leg it fits by name count (`max_names`, or any
+    empty leg), and a leg is added when none has room, up to `cap`; past
+    `cap` the least-loaded leg takes it regardless, over `max_names`,
+    which the planner refuses.
 
-    A function goes only to a bin it fits in by mutant count (`max_names`,
-    or any empty bin); when none has room a bin is added, up to `cap`. Past
-    `cap` it goes to the least-loaded bin regardless, and that bin is over
-    `max_names` -- which the planner refuses, rather than hand a shard more
-    names than its argv was sized for.
+    Starting from `leg_count`, while the heaviest leg's `runner_minutes` is
+    over `budget` a leg is added and the scope repacked. At `cap` the most
+    a leg may hold is halved and the scope re-cut, until it fits or every
+    chunk is one name -- skipped when the scope outweighs `cap` full legs,
+    since then nothing fits. What is left over budget is the planner's to
+    report. Empty legs are dropped.
     """
-    live = {f: n for f, n in counts.items() if n > 0}
-    total = sum(live.values())
-    if total == 0:
+    live = {q: n for q, n in names.items() if n}
+    if not live:
         return []
-    k = min(cap, math.ceil(total / per_shard))
-    mean = (sum(ms_per_mutant.values()) / len(ms_per_mutant)) if ms_per_mutant else 1.0
-    weight = {f: n * ms_per_mutant.get(f, mean) for f, n in live.items()}
-    bins: list[list[str]] = [[] for _ in range(k)]
-    load = [0.0] * k
-    size = [0] * k
-    for f in sorted(live, key=lambda f: (-weight[f], f)):
-        n = live[f]
-        room = [i for i in range(len(bins)) if not bins[i] or size[i] + n <= max_names]
-        if not room and len(bins) < cap:
-            bins.append([])
-            load.append(0.0)
-            size.append(0)
-            room = [len(bins) - 1]
-        i = min(room or range(len(bins)), key=lambda i: (load[i], i))
-        bins[i].append(f)
-        load[i] += weight[f]
-        size[i] += n
-    return bins
+    per = _weights(live, ms_per_mutant, fallback_ms)
+    weight = {q: per[q] * len(n) for q, n in live.items()}
+    total = sum(weight.values())
+    holds = ((budget - ms.FIXED_MINUTES) * 60000 * ms.RUNNER_WORKERS
+             * ms.RUNNER_EFFICIENCY)  # the most weight one leg may hold
+    k = leg_count(total, sum(len(n) for n in live.values()), budget, cap, per_shard)
+
+    def cut(most: float, bound: int) -> list[tuple[float, list[str]]]:
+        chunks = []
+        for q in sorted(live):
+            n = live[q]
+            c = min(len(n), max(1, math.ceil(weight[q] / most),
+                                math.ceil(len(n) / bound)))
+            chunks.extend((per[q] * len(n[i::c]), n[i::c]) for i in range(c))
+        return sorted(chunks, key=lambda ch: (-ch[0], ch[1][0]))
+
+    def pack(chunks: list[tuple[float, list[str]]], k: int) -> tuple[list[list[str]], float]:
+        legs: list[list[str]] = [[] for _ in range(k)]
+        load = [0.0] * k
+        for w, chunk in chunks:
+            room = [i for i in range(len(legs))
+                    if not legs[i] or len(legs[i]) + len(chunk) <= max_names]
+            if not room and len(legs) < cap:
+                legs.append([])
+                load.append(0.0)
+                room = [len(legs) - 1]
+            i = min(room or range(len(legs)), key=lambda i: (load[i], i))
+            legs[i].extend(chunk)
+            load[i] += w
+        return [leg for leg in legs if leg], ms.runner_minutes(max(load))
+
+    most, bound = holds, max_names
+    chunks = cut(most, bound)
+    legs, slowest = pack(chunks, k)
+    while slowest > budget and k < cap:
+        k += 1
+        legs, slowest = pack(chunks, k)
+    # Bounded: past 64 halvings every chunk with any weight is one name
+    # (weights are at most MAX_MS_PER_MUTANT per name).
+    for _ in range(64):
+        if not (slowest > budget and total <= cap * holds
+                and any(len(chunk) > 1 for _, chunk in chunks)):
+            break
+        most /= 2
+        chunks = cut(most, bound)
+        legs, slowest = pack(chunks, k)
+    # Only the cap overfills a leg by names (`pack` adds a leg otherwise). A
+    # cheap, wide chunk packed last can find every leg too full for it, so
+    # cut finer by name until it fits or nothing is left to cut -- unless
+    # the scope has more names than `cap` legs can hold at all. Whatever
+    # still overflows is the planner's to refuse.
+    count = sum(len(n) for n in live.values())
+    while (max(map(len, legs)) > max_names and count <= cap * max_names and bound > 1
+           and any(len(chunk) > 1 for _, chunk in chunks)):
+        bound = math.ceil(bound / 2)
+        chunks = cut(most, bound)
+        legs, slowest = pack(chunks, k)
+    return legs
 
 
 # --------------------------------------------------------------------------
@@ -695,8 +831,9 @@ def validate_plan(plan: Any) -> tuple[dict[str, Any] | None, list[str]]:
 
     * `shards` is a list of non-empty lists of exact mutant names,
       `<qualified>__mutmut_<n>` (an empty shard is one the planner never
-      emits, see mutation_plan.py), no name twice and every function's names
-      in one shard, since the gate reads a function from that shard alone;
+      emits, see mutation_plan.py), no name twice. A function's names may
+      span shards -- `pack_mutants` cuts a heavy one by stride -- since the
+      gate reads each name from the shard that was given it;
     * `mutants` is an int >= 0, and is 0 exactly when there are no shards, so
       a `0` can't make the shortfall check vacuous;
     * `functions` is a list of strings;
@@ -719,7 +856,6 @@ def validate_plan(plan: Any) -> tuple[dict[str, Any] | None, list[str]]:
     problems: list[str] = []
     shards = spec.get("shards")
     shards_ok = isinstance(shards, list)
-    owner: dict[str, int] = {}  # function -> the one shard that runs it
     named: dict[str, int] = {}  # function -> how many of its mutants are named
     seen: set[str] = set()
     if not shards_ok:
@@ -741,9 +877,6 @@ def validate_plan(plan: Any) -> tuple[dict[str, Any] | None, list[str]]:
                     continue
                 seen.add(name)
                 q = function_of(name)
-                if owner.setdefault(q, i) != i:
-                    problems.append(f"shard {i}: {q} is split across shards {owner[q]} and {i}")
-                    shards_ok = False
                 named[q] = named.get(q, 0) + 1
 
     mutants = spec.get("mutants")
@@ -782,16 +915,19 @@ def collect_diff(
 ) -> tuple[dict[str, int | None], list[str]]:
     """In-scope exit codes from the diff shards, and every reason they are incomplete.
 
-    Each function belongs to exactly one shard (the planner packed it there),
-    so its mutants are read from that shard's `.meta` only: every other shard
-    reports them `None`, having been asked to run something else. Exactly the
-    names the plan lists are read, so out-of-scope functions of the same file
-    -- `None` in every diff shard -- never are.
+    Each name is read from the one shard the plan gave it to: every shard's
+    `.meta` holds every key of its file, and a shard reports `None` for a
+    name it was not asked to run, so another shard's `None` must never be
+    read as that name's code. A heavy function's names span shards
+    (`pack_mutants`); everything else sits in one. Exactly the names the
+    plan lists are read, so out-of-scope functions of the same file -- `None`
+    in every diff shard -- never are.
 
-    Per function, the shard's keys must be exactly the planned names. One
-    missing is a mutant never run. One extra is a mutant mutmut generated that
-    the planner never named, so the shard did not run it either: the planner
-    and the shard disagree about the function, and its score would be a
+    Per function, the keys must be exactly the planned names. One missing
+    from the shard it was given to is a mutant never run. One that no shard
+    was given, across all of the function's shards, is a mutant mutmut
+    generated that the planner never named, so nobody ran it: the planner
+    and the shards disagree about the function, and its score would be a
     subset's. A total alone hides one function's shortfall behind another's
     surplus, so both checks are per function.
 
@@ -799,13 +935,23 @@ def collect_diff(
     """
     codes: dict[str, int | None] = {}
     problems: list[str] = []
+    planned_by: dict[str, list[str]] = {}  # function -> every name, all shards
+    shards_of: dict[str, list[int]] = {}   # function -> the shards given its names
+    held_by: dict[str, set[str]] = {}      # function -> every key any of them held
+    plans = []
     for index, shard in enumerate(spec["shards"]):
-        if not (source / f"{prefix}{index}").is_dir():
-            problems.append(f"shard {index}: no artifact at {source}/{prefix}{index}")
-            continue
         planned: dict[str, list[str]] = {}
         for name in shard:
             planned.setdefault(function_of(name), []).append(name)
+        for q, names in planned.items():
+            planned_by.setdefault(q, []).extend(names)
+            shards_of.setdefault(q, []).append(index)
+        plans.append(planned)
+    for index, planned in enumerate(plans):
+        if not (source / f"{prefix}{index}").is_dir():
+            problems.append(f"shard {index}: no artifact at {source}/{prefix}{index} "
+                            f"(it runs {', '.join(planned)})")
+            continue
         for q, names in planned.items():
             path, _ = split_qualified(q)
             meta = ms.shard_meta(source, prefix, index, _core_rel(path))
@@ -818,19 +964,28 @@ def collect_diff(
             if not held:
                 problems.append(f"shard {index}: no mutants of {q} (planned, never run)")
                 continue
+            held_by.setdefault(q, set()).update(held)
             missing = [n for n in names if n not in held]
-            extra = sorted(set(held) - set(names))
-            if missing:
+            if missing and len(shards_of[q]) == 1:
                 problems.append(
                     f"{q}: planner counted {len(names)} mutants; shards hold "
                     f"{len(names) - len(missing)} of them, missing {', '.join(missing[:3])}"
                 )
-            if extra:
+            elif missing:
                 problems.append(
-                    f"{q}: shard {index} holds {len(extra)} mutants the planner never "
-                    f"named: {', '.join(extra[:3])}"
+                    f"{q}: planner counted {len(names)} mutants in shard {index}; it holds "
+                    f"{len(names) - len(missing)} of them, missing {', '.join(missing[:3])}"
                 )
             codes.update({n: held[n] for n in names if n in held})
+    for q, keys in held_by.items():
+        extra = sorted(keys - set(planned_by[q]))
+        if extra:
+            where = ("shard %d holds" % shards_of[q][0] if len(shards_of[q]) == 1
+                     else "shards %s hold" % ", ".join(map(str, shards_of[q])))
+            problems.append(
+                f"{q}: {where} {len(extra)} mutants the planner never named: "
+                f"{', '.join(extra[:3])}"
+            )
     # Implied by the per-function checks above; kept so the plan's own total
     # is checked against what was read, whatever the shards' layout.
     if len(codes) < spec["mutants"]:
@@ -1465,7 +1620,8 @@ def main(argv: list[str]) -> int:
                    help="a saved page of the API's %s artifact listing; repeat per page"
                    % EVIDENCE_ARTIFACT)
     e.add_argument("--since", required=True,
-                   help="when collection began (PR 4's merged_at), ISO 8601; never moved")
+                   help="when collection began, ISO 8601: PR 4's merged_at, restarted once "
+                        "at the diff-legs PR's merge (owner decision D3a)")
     e.add_argument("--probe-run", type=int, action="append", default=[], metavar="RUN_ID",
                    help="the Step 7 probe's run: read (a DISAGREE stops), never counted")
     e.add_argument("--need", type=int, default=EVIDENCE_NEED)

@@ -482,8 +482,12 @@ def load_symbol_durations(root: Path) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}
     for name, syms in _mapping(data, "millis_by_symbol").items():
         if isinstance(syms, dict):
+            # `v > 0` is False for NaN but True for Infinity, which json
+            # reads and int() refuses: a float must be finite (isfinite itself
+            # overflows on a huge int, so ints skip it), or a hint crashes the plan.
             out[name] = {s: int(v) for s, v in syms.items()
-                         if isinstance(v, (int, float)) and v > 0}
+                         if (isinstance(v, int) or (isinstance(v, float) and math.isfinite(v)))
+                         and v > 0}
     return out
 
 
