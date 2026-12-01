@@ -93,7 +93,11 @@ tests) with ``mutation_proven=true`` and the run's id. Facts 1 and 3 and the
 rest of fact 2 hold exactly as for a full proof. A re-run that executed any
 mutation job again -- 42463209202 re-ran them all in attempt 2, then only
 ``lint`` in attempt 3 -- proves nothing, and neither does one whose first
-mutation verdict was red (41893440023, 42674048836). ``gather`` reads every
+mutation verdict was red (41893440023, 42674048836). Since owner decision D3c
+(2026-12-01) the jobs carried are the legs the plan emitted, ``full`` or
+``diff``, or none at all: a plan of ``none`` lists its matrix-less shard
+bare and ``skipped`` in every attempt, and its re-run proves the push's
+mutation like any other. ``gather`` reads every
 attempt's jobs (``actions/runs/{id}/attempts/{n}/jobs``, paginated) only for
 a green re-run of this tree of at most ``MAX_ATTEMPTS`` attempts, and any
 error there is an error like any other: nothing is proven.
@@ -306,7 +310,11 @@ WHOLE_CODEBASE_EVENTS = ("schedule", "workflow_dispatch")
 MAIN = "main"
 
 # A nightly older than this does not count as "recent". 48 h = one missed night
-# tolerated, two not; "more than" means exactly 48 h is still fresh.
+# tolerated, two not; "more than" means exactly 48 h is still fresh. The 10-31
+# spec says 24 h; the owner re-approved 48 h on 2026-12-01, because the cron
+# starts 6-12 h late and nothing yet rests on the nightly alone. Revisit (about
+# 30 h) when the diff gate binds (10-31 plan, Task 8): from then on the nightly
+# is the only run that scores the whole codebase.
 MAX_NIGHTLY_AGE = timedelta(hours=48)
 
 # A PR run older than this does not prove the tree. ci.yml keeps the
@@ -345,6 +353,9 @@ MUTATION_JOB = "mutation"
 PLAN_JOB = "mutation-plan"
 SHARD_JOB = "mutation-shard"
 _FULL_SHARD = re.compile(re.escape(SHARD_JOB) + r" \(full, (0|[1-9][0-9]{0,3})\)")
+_DIFF_SHARD = re.compile(re.escape(SHARD_JOB) + r" \(diff, (0|[1-9][0-9]{0,3})\)")
+#: Each set a plan can emit legs in, as ``_mutation_carried`` checks them.
+_LEG_SETS = (("full", _FULL_SHARD), ("diff", _DIFF_SHARD))
 
 #: The most attempts of one PR run that are read. Each costs a jobs request
 #: (two past 100 jobs), inside `proven`'s 5-minute job cap; the re-run PR runs
@@ -597,15 +608,24 @@ def _mutation_carried(run_id: int, attempts: tuple[tuple[Job, ...], ...]) -> str
 
     None when it did; otherwise why not, as a clause. ``attempts`` holds every
     attempt's job listing, attempt 1 first. The rule (approved 2026-11-24,
-    docs/superpowers/plans/2026-10-31-ci-speed.md, review focus 4):
+    docs/superpowers/plans/2026-10-31-ci-speed.md, review focus 4, which names
+    "each mutation-shard leg"; widened to the legs the plan emitted, or none,
+    by owner decision D3c on 2026-12-01):
 
-    * attempt 1 ran ``mutation-plan``, ``mutation`` and full shards
-      ``0..n-1`` (``n`` at least 1), and every mutation job in it
-      (``_is_mutation_job``) completed with ``success``, has a start and an
-      end time, and was created no later than it started (it ran there).
-      So a PR that planned no shards is refused (its bare
-      ``mutation-shard`` is ``skipped``), and so is a run whose first
-      verdict was red, whatever a later attempt made of it;
+    * attempt 1 ran ``mutation-plan`` and ``mutation``, and its legs are,
+      for each set present (``full``, ``diff``), exactly ``0..n-1``; a
+      ``mutation-shard (...)`` name that is neither set's leg refuses. Every
+      mutation job in it (``_is_mutation_job``) completed with ``success``,
+      has a start and an end time, and was created no later than it started
+      (it ran there). So a run whose first verdict was red is refused,
+      whatever a later attempt made of it;
+    * or the plan emitted no legs at all (a plan of ``none``): then the bare,
+      matrix-less ``mutation-shard`` is listed and ``skipped`` in every
+      attempt. GitHub re-evaluates a skipped job in each attempt with a fresh
+      start, so it is held to ``skipped`` instead of the carry test, while
+      ``mutation-plan`` and ``mutation`` must still pass in attempt 1 and be
+      carried. A bare ``mutation-shard`` beside real legs is not a plan of
+      none and must pass like any leg, which it never does;
     * every later attempt lists exactly the same mutation jobs, and each copy
       is attempt 1's execution carried over: completed ``success``, the same
       ``started_at`` and ``completed_at`` as attempt 1's, and a ``created_at``
@@ -621,6 +641,11 @@ def _mutation_carried(run_id: int, attempts: tuple[tuple[Job, ...], ...]) -> str
     attempt 3 did -- carried, but carried from attempt 2. Those timestamps are
     observed, not documented by GitHub; a copy that does not match them is
     refused, which costs one mutation run.
+
+    It never proves more than a first attempt of the same plan would: a green
+    first-attempt run whose plan emitted diff legs only, or none, already
+    proves its push in full. A re-run proves only the mutation half, so the
+    push still runs its tests.
     """
     if len(attempts) < 2:
         return "no later attempt's jobs were read"
@@ -629,10 +654,33 @@ def _mutation_carried(run_id: int, attempts: tuple[tuple[Job, ...], ...]) -> str
         return first
     if PLAN_JOB not in first or MUTATION_JOB not in first:
         return "attempt 1 ran no %s or no %s job" % (PLAN_JOB, MUTATION_JOB)
-    full = sorted(int(m[1]) for name in first if (m := _FULL_SHARD.fullmatch(name)))
-    if not full or full != list(range(len(full))):
-        return "attempt 1's full mutation shards are not 0 to n-1"
+    legs: dict[str, list[int]] = {}
+    for name in sorted(first):
+        if not name.startswith(SHARD_JOB + " ("):
+            continue
+        for label, pattern in _LEG_SETS:
+            if m := pattern.fullmatch(name):
+                legs.setdefault(label, []).append(int(m[1]))
+                break
+        else:
+            return "attempt 1 lists %s, which is neither a full nor a diff leg" % name
+    for label, _ in _LEG_SETS:
+        indexes = sorted(legs.get(label, ()))
+        if indexes != list(range(len(indexes))):
+            return "attempt 1's %s mutation shards are not 0 to n-1" % label
+    # A plan of none emits no legs: the matrix-less job is listed bare and
+    # skipped, and every attempt re-evaluates it with a fresh start, so it is
+    # held to "skipped" rather than to the carry test below.
+    bare = None if legs else SHARD_JOB
+    if bare is not None:
+        if bare not in first:
+            return "attempt 1 lists no %s leg and no skipped bare %s" % (SHARD_JOB, SHARD_JOB)
+        problem = _bare_problem(first[bare], 1)
+        if problem:
+            return problem
     for name, job in sorted(first.items()):
+        if name == bare:
+            continue
         if job.status != "completed" or job.conclusion != "success":
             return "attempt 1's %s is %s/%s" % (name, _word(job.status), _word(job.conclusion))
         if job.started_at is None or job.completed_at is None:
@@ -649,6 +697,11 @@ def _mutation_carried(run_id: int, attempts: tuple[tuple[Job, ...], ...]) -> str
         if set(later) != set(first):
             return "attempt %d's mutation jobs are not attempt 1's" % attempt
         for name, job in sorted(later.items()):
+            if name == bare:
+                problem = _bare_problem(job, attempt)
+                if problem:
+                    return problem
+                continue
             one = first[name]
             if job.status != "completed" or job.conclusion != "success":
                 return "attempt %d's %s is %s/%s" % (
@@ -659,6 +712,14 @@ def _mutation_carried(run_id: int, attempts: tuple[tuple[Job, ...], ...]) -> str
             if job.created_at is None or not job.created_at > job.started_at:
                 return "attempt %d's %s was not created after it started, so it is not " \
                        "a carried-over copy" % (attempt, name)
+    return None
+
+
+def _bare_problem(job: Job, attempt: int) -> str | None:
+    """Why a plan of none's bare ``mutation-shard`` is not the skipped job it must be."""
+    if job.status != "completed" or job.conclusion != "skipped":
+        return "attempt %d's bare %s is %s/%s, not skipped" % (
+            attempt, SHARD_JOB, _word(job.status), _word(job.conclusion))
     return None
 
 

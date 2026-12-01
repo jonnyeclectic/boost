@@ -176,6 +176,8 @@ Both options keep Parts 1 and 2 as written.
 | Release delay after merge | ~2-2.5 h *estimate* | Minutes |
 | Worst case | Slow releases | A release can ship below 80% whole-codebase for up to 24 h; the gap is code that passed its own diff gate |
 
+**Amended 2026-12-01 (owner-approved):** the nightly freshness bound stays at 48 h (`MAX_NIGHTLY_AGE` in `scripts/ci_proven_tree.py`), not 24 h, because the cron starts 6-12 h late. Revisit it (about 30 h) when the diff gate binds (plan Task 8): from then on the nightly is the only run that scores the whole codebase.
+
 The CLAUDE.md rule is "every merge to main cuts a PyPI release". Under A that
 rule also means "every release passed the whole-codebase gate". Under B it
 means "every release passed the diff gate, and the whole codebase was checked
