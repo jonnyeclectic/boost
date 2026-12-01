@@ -176,6 +176,8 @@ Both options keep Parts 1 and 2 as written.
 | Release delay after merge | ~2-2.5 h *estimate* | Minutes |
 | Worst case | Slow releases | A release can ship below 80% whole-codebase for up to 24 h; the gap is code that passed its own diff gate |
 
+**Amended 2026-12-01 (owner-approved):** the nightly freshness bound stays at 48 h (`MAX_NIGHTLY_AGE` in `scripts/ci_proven_tree.py`), not 24 h, because the cron starts 6-12 h late. Revisit it (about 30 h) when the diff gate binds (plan Task 8): from then on the nightly is the only run that scores the whole codebase.
+
 The CLAUDE.md rule is "every merge to main cuts a PyPI release". Under A that
 rule also means "every release passed the whole-codebase gate". Under B it
 means "every release passed the diff gate, and the whole codebase was checked
@@ -211,6 +213,16 @@ in attempt 2, then only `lint` in attempt 3), a red attempt-1 verdict, or a
 missing field or API error. The red-nightly fallback applies unchanged. Letting
 a full-gated PR run override a red nightly was proposed alongside and was not
 approved.
+
+**Amendment: the legs a re-run carries (owner decision D3c, 2026-12-01).**
+"Full shards `0..n-1`" above now reads: the legs the plan emitted, for each set
+present (`full`, `diff`) exactly `0..n-1`, or no legs at all. A plan of `none`
+lists its matrix-less shard bare and `skipped`; that job is held to `skipped`
+in every attempt instead of the carry test, while `mutation-plan` and
+`mutation` must still be green in attempt 1 and carried. Since D12 a tests-only
+PR plans `none`, so without this one flaky test cell sent its merge push to the
+full run. A re-run never proves more than a first attempt of the same plan
+would, and still proves only the mutation half.
 
 In either option, the run that checks the whole codebase is the only trusted
 writer of a mutation baseline (`.meta` files plus `mutmut-stats.json`, saved
