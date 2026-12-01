@@ -5292,7 +5292,8 @@ def _install_rule(entry: dict, force: bool = False,
     rules folder, so the rule merges into ``CLAUDE.md`` as an idempotent managed
     block. With ``scope="project"`` these land under the repo (and Claude uses
     ``CLAUDE.local.md``). Every materialization is recorded so ``uninstall``
-    reverses exactly what was written.
+    reverses exactly what was written. A rule whose source file has vanished
+    from its tap raises :class:`BoostError`.
     """
     import hashlib
 

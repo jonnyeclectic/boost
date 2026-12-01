@@ -261,7 +261,8 @@ def parse_block(block: str) -> dict:
     no value of its own it is one entry of a nested map, kept as a dict under
     that key (`meta["author"] == {"name": "Jane Doe"}`): a scalar, a flow list
     or a block list per entry. Anything deeper than that one level, and an
-    indented `k: v` under a key that already has a value, is skipped.
+    indented `k: v` under a key that already has a value, is skipped. An
+    empty block, or one with no `k: v` line, gives ``{}``.
     """
     # Continuation lines per folded key, joined once by `_fold_join` when the
     # key closes. While a key folds, ``meta[key]`` holds a non-empty stand-in
