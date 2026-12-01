@@ -1726,7 +1726,8 @@ def resolve_one(name: str, path: str | None = None) -> dict:
 
     ``path`` answers the one-tap ambiguity below. It deliberately cannot
     resolve a *cross-tap* collision: two taps are two supply chains, and a
-    path is not provenance.
+    path is not provenance. A name that matches nothing raises
+    :class:`BoostError`.
     """
     matches = find(name)
     if path and matches:
