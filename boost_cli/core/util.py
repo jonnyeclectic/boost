@@ -247,7 +247,11 @@ _FILE_LOCK_POLL = 0.05
 
 
 def _os_lock(fd: int) -> bool:
-    """Try once to take an exclusive lock on ``fd``; True when taken."""
+    """Try once to take an exclusive lock on ``fd``; True when taken.
+
+    It never blocks: a lock another process holds returns False. On Windows
+    the lock covers the file's first byte.
+    """
     if sys.platform == "win32":
         import msvcrt
         try:
