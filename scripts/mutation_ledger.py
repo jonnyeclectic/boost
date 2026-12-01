@@ -101,7 +101,7 @@ MAIN = "main"
 MAX_LEDGER_AGE = timedelta(days=14)
 #: The mutate step's ``timeout-minutes`` in ci.yml, which a ledgered pack must
 #: clear by ``mutation_shards.headroom_report`` exactly as the committed one does.
-STEP_TIMEOUT_MINUTES = 190
+STEP_TIMEOUT_MINUTES = 230
 MUTANT_SEP = "__mutmut_"
 CARRIED_STATUSES = ("survived", "timeout")
 MUTATED_TREE = "mutated-tree-"

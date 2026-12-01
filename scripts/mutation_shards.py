@@ -140,7 +140,10 @@ WEIGHTS = Path("scripts/mutation_weights.json")
 #: spelled in two workflows, pinned against them by
 #: ``tests/unit/test_mutation_shard_count.py`` — ``timeout-minutes`` cannot be
 #: read through ``${{ }}``, so the agreement is asserted rather than derived.
-SHARDS = 26
+#: 18 since 2026-12-01 (owner decision): the free runner slots on GitHub Free,
+#: so the full set runs in one wave instead of 26 in two. Its slowest tail
+#: needed the mutate step's cap raised from 190 to 230 to keep 20% headroom.
+SHARDS = 18
 
 #: ``mutmut``'s worker count on the runner. It defaults to ``os.cpu_count()``
 #: and ``setup.cfg`` sets no ``max_children``, so on ``ubuntu-latest`` — 4 vCPU
@@ -1557,7 +1560,7 @@ PYTEST_CONFIG_NAMES = ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml
 #: (`mutation_plan.py` was the third) is covered the day it lands. Only
 #: `.py`: `scripts/mutation_weights.json` sits under the same prefix and is a
 #: packing hint, never a correctness input -- a refresh moves which shard runs
-#: a mutant, not whether it is killed, so it must not buy a 26-shard run.
+#: a mutant, not whether it is killed, so it must not buy a full run.
 GATE_SCRIPT_PREFIX = "scripts/mutation_"
 GATE_SCRIPT_SUFFIX = ".py"
 

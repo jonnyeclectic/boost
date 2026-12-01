@@ -96,6 +96,19 @@ def test_the_planner_plans_the_shard_count():
     assert mp.FULL_SHARDS == ms.SHARDS
 
 
+#: Runner slots a full run's shards can hold at once. GitHub Free runs 20
+#: jobs per account at a time, and the measured runs had 18 free for shards
+#: (2026-11-30 cost replay). At 26 the full set ran in two waves; packed this
+#: wide or narrower it runs in one (owner decision, 2026-12-01).
+ONE_WAVE = 18
+
+
+def test_the_full_set_runs_in_one_wave():
+    assert ms.SHARDS <= ONE_WAVE, (
+        "SHARDS=%d leaves %d shards for a second wave behind the %d free "
+        "slots" % (ms.SHARDS, ms.SHARDS - ONE_WAVE, ONE_WAVE))
+
+
 @pytest.mark.parametrize("path", [CI, REFRESH], ids=lambda p: p.name)
 def test_every_shards_flag_in_the_workflows_matches(path):
     found = [int(n) for n in re.findall(r"--shards\s+(\d+)",

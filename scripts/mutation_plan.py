@@ -26,7 +26,7 @@ The plan
                             "counts": {qualified: <int>}}}}    # diff only
 
 ``sets`` is keyed by name so a run can carry more than one: ``full`` (the
-committed 26-way pack of every mutant in ``boost_cli/core``, selected by
+committed ``SHARDS``-way pack of every mutant in ``boost_cli/core``, selected by
 fnmatch patterns such as ``boost_cli.core.store.*``) and ``diff`` (the mutants
 of the functions a PR changed plus their direct callers, see
 ``mutation_diff.py``, each named exactly --

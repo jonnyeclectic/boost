@@ -659,15 +659,27 @@ def test_every_key_a_selector_matches_lies_in_the_file_it_maps_to():
                                     "boost_cli.core.store.x_install__mutmut_*")
 
 
+#: The full set's width before 2026-12-01. It packs a bin of split functions
+#: alone, so the real tree still exercises the sentinel such a bin carries;
+#: 18 wide gives every such bin a whole file too, and needs none.
+_SENTINEL_WIDTH = 26
+
+
 @pytest.mark.skipif(_real_tree_is_mutated(), reason="tree rewritten by mutmut; packing it is slow")
-def test_the_committed_plans_ownership_is_the_committed_packs():
+@pytest.mark.parametrize("width", sorted({ms.SHARDS, _SENTINEL_WIDTH}))
+def test_the_committed_plans_ownership_is_the_committed_packs(width):
     # The plain full plan, read back as the merge reads a plan, names exactly
     # the owners `pack` does -- including every split file's functions.
-    bins = ms.pack(_REAL_ROOT, ms.SHARDS)
+    bins = ms.pack(_REAL_ROOT, width)
     shards = [ms.patterns_for_bin(_REAL_ROOT, b) for b in bins]
-    # Including the sentinels a per-function-only bin carries.
+    assert ms.plan_ownership(shards) == ms.pack_ownership(_REAL_ROOT, width)
+
+
+@pytest.mark.skipif(_real_tree_is_mutated(), reason="tree rewritten by mutmut; packing it is slow")
+def test_a_real_per_function_only_bin_carries_its_sentinel():
+    bins = ms.pack(_REAL_ROOT, _SENTINEL_WIDTH)
+    shards = [ms.patterns_for_bin(_REAL_ROOT, b) for b in bins]
     assert any(ms.sentinel_for(_REAL_ROOT, u) in s for b, s in zip(bins, shards, strict=True) for u in b)
-    assert ms.plan_ownership(shards) == ms.pack_ownership(_REAL_ROOT, ms.SHARDS)
 
 
 def test_a_plain_plan_merges_exactly_as_the_pack_does(tmp_path, capsys):
