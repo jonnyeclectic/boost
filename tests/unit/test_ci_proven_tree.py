@@ -1205,8 +1205,9 @@ def test_main_a_run_that_recorded_building_this_tree_proves_it(gh_env):
 
 
 def test_main_a_pr_retargeted_to_main_after_its_run_is_a_full_run(gh_env):
-    # Run 7 built HEAD merged into loop/foo, whose commits HEAD lacks: its record
-    # is tested-tree-OTHER. The PR was then retargeted to main (no new run),
+    # Run 7 built HEAD merged into loop/foo, whose commits HEAD lacks. ci.yml
+    # now records nothing for a run into another base; a record from before
+    # that rule names OTHER. The PR was then retargeted to main (no new run),
     # and the squash landed HEAD's own tree, TREE, which no run built.
     for listing in (artifacts(),                        # asked for TREE: none
                     artifacts(artifact(OTHER))):        # a filter the server ignored
@@ -4150,7 +4151,7 @@ def test_the_badge_publish_step_pushes_the_same_badge_as_before(jobs, tmp_path):
 
 
 # --------------------------------------------------------------------------
-# the record each pull_request run leaves of the tree it built
+# the record each pull_request run into main leaves of the tree it built
 # --------------------------------------------------------------------------
 # `proven` only skips on a PR run that carries `tested-tree-<pushed tree>`, so
 # the upload is half of the proof: pinned here, and its bash run for real.
@@ -4175,28 +4176,44 @@ def _tested_tree_upload(jobs):
     return name, steps, upload, tree_step
 
 
-def _event_lookup(event):
+def _event_lookup(event, base):
     def lookup(ident):
         if ident == "github.event_name":
             return event
+        if ident == "github.base_ref":
+            return base
         raise KeyError(ident)
     return lookup
 
 
-def test_every_pull_request_run_uploads_the_tree_it_built(jobs):
+def test_every_pull_request_run_into_main_uploads_the_tree_it_built(jobs):
     name, steps, upload, tree_step = _tested_tree_upload(jobs)
     job = jobs[name]
     # A job that runs on every pull request and counts toward the run's verdict.
     assert simulate(jobs, SCENARIOS["pull_request"])[name] == "success"
     assert not job.get("continue-on-error")
     assert "strategy" not in job, "an artifact name is unique per run: no matrix"
-    # The record, and the step that computes it, on a pull_request run only.
+    # The record, and the step that computes it, on a pull_request run into
+    # main only. A run into another base proves nothing about a push to main,
+    # even when it built the tree that lands: a stacked PR whose branch holds
+    # main and its lower branch builds one tree into either base, but its plan
+    # diffed against the lower branch, so a docs-only diff there scored none
+    # of that branch's core changes. Retargeted to main (no new run), a record
+    # would let that run prove the push that releases them.
     for step in (tree_step, upload):
         assert not step.get("continue-on-error")
-        for event in ("pull_request", "push", "merge_group", "schedule",
-                      "workflow_dispatch"):
-            assert _truthy(evaluate(step["if"], _event_lookup(event))) is (
-                event == "pull_request"), (step.get("name"), event)
+    # An expression's `==` ignores case, so `Main` passes the step's `if:`
+    # (test_a_base_that_only_spells_main_records_nothing is the bash check
+    # that refuses it); every other base, and every other event, does not.
+    for event in ("pull_request", "push", "merge_group", "schedule",
+                  "workflow_dispatch"):
+        for base in ("main", "Main", "loop/foo", ""):
+            assert _truthy(evaluate(tree_step["if"], _event_lookup(event, base))) is (
+                event == "pull_request" and base.lower() == "main"), (event, base)
+    # The upload sends only a tree the step wrote: nothing, when it refused.
+    for tree in ("", "T"):
+        lookup = {"steps.%s.outputs.tree" % tree_step["id"]: tree}.__getitem__
+        assert _truthy(evaluate(upload["if"], lookup)) is bool(tree), tree
     # Pinned to the commit every other upload in ci.yml uses.
     assert upload["uses"] == UPLOAD_ARTIFACT_V7_0_2
     others = {s["uses"] for j in jobs.values() for s in j.get("steps", [])
@@ -4216,6 +4233,41 @@ def test_every_pull_request_run_uploads_the_tree_it_built(jobs):
     assert len(checkouts) == 1
     assert steps.index(checkouts[0]) < steps.index(tree_step)
     assert not {"ref", "repository"} & set(checkouts[0].get("with") or {})
+
+
+def _step_env(step: dict, base: str) -> dict:
+    """The step's own `env:`, rendered as a pull_request run into ``base`` would."""
+    def lookup(ident):
+        if ident == "github.base_ref":
+            return base
+        raise KeyError(ident)
+    return {k: interpolate(str(v), lookup) for k, v in (step.get("env") or {}).items()}
+
+
+@needs_bash
+@pytest.mark.parametrize("base", ["Main", "MAIN", "loop/foo", ""])
+def test_a_base_that_only_spells_main_records_nothing(jobs, tmp_path, base):
+    # Git branch names are case-sensitive and an expression's `==` is not, so
+    # a stacked PR into a lower branch named `Main` passes the step's `if:`.
+    # Its run diffed against that branch and proves nothing about main: the
+    # step itself must refuse, writing no output and no file, and still pass.
+    _, _, _, tree_step = _tested_tree_upload(jobs)
+    repo = tmp_path / "repo"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty",
+                    "-m", "base"], check=True, env=env)
+    temp = tmp_path / "runner-temp"
+    temp.mkdir()
+    out = tmp_path / "github-output"
+    out.write_text("", encoding="utf-8")
+    proc = _run_step(tree_step, repo, {"RUNNER_TEMP": str(temp),
+                                       "GITHUB_OUTPUT": str(out),
+                                       **_step_env(tree_step, base)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out.read_text(encoding="utf-8") == ""
+    assert list(temp.iterdir()) == []
 
 
 @needs_bash
@@ -4253,7 +4305,8 @@ def test_the_recorded_tree_is_the_checked_out_merge_commits_tree(jobs, tmp_path)
     out = tmp_path / "github-output"
     out.write_text("", encoding="utf-8")
     proc = _run_step(tree_step, repo, {"RUNNER_TEMP": str(temp),
-                                       "GITHUB_OUTPUT": str(out)})
+                                       "GITHUB_OUTPUT": str(out),
+                                       **_step_env(tree_step, "main")})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert out.read_text(encoding="utf-8") == "tree=%s\n" % merge_tree
     # ... and the file the upload sends holds the same tree.

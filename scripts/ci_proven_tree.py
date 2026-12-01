@@ -14,8 +14,10 @@ that equality. Skipping is allowed only when all three facts hold:
 
 1. an associated PR *into main* has a head commit whose tree is byte-identical
    to this commit's tree (so the code on ``main`` is the code that PR's CI ran).
-   A PR aimed at another branch is not counted: its ``pull_request`` run built
-   the PR merged into *that* base, a different tree from the one that landed;
+   A PR aimed at another branch is not counted: its ``pull_request`` run merged
+   the PR into *that* base and planned against it, so the tree it built may
+   differ from the one that landed, and even an identical one proves nothing
+   about ``main`` (fact 2);
 2. that head's newest ``ci`` run, on the ``pull_request`` event, is a
    first-attempt run (but see THE MUTATION VERDICT OF A RE-RUN below) that
    concluded ``success`` and was created at most 13 days
@@ -24,13 +26,17 @@ that equality. Skipping is allowed only when all three facts hold:
    kept 14 days, so an older run cannot stand in for this push's tests. A full
    run then measures its own. And that run carries a live (unexpired)
    artifact named ``tested-tree-<this commit's tree>``. Every ``pull_request``
-   run uploads one (ci.yml's ``lint`` job), named for ``HEAD^{tree}`` of the
-   merge commit it checked out -- the tree it actually built. A run is found
-   by its head SHA, and a head SHA does not say which base the run merged it
-   into: a PR retargeted to ``main`` after its run (a base change starts no
-   new run) or the same head open into a second base can leave a green run
-   that built ``head + another branch``, whose head tree still equals the
-   tree that lands. Fact 1 cannot see that; this name can;
+   run into ``main`` uploads one (ci.yml's ``lint`` job), named for
+   ``HEAD^{tree}`` of the merge commit it checked out -- the tree it actually
+   built. A run is found by its head SHA, and a head SHA does not say which
+   base the run merged it into: a PR retargeted to ``main`` after its run (a
+   base change starts no new run) or the same head open into a second base can
+   leave a green run that built ``head + another branch``, whose head tree
+   still equals the tree that lands. Fact 1 cannot see that; this name can.
+   A run into another base uploads none, because even the same tree is not
+   proof there: a stacked PR holding ``main`` and its lower branch builds one
+   tree into either base, but its plan diffed against the lower branch, so a
+   docs-only diff scored none of that branch's core changes;
 3. the newest completed whole-codebase run on ``main`` (``schedule`` or
    ``workflow_dispatch``, whichever is newer) was created at most 48 hours
    before now, and its ``mutation`` job (latest attempt) concluded
@@ -312,9 +318,9 @@ MAX_NIGHTLY_AGE = timedelta(hours=48)
 # young enough to prove never loses the record of what it built first.
 MAX_PR_RUN_AGE = timedelta(days=13)
 
-# The artifact every `pull_request` run of ci.yml uploads, suffixed with the
-# tree of the merge commit it checked out. ci.yml spells the same prefix; the
-# test of that step reads it from here.
+# The artifact every `pull_request` run of ci.yml into main uploads,
+# suffixed with the tree of the merge commit it checked out. ci.yml spells
+# the same prefix; the test of that step reads it from here.
 TESTED_TREE_ARTIFACT = "tested-tree-"
 
 # How far ahead of the runner's clock a run's created_at may be before it is
