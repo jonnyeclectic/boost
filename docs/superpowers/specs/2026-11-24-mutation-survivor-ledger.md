@@ -659,6 +659,11 @@ How the repack works (`mutation_ledger.ledgered_full`, `pack_units`):
   **plain**, with a reason.
 - **Headroom.** The pack must pass `headroom_report` at the mutate step's
   190-min cap, or the plan is **plain**, with a reason.
+- *Amended 2026-12-01 (owner decision):* the full set is 18 shards and the
+  mutate step's cap is 265 (`STEP_TIMEOUT_MINUTES`), so read 26 above and
+  below as 18, and 190 as 265. The name budget falls to 18 × 1,500 = 27,000.
+  On run 46455428516's shards that un-carries the 351 cheapest functions,
+  885 of 6,529 survivors re-run: about 0.2% of carried time, ~9 runner-min.
 
 **Measured on run 45290191649's results** (`/private/tmp/claude-501/r45`, the
 26 shard artifacts, merged locally): 6,566 carried from 1,027 functions,

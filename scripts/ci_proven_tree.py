@@ -364,7 +364,7 @@ _LEG_SETS = (("full", _FULL_SHARD), ("diff", _DIFF_SHARD))
 MAX_ATTEMPTS = 5
 
 #: Pages of one attempt's job listing that are read. A pull request run lists
-#: 44-46 jobs (a full plan), plus up to 16 diff shards in shadow mode: one page.
+#: 36-38 jobs (a full plan of 18 shards), plus up to 16 diff shards in shadow mode: one page.
 #: A listing that does not end inside this many is an error, not a guess.
 MAX_JOB_PAGES = 3
 

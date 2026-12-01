@@ -76,7 +76,8 @@ GITHUB_CEILING = 360
 # at a 134.4-minute tail. The cap went to 200 for the job and 190 for its
 # mutate step, which fires first, and the tail is 71% of 190. On 2026-12-01
 # the full set went from 26 shards to 18, one wave on GitHub Free's free
-# slots, and its slowest tail of 175.0 minutes took the caps to 240 / 230.
+# slots, and its slowest tail of 175.0 minutes, with room for a weights
+# refresh's swing, took the caps to 275 / 265.
 # `tests/unit/test_mutation_shard_count.py` fails the build if the pack ever
 # needs more than 80% of the step's cap, and if that cap is not under this one.
 #
@@ -85,8 +86,8 @@ GITHUB_CEILING = 360
 # tests/unit/test_mutation_plan.py) and so its caps, job and mutate step
 # alike, because a diff shard can hold the same unsplittable function.
 JUSTIFIED_LONGER = {("shards.yml", "build"): 330,
-                    ("ci.yml", "mutation-shard"): 240,
-                    ("ci.yml", "mutation-advisory-shard"): 240}
+                    ("ci.yml", "mutation-shard"): 275,
+                    ("ci.yml", "mutation-advisory-shard"): 275}
 
 CI = WORKFLOWS / "ci.yml"
 
