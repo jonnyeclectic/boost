@@ -680,9 +680,23 @@ def test_a_scope_too_heavy_for_its_legs_names_the_overshoot(tmp_path, git_repo, 
     assert plan["gate_set"] == "diff"
     legs = plan["sets"]["diff"]["shards"]
     assert sorted(len(leg) for leg in legs) == [1] * plan["sets"]["diff"]["mutants"]
+    # Fewer names than legs, so each is alone and still over: say that, not "the cap".
     assert plan["reasons"][0].endswith(
+        "slowest leg predicted %.0f min, over the 26-min budget: one mutant alone is "
+        "predicted that long" % md.ms.runner_minutes(10.0 ** 9))
+
+
+def test_the_forecast_names_the_cap_when_every_leg_is_used():
+    md = mp._load_diff()
+    legs = [["m.x_%02d__mutmut_1" % i, "m.x_%02d__mutmut_2" % i] for i in range(16)]
+    ms_per = dict.fromkeys(("m.x_%02d" % i for i in range(16)), 60000.0 * 4 * 20)
+    assert mp._forecast(md, legs, ms_per, None) == (
         "slowest leg predicted %.0f min, over the 26-min budget at the 16-leg cap"
-        % md.ms.runner_minutes(10.0 ** 9))
+        % md.ms.runner_minutes(60000.0 * 4 * 40))
+    # Every leg down to one name and still over: no cut is left to make.
+    assert mp._forecast(md, [["m.x_00__mutmut_1"]], ms_per, None) == (
+        "slowest leg predicted %.0f min, over the 26-min budget: one mutant alone is "
+        "predicted that long" % md.ms.runner_minutes(60000.0 * 4 * 20))
 
 
 @pytest.mark.usefixtures("needs_mutmut")
@@ -836,7 +850,8 @@ def test_a_nightly_shadow_marks_the_diff_set_advisory(tmp_path, git_repo, monkey
     monkeypatch.setattr(mp, "diff_plan", diff_plan)
     plan = nightly(tmp_path, git_repo, git_repo.base, head, base_run="41682296301")
     assert seen == {"root": git_repo.root, "base": git_repo.base, "head": head,
-                    "stats": git_repo.stats, "shadow": True, "shards": 2}
+                    "stats": git_repo.stats, "shadow": True, "shards": 2,
+                    "comparator_merged": True}
     assert plan["advisory"] == ["diff"]
     assert plan["gate_set"] == "full"
     assert plan["sets"] == shadow["sets"]
@@ -941,6 +956,27 @@ def test_a_forced_shadow_of_a_blind_function_plans_full_alone(tmp_path, git_repo
         "no diff shadow: changed function has no mutants, so its callers are unknown: "
         "boost_cli.core.m.x_d"]
     assert plan["ledger_eligible"] is False
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("path, text, reason", [
+    ("scripts/mutation_diff.py", "x = 1\n", "scripts/mutation_diff.py changed"),
+    ("scripts/mutation_shards.py", "x = 1\n", "scripts/mutation_shards.py changed"),
+    (".github/workflows/ci.yml", "jobs:\n  mutation-x: {}\n", "ci.yml jobs.mutation* changed"),
+])
+def test_a_pull_request_that_edits_the_comparison_never_shadows_itself(
+        tmp_path, git_repo, path, text, reason):
+    # Its report would be written by the branch's own unmerged comparator.
+    head = git_repo.head({path: text,
+                          "boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2")})
+    plan = plan_diff(tmp_path, git_repo, head, "--shadow")
+    assert set(plan["sets"]) == {"full"}
+    assert plan["reasons"] == [
+        reason, "no diff shadow: the change edits the shadow comparison itself (%s), so "
+        "this run's report would grade its own unmerged comparator" % reason]
+    # The nightly runs main's merged comparator, so it still shadows.
+    night = nightly(tmp_path, git_repo, git_repo.base, head, base_run="41682296301")
+    assert night["advisory"] == ["diff"]
 
 
 def test_a_forced_shadow_whose_planner_fails_plans_full_alone(tmp_path, git_repo, monkeypatch):

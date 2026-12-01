@@ -148,7 +148,11 @@ relevant that is not a `core` source file — `setup.cfg [mutmut]`,
 edit is never gated on zero mutants. Test-only changes no longer run the gate
 (see the accepted gap). *My call.* *Amended 2026-12-01 (owner decision D14):* while
 the diff gate is a shadow, such a run still carries its diff scope beside the
-full set, which alone gates, so a planner or config PR is not lost as evidence.
+full set, so a planner or config PR is not lost as evidence. The full set
+decides the score; on a pull request a diff leg that fails or is lost still
+fails `mutation`, as with every shadow there. A pull request that edits the
+comparison itself (`mutation_diff.py`, `mutation_shards.py`, the mutation jobs)
+carries none, because its own unmerged comparator would grade it.
 
 **Shard count follows the work.** A planner job lists in-scope mutants, packs
 them by measured duration into `ceil(N / ~1500)` shards, capped at 16, and

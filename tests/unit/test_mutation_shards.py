@@ -176,6 +176,15 @@ def test_corrupt_weights_file_is_ignored(tmp_path):
     assert ms.load_weights(repo) == {}
 
 
+@pytest.mark.parametrize("bad", ["Infinity", "-Infinity", "NaN"])
+def test_a_non_finite_symbol_duration_is_dropped_not_fatal(tmp_path, bad):
+    # json reads Infinity and NaN; int() of either raised out of the planner.
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / ms.WEIGHTS).write_text(
+        '{"millis_by_symbol": {"store.py": {"a": %s, "b": 7.9}}}' % bad, encoding="utf-8")
+    assert ms.load_symbol_durations(tmp_path) == {"store.py": {"b": 7}}
+
+
 def test_pattern_matches_real_mutmut_names():
     """mutmut names mutants `<dotted.module>.<mangled>__mutmut_<n>`."""
     repo = Path(__file__).resolve().parents[2]

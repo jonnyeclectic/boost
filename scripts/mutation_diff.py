@@ -438,7 +438,10 @@ def ms_per_mutant(root: Path, functions: list[str]) -> dict[str, float]:
         spent = durations.get(rel, {}).get(mangled[2:])
         count = recorded.get(rel, {}).get(mangled[2:])
         if spent and count:
-            out[q] = spent / count
+            try:
+                out[q] = spent / count
+            except OverflowError:  # an absurd record is no record
+                continue
     return out
 
 
@@ -466,7 +469,11 @@ def global_ms_per_mutant(root: Path) -> float | None:
             if took and count:
                 spent += took
                 total += count
-    return spent / total if total else None
+    try:
+        mean = spent / total if total else None
+    except OverflowError:  # an absurd record: no mean rather than no plan
+        return None
+    return mean if _sane_ms(mean) else None
 
 
 def leg_count(total_weight_ms: float, names: int, budget: float = LEG_BUDGET_MINUTES,
@@ -485,24 +492,39 @@ def leg_count(total_weight_ms: float, names: int, budget: float = LEG_BUDGET_MIN
                                   / (budget - ms.FIXED_MINUTES))))
 
 
+#: The most milliseconds one mutant may be recorded at before the record is
+#: read as corrupt (about 11.6 days; the slowest real one is about a minute).
+#: It also bounds every weight the packer divides, so nothing overflows.
+MAX_MS_PER_MUTANT = 1e9
+
+
+def _sane_ms(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 < value <= MAX_MS_PER_MUTANT)
+
+
 def _weights(names: dict[str, list[str]], ms_per_mutant: dict[str, float],
              fallback_ms: float | None) -> dict[str, float]:
     """Each function's milliseconds per name.
 
     Its own measurement, else `fallback_ms` (the global mean), else the mean
     of what was measured, else 1.0 -- and 1.0 only when nothing was, so it is
-    never mixed with real milliseconds.
+    never mixed with real milliseconds. `mutation_weights.json` is a hint a
+    pull request may edit, so a value that is not a finite time in
+    (0, MAX_MS_PER_MUTANT] is dropped, as if never recorded: a corrupt hint
+    costs balance, never the plan.
     """
-    if fallback_ms is None:
-        fallback_ms = (sum(ms_per_mutant.values()) / len(ms_per_mutant)
-                       if ms_per_mutant else 1.0)
-    return {q: ms_per_mutant.get(q, fallback_ms) for q in names}
+    measured = {q: v for q, v in ms_per_mutant.items() if _sane_ms(v)}
+    if not _sane_ms(fallback_ms):
+        fallback_ms = (sum(measured.values()) / len(measured) if measured else 1.0)
+    return {q: measured.get(q, fallback_ms) for q in names}
 
 
 def slowest_leg_minutes(legs: list[list[str]], ms_per_mutant: dict[str, float],
                         fallback_ms: float | None) -> float | None:
     """The predicted `runner_minutes` of the heaviest leg; `None` with no time model."""
-    if not legs or (not ms_per_mutant and fallback_ms is None):
+    if not legs or (not any(map(_sane_ms, ms_per_mutant.values()))
+                    and not _sane_ms(fallback_ms)):
         return None
     per = _weights({function_of(n): [] for leg in legs for n in leg},
                    ms_per_mutant, fallback_ms)
@@ -547,12 +569,12 @@ def pack_mutants(
              * ms.RUNNER_EFFICIENCY)  # the most weight one leg may hold
     k = leg_count(total, sum(len(n) for n in live.values()), budget, cap, per_shard)
 
-    def cut(most: float) -> list[tuple[float, list[str]]]:
+    def cut(most: float, bound: int) -> list[tuple[float, list[str]]]:
         chunks = []
         for q in sorted(live):
             n = live[q]
             c = min(len(n), max(1, math.ceil(weight[q] / most),
-                                math.ceil(len(n) / max_names)))
+                                math.ceil(len(n) / bound)))
             chunks.extend((per[q] * len(n[i::c]), n[i::c]) for i in range(c))
         return sorted(chunks, key=lambda ch: (-ch[0], ch[1][0]))
 
@@ -571,16 +593,31 @@ def pack_mutants(
             load[i] += w
         return [leg for leg in legs if leg], ms.runner_minutes(max(load))
 
-    chunks = cut(holds)
+    most, bound = holds, max_names
+    chunks = cut(most, bound)
     legs, slowest = pack(chunks, k)
     while slowest > budget and k < cap:
         k += 1
         legs, slowest = pack(chunks, k)
-    most = holds
-    while (slowest > budget and total <= cap * holds
-           and any(len(chunk) > 1 for _, chunk in chunks)):
+    # Bounded: past 64 halvings every chunk with any weight is one name
+    # (weights are at most MAX_MS_PER_MUTANT per name).
+    for _ in range(64):
+        if not (slowest > budget and total <= cap * holds
+                and any(len(chunk) > 1 for _, chunk in chunks)):
+            break
         most /= 2
-        chunks = cut(most)
+        chunks = cut(most, bound)
+        legs, slowest = pack(chunks, k)
+    # Only the cap overfills a leg by names (`pack` adds a leg otherwise). A
+    # cheap, wide chunk packed last can find every leg too full for it, so
+    # cut finer by name until it fits or nothing is left to cut -- unless
+    # the scope has more names than `cap` legs can hold at all. Whatever
+    # still overflows is the planner's to refuse.
+    count = sum(len(n) for n in live.values())
+    while (max(map(len, legs)) > max_names and count <= cap * max_names and bound > 1
+           and any(len(chunk) > 1 for _, chunk in chunks)):
+        bound = math.ceil(bound / 2)
+        chunks = cut(most, bound)
         legs, slowest = pack(chunks, k)
     return legs
 
@@ -1583,7 +1620,8 @@ def main(argv: list[str]) -> int:
                    help="a saved page of the API's %s artifact listing; repeat per page"
                    % EVIDENCE_ARTIFACT)
     e.add_argument("--since", required=True,
-                   help="when collection began (PR 4's merged_at), ISO 8601; never moved")
+                   help="when collection began, ISO 8601: PR 4's merged_at, restarted once "
+                        "at the diff-legs PR's merge (owner decision D3a)")
     e.add_argument("--probe-run", type=int, action="append", default=[], metavar="RUN_ID",
                    help="the Step 7 probe's run: read (a DISAGREE stops), never counted")
     e.add_argument("--need", type=int, default=EVIDENCE_NEED)

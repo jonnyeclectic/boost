@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -525,6 +526,47 @@ def test_the_same_scope_packs_identically():
     first = md.pack_mutants(scope, ms_per, 500.0)
     assert md.pack_mutants(dict(reversed(scope.items())), dict(reversed(ms_per.items())),
                            500.0) == first
+
+
+def test_a_cheap_wide_function_is_cut_by_name_before_any_leg_overflows():
+    # Review of train 2: 16 legs of 960 names each leave no leg room for a
+    # cheap 583-name function, though cutting it in two fits both limits.
+    scope = {f"m.x_{i:02}": _names(f"m.x_{i:02}", 480) for i in range(32)}
+    scope["m.x_wide"] = _names("m.x_wide", 583)
+    ms_per = dict.fromkeys(scope, 0.45 * _L / 480) | {"m.x_wide": 155.0}
+    legs = md.pack_mutants(scope, ms_per, None)
+    assert max(len(leg) for leg in legs) <= md.MAX_NAMES
+    assert all(_leg_minutes(leg, ms_per, 0) <= 26.0 for leg in legs)
+    assert sorted(n for leg in legs for n in leg) == sorted(n for v in scope.values() for n in v)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 0.0, -5.0, 1e308, 1e10])
+def test_a_corrupt_weight_never_crashes_the_packer(bad):
+    # mutation_weights.json is a hint a pull request may edit; a corrupt value
+    # costs balance, never the plan. It is dropped, so the name weighs the mean.
+    scope = _scope(q=2, b=3)
+    legs = md.pack_mutants(scope, {"m.x_q": bad, "m.x_b": 60000.0}, None)
+    assert legs == md.pack_mutants(scope, {"m.x_b": 60000.0}, None)
+    assert md.pack_mutants(scope, {}, bad) == md.pack_mutants(scope, {}, None)
+    assert md.slowest_leg_minutes(legs, {"m.x_q": bad, "m.x_b": 60000.0}, None) \
+        == md.slowest_leg_minutes(legs, {"m.x_b": 60000.0}, None)
+
+
+def test_a_zero_weight_function_never_stalls_the_halving():
+    scope = _scope(z=50, heavy=3)
+    legs = md.pack_mutants(scope, {"m.x_z": 1e-300, "m.x_heavy": 1e9}, None)
+    assert sorted(n for leg in legs for n in leg) == sorted(n for v in scope.values() for n in v)
+
+
+def test_global_ms_per_mutant_survives_an_absurd_record(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "mutation_weights.json").write_text(json.dumps({
+        "mutants_by_symbol": {"store.py": {"a": 1, "b": 10 ** 400}},
+        "millis_by_symbol": {"store.py": {"a": 10 ** 400, "b": 5}}}), encoding="utf-8")
+    got = md.global_ms_per_mutant(tmp_path)
+    assert got is None or (math.isfinite(got) and got > 0)
+    assert md.ms_per_mutant(tmp_path, ["boost_cli.core.store.x_a",
+                                       "boost_cli.core.store.x_b"]) is not None
 
 
 def test_leg_count_takes_the_most_of_count_and_time_up_to_the_cap():

@@ -1582,9 +1582,11 @@ jobs:
       # `mutation` can compare the two per mutant before the diff gate is
       # trusted to bind. Anything else (a push to main) plans full. A full-run
       # trigger in the diff (a mutation script, this job, setup.cfg [mutmut],
-      # ...) makes `diff --shadow` return the full plan alone -- including on
-      # the PR that edits these lines -- and so does an empty diff scope, so
-      # no shadow report compares nothing. A pull request with an empty scope
+      # ...) still plans the full set to gate, and carries the diff scope
+      # beside it (owner decision D14) -- except on a PR that edits the
+      # comparison itself (mutation_diff.py, mutation_shards.py, these jobs),
+      # such as one editing these lines, which plans the full set alone. So
+      # does an empty diff scope, so no shadow report compares nothing. A pull request with an empty scope
       # that changed only test modules, test or package data, or non-mutation
       # CI plans none instead (`--exempt-unmutated`); its push is proven only while
       # the nightly is green and fresh (ci_proven_tree.py, fact 3).
