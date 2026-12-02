@@ -477,17 +477,132 @@ def test_diff_plan_with_a_trigger_is_full(tmp_path, git_repo):
 
 
 @pytest.mark.usefixtures("needs_mutmut")
-def test_diff_plan_with_no_core_change_has_zero_shards(tmp_path, git_repo):
+def test_a_binding_diff_plan_never_gates_on_an_empty_scope(tmp_path, git_repo):
+    # The diff gate binds (plan Task 8): an empty scope is never a pass on
+    # nothing. It plans what a shadow plan did -- none when every changed path
+    # mutates nothing (`--exempt-unmutated`), else the full set.
     head = git_repo.head({"README.md": "docs\n",
                           "tests/unit/test_m.py": "def test(): pass\n",
                           # a comment is not a change to mutmut's AST hash
                           "boost_cli/core/m.py": "# note\n" + _M_BASE})
     plan = plan_diff(tmp_path, git_repo, head)
-    assert plan["gate_set"] == "diff"
-    assert plan["sets"]["diff"]["shards"] == []
-    assert plan["sets"]["diff"]["mutants"] == 0
-    assert plan["reasons"]
-    assert run_cli("matrix", "--plan", str(tmp_path / "plan.json")) == "[]\n"
+    assert plan["gate_set"] == "full" and list(plan["sets"]) == ["full"]
+    assert plan["reasons"] == ["diff scope: no boost_cli/core function changed",
+                               mp.EMPTY_SCOPE_REASON]
+    assert plan["ledger_eligible"] is True
+    assert run_cli("matrix", "--plan", str(tmp_path / "plan.json")) != "[]\n"
+
+
+#: A second core module beside m.py, so deleting one still leaves a full pack.
+_N = "def z(x):\n    return x + 1\n"
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("files, gate_set", [
+    ({"tests/unit/test_m.py": "def test_a():\n    assert True\n", "tests/unit/data/case.json": "{}\n"}, None),
+    ({"boost_cli/data/x.json": "{}\n", "README.md": "x\n"}, None),
+    ({"tests/unit/_helper.py": "X = 1\n"}, "full"),
+    ({"boost_cli/commands/x.py": "X = 1\n"}, "full"),
+    ({"boost_cli/data/x.py": "X = 1\n"}, "full"),
+    ({"boost_cli/core/m.py": "# note\n" + _M_BASE}, "full"),
+    ({"boost_cli/core/m.py": _M_BASE.replace("def c(x):\n    return x - 1\n\n\n", "")}, "full"),
+    ({"boost_cli/core/n.py": None}, "full"),
+    ({"boost_cli/core/k.py": "LIMIT = 4\n"}, "full"),
+], ids=["tests", "package-data", "test-helper", "non-core", "data-python", "core-comment",
+        "core-deleted-function", "core-deleted-module", "core-module-with-no-functions"])
+def test_an_empty_scope_plans_what_the_shadow_planned(tmp_path, git_repo, files, gate_set):
+    git_repo.base = git_repo.head({"boost_cli/core/n.py": _N, "boost_cli/core/k.py": "LIMIT = 3\n"})
+    head = git_repo.head(files)
+    binding = plan_diff(tmp_path, git_repo, head, "--exempt-unmutated")
+    shadow = plan_diff(tmp_path, git_repo, head, "--shadow", "--exempt-unmutated")
+    assert binding["gate_set"] == shadow["gate_set"] == gate_set, binding["reasons"]
+    assert list(binding["sets"]) == ([] if gate_set is None else ["full"])
+    if gate_set is None:
+        assert binding == shadow and binding["reasons"][-1] == mp.EXEMPT_REASON
+    else:
+        assert binding["reasons"][-1] == mp.EMPTY_SCOPE_REASON
+    # Without the flag (the merge queue, a PR into another branch) an empty
+    # scope never plans none.
+    queue = plan_diff(tmp_path, git_repo, head)
+    assert queue["gate_set"] == "full" and queue["reasons"][-1] == mp.EMPTY_SCOPE_REASON
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_binding_scope_ignores_the_paths_beside_it(tmp_path, git_repo):
+    # Bound, a pull request is gated on its diff scope alone: a non-core edit
+    # beside a core one is the nightly's to score (spec option B), never a
+    # reason to widen.
+    head = git_repo.head({"boost_cli/core/m.py": _M_BASE.replace("+ 1", "+ 2"),
+                          "boost_cli/commands/x.py": "X = 1\n",
+                          "tests/unit/_helper.py": "X = 1\n"})
+    plan = plan_diff(tmp_path, git_repo, head, "--exempt-unmutated")
+    assert plan["gate_set"] == "diff" and list(plan["sets"]) == ["diff"]
+    assert plan["sets"]["diff"]["functions"] == ["boost_cli.core.m.x_a",
+                                                 "boost_cli.core.m.x_b"]
+    assert plan["ledger_eligible"] is False
+
+
+# -- owner decision D16 (2026-12-01): a module-level edit scopes its whole module
+
+def _all_names(repo: GitRepo, path: str, src: str) -> dict:
+    md = mp._load_diff()
+    with md.mutmut_config(repo.root):
+        per = md.mutant_names(path, src)
+    return {md.qualify(path, k): v for k, v in per.items()}
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("extra", [(), ("--shadow",)], ids=["binding", "shadow"])
+def test_a_module_level_edit_scopes_every_mutant_of_its_module(tmp_path, git_repo, extra):
+    # `pass` has no mutants: the whole module is scoped without it, and it is
+    # no "changed function with no mutants" either, since it did not change.
+    git_repo.base = git_repo.head({"boost_cli/core/m.py": _M_BASE + "\n\ndef p():\n    pass\n"})
+    src = "LIMIT = 3\n\n\n" + _M_BASE + "\n\ndef p():\n    pass\n"
+    head = git_repo.head({"boost_cli/core/m.py": src})
+    plan = plan_diff(tmp_path, git_repo, head, *extra)
+    diff = plan["sets"]["diff"]
+    at_head = _all_names(git_repo, "boost_cli/core/m.py", src)
+    assert set(at_head) == {"boost_cli.core.m.x_a", "boost_cli.core.m.x_b",
+                            "boost_cli.core.m.x_c", "boost_cli.core.m.xǁKǁm"}
+    assert plan["gate_set"] == ("full" if extra else "diff")
+    assert diff["functions"] == sorted(at_head)
+    assert diff["counts"] == {q: len(n) for q, n in sorted(at_head.items())}
+    assert sorted(n for leg in diff["shards"] for n in leg) == sorted(
+        n for names in at_head.values() for n in names)
+    assert ("every function of boost_cli/core/m.py, whose module-level code changed "
+            "(owner decision D16)") in plan["reasons"][0]
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_whole_module_adds_its_own_mutants_and_no_outside_callers(tmp_path, git_repo):
+    # m.c is called from n.z. A module-level edit to m scopes m alone (the
+    # owner's words: "every mutant of that module"); an edit to c's body
+    # brings its caller in, as any changed function does.
+    git_repo.stats.write_text(json.dumps({"function_dependencies": {
+        "boost_cli.core.m.x_a": ["boost_cli.core.m.x_b"],
+        "boost_cli.core.m.x_c": ["boost_cli.core.n.x_z"]}}), encoding="utf-8")
+    git_repo.base = git_repo.head({"boost_cli/core/n.py": _N})
+    module = git_repo.head({"boost_cli/core/m.py": "LIMIT = 3\n\n\n" + _M_BASE})
+    plan = plan_diff(tmp_path, git_repo, module)
+    assert "boost_cli.core.n.x_z" not in plan["sets"]["diff"]["functions"]
+    body = git_repo.head({"boost_cli/core/m.py": "LIMIT = 3\n\n\n"
+                          + _M_BASE.replace("- 1", "- 2")})
+    git_repo.base = module
+    plan = plan_diff(tmp_path, git_repo, body)
+    assert plan["sets"]["diff"]["functions"] == ["boost_cli.core.m.x_c",
+                                                 "boost_cli.core.n.x_z"]
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+def test_a_mixed_edit_scopes_the_whole_module_and_its_changed_functions_callers(
+        tmp_path, git_repo):
+    git_repo.stats.write_text(json.dumps({"function_dependencies": {
+        "boost_cli.core.m.x_c": ["boost_cli.core.n.x_z"]}}), encoding="utf-8")
+    git_repo.base = git_repo.head({"boost_cli/core/n.py": _N})
+    src = "LIMIT = 3\n\n\n" + _M_BASE.replace("- 1", "- 2")
+    plan = plan_diff(tmp_path, git_repo, git_repo.head({"boost_cli/core/m.py": src}))
+    assert plan["sets"]["diff"]["functions"] == sorted(
+        [*_all_names(git_repo, "boost_cli/core/m.py", src), "boost_cli.core.n.x_z"])
 
 
 @pytest.mark.usefixtures("needs_mutmut")
@@ -1282,16 +1397,18 @@ def test_the_gate_scores_what_the_planner_actually_writes(
 
 
 @pytest.mark.usefixtures("needs_mutmut")
-def test_the_gate_passes_the_planners_empty_scope_with_no_artifacts(
-        tmp_path, git_repo, capsys):
+def test_the_planner_never_hands_the_gate_an_empty_diff_set(tmp_path, git_repo, capsys):
+    # An empty scope plans none or full (see above), so the diff gate is never
+    # given a plan of nothing: fed one that has no diff set, it refuses.
     md = mp._load_diff()
     head = git_repo.head({"tests/unit/test_m.py": "def test(): pass\n"})
     plan = plan_diff(tmp_path, git_repo, head)
-    assert md.validate_plan(plan) == (plan["sets"]["diff"], [])
+    assert "diff" not in plan["sets"]
+    assert md.validate_plan(plan) == (None, ["the plan has no `sets.diff` to score"])
     assert md.main(["gate", "--plan", str(tmp_path / "plan.json"),
                     "--source", str(tmp_path / "absent"), "--prefix",
-                    "mutation-diff-shard-", "--root", str(git_repo.root)]) == 0
-    assert "mutation diff gate: PASS" in capsys.readouterr().out
+                    "mutation-diff-shard-", "--root", str(git_repo.root)]) == 2
+    assert "mutation diff gate: INCOMPLETE" in capsys.readouterr().out
 
 
 def test_diff_plan_refuses_an_unreadable_blob(tmp_path, git_repo):
