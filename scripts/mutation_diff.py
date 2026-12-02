@@ -318,6 +318,61 @@ def changed_scope(
     return funcs
 
 
+def _outside_functions(src: str) -> str:
+    """``src``'s AST less every function mutmut hashes, dumped without positions.
+
+    mutmut's ``compute_function_hashes`` hashes each top-level ``def`` and each
+    method of a class (nested classes included), so exactly those are left out
+    here and everything else stays: imports, constants, class attributes and
+    bases, decorators of a class, docstrings, and any ``def`` mutmut never
+    hashes (one under an ``if``). ``ast.dump`` carries no line numbers, so
+    comments and layout are invisible, as they are to mutmut's hash.
+    """
+    def keep(body: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if isinstance(node, ast.ClassDef):
+                node.body = keep(node.body)
+            out.append(node)
+        return out
+
+    tree = ast.parse(src)
+    tree.body = keep(tree.body)
+    return ast.dump(tree)
+
+
+def module_level_changed(
+    changed_paths: list[str], read: Callable[[str, str], str | None]
+) -> list[str]:
+    """boost_cli/core/*.py modules whose code outside their functions changed, sorted.
+
+    Owner decision D16 (2026-12-01): such an edit -- a constant, an import, a
+    class attribute -- produces no mutant of its own and changes no function
+    hash, yet every function of the module may read it, so the diff gate
+    scores every mutant of that module (``mutation_plan``), where the spec
+    had it widen nothing. Only a module present at both ends counts: a new one
+    is new functions throughout, which their own hashes scope, and a deleted
+    one leaves nothing to mutate. A source that does not parse counts as
+    changed; ``full_run_reasons`` forces the full run for it first.
+    """
+    hits: set[str] = set()
+    for p in changed_paths:
+        if not _is_core_module(p):
+            continue
+        base, head = read("base", p), read("head", p)
+        if base is None or head is None:
+            continue
+        try:
+            if _outside_functions(base) == _outside_functions(head):
+                continue
+        except (SyntaxError, ValueError):
+            pass
+        hits.add(p)
+    return sorted(hits)
+
+
 def diff_scope(
     changed_paths: list[str],
     read: Callable[[str, str], str | None],

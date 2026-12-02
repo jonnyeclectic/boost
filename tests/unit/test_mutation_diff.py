@@ -387,6 +387,75 @@ def test_rename_as_delete_plus_add_scopes_only_the_new_file():
     assert md.diff_scope(paths, read, {}) == ["boost_cli.core.new.x_a"]
 
 
+# -- owner decision D16 (2026-12-01): a module-level core edit scopes its module
+
+_MOD = ('"""Doc."""\nimport os\n\nLIMIT = 3\n\n\n'
+        "def a(x):\n    return x + LIMIT\n\n\n"
+        "class K:\n    SIZE = 2\n\n    def m(self):\n        return self.SIZE\n")
+
+
+@pytest.mark.parametrize("head, expect", [
+    (_MOD.replace("LIMIT = 3", "LIMIT = 4"), True),
+    (_MOD.replace("import os", "import os, sys"), True),
+    (_MOD.replace("SIZE = 2", "SIZE = 5"), True),
+    (_MOD.replace("class K:", "class K(dict):"), True),
+    # __doc__ is a value like any other; only comments and layout are not.
+    (_MOD.replace('"""Doc."""', '"""Other."""'), True),
+    # mutmut hashes only top-level defs and class methods: one under an `if`
+    # is module-level code to it, so it is to this too.
+    (_MOD + "\nif os.name == 'nt':\n    def w():\n        return 1\n", True),
+    # Each of these is a function's own hash, which scopes it already.
+    (_MOD.replace("x + LIMIT", "x - LIMIT"), False),
+    (_MOD.replace("return self.SIZE", "return -self.SIZE"), False),
+    (_MOD.replace("def a(x):", "@staticmethod\ndef a(x):"), False),
+    (_MOD + "\n\ndef b():\n    return 1\n", False),
+    (_MOD.replace("    def m(self):", "    def n(self):\n        return 1\n\n    def m(self):"),
+     False),
+    # A deleted function leaves nothing to mutate; its callers changed too.
+    (_MOD.replace("def a(x):\n    return x + LIMIT\n\n\n", ""), False),
+    # Comments and layout are not in the AST.
+    ("# note\n" + _MOD.replace("LIMIT = 3", "LIMIT = 3  # tuned"), False),
+    (_MOD.replace("\n\n\nclass K:", "\nclass K:"), False),
+], ids=["constant", "import", "class-attribute", "class-bases", "module-docstring",
+        "def-under-if", "function-body", "method-body", "decorator", "new-function",
+        "new-method", "deleted-function", "comments", "blank-lines"])
+def test_module_level_changed_sees_code_outside_every_function(head, expect):
+    path = "boost_cli/core/m.py"
+    assert md.module_level_changed([path], _reader(_MOD, head)) == ([path] if expect else [])
+
+
+@pytest.mark.parametrize("path, base, head", [
+    # New: every function in it is new, so its hashes scope the module already.
+    ("boost_cli/core/m.py", None, _MOD),
+    # Deleted: nothing left to mutate.
+    ("boost_cli/core/m.py", _MOD, None),
+    # Not a core module (a subpackage file and __init__.py are full-run
+    # triggers or no scope at all, as in `changed_scope`).
+    ("boost_cli/core/__init__.py", "X = 1\n", "X = 2\n"),
+    ("boost_cli/core/sub/m.py", "X = 1\n", "X = 2\n"),
+    ("boost_cli/commands/m.py", "X = 1\n", "X = 2\n"),
+    ("tests/unit/test_m.py", "X = 1\n", "X = 2\n"),
+])
+def test_module_level_changed_reads_only_core_modules_at_both_ends(path, base, head):
+    assert md.module_level_changed([path], _reader(base, head)) == []
+
+
+def test_module_level_changed_holds_an_unparsable_module_as_changed():
+    # full_run_reasons forces the full run for it first; this never says "no
+    # change" about a source it could not read.
+    path = "boost_cli/core/m.py"
+    assert md.module_level_changed([path], _reader(_MOD, "def (:\n")) == [path]
+
+
+def test_module_level_changed_is_sorted_and_names_each_module_once():
+    def read(rev, p):
+        return _MOD if rev == "base" else _MOD.replace("LIMIT = 3", "LIMIT = 9")
+
+    paths = ["boost_cli/core/z.py", "boost_cli/core/a.py", "boost_cli/core/z.py"]
+    assert md.module_level_changed(paths, read) == ["boost_cli/core/a.py",
+                                                    "boost_cli/core/z.py"]
+
+
 # --------------------------------------------------------------------------
 # Task 6: counting, packing, scoring, and the gate / compare CLIs
 # --------------------------------------------------------------------------
