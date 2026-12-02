@@ -172,7 +172,7 @@ eval-natural:
 	PYTHON=$(PY) BOOST_HOME=$(EVAL_HOME) bash scripts/ensure_eval_corpus.sh
 	BOOST_HOME=$(EVAL_HOME) $(PY) scripts/eval_retrieval.py --build -k 10 \
 	  --golden tests/eval/golden-natural.jsonl --fail-under 0.32 \
-	  --floor hit@1=0.14 --floor MRR=0.21 --floor nDCG@k=0.23
+	  --floor hit@1=0.10 --floor MRR=0.21 --floor nDCG@k=0.23
 
 # Tier 2a: LLM rerank lift over BM25 on the same golden set. Opt-in and
 # key-gated — needs the `claude` CLI on PATH or ANTHROPIC_API_KEY; skips

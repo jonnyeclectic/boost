@@ -1041,7 +1041,8 @@ class TestTheRefreshRebaselinesEverySet:
 
 
 #: How the natural-language floors are set: ~10% under the recorded BM25
-#: row, rounded DOWN to two places (hit@1 0.160 -> 0.14, not 0.144).
+#: row, rounded DOWN to two places (hit@1 0.120 -> 0.10, not 0.108; the
+#: 2026-12-01 corpus refresh moved the row from 0.160, where it was 0.14).
 _UNDER, _ROUNDING = 0.10, 0.01
 
 
@@ -1156,7 +1157,7 @@ class TestTheNaturalSetIsMeasured:
     It runs ADVISORY (continue-on-error in CI, outside `make check`), and the
     reason is a count of queries. The keyword gate's recall floor sits six
     queries of 91 under its measurement; a natural-set hit@1 floor ~10% under
-    its row is one query under it (7 of 50 against 8, at the pins the floors
+    its row is one query under it (5 of 50 against 6, at the pins the floors
     were set on) — one query of slack. The refresh's
     own header says corpus growth moves these numbers down, so a required
     gate that thin would redden every open pull request the month after a
@@ -1250,7 +1251,7 @@ class TestTheNaturalSetIsMeasured:
         ("--build -k 10", "-k 10"),
         ("tests/eval/golden-natural.jsonl", "tests/eval/golden.jsonl"),
         ("--fail-under 0.32", "--fail-under 0.20"),
-        ("--floor hit@1=0.14", "--floor hit@1=0.02"),
+        ("--floor hit@1=0.10", "--floor hit@1=0.02"),
         (" --floor nDCG@k=0.23", ""),
     ], ids=["k", "build", "golden", "fail-under", "floor-value", "floor-dropped"])
     def test_an_edit_to_the_ci_invocation_alone_breaks_parity(self, old, new):
