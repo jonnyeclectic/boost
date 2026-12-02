@@ -33,19 +33,24 @@ of the functions a PR changed plus their direct callers, see
 ``boost_cli.core.store.x_install__mutmut_3`` -- because mutmut picks a shard's
 clean-run tests from exact names and falls back to the whole unit suite for a
 ``__mutmut_*`` glob). ``gate_set`` names the set the required ``mutation``
-check scores. Two plans mean "nothing to score": ``null`` (``none``: nothing
-mutable changed, or -- ``diff --exempt-unmutated``, a pull request's only --
-an empty scope over paths that mutate nothing, see ``mutated_inputs``) and
-``"diff"`` with ``sets.diff.shards == []`` (core changed, but no function body
-did). A changed function with no mutants plans ``full``:
-mutmut records no callers for it, so the diff scope cannot be known.
+check scores. A pull request's and the merge queue's plan is ``diff`` alone,
+scored by ``mutation_diff.py gate`` (the diff gate binds: plan Task 8). One
+plan means "nothing to score": ``null`` (``none``: nothing mutable changed,
+or -- ``diff --exempt-unmutated``, a pull request's only -- an empty scope
+over paths that mutate nothing, see ``mutated_inputs``). ``diff`` never plans
+an empty diff set: an empty scope plans ``none`` or ``full``
+(``EMPTY_SCOPE_REASON``). A changed function with no mutants plans ``full``:
+mutmut records no callers for it, so the diff scope cannot be known. A core
+module whose code outside its functions changed is scoped whole (owner
+decision D16, ``mutation_diff.module_level_changed``).
 ``matrix`` and ``patterns`` are generic over set names on purpose, so a new set
 needs a planner change and nothing else.
 
 A plan may also carry ``"advisory": ["diff"]`` -- sets that run but can never
 decide ``mutation``. Only ``nightly`` writes it: a full nightly also runs the
-diff set since the newest green real whole-codebase run, as evidence for
-binding the diff gate, in its own continue-on-error job so a failed diff leg
+diff set since the newest green real whole-codebase run, an ongoing check
+that the binding diff gate agrees with the whole run (it was the evidence
+for binding it, plan Task 7), in its own continue-on-error job so a failed diff leg
 cannot turn the nightly red. ``matrix`` lists the other sets and ``matrix
 --advisory`` those; an advisory list that names the gate set, a set the plan
 does not have, or is not a list of names is refused, so the gate set can never
@@ -275,6 +280,12 @@ EXEMPT_REASON = ("exempt: only test modules, test or package data, or non-mutati
                  "and while it is red or stale every push to main runs the full set")
 
 
+#: The last reason of a binding plan whose diff scope is empty: it names the
+#: one way such a pull request plans none, so a full run says why it is one.
+EMPTY_SCOPE_REASON = ("empty diff scope, so the full set gates: only a pull request into main "
+                      "whose every changed path mutates nothing plans none")
+
+
 def mutated_inputs(changed: list[str]) -> list[str]:
     """The changed paths that keep a pull request with an empty diff scope on the full run.
 
@@ -341,11 +352,13 @@ def diff_plan(root: Path, base: str, head: str, stats: Path, *,
     is counted with mutmut's own generator at ``head`` and packed into legs
     of predicted minutes (``mutation_diff.pack_mutants``); ``--shadow`` also
     carries the full set and gates on it, so the two can be compared on one
-    SHA before the diff gate binds.
+    SHA: the nightly's advisory shadow (``nightly_plan``). A pull request's
+    plan carried one until the diff gate bound (plan Task 8). An empty scope
+    plans ``none`` or ``full``, shadow or not, never an empty diff set.
 
     ``exempt_unmutated`` (a pull request's plan only, never a nightly's) turns
-    a shadow plan with an empty scope into ``none`` when ``mutated_inputs``
-    finds nothing that is mutated or changes how the mutants are run.
+    a plan with an empty scope into ``none`` when ``mutated_inputs`` finds
+    nothing that is mutated or changes how the mutants are run.
 
     ``comparator_merged`` says the code that will compare the shadow is
     already on ``main`` (the nightly's), so a forced shadow may cross a
@@ -391,10 +404,12 @@ def _forced_shadow(root: Path, base: str, head: str, stats: Path, md: Any, read:
     gates, exactly as it would alone; the comparison only tells whether the
     diff legs reproduce its verdicts for the scoped functions, which a
     forced change leaves just as meaningful (both sets run the same tree).
-    The ledger is never read, as for any forced run. As on any pull request
-    shadow, the diff legs sit in the gating matrix, so one that fails or is
-    lost still fails ``mutation`` (fail-closed); only the nightly's are
-    advisory.
+    The ledger is never read, as for any forced run. In a gating shadow the
+    diff legs sit in the gating matrix, so one that fails or is lost still
+    fails ``mutation`` (fail-closed); the nightly's are advisory. Since the
+    diff gate binds (plan Task 8) no workflow plans a pull request with
+    ``--shadow``, so a forced pull request plans the full set alone and only
+    ``nightly_plan`` reaches here in CI.
 
     A pull request that edits the comparison itself (``COMPARATOR_REASONS``)
     plans no shadow: its report would be written by its own unmerged
@@ -439,11 +454,19 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
     deps = json.loads(Path(stats).read_text(encoding="utf-8"))["function_dependencies"]
     scope = md.diff_scope(changed, read, deps)
     edited = md.changed_scope(changed, read)
+    # Owner decision D16 (2026-12-01): a module whose code outside its
+    # functions changed has every one of its mutants scoped. Those functions
+    # did not change, so they stay out of `edited` (the `blind` check below):
+    # one with no mutants there is simply nothing to run. Their callers in
+    # other modules are not added -- "every mutant of that module".
+    whole = md.module_level_changed(changed, read)
 
     by_file: dict[str, list[tuple[str, str]]] = {}
     for q in scope:
         path, mangled = md.split_qualified(q)
         by_file.setdefault(path, []).append((q, mangled))
+    for path in whole:
+        by_file.setdefault(path, [])
     names: dict[str, list[str]] = {}
     with md.mutmut_config(root):
         for path, funcs in sorted(by_file.items()):
@@ -451,11 +474,14 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
             if src is None:
                 continue  # the file is gone at head: nothing left to mutate
             per_function = md.mutant_names(path, src)
+            if path in whole:
+                funcs = [*funcs, *((md.qualify(path, k), k) for k in per_function)]
             for q, mangled in funcs:
                 # A deleted function, or one with nothing to mutate, gets no
                 # names: mutmut asserts when its filter matches no mutant.
                 if per_function.get(mangled):
                     names[q] = per_function[mangled]
+    scope = sorted(set(scope) | set(names))
     counts = {q: len(n) for q, n in names.items()}
 
     # Callers come only from mutmut's `function_dependencies`, and mutmut adds
@@ -468,10 +494,17 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
     # the whole run is the scope. (`changed_functions` already leaves out a
     # function deleted at head; a caller with no mutants needs nothing.)
     blind = sorted(q for q in edited if q not in counts)
-    if blind:
+    # A def a later one of its name overwrites (a property getter before its
+    # setter) is hashed by nobody: its edit is in neither `edited` nor
+    # `whole`, and its callers are unknown for the same reason.
+    unseen = md.overwritten_changed(changed, read)
+    if blind or unseen:
         return full_plan(root, shards, [
-            "changed function has no mutants, so its callers are unknown: %s" % q
-            for q in blind], ledger_eligible=True)
+            *("changed function has no mutants, so its callers are unknown: %s" % q
+              for q in blind),
+            *("changed def is overwritten by a later def of the same name, so mutmut "
+              "cannot see it and its callers are unknown: %s" % q for q in unseen)],
+            ledger_eligible=True)
 
     # Legs of exact names, each sized to `LEG_BUDGET_MINUTES` of predicted
     # time; a heavy function's names are split across legs by stride
@@ -493,20 +526,30 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
             "diff scope: %d mutants in %d functions do not pack into %d shards of "
             "at most %d mutant names" % (total, len(counts), md.MAX_SHARDS, md.MAX_NAMES)],
             ledger_eligible=True)
-    # Every changed function has mutants by now (see `blind`), so a scope
-    # with none is one where no function changed.
+    # Every changed function has mutants by now (see `blind` and `unseen`), so a scope
+    # with none is one where no function changed, nor any module's code
+    # outside them -- bar a module that has no mutants at all.
+    d16 = ("; every function of %s, whose module-level code changed (owner decision D16)"
+           % ", ".join(whole)) if whole else ""
     if total:
-        why = ("diff scope: %d mutants in %d functions (changed + direct callers), "
-               "%d shards; %s" % (total, len(counts), len(shard_names),
+        why = ("diff scope: %d mutants in %d functions (changed + direct callers%s), "
+               "%d shards; %s" % (total, len(counts), d16, len(shard_names),
                                   _forecast(md, shard_names, ms_per, fallback)))
+    elif whole:
+        why = ("diff scope: module-level code changed in %s, which has no mutants"
+               % ", ".join(whole))
     else:
         why = "diff scope: no boost_cli/core function changed"
-    # A shadow of nothing is a report of nothing: the only shadow report on
-    # record (run 41387907117, artifact 13127375493) is one of these, 0/0
-    # over 0 functions, and it read exactly like agreement. Gate on the full
-    # run alone instead. Without --shadow the empty diff plan stays: it is the
-    # "core changed, no function body did" answer the binding gate needs.
-    if shadow and not total:
+    # An empty scope never passes on nothing, bound or not. A shadow of
+    # nothing is a report of nothing: the only shadow report on record (run
+    # 41387907117, artifact 13127375493) is one of these, 0/0 over 0
+    # functions, and it read exactly like agreement. And a binding gate over
+    # nothing would pass a change the scope cannot see -- a non-core module,
+    # a test helper, a comment-only core edit -- on zero mutants. So both plan
+    # what the shadow always planned: none for a pull request whose every
+    # changed path mutates nothing (`--exempt-unmutated`, owner decisions D12
+    # and D13), else the full set.
+    if not total:
         # `changed` empty is a diff git could not describe: never exempt.
         held: list[str] = []
         if exempt_unmutated and changed and not mutated_inputs(changed) and (
@@ -520,9 +563,9 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
                 return exempt
             held = ["not exempt: the tree tracks a symlink, through which a change to a "
                     "path that mutates nothing can change code: %s" % ", ".join(links[:5])]
-        return full_plan(root, shards, [why, "shadow: the diff scope is empty, "
-                                             "nothing to compare; full only", *held],
-                         ledger_eligible=True)
+        tail = ("shadow: the diff scope is empty, nothing to compare; full only" if shadow
+                else EMPTY_SCOPE_REASON)
+        return full_plan(root, shards, [why, tail, *held], ledger_eligible=True)
     plan: dict[str, Any] = {
         "gate_set": "diff",
         "reasons": [why],
@@ -697,9 +740,10 @@ def main(argv: list[str]) -> int:
     d.add_argument("--head", required=True, help="PR head SHA")
     d.add_argument("--stats", required=True, help="mutants/mutmut-stats.json")
     d.add_argument("--shadow", action="store_true",
-                   help="also plan the full set, and gate on it")
+                   help="also plan the full set, and gate on it (the nightly's shadow; "
+                        "no pull request passes it since the diff gate binds)")
     d.add_argument("--exempt-unmutated", action="store_true",
-                   help="pull requests only: a shadow plan with an empty scope whose "
+                   help="pull requests only: a plan with an empty scope whose "
                         "paths mutate nothing (see mutated_inputs) plans none")
     d.add_argument("--shards", type=int, default=FULL_SHARDS,
                    help="full set's width when forced or shadowed")

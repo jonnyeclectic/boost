@@ -3,15 +3,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Which boost_cli/core functions did a PR change, and what forces a full mutation run?
 
-The diff-scoped mutation gate mutates only the functions a PR touched plus their
+The diff-scoped mutation gate mutates the functions a PR touched plus their
 direct callers. "Touched" is decided with mutmut's own per-function hash
 (`compute_function_hashes`), not a line diff, so a comment or blank-line edit is
 not a change and a method edit uses the same mangled name (`xǁClassǁmethod`)
 that mutmut keys its mutants by.
 
-Scope covers function bodies only: an edit to module-level code (a constant, an
-import) names no function and so adds nothing; the nightly full run is the
-backstop for those.
+An edit to a core module's code outside its functions (a constant, an import, a
+class attribute) changes no hash; `module_level_changed` names the module, and
+the planner scopes every mutant of it, without callers in other modules (owner
+decision D16). An edit to a def a later one of the same name overwrites (a
+property getter before its setter) is invisible to both; `overwritten_changed`
+names it and the planner runs the full set. The nightly full run is the
+backstop for what the diff scope leaves out: callers in other modules of a
+module-level edit, and non-core code.
 
 The scope functions are pure: the caller supplies file text through
 `read(rev, path)` and the dependency map from `mutants/mutmut-stats.json`.
@@ -316,6 +321,121 @@ def changed_scope(
                 for k in changed_functions(read("base", p), read("head", p))
             }
     return funcs
+
+
+def _outside_functions(src: str) -> str:
+    """``src``'s AST less every function mutmut hashes, dumped without positions.
+
+    mutmut's ``compute_function_hashes`` hashes each top-level ``def`` and each
+    method of a class (nested classes included), so those are left out here
+    and everything else stays: imports, constants, class attributes and
+    bases, decorators of a class, docstrings, and any ``def`` mutmut never
+    hashes (one under an ``if``). ``ast.dump`` carries no line numbers, so
+    comments and layout are invisible, as they are to mutmut's hash. A def a
+    later one of its name overwrites is left out too, though mutmut never
+    hashes it: ``overwritten_changed`` is what sees an edit to one.
+    """
+    def keep(body: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if isinstance(node, ast.ClassDef):
+                node.body = keep(node.body)
+            out.append(node)
+        return out
+
+    tree = ast.parse(src)
+    tree.body = keep(tree.body)
+    return ast.dump(tree)
+
+
+def _overwritten(src: str) -> dict[str, list[str]]:
+    """Mangled key -> dumps of each ``def`` a later one of that key overwrites.
+
+    ``compute_function_hashes`` walks the same bodies (the module's, and each
+    class's, nested classes included) and assigns ``hashes[key]`` per def, so
+    the last def of a key is the one it hashes. A property getter before its
+    setter, an ``@overload`` stub and a ``singledispatch`` ``_`` registration
+    are earlier defs: mutmut never sees their bodies, and nor does
+    ``_outside_functions``, which leaves every def out.
+    """
+    defs: dict[str, list[str]] = {}
+
+    def visit(body: list[ast.stmt], cls: str) -> None:
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                key = ("xǁ%sǁ%s" % (cls, node.name)) if cls else "x_" + node.name
+                defs.setdefault(key, []).append(ast.dump(node, annotate_fields=False))
+            elif isinstance(node, ast.ClassDef):
+                visit(node.body, "%s.%s" % (cls, node.name) if cls else node.name)
+
+    visit(ast.parse(src).body, "")
+    return {k: d[:-1] for k, d in defs.items() if len(d) > 1}
+
+
+def overwritten_changed(
+    changed_paths: list[str], read: Callable[[str, str], str | None]
+) -> list[str]:
+    """Qualified keys of boost_cli/core functions whose overwritten defs changed, sorted.
+
+    An edit to a def a later one of the same name overwrites (``_overwritten``)
+    changes no hash and no code outside functions, so neither
+    ``changed_scope`` nor ``module_level_changed`` reports it, and its callers
+    are unknown. The planner treats such a key as it does a changed function
+    with no mutants: the whole run is the scope. A def that starts or stops
+    being overwritten counts too. A module deleted at head leaves nothing to
+    mutate; one that does not parse at head is a full-run trigger in
+    ``full_run_reasons``, and one that does not parse at base counts as new.
+    """
+    hits: set[str] = set()
+    for p in changed_paths:
+        if not _is_core_module(p):
+            continue
+        base, head = read("base", p), read("head", p)
+        if head is None:
+            continue
+        try:
+            now = _overwritten(head)
+        except (SyntaxError, ValueError):
+            continue
+        try:
+            before = _overwritten(base) if base is not None else {}
+        except (SyntaxError, ValueError):
+            before = {}
+        hits |= {qualify(p, k) for k in set(now) | set(before)
+                 if now.get(k) != before.get(k)}
+    return sorted(hits)
+
+
+def module_level_changed(
+    changed_paths: list[str], read: Callable[[str, str], str | None]
+) -> list[str]:
+    """boost_cli/core/*.py modules whose code outside their functions changed, sorted.
+
+    Owner decision D16 (2026-12-01): such an edit -- a constant, an import, a
+    class attribute -- produces no mutant of its own and changes no function
+    hash, yet every function of the module may read it, so the diff gate
+    scores every mutant of that module (``mutation_plan``), where the spec
+    had it widen nothing. Only a module present at both ends counts: a new one
+    is new functions throughout, which their own hashes scope, and a deleted
+    one leaves nothing to mutate. A source that does not parse counts as
+    changed; ``full_run_reasons`` forces the full run for it first.
+    """
+    hits: set[str] = set()
+    for p in changed_paths:
+        if not _is_core_module(p):
+            continue
+        base, head = read("base", p), read("head", p)
+        if base is None or head is None:
+            continue
+        try:
+            if _outside_functions(base) == _outside_functions(head):
+                continue
+        except (SyntaxError, ValueError):
+            pass
+        hits.add(p)
+    return sorted(hits)
 
 
 def diff_scope(
@@ -1048,8 +1168,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
     # One annotation per function that lost mutants, at its `def` in the head
     # source — the function is the unit mutmut regenerated, so it is the unit
     # a reviewer acts on. Not while the gate is advisory (`--no-annotations`,
-    # ci.yml's shadow mode): a warning on every changed function of every PR
-    # from a check that decides nothing is noise, and the summary has the list.
+    # the nightly's shadow step): a warning on every compared function from a
+    # check that decides nothing is noise, and the summary has the list.
     by_function: dict[str, list[str]] = {}
     for key in lost:
         by_function.setdefault(key.rpartition(MUTANT_SEP)[0], []).append(key)
