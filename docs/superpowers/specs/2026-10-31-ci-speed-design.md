@@ -116,7 +116,10 @@ binds a PR: main scores 87.8% (43,792 of 49,905), so one PR could add about
 **Scope.** Mutants of every function in `boost_cli/core` whose mutmut hash
 changed against the merge base, plus their direct callers from the stats'
 `function_dependencies` (+1.4% median on trains). Module-level edits produce
-no mutants of their own and do not widen scope. *My call.*
+no mutants of their own and do not widen scope. *My call.* *Amended 2026-12-02
+(owner decision D16, 2026-12-01):* a core module whose code outside its
+functions changed (not comments or layout) has every one of its own mutants
+scoped, without callers in other modules.
 
 **Run fresh.** Mutants in scope are run by explicit name, so mutmut re-runs
 them with no cached verdict trusted. This is the mechanism CI uses today
@@ -160,7 +163,10 @@ emits indexes only (`fromJSON`). *Amended 2026-12-01 (owner decision D3):*
 the count is the larger of that and what keeps each leg at or under 26
 predicted minutes, still capped at 16, and a function heavier than one leg
 is split across legs by exact mutant name. The plan itself travels as an artifact.
-Empty scope means zero shards. The zero-shard path and the aggregator's
+Empty scope means zero shards. *Amended 2026-12-02 (plan Task 8):* bound, an
+empty scope plans none for a pull request into main whose every changed path
+mutates nothing (owner decisions D12 and D13), and the full set otherwise; it
+never passes on zero mutants. The zero-shard path and the aggregator's
 "skipped counts as a pass only when scope says irrelevant" rule already exist
 (`ci.yml:530-571`, `950-985`); the change is that the planner, not the path
 filter, now decides the count. Of the mutation jobs, only `mutation` is a
