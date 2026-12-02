@@ -144,7 +144,9 @@ def _looks_like_a_directory(p: Path) -> bool:
 def parse_spec(spec: str):
     """Resolve a tap spec -> (name, url).
 
-    Accepts: owner/repo | full git URL | existing local path.
+    Accepts: owner/repo | full git URL | existing local path. An empty spec,
+    or one that strips down to nothing, raises :class:`BoostError` rather
+    than resolving to the current directory.
     """
     spec = spec.strip().rstrip("/")
     # An empty spec is Path(""), which is the current directory: `boost tap
