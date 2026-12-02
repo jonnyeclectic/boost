@@ -179,6 +179,7 @@ def upgrade_command(method: str) -> list[str]:
     The flag differs per manager because the managers differ: pip has no
     index-only refresh, so it gets `--no-cache-dir`, while uv does and gets
     `--refresh` (keeping its wheel cache). Don't collapse them into one shape.
+    A method it does not know raises :class:`BoostError`.
     """
     if method == PIPX:
         # pipx owns the venv and shells out to its pip; `--pip-args` is how the
@@ -212,6 +213,7 @@ def force_command(method: str, version: str) -> list[str]:
     Offered only when the manager exited 0 without moving the version while
     PyPI has a newer one. A plain `upgrade` is no help there — the resolver has
     already declined — so this names the exact version and forces the install.
+    A method it does not know raises :class:`BoostError`.
     """
     spec = "%s==%s" % (DIST, version)
     if method == PIPX:
@@ -252,7 +254,7 @@ PIPX_FETCH_ALWAYS = (1, 18)
 
 
 def pipx_version(pipx: str, timeout: float = 10.0) -> tuple[int, ...] | None:
-    """``pipx --version`` as a tuple, or None when it could not be read."""
+    """``pipx --version`` as ``(major, minor)``, or None when it could not be read."""
     try:
         proc = subprocess.run([pipx, "--version"], capture_output=True,
                               text=True, encoding="utf-8", errors="replace",
@@ -450,7 +452,8 @@ def observed_python(timeout: float = 30.0) -> tuple[str, str] | None:
     the question has to go to a fresh process, as :func:`observed_version`'s
     does. The base prefix comes along because *which* 3.13 matters as much as
     the version: :func:`homebrew_python` reads it. None means it was not seen,
-    and the caller must not invent one.
+    and the caller must not invent one. A process that exits nonzero, or answers
+    in any other shape, is None too.
     """
     try:
         proc = subprocess.run(
@@ -693,7 +696,11 @@ def is_behind(installed: str | None, latest: str | None) -> bool:
 
 
 def run_upgrade(cmd: list[str], timeout: float = 300.0):
-    """Run the upgrade, raising BoostError with the manager's own last words."""
+    """Run the upgrade, raising BoostError with the manager's own last words.
+
+    A manager that cannot be launched, or that runs past ``timeout``, raises
+    BoostError too.
+    """
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               encoding="utf-8", errors="replace",

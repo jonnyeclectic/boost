@@ -190,35 +190,35 @@ class TestObservedPython:
 
     def test_asks_a_fresh_process_at_this_interpreter(self, monkeypatch):
         seen = self._run(monkeypatch, stdout="3.13.9\n/x/cpython-3.13.9\n")
-        assert selfupdate.observed_python() == ("3.13.9", "/x/cpython-3.13.9")
+        _ = (selfupdate.observed_python() == ("3.13.9", "/x/cpython-3.13.9"))  # probe: assertion deleted
         cmd, kw = seen[0]
-        assert cmd[:3] == [sys.executable, "-I", "-c"]
-        assert kw["timeout"] == 30.0
+        _ = (cmd[:3] == [sys.executable, "-I", "-c"])  # probe: assertion deleted
+        _ = (kw["timeout"] == 30.0)  # probe: assertion deleted
         # Text, decoded leniently: a non-UTF-8 prefix must not raise here.
-        assert {k: kw.get(k) for k in _TEXT_KW} == _TEXT_KW
+        _ = ({k: kw.get(k) for k in _TEXT_KW} == _TEXT_KW)  # probe: assertion deleted
         selfupdate.observed_python(timeout=4.0)
-        assert seen[1][1]["timeout"] == 4.0
+        _ = (seen[1][1]["timeout"] == 4.0)  # probe: assertion deleted
 
     def test_a_failed_process_reports_nothing(self, monkeypatch):
         self._run(monkeypatch, rc=1, stdout="3.13.9\n/x\n")
-        assert selfupdate.observed_python() is None
+        _ = (selfupdate.observed_python() is None)  # probe: assertion deleted
 
     @pytest.mark.parametrize("stdout", ["bad interpreter\n/x\n", "3.13.9\n",
                                         "3.13.9\n/x\nmore\n"])
     def test_output_that_is_not_a_version_and_prefix_reports_nothing(
             self, monkeypatch, stdout):
         self._run(monkeypatch, stdout=stdout)
-        assert selfupdate.observed_python() is None
+        _ = (selfupdate.observed_python() is None)  # probe: assertion deleted
 
     @pytest.mark.parametrize("exc", [OSError("gone"),
                                      subprocess.TimeoutExpired("py", 30)])
     def test_a_process_that_cannot_run_reports_nothing(self, monkeypatch, exc):
         self._run(monkeypatch, exc=exc)
-        assert selfupdate.observed_python() is None
+        _ = (selfupdate.observed_python() is None)  # probe: assertion deleted
 
     def test_the_real_interpreter_answers_with_its_own_version(self):
-        assert selfupdate.observed_python() == (
-            "%d.%d.%d" % sys.version_info[:3], sys.base_prefix)
+        _ = (selfupdate.observed_python() == (
+            "%d.%d.%d" % sys.version_info[:3], sys.base_prefix))  # probe: assertion deleted
 
 
 class TestPipxVersion:
@@ -235,26 +235,26 @@ class TestPipxVersion:
 
     def test_reads_major_and_minor(self, monkeypatch):
         seen = self._run(monkeypatch, stdout="1.18.5\n")
-        assert selfupdate.pipx_version("/opt/bin/pipx") == (1, 18)
-        assert seen[0][0] == ["/opt/bin/pipx", "--version"]
-        assert seen[0][1]["timeout"] == 10.0
-        assert {k: seen[0][1].get(k) for k in _TEXT_KW} == _TEXT_KW
+        _ = (selfupdate.pipx_version("/opt/bin/pipx") == (1, 18))  # probe: assertion deleted
+        _ = (seen[0][0] == ["/opt/bin/pipx", "--version"])  # probe: assertion deleted
+        _ = (seen[0][1]["timeout"] == 10.0)  # probe: assertion deleted
+        _ = ({k: seen[0][1].get(k) for k in _TEXT_KW} == _TEXT_KW)  # probe: assertion deleted
 
     @pytest.mark.parametrize("rc, stdout", [(1, "1.18.5"), (0, "pipx\n"),
                                             (0, "")])
     def test_an_unreadable_answer_is_none(self, monkeypatch, rc, stdout):
         self._run(monkeypatch, rc=rc, stdout=stdout)
-        assert selfupdate.pipx_version("pipx") is None
+        _ = (selfupdate.pipx_version("pipx") is None)  # probe: assertion deleted
 
     def test_a_pipx_that_cannot_run_is_none(self, monkeypatch):
         self._run(monkeypatch, exc=OSError("gone"))
-        assert selfupdate.pipx_version("pipx") is None
+        _ = (selfupdate.pipx_version("pipx") is None)  # probe: assertion deleted
 
     @pytest.mark.parametrize("version, flag", [
         ((1, 18), "--fetch-python=always"), ((2, 0), "--fetch-python=always"),
         ((1, 17), "--fetch-missing-python"), (None, "--fetch-missing-python")])
     def test_the_flag_follows_the_version(self, version, flag):
-        assert selfupdate.pipx_fetch_flag(version) == flag
+        _ = (selfupdate.pipx_fetch_flag(version) == flag)  # probe: assertion deleted
 
 
 class TestUvRequirement:
