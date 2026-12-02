@@ -14,7 +14,7 @@ on:
   # functions it changed, and a push to main whose tree a green PR run already
   # tested skips the suite and the shards (`proven` below), so this is where
   # the whole of boost_cli/core is still scored against 80%: the mutation jobs,
-  # and the full 26-shard plan unless the night is idle -- main still at the
+  # and the full 18-shard plan unless the night is idle -- main still at the
   # commit and tree of a green, full run created under 7 days before
   # (`idle-nightly` below), in which case it plans none and says which run it
   # inherits. A dispatch always plans full. A full nightly also runs the diff
@@ -1241,7 +1241,7 @@ jobs:
   #                    — provably not) If so, collect mutmut's test-to-function
   #                    stats ONCE and write the plan the shards run from
   #                    (scripts/mutation_plan.py).
-  #   mutation-shard   twenty-six parallel slices of the mutant set. A file heavier
+  #   mutation-shard   eighteen parallel slices of the mutant set. A file heavier
   #                    than an even share is split per top-level function
   #                    (mutant names are addressable that way), so store.py —
   #                    18% of all mutants — is no longer a floor of its own.
@@ -1576,7 +1576,7 @@ jobs:
           name: mutation-ledger-in
           path: ${{ runner.temp }}/mutation-ledger
       # Shadow mode. A pull request or merge-queue entry plans BOTH sets: the
-      # full 26-shard run, which still decides `mutation`, and the diff set
+      # full 18-shard run, which still decides `mutation`, and the diff set
       # (the functions the branch changed plus their direct callers, see
       # scripts/mutation_diff.py), which runs alongside on the same commit so
       # `mutation` can compare the two per mutant before the diff gate is
@@ -1633,7 +1633,7 @@ jobs:
           LEDGER_REASON: ${{ needs.mutation-ledger.outputs.reason }}
         run: |
           plan_full() {
-            python3 scripts/mutation_plan.py full --shards 26 --reason "$1" \
+            python3 scripts/mutation_plan.py full --shards 18 --reason "$1" \
               --out mutation-plan.json "${@:2}"
           }
           if [ "$RELEVANT" != "true" ]; then
@@ -1676,7 +1676,7 @@ jobs:
                 if DIFF_BASE="$(python3 scripts/mutation_plan.py base --event "$EVENT" \
                     --sha "$GITHUB_SHA" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA")"; then
                   # .venv: the diff planner imports mutmut, libcst and PyYAML.
-                  .venv/bin/python scripts/mutation_plan.py diff --shadow --shards 26 \
+                  .venv/bin/python scripts/mutation_plan.py diff --shadow --shards 18 \
                     ${EXEMPT:+--exempt-unmutated} \
                     --base "$DIFF_BASE" --head "$GITHUB_SHA" \
                     --stats mutants/mutmut-stats.json --out mutation-plan.json
@@ -1700,7 +1700,7 @@ jobs:
                     plan_full "$why; no nightly shadow: a re-run plans full only"
                   elif ! [[ "$SHADOW_BASE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
                     plan_full "$why; no nightly shadow: ${SHADOW_REASON:-nightly-shadow-base named no base}"
-                  elif ! .venv/bin/python scripts/mutation_plan.py nightly --shards 26 \
+                  elif ! .venv/bin/python scripts/mutation_plan.py nightly --shards 18 \
                         --base "$SHADOW_BASE" --base-run "$SHADOW_BASE_RUN" --head "$GITHUB_SHA" \
                         --stats mutants/mutmut-stats.json --reason "$why" --out mutation-plan.json \
                       || ! jq -e '.gate_set == "full" and (.sets.full.shards | length) > 0
@@ -1814,9 +1814,9 @@ jobs:
     # because its figures are a snapshot of the pack and the weights as they
     # stood then. The retraction at the end of this block is NOT part of that
     # snapshot and is dated separately. For what the cap is worth against the
-    # pack committed today, run `scripts/mutation_shards.py plan --shards 26
-    # --explain --timeout-minutes 190` rather than trust a number restated here.
-    # 190 is the mutate step's cap, not this job's: the step's fires first.
+    # pack committed today, run `scripts/mutation_shards.py plan --shards 18
+    # --explain --timeout-minutes 265` rather than trust a number restated here.
+    # 265 is the mutate step's cap, not this job's: the step's fires first.
     #
     # The split was never the problem — the runners were. The committed pack
     # balances to within a hundredth of a percent (`--explain` prints each
@@ -1945,8 +1945,8 @@ jobs:
     # where that purchase is worth making.
     #
     # Figures re-derived 2026-10-05 against the pack committed that day, and
-    # they go stale on the next weights refresh: run `plan --shards 26
-    # --explain --timeout-minutes 190` for the live ones rather than trusting
+    # they go stale on the next weights refresh: run `plan --shards 18
+    # --explain --timeout-minutes 265` for the live ones rather than trusting
     # these, and read them next to the observed 34.6 / 55.8 rather than alone.
     #
     # THE FIXED COST WAS MEASURED, AND MOST OF IT WAS A TEST (2026-10-09).
@@ -2091,6 +2091,20 @@ jobs:
     # first, as a step with a log; the job's cap only catches a setup or
     # upload that hangs.
     #
+    # 26 SHARDS AT 200 / 190 -> 18 SHARDS AT 275 / 265 (2026-12-01, owner
+    # decision). GitHub Free runs 20 jobs at a time and the measured runs had
+    # 18 free for shards, so 26 ran in two waves. Replaying the measured shard
+    # times, 18 in one wave saves an estimated 15-30 min on a run of the full
+    # set alone; a shadowed run's diff or advisory legs share the slots, and
+    # the saving shrinks as they grow. On the weights committed that day
+    # `plan --shards 18` puts the slowest shard at a 175.0-min tail (91.6 min
+    # median x 1.91): 92% of 190. The owner approved 230 (76%), but that
+    # passed the 80% gate on only 5.8% of weight growth, and one commit has
+    # measured 15% apart on two nightlies: 3 of the 7 weights files committed
+    # from 2026-11-05 on fail it. 265 (66%) holds the 23% of growth that 26 at
+    # 190 held, and test_mutation_shard_count.py now fails a pack that cannot
+    # take a fifth more weight. The job keeps its 10 minutes above the step.
+    #
     # tests/unit/test_mutation_shard_count.py pins all of it: that this number,
     # the planner's FULL_SHARDS (the matrix below is built from its plan) and
     # every `--shards` in this repo agree; that the committed pack passes
@@ -2098,7 +2112,7 @@ jobs:
     # cap, which is the one that fires first; and that the step's cap sits
     # under this one. So the next pack that would be cancelled fails a unit
     # test instead, which is the point.
-    timeout-minutes: 200
+    timeout-minutes: 275
     permissions:
       contents: read
     strategy:
@@ -2107,9 +2121,9 @@ jobs:
       # rerun of the whole matrix to learn anything.
       fail-fast: false
       # One entry per shard of every set in the plan, {set, index}. The full
-      # set is the committed 26-way pack, so its width is still pinned by
+      # set is the committed 18-way pack, so its width is still pinned by
       # tests/unit/test_mutation_shard_count.py, through the planner's
-      # `--shards 26`.
+      # `--shards 18`.
       matrix:
         include: ${{ fromJSON(needs.mutation-plan.outputs.matrix) }}
     # NO harden-runner here, unlike every other Linux job in this file. On
@@ -2160,14 +2174,14 @@ jobs:
           name: mutation-stats
           path: ${{ runner.temp }}/mutation-stats
       - name: mutate ${{ matrix.set }} shard ${{ matrix.index }}
-        # Under the job's 200 so a stalled shard fails as a step, with a log
+        # Under the job's 275 so a stalled shard fails as a step, with a log
         # the API will serve. The four "runner lost communication" losses on
         # 2026-10-22 (94-124 min into this step) all 404 on their logs.
         # This is the cap that fires first, so it is the one the headroom
         # check in tests/unit/test_mutation_shard_count.py scores. The 10-min
         # gap to the job's cap is 2.7x the most time any of 168 jobs spent
         # outside this step (3.67 min; see the block above the job's cap).
-        timeout-minutes: 190
+        timeout-minutes: 265
         env:
           SET: ${{ matrix.set }}
           SHARD: ${{ matrix.index }}
@@ -2238,7 +2252,7 @@ jobs:
   # reports INCOMPLETE.
   #
   # Cost: up to MAX_SHARDS (16) more legs on a nightly, queued under the same
-  # concurrency cap as the full set's 26, so a shadowed nightly takes longer
+  # concurrency cap as the full set's 18, so a shadowed nightly takes longer
   # end to end. Schedule only; never a dispatch, and never a pull request.
   #
   # Do NOT re-run a red leg of this job. A second attempt is not a first
@@ -2248,8 +2262,8 @@ jobs:
   # The same runner, timeouts, permissions and steps as `mutation-shard`, and
   # no harden-runner for the same reason (step-security/harden-runner#709,
   # noted there); tests/unit/test_mutation_plan.py pins the steps and the
-  # job's cap equal, so both caps are `mutation-shard`'s: 200 for the job,
-  # 190 for the mutate step, which fires first. The headroom check in
+  # job's cap equal, so both caps are `mutation-shard`'s: 275 for the job,
+  # 265 for the mutate step, which fires first. The headroom check in
   # tests/unit/test_mutation_shard_count.py scores `mutation-shard`'s step
   # alone, read from that job's own block, so this twin's identical step
   # neither moves nor confuses it.
@@ -2258,7 +2272,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'schedule' && needs.mutation-plan.result == 'success' && needs.mutation-plan.outputs.advisory_matrix != '' && needs.mutation-plan.outputs.advisory_matrix != '[]' }}
     continue-on-error: true
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 275
     permissions:
       contents: read
     strategy:
@@ -2300,15 +2314,15 @@ jobs:
           name: mutation-stats
           path: ${{ runner.temp }}/mutation-stats
       - name: mutate ${{ matrix.set }} shard ${{ matrix.index }}
-        # Under the job's 200 so a stalled shard fails as a step, with a log
+        # Under the job's 275 so a stalled shard fails as a step, with a log
         # the API will serve. The four "runner lost communication" losses on
         # 2026-10-22 (94-124 min into this step) all 404 on their logs.
-        # 190 is `mutation-shard`'s mutate-step cap, copied (the steps are
+        # 265 is `mutation-shard`'s mutate-step cap, copied (the steps are
         # pinned equal in tests/unit/test_mutation_plan.py). The headroom
         # check in tests/unit/test_mutation_shard_count.py scores that job's
         # step, not this one, and the measurements behind the 10-min gap to
         # the job's cap sit above `mutation-shard`'s cap, not this job's.
-        timeout-minutes: 190
+        timeout-minutes: 265
         env:
           SET: ${{ matrix.set }}
           SHARD: ${{ matrix.index }}
@@ -2681,7 +2695,7 @@ jobs:
         # the score instead of failing.
         # --plan: ownership comes from the plan's own selectors, and a
         # ledgered plan's carried survivors are merged in as survived.
-        run: python3 scripts/mutation_shards.py merge --shards 26 --into mutants --source shard-results/full --prefix mutation-full-shard- --plan "$RUNNER_TEMP/mutation-plan/mutation-plan.json"
+        run: python3 scripts/mutation_shards.py merge --shards 18 --into mutants --source shard-results/full --prefix mutation-full-shard- --plan "$RUNNER_TEMP/mutation-plan/mutation-plan.json"
       - name: mutation strength gate (>=80% killed)
         if: needs.mutation-plan.outputs.gate_set == 'full'
         # --plan: on a ledgered run, re-check every carried row and say which

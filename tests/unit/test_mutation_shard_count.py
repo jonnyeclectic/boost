@@ -96,6 +96,30 @@ def test_the_planner_plans_the_shard_count():
     assert mp.FULL_SHARDS == ms.SHARDS
 
 
+#: Runner slots a full run's shards can hold at once. GitHub Free runs 20
+#: jobs per account at a time, and the measured runs had 18 free for shards
+#: (2026-11-30 cost replay). At 26 the full set ran in two waves; packed this
+#: wide or narrower a run of the full set alone runs in one (owner decision,
+#: 2026-12-01). Not a shadowed one: a PR's diff legs share `mutation-shard`'s
+#: matrix and a nightly's advisory legs start beside it, so 18 + k jobs
+#: contend for the slots and the saving shrinks as k grows (to about none at
+#: eight legs, by a replay of three measured runs).
+ONE_WAVE = 18
+
+
+def test_the_refresh_pr_body_quotes_the_real_cap():
+    # The weights-refresh bot PR's body tells its reviewer the cap its
+    # headroom is about; it said 190 for a release after the cap moved.
+    quoted = re.findall(r"timeout-minutes: (\d+)\\`", REFRESH.read_text(encoding="utf-8"))
+    assert quoted == [str(timeout_minutes())]
+
+
+def test_the_full_set_runs_in_one_wave():
+    assert ms.SHARDS <= ONE_WAVE, (
+        "SHARDS=%d leaves %d shards for a second wave behind the %d free "
+        "slots" % (ms.SHARDS, ms.SHARDS - ONE_WAVE, ONE_WAVE))
+
+
 @pytest.mark.parametrize("path", [CI, REFRESH], ids=lambda p: p.name)
 def test_every_shards_flag_in_the_workflows_matches(path):
     found = [int(n) for n in re.findall(r"--shards\s+(\d+)",
@@ -332,6 +356,19 @@ class TestHeadroom:
         # slowest shard's predicted tail inside HEADROOM of the real ceiling.
         bins = ms.pack(ROOT, ms.SHARDS)
         loads = [sum(ms.unit_weight(ROOT, u) for u in b) for b in bins]
+        safe, lines = ms.headroom_report(loads, timeout_minutes())
+        assert safe, "\n".join(lines)
+
+    @real_tree_only
+    def test_the_real_pack_survives_the_noise_of_a_weights_refresh(self):
+        # One commit, b294d51c, measured 384.3M and 334.8M ms on two nightlies
+        # (1.15x; see the table below), so a refresh can move every load by a
+        # sixth with no code change. A cap that passes today's weights by a
+        # few percent turns the next refresh's bot PR red. 18 shards at 230
+        # min passed by 5.8%, and 3 of the 7 weights files committed from
+        # 2026-11-05 on failed it (review of 2026-12-01); 26 at 190 held 23%.
+        bins = ms.pack(ROOT, ms.SHARDS)
+        loads = [int(1.20 * sum(ms.unit_weight(ROOT, u) for u in b)) for b in bins]
         safe, lines = ms.headroom_report(loads, timeout_minutes())
         assert safe, "\n".join(lines)
 

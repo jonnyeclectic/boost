@@ -207,7 +207,7 @@ jobs:
         run: |
           python3 scripts/mutation_shards.py drift \
             --candidate candidate/mutation_weights.json \
-            --shards 26 \
+            --shards 18 \
             --summary-md "$RUNNER_TEMP/drift.md" \
             --github-output "$GITHUB_OUTPUT"
           # `|| true` even though `cmd_drift` now writes --summary-md on
@@ -239,7 +239,7 @@ jobs:
             echo "a stale file costs shard balance and can no more change the"
             echo "mutation score than a missing one can. What it does change is"
             echo "headroom — the slowest shard's mutate step carries"
-            echo "\`timeout-minutes: 190\`,"
+            echo "\`timeout-minutes: 265\`,"
             echo "and #1000 lost a required check to a shard that ran 75.6"
             echo "under the 75 it carried then."
             echo

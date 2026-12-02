@@ -49,7 +49,7 @@ that equality. Skipping is allowed only when all three facts hold:
    not the run's conclusion where only ``tests-extended`` legs are red,
    because that run is also ci.yml's ``tests-extended`` (macOS and Windows
    on 3.13/3.14): read as a whole, one red or timed-out extended leg would
-   put every later push on the full 26-shard mutation run and the full
+   put every later push on the full mutation run and the full
    ``tests`` matrix until someone reran it, and that buys nothing -- a
    platform test failure says nothing about the mutation score, and every
    push runs those legs again itself before it can release. That is the
@@ -364,7 +364,7 @@ _LEG_SETS = (("full", _FULL_SHARD), ("diff", _DIFF_SHARD))
 MAX_ATTEMPTS = 5
 
 #: Pages of one attempt's job listing that are read. A pull request run lists
-#: 44-46 jobs (a full plan), plus up to 16 diff shards in shadow mode: one page.
+#: 36-38 jobs (a full plan of 18 shards), plus up to 16 diff shards in shadow mode: one page.
 #: A listing that does not end inside this many is an error, not a guess.
 MAX_JOB_PAGES = 3
 

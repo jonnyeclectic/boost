@@ -320,7 +320,9 @@ adds a kill. Design:
 **2026-11-28.** The code has moved past two statements above, which stay as
 approved:
 
-- The full set is 26 shards since b1bdbe1e (2026-11-23), not 24.
+- The full set is 26 shards since b1bdbe1e (2026-11-23), not 24. *Amended
+  2026-12-01 (owner decision):* 18 shards, one wave on GitHub Free's free
+  slots, with the mutate step's cap raised from 190 to 265.
 - Any `conftest.py` and the test tree's shared support (`tests/_*.py`,
   `tests/make_fixture.py`) are full-run triggers, stricter than Part 2's
   "Full-run triggers" paragraph, which says "Test-only changes no longer run
