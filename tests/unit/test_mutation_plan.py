@@ -693,6 +693,37 @@ def test_a_changed_function_with_no_mutants_plans_the_full_run(
     assert plan["ledger_eligible"] is True
 
 
+#: A getter its setter overwrites in mutmut's hash, beside a function with mutants.
+_OVERWRITTEN = (
+    "class K:\n    @property\n    def v(self):\n        return 'a'\n\n"
+    "    @v.setter\n    def v(self, x):\n        self._v = x\n\n\n"
+    "def f(x):\n    return x + 1\n\n\n"
+    "def use(k):\n    return k.v * 2\n"
+)
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("binding", [True, False])
+def test_an_edit_mutmut_cannot_see_plans_the_full_run(tmp_path, git_repo, binding):
+    # The getter's edit changes no hash (the setter's is the one mutmut keeps)
+    # and no code outside functions; beside a scoped edit to `f`, a binding
+    # diff over `f` alone would never score `use`, the getter's caller.
+    base = git_repo.head({"boost_cli/core/n.py": _OVERWRITTEN})
+    head = git_repo.head({"boost_cli/core/n.py": _OVERWRITTEN.replace(
+        "return 'a'", "return 'b'").replace("x + 1", "x + 2")})
+    out = tmp_path / "plan.json"
+    assert mp.main(["diff", "--base", base, "--head", head,
+                    "--stats", str(git_repo.stats), "--root", str(git_repo.root),
+                    "--shards", "2", "--out", str(out),
+                    *([] if binding else ["--shadow"])]) == 0
+    plan = json.loads(out.read_text(encoding="utf-8"))
+    assert plan["gate_set"] == "full"
+    assert list(plan["sets"]) == ["full"]
+    assert plan["reasons"] == [
+        "changed def is overwritten by a later def of the same name, so mutmut "
+        "cannot see it and its callers are unknown: boost_cli.core.n.xǁKǁv"]
+    assert plan["ledger_eligible"] is True
+
 @pytest.mark.usefixtures("needs_mutmut")
 def test_a_deleted_function_and_a_caller_with_no_mutants_need_nothing(
         tmp_path, git_repo):
@@ -1995,7 +2026,7 @@ exit 0
         assert outputs["gate_set"] == "diff"
 
     @pytest.mark.parametrize("base_ref", ["feature", ""])
-    def test_a_pr_into_another_branch_keeps_the_full_run(self, planner, base_ref):
+    def test_a_pr_into_another_branch_never_plans_none(self, planner, base_ref):
         # A stacked PR's diff is against its lower branch, so a tests-only
         # upper PR would plan none over core changes main has never scored.
         # Retargeted to main, its green run then proves the push (a base
@@ -2957,7 +2988,7 @@ def test_every_step_that_reads_the_plan_runs_only_where_it_was_downloaded(jobs):
     # Main downloaded the plan for a shadow alone. The merge, the gate and the
     # `ledgered` step now read it on every full gate, so a step reading it
     # where it was not downloaded would turn a plain run red on a missing
-    # file -- a PR's `diff --shadow` run included, which gates on full.
+    # file -- a PR's binding diff plan included, which reads it too.
     job = jobs["mutation"]
     steps = job["steps"]
     full, shadow = FULL_GATE, SHADOW

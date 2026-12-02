@@ -48,8 +48,9 @@ needs a planner change and nothing else.
 
 A plan may also carry ``"advisory": ["diff"]`` -- sets that run but can never
 decide ``mutation``. Only ``nightly`` writes it: a full nightly also runs the
-diff set since the newest green real whole-codebase run, as evidence for
-binding the diff gate, in its own continue-on-error job so a failed diff leg
+diff set since the newest green real whole-codebase run, an ongoing check
+that the binding diff gate agrees with the whole run (it was the evidence
+for binding it, plan Task 7), in its own continue-on-error job so a failed diff leg
 cannot turn the nightly red. ``matrix`` lists the other sets and ``matrix
 --advisory`` those; an advisory list that names the gate set, a set the plan
 does not have, or is not a list of names is refused, so the gate set can never
@@ -403,10 +404,12 @@ def _forced_shadow(root: Path, base: str, head: str, stats: Path, md: Any, read:
     gates, exactly as it would alone; the comparison only tells whether the
     diff legs reproduce its verdicts for the scoped functions, which a
     forced change leaves just as meaningful (both sets run the same tree).
-    The ledger is never read, as for any forced run. As on any pull request
-    shadow, the diff legs sit in the gating matrix, so one that fails or is
-    lost still fails ``mutation`` (fail-closed); only the nightly's are
-    advisory.
+    The ledger is never read, as for any forced run. In a gating shadow the
+    diff legs sit in the gating matrix, so one that fails or is lost still
+    fails ``mutation`` (fail-closed); the nightly's are advisory. Since the
+    diff gate binds (plan Task 8) no workflow plans a pull request with
+    ``--shadow``, so a forced pull request plans the full set alone and only
+    ``nightly_plan`` reaches here in CI.
 
     A pull request that edits the comparison itself (``COMPARATOR_REASONS``)
     plans no shadow: its report would be written by its own unmerged
@@ -491,10 +494,17 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
     # the whole run is the scope. (`changed_functions` already leaves out a
     # function deleted at head; a caller with no mutants needs nothing.)
     blind = sorted(q for q in edited if q not in counts)
-    if blind:
+    # A def a later one of its name overwrites (a property getter before its
+    # setter) is hashed by nobody: its edit is in neither `edited` nor
+    # `whole`, and its callers are unknown for the same reason.
+    unseen = md.overwritten_changed(changed, read)
+    if blind or unseen:
         return full_plan(root, shards, [
-            "changed function has no mutants, so its callers are unknown: %s" % q
-            for q in blind], ledger_eligible=True)
+            *("changed function has no mutants, so its callers are unknown: %s" % q
+              for q in blind),
+            *("changed def is overwritten by a later def of the same name, so mutmut "
+              "cannot see it and its callers are unknown: %s" % q for q in unseen)],
+            ledger_eligible=True)
 
     # Legs of exact names, each sized to `LEG_BUDGET_MINUTES` of predicted
     # time; a heavy function's names are split across legs by stride
@@ -516,7 +526,7 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
             "diff scope: %d mutants in %d functions do not pack into %d shards of "
             "at most %d mutant names" % (total, len(counts), md.MAX_SHARDS, md.MAX_NAMES)],
             ledger_eligible=True)
-    # Every changed function has mutants by now (see `blind`), so a scope
+    # Every changed function has mutants by now (see `blind` and `unseen`), so a scope
     # with none is one where no function changed, nor any module's code
     # outside them -- bar a module that has no mutants at all.
     d16 = ("; every function of %s, whose module-level code changed (owner decision D16)"

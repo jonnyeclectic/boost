@@ -10,17 +10,18 @@ on:
   # never triggers the release workflow — publish still fires only on the real
   # push to main. Enabling the queue itself is a repo Setting (see CONTRIBUTING).
   merge_group:
-  # The whole-codebase mutation run. A pull request's gate is moving to the
-  # functions it changed, and a push to main whose tree a green PR run already
+  # The whole-codebase mutation run. A pull request's gate is the functions
+  # it changed (plan Task 8), and a push to main whose tree a green PR run already
   # tested skips the suite and the shards (`proven` below), so this is where
   # the whole of boost_cli/core is still scored against 80%: the mutation jobs,
   # and the full 18-shard plan unless the night is idle -- main still at the
   # commit and tree of a green, full run created under 7 days before
   # (`idle-nightly` below), in which case it plans none and says which run it
   # inherits. A dispatch always plans full. A full nightly also runs the diff
-  # set since the newest green real whole-codebase run's commit, as advisory
-  # evidence for binding the PR diff gate (`nightly-shadow-base`,
-  # `mutation-advisory-shard`), which never changes its verdict. Plus
+  # set since the newest green real whole-codebase run's commit, an advisory
+  # check that the binding PR diff gate still agrees with the whole run
+  # (`nightly-shadow-base`, `mutation-advisory-shard`), which never changes
+  # its verdict. Plus
   # `tests-extended` (the macOS and Windows 3.13/3.14 legs no pull request
   # runs), on every nightly, idle or not, so a runner image or interpreter
   # that moves overnight is heard about on a day with no merge: an idle night
@@ -1667,7 +1668,7 @@ jobs:
                 # see mutated_inputs) plans none (owner decisions D12, 2026-11-30,
                 # and D13, 2026-12-01);
                 # the nightly holds the score. A pull request only: the queue
-                # keeps today's plan. And only one into main: a stacked PR's
+                # plans the binding diff, with no exemption. And only one into main: a stacked PR's
                 # diff is against its lower branch, whose core changes main
                 # has never scored, and a retarget to main starts no new run,
                 # so its green check would prove the push that releases them.
@@ -2572,8 +2573,9 @@ jobs:
           ADVISORY_MATRIX: ${{ needs.mutation-plan.outputs.advisory_matrix }}
         # A download by pattern that matches nothing is not an error, so check
         # each matrix entry, for both sets. A missing full shard would also stop
-        # the merge below; a missing diff shard would only make the advisory
-        # comparison say so, from a step allowed to fail -- so it stops here.
+        # the merge below, and a missing diff leg would make the binding diff
+        # gate say INCOMPLETE; this names which, before either runs, and
+        # stops a shadow's diff leg too, whose comparison is allowed to fail.
         # Except a nightly's advisory legs: those are evidence, never the
         # verdict, so a missing one is a warning and the comparison reports
         # INCOMPLETE.
@@ -2654,9 +2656,9 @@ jobs:
           # No pipefail under this job's default shell, so exit codes are
           # captured, never read through a pipe.
           set +e
-          # --no-annotations: an advisory gate posting a ::warning on every
-          # changed function of every PR is noise; the report lists them.
-          # --root stays, so binding it later is one flag removed.
+          # --no-annotations: the nightly's advisory gate posting a ::warning
+          # on every function it compares is noise; the report lists them.
+          # The binding diff gate (`diff-gate`, above) annotates.
           GITHUB_STEP_SUMMARY="$gate_md" .venv/bin/python scripts/mutation_diff.py gate \
             --plan "$plan" --source shard-results/diff --prefix mutation-diff-shard- \
             --root "$GITHUB_WORKSPACE" --no-annotations > "$RUNNER_TEMP/gate.txt" 2>&1

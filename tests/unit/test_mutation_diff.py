@@ -456,6 +456,61 @@ def test_module_level_changed_is_sorted_and_names_each_module_once():
                                                     "boost_cli/core/z.py"]
 
 
+
+# -- a def a later one of the same name overwrites (final review, Task 8)
+
+_SHADOW = ("import functools\nimport typing\n\n\n"
+           "class K:\n    @property\n    def v(self):\n        return 1\n\n"
+           "    @v.setter\n    def v(self, x):\n        self._v = x\n\n\n"
+           "@typing.overload\ndef f(x: int) -> int: ...\n"
+           "def f(x):\n    return x\n\n\n"
+           "@functools.singledispatch\ndef g(x):\n    return x\n\n\n"
+           "@g.register\ndef _(x: int):\n    return 1\n\n\n"
+           "@g.register\ndef _(x: str):\n    return 2\n")
+
+
+@pytest.mark.parametrize("head, expect", [
+    # mutmut hashes the last def of a name only, and `_outside_functions`
+    # drops every def: an edit to an earlier one is invisible to both.
+    (_SHADOW.replace("return 1\n\n    @v", "return 2\n\n    @v"), ["xǁKǁv"]),
+    (_SHADOW.replace("def f(x: int) -> int", "def f(x: str) -> str"), ["x_f"]),
+    (_SHADOW.replace("return 1\n\n\n@g", "return 3\n\n\n@g"), ["x__"]),
+    # A def that newly overwrites, or stops overwriting, another changes
+    # which body mutmut hashes: the earlier one is unseen at one end.
+    (_SHADOW.replace("    @v.setter\n    def v(self, x):\n        self._v = x\n\n", ""),
+     ["xǁKǁv"]),
+    (_SHADOW + "\n\ndef h():\n    return 1\n\n\ndef h():\n    return 2\n", ["x_h"]),
+    # The last def of a name is mutmut's own hash, which scopes it already.
+    (_SHADOW.replace("self._v = x", "self._v = -x"), []),
+    (_SHADOW.replace("return x\n\n\n@functools", "return -x\n\n\n@functools"), []),
+    (_SHADOW.replace("return 2\n", "return 4\n"), []),
+    # Comments and layout are not in the AST.
+    (_SHADOW.replace("return 1\n\n    @v", "return 1  # one\n\n    @v"), []),
+], ids=["property-getter", "overload-stub", "singledispatch-register", "setter-removed",
+        "new-duplicate", "setter-body", "overload-impl", "last-register", "comment"])
+def test_overwritten_changed_sees_an_edit_to_a_def_a_later_one_overwrites(head, expect):
+    path = "boost_cli/core/m.py"
+    assert md.overwritten_changed([path], _reader(_SHADOW, head)) == [
+        md.qualify(path, k) for k in expect]
+
+
+@pytest.mark.parametrize("path, base, head", [
+    ("boost_cli/commands/m.py", _SHADOW, _SHADOW.replace("return 1\n\n    @v", "return 2\n\n    @v")),
+    ("boost_cli/core/m.py", _SHADOW, None),
+    ("boost_cli/core/m.py", _SHADOW, "def (:\n"),
+])
+def test_overwritten_changed_reads_only_core_modules_that_parse_at_head(path, base, head):
+    # A deleted module leaves nothing to mutate; an unparsable one is a
+    # full-run trigger in `full_run_reasons` first.
+    assert md.overwritten_changed([path], _reader(base, head)) == []
+
+
+def test_overwritten_changed_counts_a_new_module_and_sorts():
+    paths = ["boost_cli/core/z.py", "boost_cli/core/a.py", "boost_cli/core/z.py"]
+    assert md.overwritten_changed(paths, _reader(None, _SHADOW)) == sorted(
+        md.qualify(p, k) for p in ("boost_cli/core/a.py", "boost_cli/core/z.py")
+        for k in ("x__", "x_f", "xǁKǁv"))
+
 # --------------------------------------------------------------------------
 # Task 6: counting, packing, scoring, and the gate / compare CLIs
 # --------------------------------------------------------------------------

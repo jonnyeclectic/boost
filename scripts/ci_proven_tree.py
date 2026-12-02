@@ -312,9 +312,10 @@ MAIN = "main"
 # A nightly older than this does not count as "recent". 48 h = one missed night
 # tolerated, two not; "more than" means exactly 48 h is still fresh. The 10-31
 # spec says 24 h; the owner re-approved 48 h on 2026-12-01, because the cron
-# starts 6-12 h late and nothing yet rests on the nightly alone. Revisit (about
-# 30 h) when the diff gate binds (10-31 plan, Task 8): from then on the nightly
-# is the only run that scores the whole codebase.
+# starts 6-12 h late and nothing then rested on the nightly alone. The diff
+# gate binds since 10-31 plan Task 8, so the nightly is now the only run that
+# scores the whole codebase; the spec's revisit (about 30 h) is an open owner
+# decision, recorded in that task's amendment.
 MAX_NIGHTLY_AGE = timedelta(hours=48)
 
 # A PR run older than this does not prove the tree. ci.yml keeps the
