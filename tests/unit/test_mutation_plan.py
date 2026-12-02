@@ -1930,6 +1930,7 @@ case " $* " in
     [ -n "$out" ] && echo "$plan" > "$out"
     exit 0 ;;
   *" --shadow "*) plan='{"gate_set":"full","reasons":[],"sets":{"diff":{"shards":[]},"full":{"shards":[["a"]]}}}' ;;
+  *"mutation_plan.py diff "*) plan='{"gate_set":"diff","reasons":["diff scope: 3 mutants"],"sets":{"diff":{"shards":[["d"]],"mutants":3}}}' ;;
   *" none "*) plan='{"gate_set":null,"reasons":["n"],"sets":{}}' ;;
   *) plan='{"gate_set":"full","reasons":[],"sets":{"full":{"shards":[["a"]]}}}' ;;
 esac
@@ -1972,13 +1973,14 @@ exit 0
         return run
 
     @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-    def test_prs_and_the_queue_plan_diff_in_shadow(self, planner, event):
+    def test_prs_and_the_queue_plan_a_binding_diff(self, planner, event):
         plan, log, outputs = planner(event)
         assert plan.startswith(".venv/bin/python scripts/mutation_plan.py diff "), plan
-        assert " --shadow " in plan + " "
+        # The diff gate binds (plan Task 8): no shadow full set on a PR.
+        assert " --shadow " not in plan + " ", plan
         assert " --shards 18 " in plan
         # Only a pull request may plan none for a change that mutates
-        # nothing (D12); the queue keeps the shadow's full run.
+        # nothing (D12); the queue plans full for an empty scope.
         assert (" --exempt-unmutated " in plan + " ") == (event == "pull_request"), plan
         # The base comes from `mutation_plan.py base`, given the event's facts ...
         assert any("mutation_plan.py base --event %s --sha mergecommit0 --base-sha basetip0 "
@@ -1989,8 +1991,8 @@ exit 0
         # shard mutates, and the gate refuses a shortfall as INCOMPLETE.
         assert " --head mergecommit0 " in plan
         assert " --stats mutants/mutmut-stats.json " in plan
-        assert outputs["shadow"] == "true"
-        assert outputs["gate_set"] == "full"
+        assert outputs["shadow"] == "false"
+        assert outputs["gate_set"] == "diff"
 
     @pytest.mark.parametrize("base_ref", ["feature", ""])
     def test_a_pr_into_another_branch_keeps_the_full_run(self, planner, base_ref):
@@ -2417,6 +2419,18 @@ class TestScopeByEvent:
 
 
 FULL2 = '[{"set":"full","index":0},{"set":"full","index":1}]'
+DIFF2 = '[{"set":"diff","index":0},{"set":"diff","index":1}]'
+#: The guards of the `mutation` job's steps: any plan with work, each gate set.
+ANY_GATE = "needs.mutation-plan.outputs.gate_set != ''"
+FULL_GATE = "needs.mutation-plan.outputs.gate_set == 'full'"
+DIFF_GATE = "needs.mutation-plan.outputs.gate_set == 'diff'"
+SHADOW = "needs.mutation-plan.outputs.shadow == 'true'"
+#: The diff legs' results: the binding diff gate's, or a nightly shadow's.
+DIFF_RESULTS = SHADOW + " || " + DIFF_GATE
+#: What the binding diff gate runs, verbatim.
+DIFF_GATE_RUN = ('.venv/bin/python scripts/mutation_diff.py gate --plan '
+                 '"$RUNNER_TEMP/mutation-plan/mutation-plan.json" --source shard-results/diff '
+                 '--prefix mutation-diff-shard- --root "$GITHUB_WORKSPACE"')
 SHADOW3 = ('[{"set":"full","index":0},{"set":"full","index":1},'
            '{"set":"diff","index":0}]')
 
@@ -2432,19 +2446,22 @@ SHADOW3 = ('[{"set":"full","index":0},{"set":"full","index":1},'
     ("success", "success", FULL2, "full", "false", 0),
     ("success", "failure", FULL2, "full", "false", 1),
     ("success", "cancelled", FULL2, "full", "false", 1),
-    # PR / merge_group: shadow plan. A failed DIFF shard is red too -- the
-    # matrix is one job, and a comparison with a hole in it is not one.
+    # PR / merge_group: the diff gate binds (plan Task 8). A lost leg is red.
+    ("success", "success", DIFF2, "diff", "false", 0),
+    ("success", "failure", DIFF2, "diff", "false", 1),
+    ("success", "cancelled", DIFF2, "diff", "false", 1),
+    # a shadow plan (a full nightly's). A failed DIFF shard in the gating
+    # matrix is red too: a comparison with a hole in it is not one.
     ("success", "success", SHADOW3, "full", "true", 0),
     ("success", "failure", SHADOW3, "full", "true", 1),
     ("success", "cancelled", SHADOW3, "full", "true", 1),
-    # a full gate with nothing to score
+    # a full or diff gate with nothing to score: the planner writes neither
     ("success", "skipped", "[]", "full", "false", 1),
-    # `diff` is legal in the plan but nothing here binds on it yet
-    ("success", "success", '[{"set":"diff","index":0}]', "diff", "false", 1),
     ("success", "skipped", "[]", "diff", "false", 1),
     # unknown, and a shadow plan that would not gate on the full set
     ("success", "success", FULL2, "bogus", "false", 1),
     ("success", "success", SHADOW3, "", "true", 1),
+    ("success", "success", SHADOW3, "diff", "true", 1),
 ])
 def test_the_gate_is_conclusive_for_every_upstream_outcome(
         jobs, tmp_path, plan, shards, matrix, gate_set, shadow, rc):
@@ -2506,8 +2523,8 @@ def test_full_and_diff_results_download_to_separate_dirs(jobs):
     full_dir, diff_dir = full["with"]["path"], diff["with"]["path"]
     assert full_dir != diff_dir
     assert not full_dir.startswith(diff_dir) and not diff_dir.startswith(full_dir)
-    assert full["if"] == "needs.mutation-plan.outputs.gate_set == 'full'"
-    assert diff["if"] == "needs.mutation-plan.outputs.shadow == 'true'"
+    assert full["if"] == FULL_GATE
+    assert diff["if"] == DIFF_RESULTS
     # Every consumer reads the dir its set landed in.
     merge = _step(job, runs="mutation_shards.py merge")["run"]
     assert "--source %s " % full_dir in merge
@@ -2517,9 +2534,74 @@ def test_full_and_diff_results_download_to_separate_dirs(jobs):
     assert "--diff-source %s " % diff_dir in shadow
     assert "--source %s " % diff_dir in shadow
     assert "--prefix mutation-diff-shard-" in shadow
-    # The merge, the gate and compare read the plan the shards ran from: the
-    # merge takes ownership from it on every full gate, ledgered or not.
-    assert downloads["mutation-plan"]["if"] == "needs.mutation-plan.outputs.gate_set == 'full'"
+    assert "--source %s " % diff_dir in _step(job, step_id="diff-gate")["run"]
+    # The merge, both gates and compare read the plan the shards ran from:
+    # the merge takes ownership from it on every full gate, ledgered or not.
+    assert downloads["mutation-plan"]["if"] == ANY_GATE
+
+
+
+def test_a_diff_gate_has_its_checkout_venv_and_plan(jobs):
+    # Every step the diff gate needs runs for it too, not only for `full`.
+    job = jobs["mutation"]
+    for step in (_step(job, name="install mutmut (for export-cicd-stats and the diff gate)"),
+                 *[s for s in job["steps"] if s.get("uses", "").startswith(
+                     ("actions/checkout", "actions/setup-python"))],
+                 _downloads(job)["mutation-plan"]):
+        assert step["if"] == ANY_GATE, step.get("name") or step.get("uses")
+    steps = job["steps"]
+    gate = _step(job, step_id="diff-gate")
+    for before in (_step(job, name="every planned shard uploaded results"),
+                   _downloads(job)["mutation-diff-shard-*"]):
+        assert steps.index(before) < steps.index(gate)
+
+
+@needs_bash
+@pytest.mark.parametrize("matrix, present, rc", [
+    (DIFF2, ["diff/mutation-diff-shard-0", "diff/mutation-diff-shard-1"], 0),
+    (DIFF2, ["diff/mutation-diff-shard-0"], 1),
+    ('[{"set":"diff","index":0}]', ["diff/mutation-diff-shard-0"], 0),
+])
+def test_every_planned_diff_leg_must_have_uploaded(jobs, tmp_path, matrix, present, rc):
+    job = jobs["mutation"]
+    step = _step(job, name="every planned shard uploaded results")
+    root = Path(_downloads(job)["mutation-diff-shard-*"]["with"]["path"]).parent
+    for rel in present:
+        (tmp_path / root / rel).mkdir(parents=True)
+    proc = _bash(step, tmp_path, {"MATRIX": matrix})
+    assert proc.returncode == rc, proc.stdout + proc.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("gate_set, plan, lines", [
+    ("diff", {"gate_set": "diff", "reasons": ["diff scope: 412 mutants in 7 functions", "x"],
+              "sets": {"diff": {"shards": [["a"], ["b"]], "mutants": 412,
+                                "counts": {"f%d" % i: 1 for i in range(7)}}}},
+     ["- **Mutation plan:** `diff`, 412 mutants in 7 functions, 2 shards",
+      "- **Why:** diff scope: 412 mutants in 7 functions; x"]),
+    ("full", {"gate_set": "full", "reasons": ["a mutation-relevant path changed"],
+              "sets": {"full": {"shards": [["p"]] * 18, "mutants": None}}},
+     ["- **Mutation plan:** `full`, every mutant, 18 shards",
+      "- **Why:** a mutation-relevant path changed"]),
+    ("full", {"gate_set": "full", "reasons": ["w"], "advisory": ["diff"],
+              "sets": {"full": {"shards": [["p"]] * 18, "mutants": None},
+                       "diff": {"shards": [["a"]] * 4, "mutants": 492,
+                                "counts": {"f": 492}}}},
+     ["- **Mutation plan:** `full`, every mutant, 18 shards, plus 4 advisory legs",
+      "- **Why:** w"]),
+])
+def test_the_summary_names_the_mode_reasons_mutants_and_shards(jobs, tmp_path, gate_set,
+                                                               plan, lines):
+    step = _step(jobs["mutation"], step_id="plan-summary")
+    assert step["if"] == ANY_GATE
+    (tmp_path / "mutation-plan").mkdir()
+    (tmp_path / "mutation-plan" / "mutation-plan.json").write_text(json.dumps(plan),
+                                                                    encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    proc = _bash(step, tmp_path, {"RUNNER_TEMP": str(tmp_path), "GATE_SET": gate_set,
+                                  "GITHUB_STEP_SUMMARY": str(summary)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert summary.read_text(encoding="utf-8").splitlines() == lines
 
 
 #: The survivor ledger's writer steps: the only lenient steps besides the
@@ -2542,16 +2624,24 @@ def test_only_the_shadow_step_continues_on_error(jobs):
     assert '--root "$GITHUB_WORKSPACE"' in run
     # Advisory: no ::warning on every changed function of every PR.
     assert " --no-annotations" in run
-    # Nowhere else: in shadow the diff gate is data, never the verdict.
-    others = "\n".join(s.get("run", "") for s in job["steps"] if s is not shadow)
-    assert "mutation_diff.py" not in others
+    # One other step runs it: the binding diff gate, on a diff plan alone. In
+    # a shadow the diff gate is data, never the verdict.
+    others = [s for s in job["steps"] if s is not shadow and "mutation_diff.py" in s.get("run", "")]
+    assert [s.get("id") for s in others] == ["diff-gate"]
+    assert others[0]["if"] == DIFF_GATE
 
 
 def test_the_binding_gate_is_the_one_gate_set_names(jobs):
     job = jobs["mutation"]
     gate = _step(job, runs="scripts/mutation_gate.py")
-    assert gate["if"] == "needs.mutation-plan.outputs.gate_set == 'full'"
+    assert gate["if"] == FULL_GATE
     assert "continue-on-error" not in gate
+    # The diff gate binds a diff plan (plan Task 8): its own exit code is the
+    # verdict, its summary is the job's, and survivors are annotated.
+    diff = _step(job, step_id="diff-gate")
+    assert diff["if"] == DIFF_GATE
+    assert "continue-on-error" not in diff and "env" not in diff
+    assert diff["run"] == DIFF_GATE_RUN
     # The merge it scores comes from full shards only, and is what the weights
     # are measured from: a diff run's partial weights would repack on a sliver.
     assert "--into mutants " in _step(job, runs="mutation_shards.py merge")["run"]
@@ -2653,7 +2743,7 @@ exit 99
 def test_every_planned_shard_must_have_uploaded(jobs, tmp_path, present, rc):
     job = jobs["mutation"]
     step = _step(job, name="every planned shard uploaded results")
-    assert step["if"] == "needs.mutation-plan.outputs.gate_set == 'full'"
+    assert step["if"] == ANY_GATE
     assert "continue-on-error" not in step
     root = Path(_downloads(job)["mutation-full-shard-*"]["with"]["path"]).parent
     for rel in present:
@@ -2870,13 +2960,12 @@ def test_every_step_that_reads_the_plan_runs_only_where_it_was_downloaded(jobs):
     # file -- a PR's `diff --shadow` run included, which gates on full.
     job = jobs["mutation"]
     steps = job["steps"]
-    full = "needs.mutation-plan.outputs.gate_set == 'full'"
-    shadow = "needs.mutation-plan.outputs.shadow == 'true'"
+    full, shadow = FULL_GATE, SHADOW
     download = _downloads(job)["mutation-plan"]
-    assert download["if"] == full
+    assert download["if"] == ANY_GATE
     readers = [s for s in steps if "mutation-plan/mutation-plan.json"
                in str(s.get("run", "")) + str(s.get("env", ""))]
-    assert {s.get("id") for s in readers} >= {"ledgered", "shadow"}
+    assert {s.get("id") for s in readers} >= {"ledgered", "shadow", "diff-gate", "plan-summary"}
     assert _step(job, runs="mutation_shards.py merge") in readers
     assert _step(job, runs="scripts/mutation_gate.py") in readers
     by_id = {s["id"]: s for s in steps if "id" in s}
@@ -2886,7 +2975,7 @@ def test_every_step_that_reads_the_plan_runs_only_where_it_was_downloaded(jobs):
         # A step chained on another step's outcome inherits that step's guard.
         while cond.startswith("steps.") and cond.endswith(".outcome == 'success'"):
             cond = by_id[cond[len("steps."):-len(".outcome == 'success'")]]["if"]
-        assert cond in (shadow, full) or cond.startswith(full + " && "), (
+        assert cond in (shadow, full, DIFF_GATE, ANY_GATE) or cond.startswith(full + " && "), (
             step.get("name"), step["if"])
     # And a shadow is a full gate: the conclusive step, ahead of the download,
     # refuses a shadow plan that gates on anything else.

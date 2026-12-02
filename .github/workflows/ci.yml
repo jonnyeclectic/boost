@@ -617,12 +617,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_idle_nightly.py --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
 
-  # What should tonight's advisory diff set be diffed from? Evidence before the
-  # PR diff gate may bind (docs/superpowers/plans/2026-10-31-ci-speed.md, Task
-  # 7 Step 6): until 2026-11-04 the only shadow report on record (artifact
-  # 13127375493, run 41387907117) compared 0 mutants over 0 functions, so a
-  # pull request's shadow alone is slow to reach the bar. Once the gate binds,
-  # the nightly is its backstop (spec option B), so a nightly that also runs
+  # What should tonight's advisory diff set be diffed from? It was evidence
+  # before the PR diff gate could bind (docs/superpowers/plans/2026-10-31-ci-
+  # speed.md, Task 7 Step 6; met 2026-12-02): until 2026-11-04 the only shadow
+  # report on record (artifact 13127375493, run 41387907117) compared 0
+  # mutants over 0 functions. Now the gate binds, the nightly is its backstop
+  # (spec option B), so a nightly that also runs
   # the diff set of everything merged since main was last proven whole is the
   # comparison that matters most. ci_proven_tree.shadow_base names the
   # `head_sha` of the newest green real whole-codebase run before tonight,
@@ -1251,14 +1251,16 @@ jobs:
   #                    than quietly shrinking the denominator.
   #   mutation         THE REQUIRED CHECK: merges the slices and applies the gate.
   #
-  # Shadow mode: on a pull request or merge-queue entry the plan also carries a
-  # diff set (the changed functions and their direct callers), sharded in the
-  # same matrix. The full run still decides `mutation`; the diff set's verdict
-  # and per-mutant results are compared against it in an advisory step, until
-  # enough runs agree for the diff gate to bind. A full nightly carries one too
-  # -- the diff since `nightly-shadow-base`'s commit -- marked `advisory` in
-  # the plan, so its shards run in `mutation-advisory-shard` instead and a
-  # failed diff leg cannot turn the nightly red.
+  # The diff gate binds (plan Task 8, evidence met 2026-12-02): on a pull
+  # request or merge-queue entry the plan is the diff set alone (the changed
+  # core functions, their direct callers, and every function of a core module
+  # whose code outside its functions changed: owner decision D16), and
+  # `mutation` scores it with `mutation_diff.py gate`. The whole codebase is
+  # the nightly's (spec option B). A full nightly also carries the diff since
+  # `nightly-shadow-base`'s commit, marked `advisory` in the plan, so its
+  # shards run in `mutation-advisory-shard` and a failed diff leg cannot turn
+  # the nightly red; `mutation` compares it with the full run per mutant in
+  # an advisory step, which keeps checking the diff gate against the whole.
   #
   # By event: a push to main plans `none` in two cases only, and both need
   # `proven` to have read the base commit's own `mutation` as green (that
@@ -1575,21 +1577,21 @@ jobs:
         with:
           name: mutation-ledger-in
           path: ${{ runner.temp }}/mutation-ledger
-      # Shadow mode. A pull request or merge-queue entry plans BOTH sets: the
-      # full 18-shard run, which still decides `mutation`, and the diff set
-      # (the functions the branch changed plus their direct callers, see
-      # scripts/mutation_diff.py), which runs alongside on the same commit so
-      # `mutation` can compare the two per mutant before the diff gate is
-      # trusted to bind. Anything else (a push to main) plans full. A full-run
-      # trigger in the diff (a mutation script, this job, setup.cfg [mutmut],
-      # ...) still plans the full set to gate, and carries the diff scope
-      # beside it (owner decision D14) -- except on a PR that edits the
-      # comparison itself (mutation_diff.py, mutation_shards.py, these jobs),
-      # such as one editing these lines, which plans the full set alone. So
-      # does an empty diff scope, so no shadow report compares nothing. A pull request with an empty scope
-      # that changed only test modules, test or package data, or non-mutation
-      # CI plans none instead (`--exempt-unmutated`); its push is proven only while
-      # the nightly is green and fresh (ci_proven_tree.py, fact 3).
+      # The diff gate binds (plan Task 8, spec Part 2 option B). A pull
+      # request or merge-queue entry plans the diff set alone: every mutant of
+      # the boost_cli/core functions the branch changed, their direct callers,
+      # and every function of a core module whose code outside its functions
+      # changed (owner decision D16), run fresh by exact name. `mutation`
+      # scores it with `mutation_diff.py gate`; the whole codebase is the
+      # nightly's, and a red or stale nightly sends every push to main to the
+      # full set (ci_proven_tree.py, fact 3). Anything else (a push to main)
+      # plans full. A full-run trigger in the diff (a mutation script, these
+      # jobs, setup.cfg [mutmut], a conftest, ...) plans the full set alone.
+      # An empty scope never passes on nothing: a pull request into main whose
+      # changed paths are only test modules, test or package data, or
+      # non-mutation CI plans none (`--exempt-unmutated`, owner decisions D12
+      # and D13; its push is proven only while the nightly is green and
+      # fresh), and every other empty scope plans the full set.
       #
       # A full nightly (not idle, first attempt) plans `nightly`: the same full
       # set, plus the diff set since `nightly-shadow-base`'s commit marked
@@ -1676,7 +1678,7 @@ jobs:
                 if DIFF_BASE="$(python3 scripts/mutation_plan.py base --event "$EVENT" \
                     --sha "$GITHUB_SHA" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA")"; then
                   # .venv: the diff planner imports mutmut, libcst and PyYAML.
-                  .venv/bin/python scripts/mutation_plan.py diff --shadow --shards 18 \
+                  .venv/bin/python scripts/mutation_plan.py diff --shards 18 \
                     ${EXEMPT:+--exempt-unmutated} \
                     --base "$DIFF_BASE" --head "$GITHUB_SHA" \
                     --stats mutants/mutmut-stats.json --out mutation-plan.json
@@ -2420,11 +2422,10 @@ jobs:
             echo "::error::mutation-plan did not succeed ($PLAN) — cannot gate"
             exit 1
           fi
-          # On a pull request one matrix job runs both sets, so a failed DIFF
-          # shard in shadow mode lands here too, and is red: the comparison it
-          # feeds would have a hole in it, and nobody reads past a green check
-          # to notice. A full nightly's diff legs are advisory and run in
-          # mutation-advisory-shard, so here `SHARDS` is its full legs alone.
+          # On a pull request the matrix is the diff legs that gate, so a
+          # failed or lost one is red. A full nightly's diff legs are advisory
+          # and run in mutation-advisory-shard, so here `SHARDS` is its full
+          # legs alone.
           if [ "$MATRIX" != "[]" ] && [ "$SHARDS" != "success" ]; then
             echo "::error::a mutation shard did not succeed ($SHARDS)"
             exit 1
@@ -2443,20 +2444,17 @@ jobs:
               exit 1
             fi
           fi
-          # A full plan with no shards would score nothing and pass.
-          if [ "$GATE_SET" = "full" ] && [ "$MATRIX" = "[]" ]; then
-            echo "::error::the plan gates on the full set but planned no shards"
+          # A full or diff plan with no shards would score nothing and pass.
+          # The planner writes neither: an empty diff scope plans none (with
+          # its reason) or the full set, never a diff set of nothing.
+          if { [ "$GATE_SET" = "full" ] || [ "$GATE_SET" = "diff" ]; } && [ "$MATRIX" = "[]" ]; then
+            echo "::error::the plan gates on the $GATE_SET set but planned no shards"
             exit 1
           fi
           # Every gating step below is keyed on a gate set it knows. One it
           # does not would skip them all and report green, so refuse it here.
           case "$GATE_SET" in
-            ""|full) ;;
-            # Legal in the plan schema -- `mutation_plan.py diff` without
-            # --shadow writes it -- but no step below binds on it yet: this
-            # workflow only ever plans diff in shadow, which gates on full.
-            diff) echo "::error::gate set 'diff' is not wired to bind yet (shadow mode gates on 'full') — cannot gate"
-               exit 1 ;;
+            ""|full|diff) ;;
             *) echo "::error::unknown gate set '$GATE_SET' — cannot gate"
                exit 1 ;;
           esac
@@ -2480,31 +2478,54 @@ jobs:
         run: |
           echo "The plan runs no mutants: $REASON"
           echo "- **Mutation:** skipped — $REASON" >> "$GITHUB_STEP_SUMMARY"
+      # From here on, both gate sets: the conclusive step above refused any
+      # other, so a non-empty one is `full` or `diff`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.mutation-plan.outputs.gate_set == 'full'
+        if: needs.mutation-plan.outputs.gate_set != ''
         with:
           fetch-depth: 0    # tags for setuptools-scm version resolution
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: needs.mutation-plan.outputs.gate_set == 'full'
+        if: needs.mutation-plan.outputs.gate_set != ''
         with:
           python-version: "3.14"
       # The same venv the shards build: mutation_gate.py shells out to mutmut,
       # and mutation_diff.py imports mutmut and PyYAML.
       - name: install mutmut (for export-cicd-stats and the diff gate)
-        if: needs.mutation-plan.outputs.gate_set == 'full'
+        if: needs.mutation-plan.outputs.gate_set != ''
         run: |
           python -m venv .venv
           .venv/bin/pip -q install -r requirements/mutation-tools.txt
-      # Every full gate reads its plan: the merge takes shard ownership from
+      # Every gate reads its plan: the full merge takes shard ownership from
       # it (a plain plan must be exactly the committed pack, so this changes
-      # nothing for one) and the gate checks any carried survivors against it.
+      # nothing for one) and the full gate checks any carried survivors
+      # against it; the diff gate scores exactly the names it planned.
       - name: download the plan
-        if: needs.mutation-plan.outputs.gate_set == 'full'
+        if: needs.mutation-plan.outputs.gate_set != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mutation-plan
           path: ${{ runner.temp }}/mutation-plan
+      # What this check scores, at the top of its summary: the mode, how many
+      # mutants in how many functions (a full set is not counted ahead of the
+      # run), how many shards, any advisory legs, and why (plan Task 8).
+      - name: summarize the plan
+        id: plan-summary
+        if: needs.mutation-plan.outputs.gate_set != ''
+        env:
+          GATE_SET: ${{ needs.mutation-plan.outputs.gate_set }}
+        run: |
+          plan="$RUNNER_TEMP/mutation-plan/mutation-plan.json"
+          {
+            jq -r --arg set "$GATE_SET" '.sets[$set] as $s
+              | "- **Mutation plan:** `\($set)`, "
+                + (if ($s.mutants | type) == "number" then "\($s.mutants) mutants" else "every mutant" end)
+                + (if ($s.counts | type) == "object" then " in \($s.counts | length) functions" else "" end)
+                + ", \($s.shards | length) shards"
+                + ([(.advisory // [])[] as $a | .sets[$a].shards | length] | add // 0
+                   | if . > 0 then ", plus \(.) advisory legs" else "" end)' "$plan"
+            jq -r '"- **Why:** " + ((.reasons // []) | join("; "))' "$plan"
+          } >> "$GITHUB_STEP_SUMMARY"
       # Plain or ledgered, from the file the merge and the gate read, never
       # from an output: the weights refresh and the ledger writer below run
       # only for a plain full set, whose every verdict this run measured. And
@@ -2539,13 +2560,13 @@ jobs:
           pattern: mutation-full-shard-*
           path: shard-results/full
       - name: download diff shard results
-        if: needs.mutation-plan.outputs.shadow == 'true'
+        if: needs.mutation-plan.outputs.shadow == 'true' || needs.mutation-plan.outputs.gate_set == 'diff'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mutation-diff-shard-*
           path: shard-results/diff
       - name: every planned shard uploaded results
-        if: needs.mutation-plan.outputs.gate_set == 'full'
+        if: needs.mutation-plan.outputs.gate_set != ''
         env:
           MATRIX: ${{ needs.mutation-plan.outputs.matrix }}
           ADVISORY_MATRIX: ${{ needs.mutation-plan.outputs.advisory_matrix }}
@@ -2589,10 +2610,21 @@ jobs:
             fi
           done < <(jq -r '.[] | "\(.set) \(.index)"' <<< "${ADVISORY_MATRIX:-[]}")
           exit "$missing"
+      # THE DIFF GATE (plan Task 8; spec Part 2). A pull request's or the
+      # merge queue's plan is the diff set alone (see `write the plan`).
+      # >= 80% of its mutants killed, or every one of them under 10; an
+      # unrun mutant or a lost leg is INCOMPLETE (exit 2), never a pass, and
+      # a plan it cannot read is refused. Survivors are annotated at their
+      # function's `def` and listed in the summary.
+      - name: mutation diff gate (>=80% killed over the changed functions)
+        id: diff-gate
+        if: needs.mutation-plan.outputs.gate_set == 'diff'
+        run: .venv/bin/python scripts/mutation_diff.py gate --plan "$RUNNER_TEMP/mutation-plan/mutation-plan.json" --source shard-results/diff --prefix mutation-diff-shard- --root "$GITHUB_WORKSPACE"
       # The only step here allowed to fail without failing the check. It runs
       # the diff gate and the per-mutant comparison over the same commit's
       # full and diff results; neither decides `mutation` -- the full gate
-      # below does. It runs before the merge so a red full gate still leaves
+      # below does. Since the diff gate binds on pull requests (plan Task 8)
+      # only a full nightly's plan carries both sets. It runs before the merge so a red full gate still leaves
       # a report: that run is the one most worth comparing. The step goes
       # red, visibly, on any disagreement, ALARM or incomplete comparison; a
       # FAIL from the diff gate is the data being compared, not an error, and
@@ -2677,9 +2709,9 @@ jobs:
             mutation-shadow-report.md
             mutation-shadow-evidence.json
           # Collected from the first release-train runs and nightlies before
-          # the diff gate is switched on, which can be weeks after this one,
-          # and this artifact is the only record of a DISAGREE or ALARM (the
-          # step above is continue-on-error). So 90 days, the documented
+          # the diff gate was switched on (plan Task 8), and since then from
+          # full nightlies alone; this artifact is the only record of a
+          # DISAGREE or ALARM (the step above is continue-on-error). So 90 days, the documented
           # maximum for a public repository; at 30, artifact 13127375493 was
           # listed to expire 30 days after upload. `evidence` refuses to count
           # once the collection window is older than the shortest retention
