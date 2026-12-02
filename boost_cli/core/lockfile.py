@@ -173,7 +173,11 @@ def shape_error(raw: dict) -> str | None:
 
 
 def _known(version: object) -> bool:
-    """Whether ``version`` is a schema this boost reads: current or older."""
+    """Whether ``version`` is a schema this boost reads: current or older.
+
+    A newer boost's lock is not known, so a malformed one is left as it is
+    rather than preserved as corrupt.
+    """
     return version == SCHEMA_VERSION or migratable(version)
 
 
