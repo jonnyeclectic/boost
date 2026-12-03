@@ -112,8 +112,8 @@ measured on, and the `# --- scale` divider below them no longer separates
 "targets" from "filler" — `golden.jsonl` pins exemplars into two repos below
 it and `golden-natural.jsonl` into five, so no proper subset of the file can
 score either set. The rest exist so the corpus is a realistic size. That matters more than it sounds — over the six
-alone (921 entries at the current pins) BM25 scored 0.989 / 0.769 / 0.848 /
-0.880, and over the twenty (10,737) it scores **0.846 / 0.484 / 0.607 / 0.660**
+alone (923 entries at the current pins) BM25 scored 0.989 / 0.769 / 0.848 /
+0.880, and over the twenty (11,115) it scores **0.846 / 0.484 / 0.603 / 0.656**
 (what `tests/eval/baseline.json` records), so three of the four old floors fail
 once the corpus stops being tiny. The six-repo row is **historical**: it was
 measured name-graded, before the set was pinned, and cannot be re-run against
@@ -139,7 +139,7 @@ set still uses it.
 
 The floors are fixed absolute values, and the uniform "~10%" margin this file
 claimed from 170d52c0 (2026-07-31) onward was never one of them. They sit under
-their measured values (7.8% / 17.3% / 14.3% / 12.1%), recall@k the tightest —
+their measured values (7.8% / 17.3% / 13.7% / 11.6%), recall@k the tightest —
 loose enough that upstream drift can't flake the build, tight enough to catch a
 collapse, but a 2.21x spread rather than one number, and the tightest of them
 is worth 6.0 queries of 91. The spread is the design working, not drifting: the
@@ -212,7 +212,7 @@ evals stay out of `check` and all degrade cleanly:
 - `make eval-natural` — the natural-language set over the same pinned corpus,
   exemplar-graded on every row. CI runs it after the required gate, with
   `continue-on-error`. Its floors sit ~10% under the recorded BM25 row
-  (0.360 / 0.160 / 0.237 / 0.259), and at 50 queries one query moves a metric
+  (0.360 / 0.120 / 0.214 / 0.242), and at 50 queries one query moves a metric
   by 0.02, so hit@1 has one query of slack: too thin for a required check a
   refresh can move. `test_eval_corpus.py` holds the `Makefile`, CI and refresh
   calls to one argv, like `eval`, and fails when the row falls below a floor or
