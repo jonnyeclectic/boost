@@ -119,7 +119,17 @@ changed against the merge base, plus their direct callers from the stats'
 no mutants of their own and do not widen scope. *My call.* *Amended 2026-12-02
 (owner decision D16, 2026-12-01):* a core module whose code outside its
 functions changed (not comments or layout) has every one of its own mutants
-scoped, without callers in other modules.
+scoped, without callers in other modules. *Amended 2026-12-03 (owner decision
+D18):* a changed function with no mutants (a property, a `@contextmanager`, a
+body with nothing to mutate) is never a key in `function_dependencies`, so it
+planned the full set. Its callers are now found by name across the package
+(`mutation_diff.static_callers`). The scan looks past callers that have no
+mutants, as mutmut's call stack does. The full set still runs wherever the
+scan cannot follow a caller: a dunder, a decorator off its list, a use outside
+any function, or a function nothing names. Of the 152 merges replayed
+(2026-09-10 to 2026-12-02), 5 planned the full set for this reason. Two now
+plan a diff. Two others reach a command's `cmd_*`, which is called by a
+composed name. The last changed a function nothing in the package names.
 
 **Run fresh.** Mutants in scope are run by explicit name, so mutmut re-runs
 them with no cached verdict trusted. This is the mechanism CI uses today
@@ -166,7 +176,13 @@ is split across legs by exact mutant name. The plan itself travels as an artifac
 Empty scope means zero shards. *Amended 2026-12-02 (plan Task 8):* bound, an
 empty scope plans none for a pull request into main whose every changed path
 mutates nothing (owner decisions D12 and D13), and the full set otherwise; it
-never passes on zero mutants. The zero-shard path and the aggregator's
+never passes on zero mutants. *Amended 2026-12-03 (owner decision D17):* the
+CLI layer's Python mutates nothing in that sense: every `.py` under
+`boost_cli/commands/`, plus `cli.py`, `cliparse.py`, `spin.py` and
+`__main__.py`. No core module imports one, and a unit test fails if one
+starts to; `errors.py` and `__init__.py`, which core does import, still hold
+the full set. Six of the 152 merges to main from 2026-09-10 to 2026-12-02 ran
+the full set for an edit under `commands/` alone. The zero-shard path and the aggregator's
 "skipped counts as a pass only when scope says irrelevant" rule already exist
 (`ci.yml:530-571`, `950-985`); the change is that the planner, not the path
 filter, now decides the count. Of the mutation jobs, only `mutation` is a
