@@ -314,8 +314,9 @@ MAIN = "main"
 # spec says 24 h; the owner re-approved 48 h on 2026-12-01, because the cron
 # starts 6-12 h late and nothing then rested on the nightly alone. The diff
 # gate binds since 10-31 plan Task 8, so the nightly is now the only run that
-# scores the whole codebase; the spec's revisit (about 30 h) is an open owner
-# decision, recorded in that task's amendment.
+# scores the whole codebase. The spec's revisit to about 30 h was put to the
+# owner then, and 48 h was kept on 2026-12-02: a 30 h bound would send a push
+# to main to the full set whenever the cron starts late.
 MAX_NIGHTLY_AGE = timedelta(hours=48)
 
 # A PR run older than this does not prove the tree. ci.yml keeps the
