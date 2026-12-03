@@ -1273,8 +1273,10 @@ def test_no_module_core_imports_is_exempt():
     # D17 exempts the CLI layer because a change there reaches core's mutants
     # only the way a test edit does. A module core imports reaches them as
     # code: an exemption that covered one would plan none for a change to
-    # what core runs. (complete._parser_for imports a command by name at run
-    # time to read its parser; that one path is D17's accepted gap.)
+    # what core runs. (Core runs command code at run time in two places,
+    # D17's accepted gap: complete._parser_for imports a command by name to
+    # read its parser, and mcp.Registry.call runs the tool handlers
+    # commands/configuration.py registers.)
     root = Path(__file__).resolve().parents[2]
     if not (root / "boost_cli" / "core").is_dir():
         pytest.skip("boost_cli/ not reachable")

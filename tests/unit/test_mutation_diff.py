@@ -2253,3 +2253,11 @@ def test_a_name_bound_outside_a_function_is_not_a_use():
     sources = {"boost_cli/core/n.py": _TAP + "\n\nclass Row:\n    path: str = ''\n\n\n"
                                              "path = None\n\n\ndef use(t):\n    return t.path\n"}
     assert _scan(sources, {"boost_cli.core.n.x_use"}) == (["boost_cli.core.n.x_use"], [])
+
+
+def test_a_nested_class_method_is_followed_by_its_own_name():
+    # Its key is `xǁA.Innerǁdeep`: split on the `.xǁ`, never the last dot.
+    src = ("class A:\n    class Inner:\n        @property\n        def deep(self):\n"
+           "            return 1\n\n\ndef use(x):\n    return x.deep\n")
+    assert _scan({"boost_cli/core/n.py": src}, {"boost_cli.core.n.x_use"},
+                 ["boost_cli.core.n.xǁA.Innerǁdeep"]) == (["boost_cli.core.n.x_use"], [])

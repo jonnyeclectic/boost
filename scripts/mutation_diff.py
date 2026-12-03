@@ -470,8 +470,11 @@ _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _bare(qualified: str) -> str:
-    """`boost_cli.core.n.xǁTapǁpath` -> `path`; `boost_cli.core.n.x_lock` -> `lock`."""
-    mangled = qualified.rpartition(".")[2]
+    """`boost_cli.core.n.xǁA.Innerǁpath` -> `path`; `boost_cli.core.n.x_lock` -> `lock`.
+
+    ``split_qualified``, never the last dot: that would cut a nested class's
+    key in half."""
+    mangled = split_qualified(qualified)[1]
     return mangled.rpartition("ǁ")[2] if mangled.startswith("xǁ") else mangled[2:]
 
 

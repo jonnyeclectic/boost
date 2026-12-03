@@ -181,7 +181,10 @@ CLI layer's Python mutates nothing in that sense: every `.py` under
 `boost_cli/commands/`, plus `cli.py`, `cliparse.py`, `spin.py` and
 `__main__.py`. No core module imports one, and a unit test fails if one
 starts to; `errors.py` and `__init__.py`, which core does import, still hold
-the full set. Six of the 152 merges to main from 2026-09-10 to 2026-12-02 ran
+the full set. Core does run command code at run time, in two places:
+`complete._parser_for` imports a command by name to read its parser, and
+`mcp.Registry.call` runs the tool handlers `commands/configuration.py`
+registers. An edit there is scored the way a test edit is, by the nightly. Six of the 152 merges to main from 2026-09-10 to 2026-12-02 ran
 the full set for an edit under `commands/` alone. The zero-shard path and the aggregator's
 "skipped counts as a pass only when scope says irrelevant" rule already exist
 (`ci.yml:530-571`, `950-985`); the change is that the planner, not the path

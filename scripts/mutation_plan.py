@@ -326,9 +326,11 @@ def mutated_inputs(changed: list[str]) -> list[str]:
       pins it), so an edit there changes which core mutants the suite
       reaches only the way a test edit does, and the nightly scores that.
       Replayed over the 152 merges to main from 2026-09-10 to 2026-12-02,
-      six ran the full set for an edit under ``commands/`` alone. One path
-      reaches back: ``complete._parser_for`` imports a command by name at
-      run time to read its parser, and is the accepted gap.
+      six ran the full set for an edit under ``commands/`` alone. Core does
+      run command code at run time, in two places, and both are the
+      accepted gap: ``complete._parser_for`` imports a command by name to
+      read its parser, and ``mcp.Registry.call`` runs the tool handlers
+      ``commands/configuration.py`` registers.
 
     Everything else is returned: anything else under ``boost_cli/`` (Python
     under ``boost_cli/data/`` included; ``errors.py`` and ``__init__.py``,
