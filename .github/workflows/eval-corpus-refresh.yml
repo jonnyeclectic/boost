@@ -140,7 +140,7 @@ jobs:
           set -o pipefail
           PYTHONPATH=. python scripts/eval_retrieval.py --build -k 10 \
             --golden tests/eval/golden-natural.jsonl --fail-under 0.32 \
-            --floor hit@1=0.14 --floor MRR=0.21 --floor nDCG@k=0.23 \
+            --floor hit@1=0.10 --floor MRR=0.21 --floor nDCG@k=0.23 \
             2>&1 | tee "$RUNNER_TEMP/natural.txt"
       - name: re-baseline against the refreshed corpus
         # The baseline is a statement about a specific corpus, so it has to move

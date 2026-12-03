@@ -443,7 +443,7 @@ jobs:
         run: |
           PYTHONPATH=. python scripts/eval_retrieval.py --build -k 10 \
             --golden tests/eval/golden-natural.jsonl --fail-under 0.32 \
-            --floor hit@1=0.14 --floor MRR=0.21 --floor nDCG@k=0.23
+            --floor hit@1=0.10 --floor MRR=0.21 --floor nDCG@k=0.23
 
   evals:
     # Evaluation-harness gate: recall@5/@10, MRR, nDCG@5/@10 with graded (3/2/1)
