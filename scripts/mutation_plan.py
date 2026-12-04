@@ -272,11 +272,18 @@ def diff_base(root: Path, event: str, sha: str, *, base_sha: str,
 _CONFIG_NAMES = frozenset((*ms.PYTEST_CONFIG_NAMES, "conftest.py", "pyproject.toml",
                            "setup.cfg", "tox.ini"))
 
+#: The CLI layer ``mutated_inputs`` exempts (owner decision D17): argument
+#: parsing and output around ``boost_cli/core``, which imports none of it.
+CLI_COMMANDS = "boost_cli/commands/"
+CLI_MODULES = frozenset(("boost_cli/cli.py", "boost_cli/cliparse.py", "boost_cli/spin.py",
+                         "boost_cli/__main__.py"))
+
 #: The second reason of an exempt plan (see ``mutated_inputs``). It names who
 #: holds the 80% for the tree instead, so the `mutation` summary of a skip
 #: says whose green it is.
-EXEMPT_REASON = ("exempt: only test modules, test or package data, or non-mutation CI "
-                 "changed, which mutate nothing; the nightly whole-codebase run scores this tree, "
+EXEMPT_REASON = ("exempt: only test modules, test or package data, the CLI layer, or "
+                 "non-mutation CI changed, which mutate nothing; the nightly whole-codebase "
+                 "run scores this tree, "
                  "and while it is red or stale every push to main runs the full set")
 
 
@@ -312,11 +319,22 @@ def mutated_inputs(changed: list[str]) -> list[str]:
       edit can, and the nightly scores that;
     * ``.github/workflows/ci.yml`` -- valid only beside ``full_run_reasons``
       finding ``jobs.mutation*`` unchanged and ``diff_plan`` finding the rest
-      of the file outside the other jobs unchanged.
+      of the file outside the other jobs unchanged;
+    * the CLI layer's Python (owner decision D17, 2026-12-03): every ``.py``
+      under ``boost_cli/commands/`` and the modules in ``CLI_MODULES``. No
+      core module imports one (``test_no_module_core_imports_is_exempt``
+      pins it), so an edit there changes which core mutants the suite
+      reaches only the way a test edit does, and the nightly scores that.
+      Replayed over the 152 merges to main from 2026-09-10 to 2026-12-02,
+      six ran the full set for an edit under ``commands/`` alone. Core does
+      run command code at run time, in two places, and both are the
+      accepted gap: ``complete._parser_for`` imports a command by name to
+      read its parser, and ``mcp.Registry.call`` runs the tool handlers
+      ``commands/configuration.py`` registers.
 
     Everything else is returned: anything else under ``boost_cli/`` (Python
-    under ``boost_cli/data/`` included; a non-core module changes which core
-    mutants the suite reaches), every other ``.py`` under ``tests/`` (a helper
+    under ``boost_cli/data/`` included; ``errors.py`` and ``__init__.py``,
+    which core imports, run as core code), every other ``.py`` under ``tests/`` (a helper
     such as ``tests/unit/_x.py`` or an ``__init__.py`` reaches every test that
     imports it, and ``full_run_reasons`` only knows ``tests/_*.py``), a pytest
     or mutmut config file by base name wherever it sits (``_CONFIG_NAMES``),
@@ -332,6 +350,8 @@ def mutated_inputs(changed: list[str]) -> list[str]:
             return not path.endswith(".py") or fnmatch.fnmatchcase(name, "test_*.py")
         if path.startswith("boost_cli/data/"):
             return not path.endswith(".py")
+        if path.endswith(".py") and (path.startswith(CLI_COMMANDS) or path in CLI_MODULES):
+            return True
         return path == CI_YML or not ms.is_relevant([path])
 
     return [path for path in changed if not exempt(path)]
@@ -481,30 +501,41 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
                 # names: mutmut asserts when its filter matches no mutant.
                 if per_function.get(mangled):
                     names[q] = per_function[mangled]
-    scope = sorted(set(scope) | set(names))
-    counts = {q: len(n) for q, n in names.items()}
-
     # Callers come only from mutmut's `function_dependencies`, and mutmut adds
     # an edge only when a trampolined function is called -- and trampolines
     # only a function that has mutants. A changed function with none (any
     # decorator but a lone @staticmethod/@classmethod, e.g. @property or
     # @contextmanager, or a body with nothing to mutate) is therefore never a
     # key there: its direct callers would silently drop out of the scope, and
-    # a plan of "none with mutants" would pass. Its callers are unknown, so
+    # a plan of "none with mutants" would pass. Owner decision D18
+    # (2026-12-03): its callers are found by name instead
+    # (`mutation_diff.static_callers`), and where the scan cannot follow one
     # the whole run is the scope. (`changed_functions` already leaves out a
     # function deleted at head; a caller with no mutants needs nothing.)
-    blind = sorted(q for q in edited if q not in counts)
+    blind = sorted(q for q in edited if q not in names)
     # A def a later one of its name overwrites (a property getter before its
     # setter) is hashed by nobody: its edit is in neither `edited` nor
     # `whole`, and its callers are unknown for the same reason.
     unseen = md.overwritten_changed(changed, read)
-    if blind or unseen:
+    if unseen:
         return full_plan(root, shards, [
             *("changed function has no mutants, so its callers are unknown: %s" % q
               for q in blind),
             *("changed def is overwritten by a later def of the same name, so mutmut "
               "cannot see it and its callers are unknown: %s" % q for q in unseen)],
             ledger_eligible=True)
+    named: dict[str, list[str]] = {}
+    if blind:
+        named, hidden = _named_callers(root, head, md, read, blind)
+        if hidden:
+            return full_plan(root, shards, [
+                "changed function has no mutants (%s), and its callers cannot all be "
+                "found by name: %s" % (", ".join(blind), h) for h in _capped(hidden)],
+                ledger_eligible=True)
+        for q, n in named.items():
+            names.setdefault(q, n)
+    scope = sorted(set(scope) | set(names))
+    counts = {q: len(n) for q, n in names.items()}
 
     # Legs of exact names, each sized to `LEG_BUDGET_MINUTES` of predicted
     # time; a heavy function's names are split across legs by stride
@@ -531,9 +562,11 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
     # outside them -- bar a module that has no mutants at all.
     d16 = ("; every function of %s, whose module-level code changed (owner decision D16)"
            % ", ".join(whole)) if whole else ""
+    d18 = ("; %d found by name for %s, with no mutants (owner decision D18)"
+           % (len(named), ", ".join(blind))) if blind else ""
     if total:
-        why = ("diff scope: %d mutants in %d functions (changed + direct callers%s), "
-               "%d shards; %s" % (total, len(counts), d16, len(shard_names),
+        why = ("diff scope: %d mutants in %d functions (changed + direct callers%s%s), "
+               "%d shards; %s" % (total, len(counts), d16, d18, len(shard_names),
                                   _forecast(md, shard_names, ms_per, fallback)))
     elif whole:
         why = ("diff scope: module-level code changed in %s, which has no mutants"
@@ -588,6 +621,36 @@ def _scoped_plan(root: Path, base: str, head: str, stats: Path, md: Any, read: A
         plan["reasons"].append("shadow: gating on the full run; the diff set "
                                "runs alongside for comparison")
     return plan
+
+
+#: The package whose Python ``mutation_diff.static_callers`` reads: callers
+#: of a core function may sit anywhere in it, and are looked past outside core.
+PACKAGE = "boost_cli"
+
+
+def _named_callers(root: Path, head: str, md: Any, read: Any,
+                   blind: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """Owner decision D18: the mutant names of every function that calls ``blind``
+    by name, and why some caller cannot be found that way (``static_callers``)."""
+    listed = _git(root, "ls-tree", "-r", "--full-tree", "--name-only", "-z", head,
+                  "--", PACKAGE).decode("utf-8").split("\0")
+    sources = {p: read("head", p) for p in listed if p.endswith(".py")}
+    present = {p: src for p, src in sources.items() if src is not None}
+    mutants: dict[str, list[str]] = {}
+    with md.mutmut_config(root):
+        for path, src in sorted(present.items()):
+            if md._is_core_module(path):
+                for mangled, names in md.mutant_names(path, src).items():
+                    mutants[md.qualify(path, mangled)] = names
+    found, hidden = md.static_callers(blind, present, mutants.__contains__)
+    return {q: mutants[q] for q in found}, hidden
+
+
+def _capped(reasons: list[str], limit: int = 5) -> list[str]:
+    """``reasons`` up to ``limit``, then one line counting the rest."""
+    if len(reasons) <= limit:
+        return reasons
+    return [*reasons[:limit], "... and %d more" % (len(reasons) - limit)]
 
 
 def _forecast(md: Any, legs: list[list[str]], ms_per: dict[str, float],

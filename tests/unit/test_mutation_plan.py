@@ -502,13 +502,14 @@ _N = "def z(x):\n    return x + 1\n"
     ({"tests/unit/test_m.py": "def test_a():\n    assert True\n", "tests/unit/data/case.json": "{}\n"}, None),
     ({"boost_cli/data/x.json": "{}\n", "README.md": "x\n"}, None),
     ({"tests/unit/_helper.py": "X = 1\n"}, "full"),
-    ({"boost_cli/commands/x.py": "X = 1\n"}, "full"),
+    ({"boost_cli/commands/x.py": "X = 1\n"}, None),
+    ({"boost_cli/errors.py": "X = 1\n"}, "full"),
     ({"boost_cli/data/x.py": "X = 1\n"}, "full"),
     ({"boost_cli/core/m.py": "# note\n" + _M_BASE}, "full"),
     ({"boost_cli/core/m.py": _M_BASE.replace("def c(x):\n    return x - 1\n\n\n", "")}, "full"),
     ({"boost_cli/core/n.py": None}, "full"),
     ({"boost_cli/core/k.py": "LIMIT = 4\n"}, "full"),
-], ids=["tests", "package-data", "test-helper", "non-core", "data-python", "core-comment",
+], ids=["tests", "package-data", "test-helper", "cli-layer", "core-imported", "data-python", "core-comment",
         "core-deleted-function", "core-deleted-module", "core-module-with-no-functions"])
 def test_an_empty_scope_plans_what_the_shadow_planned(tmp_path, git_repo, files, gate_set):
     git_repo.base = git_repo.head({"boost_cli/core/n.py": _N, "boost_cli/core/k.py": "LIMIT = 3\n"})
@@ -652,9 +653,10 @@ def test_diff_plan_new_file_and_deleted_function(tmp_path, git_repo):
 
 
 # A function mutmut makes no mutants of is never trampolined, so the stats'
-# `function_dependencies` never names it: its callers are invisible, and a
-# scope of "the changed function, none with mutants" planned 0 shards and
-# passed. Each shape below exists in boost_cli/core today.
+# `function_dependencies` never names it: a scope of "the changed function,
+# none with mutants" planned 0 shards and passed. Its callers are found by
+# name instead (owner decision D18). Each shape below exists in
+# boost_cli/core today.
 _UNTRAMPOLINED = (
     "import contextlib\n\n\n"
     "class Tap:\n    @property\n    def path(self):\n        return 'a'\n\n\n"
@@ -662,18 +664,20 @@ _UNTRAMPOLINED = (
     "def bare():\n    pass\n\n\n"
     "def install(t):\n    with lock():\n        bare()\n        return t.path + 'x'\n"
 )
-
-
-@pytest.mark.usefixtures("needs_mutmut")
-@pytest.mark.parametrize("edit, qualified", [
+_BLIND_EDITS = [
     (("return 'a'", "return 'b'"), "boost_cli.core.n.xǁTapǁpath"),
     (("    yield\n", "    yield None\n"), "boost_cli.core.n.x_lock"),
     (("    pass\n", "    return None\n"), "boost_cli.core.n.x_bare"),
-])
-def test_a_changed_function_with_no_mutants_plans_the_full_run(
-        tmp_path, git_repo, edit, qualified):
+]
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("binding", [True, False])
+@pytest.mark.parametrize("edit, qualified", _BLIND_EDITS)
+def test_a_changed_function_with_no_mutants_scopes_the_callers_that_name_it(
+        tmp_path, git_repo, edit, qualified, binding):
     md = mp._load_diff()
-    base = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED})
+    git_repo.base = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED})
     head = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED.replace(*edit)})
     with md.mutmut_config(git_repo.root):
         counts = md.mutant_counts("boost_cli/core/n.py", _UNTRAMPOLINED.replace(*edit))
@@ -681,15 +685,34 @@ def test_a_changed_function_with_no_mutants_plans_the_full_run(
     # (as a real run writes them) have no key for it.
     assert counts.get("x_install", 0) > 0
     assert qualified.rpartition(".")[2] not in counts
-    out = tmp_path / "plan.json"
-    assert mp.main(["diff", "--base", base, "--head", head,
-                    "--stats", str(git_repo.stats), "--root", str(git_repo.root),
-                    "--shards", "2", "--out", str(out)]) == 0
-    plan = json.loads(out.read_text(encoding="utf-8"))
-    assert plan["gate_set"] == "full"
+    plan = plan_diff(tmp_path, git_repo, head, *([] if binding else ["--shadow"]))
+    diff = plan["sets"]["diff"]
+    assert plan["gate_set"] == ("diff" if binding else "full")
+    assert diff["counts"] == {"boost_cli.core.n.x_install": counts["x_install"]}
+    assert diff["functions"] == sorted([qualified, "boost_cli.core.n.x_install"])
+    assert ("; 1 found by name for %s, with no mutants (owner decision D18)" % qualified
+            in plan["reasons"][0])
+
+
+@pytest.mark.usefixtures("needs_mutmut")
+@pytest.mark.parametrize("extra, why", [
+    ({"boost_cli/commands/c.py": "def cmd_x(argv):\n    return T().path\n"},
+     "boost_cli.commands.c.x_cmd_x: nothing names it, so whatever calls it uses another name"),
+    ({"boost_cli/core/o.py": "from .n import Tap\n\n\nPATHS = {'a': Tap.path}\n"},
+     "boost_cli.core.n.xǁTapǁpath: named outside any function in boost_cli/core/o.py"),
+])
+def test_a_caller_found_by_name_that_cannot_be_followed_plans_the_full_run(
+        tmp_path, git_repo, extra, why):
+    # `cmd_x` is called through `getattr(module, "cmd_" + name)`, which no
+    # name finds; a table at module level is read by whoever indexes it.
+    git_repo.base = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED, **extra})
+    head = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED.replace("return 'a'",
+                                                                        "return 'b'")})
+    plan = plan_diff(tmp_path, git_repo, head)
+    assert plan["gate_set"] == "full" and list(plan["sets"]) == ["full"]
     assert plan["reasons"] == [
-        "changed function has no mutants, so its callers are unknown: %s" % qualified]
-    assert list(plan["sets"]) == ["full"]
+        "changed function has no mutants (boost_cli.core.n.xǁTapǁpath), and its callers "
+        "cannot all be found by name: " + why]
     assert plan["ledger_eligible"] is True
 
 
@@ -1092,15 +1115,17 @@ def test_a_forced_shadow_of_an_empty_scope_plans_full_alone(tmp_path, git_repo):
 
 @pytest.mark.usefixtures("needs_mutmut")
 def test_a_forced_shadow_of_a_blind_function_plans_full_alone(tmp_path, git_repo):
-    # A changed function with no mutants has unknown callers: no honest shadow.
+    # A changed function with no mutants whose callers cannot be found by
+    # name (here: nothing names it) has unknown callers: no honest shadow.
     head = git_repo.head({"scripts/mutation_new.py": "x = 1\n",
                           "boost_cli/core/m.py": _M_BASE + "\n\ndef d():\n    pass\n"})
     plan = plan_diff(tmp_path, git_repo, head, "--shadow")
     assert set(plan["sets"]) == {"full"}
     assert plan["reasons"] == [
         "scripts/mutation_new.py changed",
-        "no diff shadow: changed function has no mutants, so its callers are unknown: "
-        "boost_cli.core.m.x_d"]
+        "no diff shadow: changed function has no mutants (boost_cli.core.m.x_d), and its "
+        "callers cannot all be found by name: boost_cli.core.m.x_d: nothing names it, "
+        "so whatever calls it uses another name"]
     assert plan["ledger_eligible"] is False
 
 
@@ -1183,13 +1208,20 @@ def test_a_nightly_shadows_across_a_machinery_change(tmp_path, git_repo):
     # package data that is not Python (owner decision D13, 2026-12-01)
     "boost_cli/data/registries.json", "boost_cli/data/x.txt",
     "boost_cli/data/rules/boost-first.mdc", "boost_cli/data/skills/x/SKILL.md",
+    # the CLI layer, which no core module imports (owner decision D17, 2026-12-03)
+    "boost_cli/commands/install.py", "boost_cli/commands/__init__.py",
+    "boost_cli/cli.py", "boost_cli/cliparse.py", "boost_cli/spin.py", "boost_cli/__main__.py",
 ])
 def test_a_path_that_mutates_nothing_is_exempt(path):
     assert mp.mutated_inputs([path]) == []
 
 
 @pytest.mark.parametrize("path", [
-    "boost_cli/core/store.py", "boost_cli/core/sub/x.py", "boost_cli/commands/install.py",
+    "boost_cli/core/store.py", "boost_cli/core/sub/x.py", "boost_cli/core/__init__.py",
+    # core imports these (D17 exempts only the CLI layer), and a module
+    # nobody has placed yet is held until someone does
+    "boost_cli/errors.py", "boost_cli/__init__.py", "boost_cli/x.py",
+    "boost_cli/commands/x.json", "boost_cli/commands/conftest.py",
     # Python under boost_cli/data is code, not data (D13 exempts only the
     # rest), and a pytest config file is one wherever it sits; anything
     # else under boost_cli/ that is not boost_cli/data is not data either.
@@ -1211,6 +1243,47 @@ def test_a_path_that_mutates_nothing_is_exempt(path):
 ])
 def test_a_path_that_reaches_the_mutants_holds_the_full_run(path):
     assert mp.mutated_inputs([path]) == [path]
+
+
+def _imported_by_core(root: Path) -> set[str]:
+    """Every package path a boost_cli/core module imports statically."""
+    out: set[str] = set()
+    for path in sorted((root / "boost_cli" / "core").rglob("*.py")):
+        here = path.relative_to(root).parent.parts
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                pkg = ".".join(here[:len(here) - node.level + 1]) if node.level else ""
+                base = ".".join(p for p in (pkg, node.module or "") if p)
+                mods = [base, *("%s.%s" % (base, a.name) for a in node.names)]
+            else:
+                continue
+            for mod in mods:
+                if not mod.startswith("boost_cli"):
+                    continue
+                rel = Path(*mod.split("."))
+                for candidate in (rel.with_suffix(".py"), rel / "__init__.py"):
+                    if (root / candidate).is_file():
+                        out.add(candidate.as_posix())
+    return out
+
+
+def test_no_module_core_imports_is_exempt():
+    # D17 exempts the CLI layer because a change there reaches core's mutants
+    # only the way a test edit does. A module core imports reaches them as
+    # code: an exemption that covered one would plan none for a change to
+    # what core runs. (Core runs command code at run time in two places,
+    # D17's accepted gap: complete._parser_for imports a command by name to
+    # read its parser, and mcp.Registry.call runs the tool handlers
+    # commands/configuration.py registers.)
+    root = Path(__file__).resolve().parents[2]
+    if not (root / "boost_cli" / "core").is_dir():
+        pytest.skip("boost_cli/ not reachable")
+    imported = _imported_by_core(root)
+    assert {"boost_cli/errors.py", "boost_cli/__init__.py"} <= imported
+    assert [p for p in sorted(imported) if not p.startswith("boost_cli/core/")
+            and not mp.mutated_inputs([p])] == []
 
 
 def test_one_held_path_holds_the_whole_change():
@@ -1306,11 +1379,11 @@ def test_tracked_symlinks_reads_the_mode_not_the_name(tmp_path, git_repo):
     {"tests/_support.py": "X = 1\n"},
     {"tests/unit/tox.ini": "[pytest]\naddopts = -x\n"},
     {"boost_cli/data/x.py": "X = 1\n"},
-    {"boost_cli/commands/x.py": "X = 1\n"},
+    {"boost_cli/errors.py": "X = 1\n"},
     {"boost_cli/core/m.py": _M_BASE + "\nLIMIT = 3\n"},
     {"boost_cli/core/n.py": None},
     {"pyproject.toml": "[project]\nname = 'x'\n"},
-], ids=["helper", "shared-support", "nested-pytest-config", "data-python", "non-core",
+], ids=["helper", "shared-support", "nested-pytest-config", "data-python", "core-imported",
         "core-module-level", "core-deleted", "pyproject"])
 def test_an_exempt_pr_that_reaches_the_mutants_still_runs_full(tmp_path, git_repo, files):
     # A second core module, so deleting one leaves the full pack something.
@@ -3325,9 +3398,11 @@ def test_every_plain_plan_the_planner_writes_is_the_committed_pack(tmp_path, git
     triggered = diff(docs, trigger)
     assert triggered["reasons"] == ["scripts/mutation_new.py changed"]
     check("diff, trigger", triggered)
-    blind_base = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED})
-    blind = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED.replace(
-        "    pass\n", "    return None\n")})
+    # A changed function with no mutants that nothing names (D18 gives up).
+    blind_base = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED
+                                + "\n\ndef idle():\n    pass\n"})
+    blind = git_repo.head({"boost_cli/core/n.py": _UNTRAMPOLINED
+                           + "\n\ndef idle():\n    return None\n"})
     unknown = diff(blind_base, blind)
     assert unknown["reasons"][0].startswith("changed function has no mutants")
     check("diff, blind", unknown)

@@ -2150,3 +2150,114 @@ def test_the_plan_collects_evidence_the_way_the_cli_counts_it():
     assert "evidence/<artifact id>/" in text
     for flag in ("--listing", "--since", "--probe-run"):
         assert flag in text, flag
+
+
+# -- callers found by name, for a changed function mutmut makes no mutants of
+# (owner decision D18, 2026-12-03). mutmut records a caller only when a
+# trampolined function runs, so a property, a @contextmanager or a body with
+# nothing to mutate is never a key in `function_dependencies`. The scan names
+# the functions that name it instead, looking past any without mutants the
+# way mutmut's call stack does, and gives up -- the full run -- wherever a
+# caller could reach it by another name.
+
+_TAP = "class Tap:\n    @property\n    def path(self):\n        return 'a'\n"
+
+
+def _scan(sources, mutated, targets=("boost_cli.core.n.xǁTapǁpath",)):
+    return md.static_callers(list(targets), sources, set(mutated).__contains__)
+
+
+@pytest.mark.parametrize("use", [
+    "def use(t):\n    return t.path + 'x'\n",
+    "def use(t):\n    return getattr(t, 'path')\n",
+    "def use(t):\n    t.path = 1\n",
+    "def use(t):\n    def inner():\n        return t.path\n    return inner\n",
+    "@decorate(lambda t: t.path)\ndef use(t):\n    return t\n",
+])
+def test_a_function_that_names_it_is_a_caller(use):
+    got = _scan({"boost_cli/core/n.py": _TAP + "\n\n" + use,
+                 "boost_cli/core/o.py": "def other(t):\n    return t.size\n"},
+                {"boost_cli.core.n.x_use", "boost_cli.core.o.x_other"})
+    assert got == (["boost_cli.core.n.x_use"], [])
+
+
+def test_a_context_manager_is_found_in_its_with_statement():
+    src = ("import contextlib\n\n\n@contextlib.contextmanager\ndef lock():\n    yield\n\n\n"
+           "def install(x):\n    with lock():\n        return x + 1\n")
+    assert _scan({"boost_cli/core/n.py": src}, {"boost_cli.core.n.x_install"},
+                 ["boost_cli.core.n.x_lock"]) == (["boost_cli.core.n.x_install"], [])
+
+
+def test_an_alias_is_followed():
+    assert _scan({"boost_cli/core/n.py": _TAP,
+                  "boost_cli/core/o.py": "from .n import Tap as T\nfrom .n import path as where\n\n\n"
+                                         "def use(t):\n    return where(t)\n"},
+                 {"boost_cli.core.o.x_use"}) == (["boost_cli.core.o.x_use"], [])
+
+
+def test_a_caller_with_no_mutants_is_looked_past():
+    # mutmut credits the nearest trampolined function on the stack, through
+    # any it never trampolined -- core or not.
+    sources = {
+        "boost_cli/core/n.py": _TAP + "\n\n@property\ndef shown(t):\n    return t.path\n",
+        "boost_cli/commands/c.py": "def render(t):\n    return t.shown\n",
+        "boost_cli/core/o.py": "def run(t):\n    return render(t) + 1\n",
+    }
+    assert _scan(sources, {"boost_cli.core.o.x_run"}) == (["boost_cli.core.o.x_run"], [])
+
+
+def test_a_generator_is_a_caller_and_is_looked_past():
+    # Its body runs after its trampoline returns, so mutmut credits whoever
+    # iterates it; the generator's own mutants still read the property.
+    sources = {"boost_cli/core/n.py": _TAP + (
+        "\n\ndef walk(ts):\n    for t in ts:\n        yield t.path\n\n\n"
+        "def count(ts):\n    return len(list(walk(ts)))\n")}
+    got = _scan(sources, {"boost_cli.core.n.x_walk", "boost_cli.core.n.x_count"})
+    assert got == (["boost_cli.core.n.x_count", "boost_cli.core.n.x_walk"], [])
+
+
+def test_a_recursive_caller_is_counted_once():
+    sources = {"boost_cli/core/n.py": _TAP + (
+        "\n\ndef deep(t, n):\n    return t.path if n == 0 else deep(t, n - 1)\n")}
+    assert _scan(sources, {"boost_cli.core.n.x_deep"}) == (["boost_cli.core.n.x_deep"], [])
+
+
+@pytest.mark.parametrize("sources, target, why", [
+    ({"boost_cli/core/n.py": "class K:\n    def __enter__(self):\n        return self\n"},
+     "boost_cli.core.n.xǁKǁ__enter__", "a dunder is called by the language, not by name"),
+    ({"boost_cli/core/n.py": "@registry.tool('x')\ndef handler(a):\n    return a\n\n\n"
+                             "def use(a):\n    return handler(a)\n"},
+     "boost_cli.core.n.x_handler", "decorator @registry.tool may call it by another name"),
+    ({"boost_cli/core/n.py": "def pick(a):\n    return a\n\n\nTABLE = {'a': pick}\n"},
+     "boost_cli.core.n.x_pick", "named outside any function in boost_cli/core/n.py"),
+    ({"boost_cli/core/n.py": "def pick(a):\n    return a\n\n\nclass K:\n    handler = pick\n\n"
+                             "    def go(self):\n        return 1\n"},
+     "boost_cli.core.n.x_pick", "named outside any function in boost_cli/core/n.py"),
+    ({"boost_cli/core/n.py": "def lonely(a):\n    return a\n"},
+     "boost_cli.core.n.x_lonely", "nothing names it, so whatever calls it uses another name"),
+    ({"boost_cli/core/n.py": _TAP, "boost_cli/commands/c.py": "def cmd_x(argv):\n"
+                                                              "    return T().path\n"},
+     "boost_cli.core.n.xǁTapǁpath",
+     "boost_cli.commands.c.x_cmd_x: nothing names it, so whatever calls it uses another name"),
+    ({"boost_cli/core/n.py": _TAP, "boost_cli/commands/c.py": "def show(t:\n"},
+     "boost_cli.core.n.xǁTapǁpath", "boost_cli/commands/c.py does not parse"),
+])
+def test_a_caller_the_scan_cannot_follow_gives_up(sources, target, why):
+    _, hidden = _scan(sources, {"boost_cli.core.n.x_use"}, [target])
+    assert hidden and any(why in h for h in hidden), hidden
+
+
+def test_a_name_bound_outside_a_function_is_not_a_use():
+    # A class field or module constant that shares the name defines it; only
+    # a load would run the property.
+    sources = {"boost_cli/core/n.py": _TAP + "\n\nclass Row:\n    path: str = ''\n\n\n"
+                                             "path = None\n\n\ndef use(t):\n    return t.path\n"}
+    assert _scan(sources, {"boost_cli.core.n.x_use"}) == (["boost_cli.core.n.x_use"], [])
+
+
+def test_a_nested_class_method_is_followed_by_its_own_name():
+    # Its key is `xǁA.Innerǁdeep`: split on the `.xǁ`, never the last dot.
+    src = ("class A:\n    class Inner:\n        @property\n        def deep(self):\n"
+           "            return 1\n\n\ndef use(x):\n    return x.deep\n")
+    assert _scan({"boost_cli/core/n.py": src}, {"boost_cli.core.n.x_use"},
+                 ["boost_cli.core.n.xǁA.Innerǁdeep"]) == (["boost_cli.core.n.x_use"], [])

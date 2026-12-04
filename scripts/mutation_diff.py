@@ -449,6 +449,184 @@ def diff_scope(
 
 
 # --------------------------------------------------------------------------
+# Callers found by name (owner decision D18)
+# --------------------------------------------------------------------------
+
+#: Decorators after which a def is still reached through its own name and
+#: nothing else. Any other one -- a registry's ``@tool(...)``, a framework's
+#: ``@function_tool`` -- may hand the function to code that calls it by
+#: another name, so ``static_callers`` gives up on it.
+NAMED_DECORATORS = frozenset((
+    "property", "functools.cached_property", "cached_property",
+    "contextlib.contextmanager", "contextmanager",
+    "contextlib.asynccontextmanager", "asynccontextmanager",
+    "functools.lru_cache", "lru_cache", "functools.cache", "cache",
+    "staticmethod", "classmethod", "abc.abstractmethod", "abstractmethod",
+    "typing.override", "override",
+))
+#: ``@x.setter`` and its kin: the rest of a property, reached through ``.x``.
+_ACCESSOR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.(?:setter|getter|deleter)")
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _bare(qualified: str) -> str:
+    """`boost_cli.core.n.xǁA.Innerǁpath` -> `path`; `boost_cli.core.n.x_lock` -> `lock`.
+
+    ``split_qualified``, never the last dot: that would cut a nested class's
+    key in half."""
+    mangled = split_qualified(qualified)[1]
+    return mangled.rpartition("ǁ")[2] if mangled.startswith("xǁ") else mangled[2:]
+
+
+def _named(nodes: list[ast.AST], *, outside: bool = False) -> set[str]:
+    """Every name ``nodes`` use: a name that is not being bound, any attribute
+    (``t.path = x`` runs a setter), a string spelling an identifier
+    (``getattr(t, "path")``). A name being bound -- a local, a class field, a
+    module constant -- defines rather than uses. ``outside`` (code outside
+    every function) leaves strings out too: there they are mostly ``__all__``."""
+    out: set[str] = set()
+    for node in nodes:
+        for x in ast.walk(node):
+            if isinstance(x, ast.Name):
+                if not isinstance(x.ctx, ast.Store):
+                    out.add(x.id)
+            elif isinstance(x, ast.Attribute):
+                out.add(x.attr)
+            elif (not outside and isinstance(x, ast.Constant) and isinstance(x.value, str)
+                  and _IDENTIFIER.fullmatch(x.value)):
+                out.add(x.value)
+    return out
+
+
+def _deferred(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A def whose body runs after its trampoline returns: async, or a generator.
+
+    mutmut's trampoline pushes the function onto its call stack only while
+    the call itself runs, so the body of a generator or a coroutine runs on
+    whoever drives it, and that is the caller mutmut records."""
+    if isinstance(node, ast.AsyncFunctionDef):
+        return True
+    stack: list[ast.AST] = list(node.body)
+    while stack:
+        x = stack.pop()
+        if isinstance(x, (ast.Yield, ast.YieldFrom)):
+            return True
+        if not isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            stack.extend(ast.iter_child_nodes(x))
+    return False
+
+
+def _hidden(name: str, defs: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> str | None:
+    """Why a function's callers cannot all be found by its name, or None."""
+    if name.startswith("__") and name.endswith("__"):
+        return "a dunder is called by the language, not by name"
+    for node in defs:
+        for deco in node.decorator_list:
+            text = ast.unparse(deco.func if isinstance(deco, ast.Call) else deco)
+            if text not in NAMED_DECORATORS and not _ACCESSOR.fullmatch(text):
+                return "decorator @%s may call it by another name" % text
+    return None
+
+
+def static_callers(
+    targets: list[str], sources: dict[str, str], mutated: Callable[[str], bool]
+) -> tuple[list[str], list[str]]:
+    """The functions with mutants that call ``targets``, found by name; and why not.
+
+    Owner decision D18 (2026-12-03). ``targets`` are qualified functions
+    mutmut makes no mutants of, so never trampolines and never records a
+    caller for (``mutation_plan``'s ``blind``). ``sources`` is every Python
+    file of the package at head, ``boost_cli/core`` and the rest;
+    ``mutated(q)`` says whether ``q`` has mutants.
+
+    A function calls a target when its def -- body, nested defs, decorators,
+    defaults -- uses the target's name (``_named``) or an ``as`` alias of it.
+    Names are not resolved: a ``.path`` anywhere is a use of every ``path``,
+    which only ever widens the scope. A caller with mutants is returned; one
+    without is looked past, to its own callers by name, since mutmut records
+    the nearest trampolined function on its call stack, whichever module the
+    ones between live in. A generator or coroutine with mutants is both
+    (``_deferred``).
+
+    The second list is non-empty when some caller may be missed, and the
+    planner then runs the full set. A target or a function looked past whose
+    name cannot carry every call (``_hidden``), that a module uses outside
+    any function (a dispatch table, a class attribute), or that nothing
+    names at all (it is called by another name: ``getattr(m, "cmd_" + x)``,
+    a registry), gives up, as does a source that does not parse. Measured
+    against mutmut's own recorded callers on main (stats at 9a9f1803): of
+    the 1,555 core functions with a recorded core caller, the scan gives up
+    on 494 (438 of them reach a function nothing names) and follows 1,061,
+    finding a superset for 1,033. The 28 it misses are reached through a
+    callback another function passes in (``lockfile.mutate(fn)``,
+    ``config.mutate(fn)``, ``resolve``), where it names the function that
+    passes the callback, not the one that calls it.
+    """
+    defs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    by_name: dict[str, set[str]] = {}
+    outside: dict[str, set[str]] = {}
+    aliases: dict[str, set[str]] = {}
+    deferred: set[str] = set()
+    hidden: list[str] = []
+    for path, src in sorted(sources.items()):
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError):
+            hidden.append("%s does not parse, so what it calls cannot be read" % path)
+            continue
+        loose: list[ast.AST] = []
+
+        def visit(body: list[ast.stmt], cls: str, path: str = path,
+                  loose: list[ast.AST] = loose) -> None:
+            for node in body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    key = qualify(path, ("xǁ%sǁ%s" % (cls, node.name)) if cls
+                                  else "x_" + node.name)
+                    defs.setdefault(key, []).append(node)
+                    if _deferred(node):
+                        deferred.add(key)
+                    for name in _named([node]):
+                        by_name.setdefault(name, set()).add(key)
+                elif isinstance(node, ast.ClassDef):
+                    loose.extend([*node.bases, *node.keywords, *node.decorator_list])
+                    visit(node.body, "%s.%s" % (cls, node.name) if cls else node.name)
+                else:
+                    loose.append(node)
+
+        visit(tree.body, "")
+        outside[path] = _named(loose, outside=True)
+        for x in ast.walk(tree):
+            if isinstance(x, ast.alias) and x.asname:
+                aliases.setdefault(x.name.rpartition(".")[2], set()).add(x.asname)
+
+    found: set[str] = set()
+    seen: set[str] = set()
+    queue = list(targets)
+    while queue:
+        q = queue.pop()
+        if q in seen:
+            continue
+        seen.add(q)
+        name = _bare(q)
+        why = _hidden(name, defs.get(q, []))
+        if why:
+            hidden.append("%s: %s" % (q, why))
+            continue
+        names = {name, *aliases.get(name, ())}
+        hidden.extend("%s: named outside any function in %s" % (q, path)
+                      for path, used in sorted(outside.items()) if names & used)
+        callers = set().union(*(by_name.get(n, set()) for n in names)) - {q}
+        if not callers:
+            hidden.append("%s: nothing names it, so whatever calls it uses another name" % q)
+        for caller in sorted(callers):
+            if mutated(caller):
+                found.add(caller)
+            if not mutated(caller) or caller in deferred:
+                queue.append(caller)
+    return sorted(found), hidden
+
+
+# --------------------------------------------------------------------------
 # Counting and packing (the planner's half)
 # --------------------------------------------------------------------------
 
