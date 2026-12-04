@@ -168,11 +168,27 @@ jobs:
         run: |
           PYTHONPATH=. python scripts/eval_retrieval.py --save-baseline -k 10 \
             --all-sets
+      - name: rewrite the corpus figures quoted in prose
+        id: prose
+        # CLAUDE.md, the Makefile and docs/eval.html quote figures this refresh
+        # moves, on purpose, and tests/unit/test_corpus_prose.py fails until
+        # they state the new ones. The pull request used to arrive failing it,
+        # for a person to retype them (#1438: nine sentences). The writer
+        # reads its templates and figures from that check, so it needs the
+        # hash-pinned test tools. Non-blocking: a sentence it cannot find
+        # unambiguously is named in the body below, not guessed at.
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m pip install -q -r requirements/test-tools.txt
+          PYTHONPATH=. python scripts/refresh_corpus_prose.py \
+            2>&1 | tee "$RUNNER_TEMP/prose.txt"
       - name: assemble the pull request body
         id: body
         env:
           GATE_OUTCOME: ${{ steps.gate.outcome }}
           NATURAL_OUTCOME: ${{ steps.natural.outcome }}
+          PROSE_OUTCOME: ${{ steps.prose.outcome }}
         run: |
           {
             echo "text<<PRBODY"
@@ -217,10 +233,22 @@ jobs:
             echo
             echo "Corpus sizes and twenty-repo scores quoted in prose"
             echo "(CLAUDE.md, the Makefile, \`docs/eval.html\`), the keyword"
-            echo "and the natural-language rows both, are checked against the"
-            echo "new rows and baseline by \`tests/unit/test_corpus_prose.py\`."
-            echo "If it fails here, update the figures it names in this branch,"
-            echo "and re-measure any score quoted beside them."
+            echo "and the natural-language rows both, are rewritten to the new"
+            echo "rows and baseline in this commit by"
+            echo "\`scripts/refresh_corpus_prose.py\`, and checked by"
+            echo "\`tests/unit/test_corpus_prose.py\`. A score quoted beside them"
+            echo "that the check does not hold (the six-repo row) is not"
+            echo "rewritten: re-measure it if it matters."
+            if [ "$PROSE_OUTCOME" != "success" ]; then
+              echo
+              echo "> [!WARNING]"
+              echo "> **Some quoted figures were not rewritten.** Update the"
+              echo "> sentences named below by hand in this branch:"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/prose.txt" || true
+              echo '```'
+            fi
             echo
             echo "The natural-language floors in the Makefile, ci.yml and this"
             echo "workflow sit ~10% under the natural row, rounded down to two"
@@ -286,10 +314,16 @@ jobs:
           # job already declares.
           author: 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>'
           sign-commits: true
+          # Every file the steps above write, or the job goes green having
+          # written a file that never leaves the runner (#659). The prose files
+          # are held to QUOTED by tests/unit/test_refresh_corpus_prose.py.
           add-paths: |
             tests/eval/taps.txt
             tests/eval/taps-scale.txt
             tests/eval/baseline.json
+            CLAUDE.md
+            Makefile
+            docs/eval.html
           branch: bot/eval-corpus-refresh
           delete-branch: true
           commit-message: "test(eval): refresh the pinned retrieval corpus"
