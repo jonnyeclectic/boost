@@ -2650,6 +2650,38 @@ class TestCatalogueLookupIndex:
         assert [e["name"] for e in catalog.all_entries()] == ["a"]
         assert catalog.find("b") == []
 
+    # An empty part matches an empty part (above), never a filled one. Until
+    # these two existed, `not a or not b` there (catalog.x__same_part__mutmut_3)
+    # was caught only through a memo an earlier test had left behind: with the
+    # memo reset before each test, all 1,224 covering tests pass under it. So
+    # it hung on test order, which mutmut takes from run-to-run durations: it
+    # survived PR run 47041028659 and was killed by nightly 47100624482, same
+    # tree, same bins.
+
+    def test_a_tap_that_gains_entries_is_not_served_from_the_memo(self, sandbox):
+        _fake_taps(("t1", [_entry("a", "t1")]), ("t2", [_entry("b", "t2")]))
+        cache = registry.Tap(name="t2", url="").cache_file
+        cache.unlink()
+        assert [e["name"] for e in catalog.all_entries()] == ["a"]
+        cache.write_text(json.dumps({"skills": [_entry("b", "t2")]}),
+                         encoding="utf-8")
+        assert [e["name"] for e in catalog.all_entries()] == ["a", "b"]
+
+    def test_a_tap_that_loses_its_entries_is_not_served_from_the_memo(
+            self, sandbox):
+        _fake_taps(("t1", [_entry("a", "t1")]), ("t2", [_entry("b", "t2")]))
+        assert [e["name"] for e in catalog.all_entries()] == ["a", "b"]
+        registry.Tap(name="t2", url="").cache_file.unlink()
+        assert [e["name"] for e in catalog.all_entries()] == ["a"]
+
+    def test_parts_match_by_identity_or_by_both_being_empty(self):
+        rows = [_entry("a", "t")]
+        assert catalog._same_part(rows, rows) is True
+        assert catalog._same_part([], []) is True
+        assert catalog._same_part(rows, [_entry("a", "t")]) is False
+        assert catalog._same_part([], rows) is False
+        assert catalog._same_part(rows, []) is False
+
     def test_many_lookups_read_each_tap_cache_once(self, sandbox, monkeypatch):
         _fake_taps(("t1", [_entry("a", "t1"), _entry("dup", "t1")]),
                    ("t2", [_entry("dup", "t2"), _entry("b", "t2")]))
