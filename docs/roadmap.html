@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>578</b><span>Loop finds</span></div>
+      <div class="stat"><b>579</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -3026,6 +3026,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m">Impact <b>Med</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">boost taps 471 → 186 git log spawns (table), concurrent; boost list 469 → 1 known_agents() reads; output byte-identical</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="dense-knn-cap-drops-hybrid">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Search · Correctness</span></div>
+        <h3>A search page past 512 hits silently dropped the dense half of hybrid search</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/dense-knn-cap-drops-hybrid.md">Write-up &middot; dense-knn-cap-drops-hybrid.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">every vec0 KNN query is clamped to sqlite-vec's 4096-row limit, so a page past 512 hits keeps the dense half of hybrid search instead of silently dropping to BM25</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

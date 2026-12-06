@@ -225,6 +225,41 @@ class TestRankingIsUnchanged:
         assert got == _expected_order("skill-00")
 
 
+class TestAPagePastTheKnnCap:
+    """sqlite-vec refuses a KNN ``LIMIT`` above 4096 ("k value in knn query
+    too large ... the limit is 4096"). ``retrieve`` over-fetches eight chunks
+    per hit, so any ``k`` over 512 asked for more, raised, and came back
+    ``None``: ``boost search --limit 129`` and a ``--category`` search
+    widening past 512 fell back to BM25 alone, and said so only in the
+    engine label."""
+
+    @pytest.mark.parametrize("legacy", [False, True],
+                             ids=["quantized", "legacy"])
+    @pytest.mark.parametrize("k", [513, 1000])
+    def test_it_still_answers(self, dense_env, legacy, k):
+        dense.build(entries=_ENTRIES, force=True)
+        if legacy:
+            _demote_to_legacy()
+        hits = dense.retrieve("skill-00", k=k, entries=_ENTRIES)
+        assert hits is not None
+        assert [h["entry"]["name"] for h in hits] == _expected_order("skill-00")
+
+    def test_the_cap_is_the_loaded_extensions_own(self, dense_env):
+        dense.build(entries=_ENTRIES, force=True)
+        con = dense._connect()
+        try:
+            qblob = dense._load().serialize_float32(_VEC["skill-00"])
+            sql = ("SELECT rowid FROM vec_chunks_bin "
+                   "WHERE embedding MATCH vec_quantize_binary(vec_f32(?)) "
+                   "ORDER BY distance LIMIT ?")
+            assert len(con.execute(sql, (qblob, dense.VEC0_K_MAX)).fetchall()
+                       ) == len(_BODIES)
+            with pytest.raises(sqlite3.OperationalError, match="too large"):
+                con.execute(sql, (qblob, dense.VEC0_K_MAX + 1)).fetchall()
+        finally:
+            con.close()
+
+
 def _demote_to_legacy() -> None:
     """Rewrite a quantized store into the old float32 layout.
 

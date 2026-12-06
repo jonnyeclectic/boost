@@ -180,6 +180,15 @@ def _remove_store() -> None:
 # and returns the same 60 rows, so the extra candidates are pure overhead.
 RESCORE_POOL = 2048
 
+#: The largest ``LIMIT`` a vec0 KNN query accepts: past it sqlite-vec raises
+#: "k value in knn query too large, provided N and the limit is 4096"
+#: (``SQLITE_VEC_VEC0_K_MAX``). Every ``MATCH`` below is clamped to it.
+#: ``retrieve`` over-fetches :data:`_POOL` chunks per hit, so unclamped, any
+#: ``k`` over 512 raised, ``retrieve`` answered ``None``, and hybrid search
+#: quietly became BM25 alone for ``boost search --limit 129`` and for a
+#: ``--category`` search widening its pool past 512.
+VEC0_K_MAX = 4096
+
 #: How many result entries may share one byte-identical embedding.
 #:
 #: Registries paste boilerplate. On a real 657,587-chunk store the largest
@@ -2155,7 +2164,8 @@ def _knn(con: sqlite3.Connection, qblob: bytes,
         cand = [r[0] for r in con.execute(
             "SELECT rowid FROM vec_chunks_bin "
             "WHERE embedding MATCH vec_quantize_binary(vec_f32(?)) "
-            "ORDER BY distance LIMIT ?", (qblob, max(pool, RESCORE_POOL)))]
+            "ORDER BY distance LIMIT ?",
+            (qblob, min(max(pool, RESCORE_POOL), VEC0_K_MAX)))]
         if not cand:
             return []
         # Exact cosine over the candidates only. `vec_raw` is an ordinary
@@ -2202,7 +2212,7 @@ def _knn(con: sqlite3.Connection, qblob: bytes,
         ranked = [(rid, dist, b"%d" % rid) for rid, dist in con.execute(
             "SELECT rowid, distance FROM vec_chunks "
             "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-            (qblob, pool)).fetchall()]
+            (qblob, min(pool, VEC0_K_MAX))).fetchall()]
     return _expand(con, ranked, pool)
 
 
