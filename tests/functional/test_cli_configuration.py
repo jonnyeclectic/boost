@@ -2637,7 +2637,6 @@ class TestMcp:
     def _claude_add(self):
         return ["claude", "mcp", "add", "boost", "--scope", "user",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "--", self._shim(), "mcp", "--stdio"]
 
     def _gemini_add(self):
@@ -2649,7 +2648,6 @@ class TestMcp:
         # command, not before it.
         return ["gemini", "mcp", "add", "--scope", "user",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "boost", self._shim(), "--", "mcp", "--stdio"]
 
     def _agy_add(self):
@@ -2660,7 +2658,6 @@ class TestMcp:
         # file.
         return ["agy", "mcp", "add",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "boost", "--", self._shim(), "mcp", "--stdio"]
 
     def _codex_add(self):
@@ -2670,7 +2667,6 @@ class TestMcp:
         # all — `-e` exits 2 with "unexpected argument '-e' found".
         return ["codex", "mcp", "add",
                 "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "--env", "no_proxy=*",
                 "boost", "--", self._shim(), "mcp", "--stdio"]
 
     def test_register_seeds_the_catalog_on_an_empty_machine(
@@ -3114,14 +3110,34 @@ class TestMcp:
                 % shlex.join(self._gemini_add())) in r.out
         assert "dry run — nothing was registered, nothing tapped" in r.out
         assert "registered boost as an MCP server" not in r.out
-        # The printed line is for pasting: `no_proxy=*` bare is a zsh
-        # "no matches found" error, so it must arrive quoted and split back
-        # into exactly the argv boost would have run.
+        # The printed line is for pasting, so it must split back into
+        # exactly the argv boost would have run.
         line = next(ln for ln in r.out.splitlines()
                     if "Claude Code (installed): " in ln)
-        assert "'no_proxy=*'" in line
         assert shlex.split(line.split("(installed): ", 1)[1]) \
             == self._claude_add()
+        # A registered `no_proxy=*` switched off the user's HTTPS_PROXY in
+        # the server; no host's line may carry one.
+        assert "no_proxy" not in r.out
+
+    def test_dry_run_quotes_a_launch_env_value_for_the_shell(
+            self, boost, sandbox, monkeypatch):
+        # A relocated BOOST_HOME rides in the launch env; with a space in it,
+        # an unquoted line would hand the shell two words, and the paste
+        # would register a different path than boost would have.
+        home = sandbox / "boost home"
+        monkeypatch.setenv("BOOST_HOME", str(home))
+        calls = self._fake_clis(monkeypatch, "claude")
+        r = boost("mcp", "register", "--host", "claude", "--dry-run",
+                  "--no-seed")
+        assert calls == []
+        line = next(ln for ln in r.out.splitlines()
+                    if "Claude Code (installed): " in ln)
+        assert shlex.quote("BOOST_HOME=%s" % home) in line
+        expected = self._claude_add()
+        expected[expected.index("-e"):expected.index("-e")] = [
+            "-e", "BOOST_HOME=%s" % home]
+        assert shlex.split(line.split("(installed): ", 1)[1]) == expected
 
     def test_dry_run_scopes_to_the_named_host(self, boost, sandbox,
                                               monkeypatch):

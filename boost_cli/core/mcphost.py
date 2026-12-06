@@ -122,12 +122,18 @@ SERVER_NAME = "boost"
 
 # Env vars every host launches boost with. A host that fork()s into
 # `boost mcp --stdio` on macOS can SIGABRT on the child side *pre-exec* if
-# Obj-C is touched post-fork (CFPreferences / _scproxy proxy lookup). Disabling
-# the fork-safety trap and short-circuiting proxy resolution keeps the host's
-# fork into boost from aborting before our Python ever runs.
+# Obj-C is touched post-fork (CFPreferences / _scproxy proxy lookup), so the
+# fork-safety trap is disabled here.
+#
+# `no_proxy=*` is deliberately NOT here. Written into a host's config it
+# outlives the network it was registered on and switches off a user's
+# HTTPS_PROXY for every request the server makes, git clones included. The
+# _scproxy half is covered at launch instead: `cli.main` runs
+# `nethttp.harden_fork_safety()` first, which seeds `no_proxy` only when no
+# `*_proxy` var is set; when one is, stdlib `getproxies()` never reaches
+# _scproxy anyway.
 LAUNCH_ENV = {
     "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
-    "no_proxy": "*",
 }
 
 CLAUDE = "claude"
@@ -342,10 +348,11 @@ def shell_line(argv: list[str]) -> str:
 
     Every argv this module builds is *printed* as well as run — by
     ``--dry-run``, and as the "run it yourself" fallback whenever a host is
-    missing, refused or failed — and :data:`LAUNCH_ENV` carries
-    ``no_proxy=*``. Joined with spaces, that printed a line zsh rejects
-    outright (``no matches found: no_proxy=*``: an unmatched glob is an
-    error there, not a literal) and bash would expand against the current
+    missing, refused or failed — and an env value can hold a glob or a
+    space (``no_proxy=*`` once rode in :data:`LAUNCH_ENV`; a relocated
+    ``BOOST_HOME`` still can). Joined with spaces, that printed a line zsh
+    rejects outright (``no matches found: no_proxy=*``: an unmatched glob is
+    an error there, not a literal) and bash would expand against the current
     directory. Running it was never affected: the subprocess gets the list.
     """
     return shlex.join(argv)

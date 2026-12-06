@@ -88,7 +88,6 @@ class TestRegisterArgvClaude:
         assert mcphost.register_argv(mcphost.CLAUDE, SHIM) == [
             "claude", "mcp", "add", "boost", "--scope", "user",
             "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "-e", "no_proxy=*",
             "--", SHIM, "mcp", "--stdio",
         ]
 
@@ -108,7 +107,6 @@ class TestRegisterArgvGemini:
         assert mcphost.register_argv(mcphost.GEMINI, SHIM) == [
             "gemini", "mcp", "add", "--scope", "user",
             "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "-e", "no_proxy=*",
             "boost", SHIM, "--", "mcp", "--stdio",
         ]
 
@@ -203,7 +201,6 @@ class TestRegisterArgvCodex:
         assert mcphost.register_argv(mcphost.CODEX, SHIM) == [
             "codex", "mcp", "add",
             "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "--env", "no_proxy=*",
             "boost", "--", SHIM, "mcp", "--stdio",
         ]
 
@@ -212,6 +209,10 @@ class TestRegisterArgvCodex:
         # found". Codex's own tip ("to pass '-e' as a value, use '-- -e'") is
         # about the command, not the option — there is no short form to find.
         argv = mcphost.register_argv(mcphost.CODEX, SHIM)
+        assert "-e" not in argv
+        assert argv.count("--env") == len(mcphost.LAUNCH_ENV)
+        argv = mcphost.register_argv(mcphost.CODEX, SHIM,
+                                     env={"A": "1", "B": "2"})
         assert "-e" not in argv
         assert argv.count("--env") == 2
 
@@ -364,11 +365,36 @@ class TestRegisterArgvOptions:
         assert [argv[i + 1] for i, tok in enumerate(argv) if tok == "-e"] == \
             ["A=1", "B=2", "C=3"]
 
-    def test_default_env_is_the_fork_safety_pair(self):
+    def test_default_env_is_the_objc_fork_safety_flag_alone(self):
+        # `no_proxy` used to ride along, and a registered `no_proxy=*` turns
+        # off a user's HTTPS_PROXY for every request the server makes, git's
+        # included. `cli.main` seeds it at launch, and only when no proxy is set.
         assert mcphost.LAUNCH_ENV == {
             "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
-            "no_proxy": "*",
         }
+
+    @pytest.mark.parametrize("host", mcphost.hosts())
+    def test_registering_under_a_proxy_leaves_the_proxy_in_force(
+            self, host, monkeypatch):
+        # The reported failure: behind a mandatory HTTPS_PROXY, the registered
+        # `no_proxy=*` made boost_install tap:true fail with "Could not
+        # resolve host: github.com" while the same CLI command worked.
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+        argv = mcphost.register_argv(host, SHIM)
+        assert not [t for t in argv if "no_proxy" in t.lower()]
+        assert "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES" in argv
+
+    @pytest.mark.parametrize("host", mcphost.hosts())
+    def test_registering_with_no_proxy_set_adds_no_no_proxy_either(
+            self, host, monkeypatch):
+        # Deciding at registration would read the shell that ran `register`,
+        # not the environment the host later launches the server with, so
+        # the decision belongs to the server process itself.
+        for key in [k for k in os.environ if k.lower().endswith("_proxy")]:
+            monkeypatch.delenv(key)
+        argv = mcphost.register_argv(host, SHIM)
+        assert not [t for t in argv if "no_proxy" in t.lower()]
+        assert mcphost.launch_env() == mcphost.LAUNCH_ENV
 
     def test_default_env_carries_relocated_state(self, sandbox, monkeypatch):
         # The host starts the server with its own environment: without these
@@ -384,7 +410,7 @@ class TestRegisterArgvOptions:
             "--env", "BOOST_AGENTS_STORE=%s" % (sandbox / "st"),
             "--env", "BOOST_HOME=%s" % (sandbox / "alt"),
             "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "--env", "no_proxy=*", "boost", "--", SHIM, "mcp", "--stdio"]
+            "boost", "--", SHIM, "mcp", "--stdio"]
         assert mcphost.argv(mcphost.CODEX, "register", SHIM) == \
             mcphost.register_argv(mcphost.CODEX, SHIM)
 
@@ -954,8 +980,10 @@ class TestShellLine:
 
     def test_a_glob_in_the_launch_env_is_quoted(self):
         # The reported failure: zsh rejected the bare `no_proxy=*` with
-        # "no matches found" before codex ever ran.
-        argv = mcphost.register_argv(mcphost.CODEX, "/bin/boost")
+        # "no matches found" before codex ever ran. The default env no
+        # longer carries that pair, so it is passed explicitly.
+        argv = mcphost.register_argv(mcphost.CODEX, "/bin/boost",
+                                     env={"no_proxy": "*"})
         line = mcphost.shell_line(argv)
         assert "'no_proxy=*'" in line
         assert " no_proxy=* " not in line
