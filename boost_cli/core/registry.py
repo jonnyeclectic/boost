@@ -252,6 +252,15 @@ _WHITESPACE = re.compile(r"\s+")
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
+def is_url(spec: str) -> bool:
+    """True when ``spec`` is a git URL (``scheme://…`` or ``git@host:…``).
+
+    The test :func:`parse_spec` applies before it reads a spec as a URL, for
+    a caller that must recognise one pasted where an item name belongs.
+    """
+    return spec.startswith("git@") or bool(_SCHEME.match(spec))
+
+
 def _file_url_path(spec: str) -> Path | None:
     """The local path a `file://` spec names, or None if it names none.
 

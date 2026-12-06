@@ -1010,6 +1010,43 @@ def join_hints(*hints: str | None) -> str | None:
     return "; ".join(h for h in hints if h) or None
 
 
+#: ``owner/repo``, as :func:`installplan.untapped_repo` reads a qualifier
+#: (catalog cannot import installplan; a unit test holds the two to one
+#: answer).
+_REPO_QUALIFIER = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+#: A URL that points into a repository rather than at it (GitHub's and
+#: GitLab's ``/tree/<ref>/…`` and ``/blob/<ref>/…``): `boost tap` clones the
+#: string it is given, so echoing one back is a command that fails.
+_URL_INTO_REPO = re.compile(r"/(?:tree|blob)/")
+
+
+def _untapped_qualifier_hint(qualifier: str, bare: str) -> str | None:
+    """The tap step for ``owner/repo:name`` when no tap answers to it.
+
+    Only the qualified form, and only a repo-shaped qualifier: that can only
+    mean a repository, so the step is to tap it. Readers say so and stop —
+    `boost cat` and `boost info` must never clone — while `boost install`
+    offers the tap itself (``untapped_repo``).
+    """
+    if (not bare or not _REPO_QUALIFIER.fullmatch(qualifier)
+            or qualifier.split("/")[0] in (".", "..")):
+        return None
+    # The qualifier needs no quoting: the shape above admits only characters
+    # a shell reads literally. The bare name is whatever was typed.
+    return ("`boost tap %s` first, then run this again (`boost install %s` "
+            "offers to tap it for you)"
+            % (qualifier, util.shell_arg("%s:%s" % (qualifier, bare))))
+
+
+def _url_hint(url: str) -> str:
+    """The next step for a repository URL pasted where an item name goes."""
+    target = ("OWNER/REPO" if _URL_INTO_REPO.search(url)
+              else util.shell_arg(url))
+    return ("`boost tap %s` if that repository is not tapped yet, then name "
+            "an item from it as tap:name" % target)
+
+
 NO_TAPS_HINT = config.setup_hint("no taps configured — start with")
 
 
@@ -2007,6 +2044,11 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                     sorted(str(e.get("rel_dir", "?")) for e in matches)))
         matches = narrowed
     if not matches:
+        if registry.is_url(name):
+            # Split as `tap:skill`, `https://…` is tap "https", and "no tap
+            # named 'https'" names nothing the user typed.
+            raise BoostError("%r is a URL, not an item name" % name,
+                             hint=_url_hint(name))
         qualifier, bare = split_name(name)
         # Only when the last segment alone is a name there: `frontend/test`
         # is how a namespaced command is spelled (`command_name`), so a typo
@@ -2048,8 +2090,10 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                                      if e["name"] == bare})
                 raise BoostError(
                     "no tap named %r" % qualifier,
-                    hint=("%r is shipped by: %s" % (bare, ", ".join(shipped_by))
-                          if shipped_by else None))
+                    hint=join_hints(
+                        ("%r is shipped by: %s" % (bare, ", ".join(shipped_by))
+                         if shipped_by else None),
+                        _untapped_qualifier_hint(qualifier, bare)))
             query = bare
             search_entries = [e for e in all_entries() if e["tap"] in known]
             where = "in tap %s" % ", ".join(known)
