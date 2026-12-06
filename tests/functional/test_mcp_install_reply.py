@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -238,6 +239,27 @@ class TestDeclaredMcpServersAreNamed:
         text, _ = _call("boost_install", name="needs-mcp", scope="project")
         assert "already in this repository's .mcp.json" in text
         assert "not recorded" not in text
+
+    @pytest.mark.parametrize(("env", "switch"), [
+        ("1", "BOOST_NO_MCP_OFFER"),
+        # Unset, a skip can only be a lock row replaying an earlier
+        # `install --local --no-mcp`; the CLI names the flag there too.
+        (None, "--no-mcp"),
+    ])
+    def test_a_skip_names_the_switch_as_the_cli_does(self, monkeypatch, env,
+                                                     switch):
+        from boost_cli.commands import configuration
+        from boost_cli.core import store
+        if env is None:
+            monkeypatch.delenv("BOOST_NO_MCP_OFFER", raising=False)
+        else:
+            monkeypatch.setenv("BOOST_NO_MCP_OFFER", env)
+        res = store.InstallResult(name="x", dest=Path("d"), mcp_skipped=True,
+                                  mcp_present=["kept"])
+        assert configuration._project_mcp_note(res, "srv") == (
+            "not recorded in this repository's .mcp.json (%s)" % switch)
+        assert configuration._project_mcp_note(res, "kept") == (
+            "already in this repository's .mcp.json")
 
     def test_an_unwritable_sidecar_is_reported_not_claimed(
             self, reply_tap, repo):
