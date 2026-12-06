@@ -1,0 +1,36 @@
+---
+id: quoted-descriptions-show-their-quotes
+board: code
+section: internals
+status: shipped
+category: Catalog · Correctness
+complexity: S
+impact: Medium
+wow: 2
+note: the frontmatter parser reads a quoted value as YAML does, across lines and through its escapes, so 3,699 real descriptions stop showing their own quotes, doubled quotes and \u escapes
+order: 394
+owner: fix/frontmatter-multiline-quoted
+pr:
+title: 3,599 descriptions showed their own quotes, and 366 showed '' for an apostrophe
+---
+<b>The gap.</b> A quoted value that ran past its first line was folded as plain text, quotes
+and all, so <code>boost info</code>, <code>boost search</code> and the MCP tools showed
+<code>'Detect flaky tests. Use when tests fail intermittently. '</code> and
+<code>"Designs analytics end-to-end—events, and dashboards\ \ linked to GTM KPIs."</code>.
+On a copy of a 471-tap install, 3,599 of 52,023 descriptions began with a literal quote
+(3,284 of them from one registry). A one-line single-quoted value kept YAML's
+<code>''</code> for an apostrophe (366, &ldquo;the user''s photos&rdquo;), and a double-quoted
+one decoded only the three escapes boost's own <code>dump</code> writes, so 214 showed
+<code>\u</code> escapes as text.
+
+<b>The fix.</b> <code>frontmatter.parse_block</code> keeps a quoted value open until an
+unescaped closing quote, reads every line inside it as text (an item-shaped or
+<code>k: v</code>-shaped line included), joins the lines as YAML folds them, honours an
+escaped line break, and decodes <code>''</code> and every YAML 1.2 double-quoted escape. A
+quote that never closes is folded as plain text, exactly as before. Re-parsing every item
+on that install with the old and new parser: 3,699 descriptions and 5 other fields change,
+every one from its written form to its YAML reading, and nothing else differs.
+<code>CACHE_FORMAT</code> 13 rescans existing caches so the fix reaches them without a re-tap.
+
+<b>Not covered.</b> A blank line inside a quoted value joins with a space where YAML keeps a
+line break, because every reader of a description shows it on one line.

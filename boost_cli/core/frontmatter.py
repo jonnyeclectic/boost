@@ -85,12 +85,39 @@ def _dump_escape(s: str) -> str:
     return "".join(out)
 
 
-#: One escape `_dump_escape` writes: a backslash and the character it guards.
-_DUMP_ESCAPE = re.compile(r'\\([n"\\])')
+#: YAML 1.2's double-quoted escapes (spec 5.7) that stand for one character.
+_YAML_ESCAPES = {
+    "0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n",
+    "v": "\v", "f": "\f", "r": "\r", "e": "\x1b", " ": " ", '"': '"',
+    "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028",
+    "P": "\u2029",
+}
+
+#: One escape: a backslash and the character it guards, or a hex code point.
+#: A backslash before anything else is not an escape and stays as written.
+_DUMP_ESCAPE = re.compile(
+    r'\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0abt\tnvfre "/\\NLP_])')
+
+
+def _unescape_one(m: re.Match) -> str:
+    e = m.group(1)
+    if len(e) == 1:
+        return _YAML_ESCAPES[e]
+    cp = int(e[1:], 16)
+    # A lone surrogate cannot be written out as UTF-8, and a code point past
+    # U+10FFFF does not exist: either stays as the text the file holds.
+    if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+        return m.group(0)
+    return chr(cp)
 
 
 def _dump_unescape(s: str) -> str:
-    """Inverse of `_dump_escape`, applied to a double-quoted scalar's inside.
+    """Read a double-quoted scalar's inside: every YAML 1.2 escape.
+
+    The inverse of `_dump_escape`, which writes three of them. The others are
+    what other tools write: PyYAML's long-line style is ``\\u2014`` and an
+    escaped space after an escaped line break, and 214 real descriptions
+    showed ``\\u`` escapes as text.
 
     A regex rather than a hand-stepped ``while i < n`` scan, because of what a
     mutant of the scan did: ``i += 1`` mutated to ``i = 1`` re-appends one
@@ -101,8 +128,51 @@ def _dump_unescape(s: str) -> str:
     shutdown signal" on #1189. ``re.sub`` walks left to right, consuming each
     escape pair whole: the same reading, with no counter to mutate.
     """
-    return _DUMP_ESCAPE.sub(
-        lambda m: "\n" if m.group(1) == "n" else m.group(1), s)
+    return _DUMP_ESCAPE.sub(_unescape_one, s)
+
+
+def _unquote(q: str, inner: str) -> str:
+    """A quoted scalar's text, given its quote and what sits between them.
+
+    A single-quoted scalar has one escape, ``''`` for a quote: 366 real
+    descriptions read "the user''s photos" before it was decoded.
+    """
+    return _dump_unescape(inner) if q == '"' else inner.replace("''", "'")
+
+
+def _closes(line: str, q: str) -> bool:
+    """Whether a continuation ``line`` ends a scalar quoted with ``q``.
+
+    Its last character must be the quote, and not one escaped: in single
+    quotes the trailing run of quotes is odd (``''`` is a quote, not an end),
+    and in double quotes the backslashes before it are even.
+    """
+    if not line.endswith(q):
+        return False
+    body = line[:-1]
+    if q == "'":
+        return (len(body) - len(body.rstrip("'"))) % 2 == 0
+    return (len(body) - len(body.rstrip("\\"))) % 2 == 0
+
+
+def _flow_join(parts: list[str], q: str) -> str | None:
+    """A multi-line quoted scalar from its opening line and continuations.
+
+    Lines join with one space, as YAML folds them; a blank line does too here,
+    where YAML would keep a line break, because every reader of a description
+    shows it on one line. In double quotes a line ending in an unescaped
+    backslash is an escaped line break and joins with nothing. ``None`` when
+    the scalar never closes, so the caller keeps the plain fold.
+    """
+    text = parts[0]
+    for line in parts[1:]:
+        if q == '"' and (len(text) - len(text.rstrip("\\"))) % 2:
+            text = text[:-1] + line
+        else:
+            text += " " + line
+    if len(text) < 2 or not _closes(text[1:], q):
+        return None
+    return _unquote(q, text[1:-1]).strip()
 
 
 _BLOCK_SCALAR_TOKENS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
@@ -147,9 +217,10 @@ def _scalar(raw: str):
     s = raw.strip()
     if not s:
         return ""
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
-        inner = s[1:-1]
-        return _dump_unescape(inner) if s[0] == '"' else inner
+    # Closed only by a quote that is not itself escaped: `'ends with ''` and
+    # `"ends with \"` open a value that goes on to the next line.
+    if len(s) >= 2 and s[0] in "'\"" and _closes(s[1:], s[0]):
+        return _unquote(s[0], s[1:-1])
     # YAML 1.2 core schema only: true/false and null/~. The 1.1 aliases
     # (yes/no/on/off, none) are NOT coerced — they are ordinary English words
     # that legitimately appear as a skill's name or tag ("on", "none"), and
@@ -269,6 +340,10 @@ def parse_block(block: str) -> dict:
     # folded state; ``settle`` writes the real value before anything else uses it.
     folds: dict[str | None, list[str]] = {}
     stripped: set[str | None] = set()   # keys folded by a branch that strips
+    # A key whose quoted value did not close on its own line, by its quote;
+    # `open_key` is the one whose lines are still inside that quote.
+    quotes: dict[str | None, str] = {}
+    open_key: str | None = None
 
     def fold(k: str | None, line: str, strip: bool = True) -> None:
         parts = folds.get(k)
@@ -282,8 +357,11 @@ def parse_block(block: str) -> dict:
 
     def settle(k: str | None) -> None:
         parts = folds.pop(k, None)
+        q = quotes.pop(k, None)
         if parts is not None:
-            meta[k] = _fold_join(parts, k in stripped)
+            joined = _flow_join(parts, q) if q else None
+            meta[k] = joined if joined is not None else _fold_join(
+                parts, k in stripped)
         stripped.discard(k)
     meta: dict = {}
     key = None
@@ -310,6 +388,13 @@ def parse_block(block: str) -> dict:
             continue
         if top_indent is not None and indent > top_indent:
             if skipping:
+                continue
+            # Inside an open quote every line is text, whatever it looks
+            # like: `- item` and `k: v` included.
+            if open_key is not None:
+                fold(open_key, line, strip=False)
+                if _closes(line, quotes[open_key]):
+                    open_key = None
                 continue
             # A deeper line under a key holding a non-empty plain string is a
             # folded continuation even when it carries ": " — a multi-line
@@ -343,7 +428,7 @@ def parse_block(block: str) -> dict:
                     prev.append(_scalar(line[1:].strip()))
                 continue
         else:
-            nest, skipping = None, False
+            nest, skipping, open_key = None, False, None
         # block-list item under the current key
         if _is_item(line):
             if key is None:
@@ -366,12 +451,18 @@ def parse_block(block: str) -> dict:
         key = k.strip()
         folds.pop(key, None)   # a repeated key replaces its earlier value
         stripped.discard(key)
+        quotes.pop(key, None)
         val = _value(v)
         if val is _BLOCK:
             meta[key] = ""  # block scalar: folded from the indented lines below
             in_block, block_indent = True, indent
         else:
             meta[key] = val
+            # `_scalar` hands back a quoted value it could not close as
+            # written: its lines continue below, inside the quote.
+            head = v.strip()
+            if val == head and head[:1] in ("'", '"'):
+                quotes[key], open_key = head[0], key
     for pending in list(folds):
         settle(pending)
     return meta

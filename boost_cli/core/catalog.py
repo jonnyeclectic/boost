@@ -88,7 +88,11 @@ from . import (
 #        `src/agents/AGENTS.md`) is dropped, a lowercase `changelog.md` or
 #        `security.md` command is an item again, and so is any doc-named file
 #        whose frontmatter describes an item (`commands/sc/index.md`)
-CACHE_FORMAT = 12
+#  13 -- `frontmatter` reads a quoted value as YAML does: one that goes on
+#        past its first line is joined and unquoted, `''` and every
+#        double-quoted escape are decoded, so 3,599 descriptions that showed
+#        their own quotes, and 366 that showed `''`, read as written
+CACHE_FORMAT = 13
 # A cache is also stale when the tap's curated category has moved since it was
 # written: `category` falls back to that value at scan time, so recategorising
 # a registry in `registries.json` reached no machine that had already tapped it

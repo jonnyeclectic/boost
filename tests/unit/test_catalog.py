@@ -197,7 +197,7 @@ class TestScanDir:
         assert catalog.find("", entries=[e3]) == []
 
     def test_cache_format_moved(self):
-        assert catalog.CACHE_FORMAT == 12
+        assert catalog.CACHE_FORMAT == 13
 
     def test_alias_never_indexes_a_safe_name(self, tmp_path):
         # A safe frontmatter name IS the entry name; indexing it as an alias of
