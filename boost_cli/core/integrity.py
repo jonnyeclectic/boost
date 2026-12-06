@@ -249,7 +249,8 @@ def skill_base(entry: dict) -> str | None:
 
 
 def store_reader_names(kind: str | None, entry: dict | None,
-                       name: str | None = None) -> list[str]:
+                       name: str | None = None, *,
+                       known: dict[str, dict] | None = None) -> list[str]:
     """The enabled agents that read an installed user-scope skill from the
     canonical store itself, sorted: Gemini CLI and Codex on a default config.
 
@@ -272,7 +273,7 @@ def store_reader_names(kind: str | None, entry: dict | None,
         return []
     if name is not None and not (paths.store_dir() / name).is_dir():
         return []
-    return sorted(agents.native_store_agents())
+    return sorted(agents.native_store_agents(known=known))
 
 
 def reach_line(kind: str | None, entry: dict | None,
@@ -284,7 +285,8 @@ def reach_line(kind: str | None, entry: dict | None,
                                store_reader_names(kind, entry, name), none)
 
 
-def written_agent_names(kind: str | None, entry: dict | None) -> list[str]:
+def written_agent_names(kind: str | None, entry: dict | None, *,
+                        known: dict[str, dict] | None = None) -> list[str]:
     """The agents an installed item actually reaches, sorted and deduplicated.
 
     :func:`lockfile.agent_names` lists every *recorded* row, and a row is kept
@@ -310,6 +312,9 @@ def written_agent_names(kind: str | None, entry: dict | None) -> list[str]:
     every row was refused is fixed by a `chmod` and `boost sync`, which
     doctor names, not by enabling an agent. So its ``True`` still implies
     ``[]`` here, and the converse need not hold.
+
+    ``known``: an agent table the caller read once for many rows (`boost
+    list`), rather than one read per agent per row.
     """
     if not entry:
         return []
@@ -317,11 +322,13 @@ def written_agent_names(kind: str | None, entry: dict | None) -> list[str]:
     if kind == "skill":
         base = skill_base(entry)
         return [a for a in lockfile.agent_names(kind, entry)
-                if agents.materialization_is_written(kind, base, a)]
+                if agents.materialization_is_written(kind, base, a,
+                                                     known=known)]
     written = [m for m in entry.get("materializations") or []
                if not m.get("unwritable")
                and agents.materialization_is_written(kind, entry.get("base"),
-                                                     m.get("agent"))]
+                                                     m.get("agent"),
+                                                     known=known)]
     return lockfile.agent_names(kind, {"materializations": written})
 
 
