@@ -1658,7 +1658,8 @@ def _suggestions(scored, limit: int = 3) -> list[str]:
     return labels
 
 
-def _fuzzy_suggestions(query: str, entries: list[dict], limit: int = 3) -> list[str]:
+def _fuzzy_suggestions(query: str, entries: list[dict], limit: int = 3,
+                       cutoff: float = 0.6) -> list[str]:
     """Edit-distance fallback for a miss ``search`` scored nothing for.
 
     ``search`` needs a shared token or substring, so a one-character typo like
@@ -1669,9 +1670,55 @@ def _fuzzy_suggestions(query: str, entries: list[dict], limit: int = 3) -> list[
     misses. Names only, not the tap-qualifying dance ``_suggestions`` does for
     scored hits: a query this close to nothing never produced a match to
     qualify in the first place.
+
+    At ``cutoff`` :data:`TYPO_CUTOFF` it is also the first tier, through
+    :func:`_typo_suggestions`; the default stays difflib's own 0.6 here.
     """
     names = sorted({e["name"] for e in entries})
-    return difflib.get_close_matches(query, names, n=limit)
+    return difflib.get_close_matches(query, names, n=limit, cutoff=cutoff)
+
+
+#: How close a missed name must be to a real one for difflib to answer before
+#: ``search`` does: two substituted letters in a ten-letter name score 0.8.
+TYPO_CUTOFF = 0.8
+
+
+def _typo_suggestions(query: str, entries: list[dict], limit: int = 3
+                      ) -> list[str]:
+    """Names difflib rates within :data:`TYPO_CUTOFF` of ``query``, as labels.
+
+    This runs *before* ``search``, not only when it scores nothing. In a
+    real-sized catalogue some name always shares a token with the query, so the
+    old fallback never ran: over 52,023 entries `boost info pr-reveiw`
+    suggested "0-preflight, 000-project-conventions,
+    agent-platform-prompt-management", because they share "pr" and ties sort
+    alphabetically. Of six one-typo names tried, four never surfaced the
+    intended name. At this cutoff difflib ranks the intended name first for all
+    six, and finds nothing for `definitely-not-a-skill-xyz`, which still
+    reaches ``search`` as before.
+
+    Labelled by :func:`_suggestions`, so a name that more than one tap ships is
+    tap-qualified, as it is for a scored hit: the bare name would not resolve
+    either. Closest name first; between copies of one name,
+    :func:`rag.source_rank` (the user's own ★ first), so the tap offered is the
+    one the ambiguity error below would also name.
+
+    A query that real names *contain* is a word, not a typo: `oauth` is one
+    edit from `auth` (0.89), and leading with `auth, auth0` hid every
+    `oauth-*` skill ``search`` ranks for it. So when some name contains the
+    query, only the close names that contain it too are kept; a truncation
+    such as `pr-revie` still leads with `pr-review`, and a word with no such
+    close name falls through to ``search``.
+    """
+    from . import rag
+    close = _fuzzy_suggestions(query, entries, limit, cutoff=TYPO_CUTOFF)
+    q = query.lower()
+    if any(q in e["name"].lower() for e in entries):
+        close = [n for n in close if q in n.lower()]
+    rank = {n: i for i, n in enumerate(close)}
+    hits = sorted((e for e in entries if e["name"] in rank),
+                  key=lambda e: (rank[e["name"]], rag.source_rank(e)))
+    return _suggestions([(e, 0.0) for e in hits], limit)
 
 
 def distinct_candidates(matches: list[dict]) -> list[dict]:
@@ -1788,17 +1835,22 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             query = bare
             search_entries = [e for e in all_entries() if e["tap"] in known]
             where = "in tap %s" % ", ".join(known)
+        candidates = (search_entries if search_entries is not None
+                      else all_entries())
+        # A near-miss of a real name first: search scoring cannot tell a typo
+        # from a token the query merely shares (see _typo_suggestions).
+        typo = _typo_suggestions(query, candidates)
         # The whole scored list, not a pre-sliced top 3 — see _suggestions:
         # slicing first collapses to one suggestion exactly when a registry
         # mirrors a skill per agent, which is the case it exists to handle.
-        scored = search(query, entries=search_entries)
+        scored = [] if typo else search(query, entries=search_entries)
         hint = None
-        if scored:
+        if typo:
+            hint = "closest matches: " + ", ".join(typo)
+        elif scored:
             hint = "closest matches: " + ", ".join(_suggestions(scored))
         else:
-            fuzzy = _fuzzy_suggestions(
-                query, search_entries if search_entries is not None
-                else all_entries())
+            fuzzy = _fuzzy_suggestions(query, candidates)
             if fuzzy:
                 hint = "closest matches: " + ", ".join(fuzzy)
             elif not builtin.configured_tap_count():
@@ -1874,9 +1926,15 @@ def resolve_one(name: str, path: str | None = None) -> dict:
         best = _same_thing(matches)
         if best is not None:
             return best
+        # The example is the copy the user will type, so make it the one
+        # boost would pick between identical bodies: `rag.source_rank`, the
+        # user's own ★ first. `min` is stable, so a tie keeps the first tap
+        # listed. The list keeps its order; only the example moves.
+        from . import rag
+        trusted = min(matches, key=rag.source_rank)["tap"]
         raise BoostError(
             "%r exists in multiple taps: %s" % (name, ", ".join(taps)),
-            hint="qualify it, e.g. `%s:%s`" % (taps[0], bare))
+            hint="qualify it, e.g. `%s:%s`" % (trusted, bare))
     return matches[0]
 
 
