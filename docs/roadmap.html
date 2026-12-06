@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>563</b><span>Loop finds</span></div>
+      <div class="stat"><b>564</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -2990,6 +2990,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">a workflow install overwrote the user's own slash command and uninstall deleted it (now left alone, recorded as foreign, and written by sync once moved aside); a slot move orphaned old files; edited files were deleted; Gemini kept $ARGUMENTS literal</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="noop-update-restamps-the-builtin-cache">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance · Bug</span></div>
+        <h3>A no-op <code>boost update</code> rewrote the built-in tap's cache, so the next search rebuilt the whole 52k-entry BM25 index</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/noop-update-restamps-the-builtin-cache.md">Write-up &middot; noop-update-restamps-the-builtin-cache.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">every "everything up to date" rewrote one 3.5 KB file, and the next search paid a full BM25 rebuild for it</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->
