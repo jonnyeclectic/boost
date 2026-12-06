@@ -2728,12 +2728,30 @@ def cmd_update(argv: list[str]) -> int:
         if args.taps_only:
             ap.error("--shards and --taps-only move taps to different commits")
         return _ingest_shards(args)
-    results, failures = registry.update(args.tap or None, force=args.force)
+    if not args.taps_only:
+        # Before any tap moves: a corrupt lock reads as nothing installed, so
+        # the run pulled every tap, upgraded nothing and said "everything up
+        # to date" at exit 0. Refused here, it changes nothing, and the
+        # remedy plus one re-run is the whole fix. `--taps-only` never reads
+        # the lock, so it still runs.
+        lockfile.require_readable()
+    try:
+        results, failures = registry.update(args.tap or None,
+                                            force=args.force)
+    except registry.NoSuchTap as e:
+        # `install` and `outdated` both say "`boost update` upgrades", so
+        # `boost update <installed skill>` is a natural reading of them.
+        installed = integrity.installed_not_tap(args.tap)
+        if installed is None:
+            raise
+        raise installed from e
     if not results and not failures:
         print(out.empty_state("no taps configured",
-                              hint=config.setup_hint(),
+                              hint=registry.empty_state_hint(),
                               wrap=True))
-        return 0
+        # A config.json boost cannot read is not "nothing to update": its
+        # taps are the ones not listed.
+        return 1 if config.check() else 0
     moved = []
     pinned_skips = 0
     heads: dict[str, str] = {}

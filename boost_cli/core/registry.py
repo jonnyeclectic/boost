@@ -14,12 +14,14 @@ from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import starmap
 from pathlib import Path
 
 from ..errors import BoostError
 from . import (
     config,
     gitutil,
+    jsonstate,
     lockfile,
     output,
     paths,
@@ -327,6 +329,12 @@ def list_taps() -> list[Tap]:
             for t in taps if isinstance(t, dict) and t.get("name")]
 
 
+class NoSuchTap(BoostError):
+    """:func:`get` matched no tap at all — not an ambiguous name, which is a
+    tap question with its own answer. `boost update NAME` catches this one to
+    ask whether NAME is an installed item instead."""
+
+
 def get(name: str) -> Tap:
     """Look up a tap by name, safe_name, or bare repo name.
 
@@ -356,7 +364,7 @@ def get(name: str) -> Tap:
                 % (name, len(hits), ", ".join(sorted(t.name for t in hits))),
                 hint="use the full owner/repo name")
     close = difflib.get_close_matches(name, [t.name for t in taps], n=1)
-    raise BoostError("no such tap: %s" % name,
+    raise NoSuchTap("no such tap: %s" % name,
                     hint=("did you mean %s?" % close[0]) if close
                     else "list taps with `boost taps`")
 
@@ -752,6 +760,50 @@ def unlisted_clone_line(clone: Path, url: str) -> str:
     return ("%s is a tap clone no configured tap lists, so boost reads "
             "nothing from it — re-add it with %s, or delete the directory"
             % (paths.tilde(clone), _retap(clone, url)))
+
+
+def config_problem(cfg_err: str) -> str:
+    """Doctor's sentence for a config.json :func:`config.check` refused.
+
+    ``cfg_err`` is that answer. A corrupt file names each clone still on disk
+    with the command that re-adds it; an unreadable one names the permission
+    instead, because every config write refuses over it, `boost tap`
+    included. One sentence for doctor and for every "no taps configured"
+    surface: `update`, `taps`, `search` and `install` sent the user to
+    `boost quickstart`, whose write moves the file aside and leaves a tap
+    list holding only what it added, while doctor named the clones.
+    """
+    if isinstance(cfg_err, jsonstate.Unreadable):
+        return ("%s — boost is running on defaults, so no taps or settings "
+                "are read; %s. boost will not write config.json until it can "
+                "read it" % (cfg_err, jsonstate.read_remedy(cfg_err,
+                                                             paths.tilde)))
+    clones = unlisted_clones()
+    if clones:
+        one = len(clones) == 1
+        unread = "the %d tap clone%s on disk %s not listed" % (
+            len(clones), "" if one else "s", "is" if one else "are")
+        re_add = "re-add %s with %s" % ("it" if one else "them", ", ".join(
+            starmap(readd_hint, clones)))
+    else:
+        unread, re_add = "no taps or settings are read", "re-add your taps"
+    return ("%s — boost is running on defaults, so %s. Repair the file, or "
+            "%s; the next write moves the bad file to config.json.corrupt"
+            % (cfg_err, unread, re_add))
+
+
+def empty_state_hint(fallback: str | None = None) -> str:
+    """The hint for a command that found no tap configured.
+
+    :func:`config_problem` while config.json cannot be used, since its taps
+    are the ones not configured; otherwise ``fallback``, or
+    :func:`config.setup_hint`. The file is checked first, so a healthy empty
+    state runs no git.
+    """
+    cfg_err = config.check()
+    if cfg_err is not None:
+        return config_problem(cfg_err)
+    return config.setup_hint() if fallback is None else fallback
 
 
 def stale_caches(files: Collection[Path]) -> list[Path]:

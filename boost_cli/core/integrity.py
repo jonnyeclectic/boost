@@ -29,7 +29,17 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ..errors import BoostError
-from . import agents, catalog, config, lockfile, paths, projectlock, scopes, util
+from . import (
+    agents,
+    catalog,
+    config,
+    lockfile,
+    paths,
+    projectlock,
+    registry,
+    scopes,
+    util,
+)
 
 STATUS_OK = "ok"
 STATUS_MODIFIED = "modified"     # on-disk content no longer matches the lock
@@ -640,6 +650,54 @@ def find_installed(name: str) -> tuple[str, dict, Path | None] | None:
     if entry is not None:
         return "skill", entry, base
     return None
+
+
+def installed_not_tap(name: str) -> BoostError | None:
+    """The refusal for `boost update NAME` when NAME is installed, not a tap.
+
+    None when nothing installed is called that. `boost update` takes a tap,
+    while `install` and `outdated` both say "`boost update` upgrades" an
+    installed item, so `boost update brainstorming` was a natural reading
+    that answered "no such tap" and pointed at `boost taps`. The command that
+    refreshes one item is `boost reinstall`, which needs `--local` for a
+    skill installed into this repo.
+    """
+    found = find_installed(name)
+    if found is None:
+        return None
+    kind, _entry, base = found
+    return BoostError(
+        "%s is an installed %s, not a tap" % (name, kind),
+        hint="`boost reinstall %s%s` upgrades it alone to what its tap "
+             "holds now; `boost update` pulls every tap and upgrades "
+             "everything" % (util.shell_arg(catalog.split_name(name)[1]),
+                             "" if base is None else " --local"))
+
+
+def installed_tap_entries() -> list[dict]:
+    """The catalogue rows of the taps installed items name, in config order.
+
+    What `boost outdated` compares against: every row it reads is filtered to
+    the lock row's own tap, so no other tap's catalogue can change its
+    answer, and reading all of them made the first `outdated` after an
+    upgrade that bumps ``CACHE_FORMAT`` rescan every stale tap on the
+    machine. The rows asked are the ones `outdated` walks: skills in both
+    scopes, rules and workflows. A ``local`` row and one with no tap are
+    never compared, and a tap no longer configured has no catalogue, so
+    neither selects one. Taps are matched on :func:`registry.name_key`, not
+    the exact spelling: `Foo` and `foo` share one cache file on APFS and
+    NTFS, so a cache can hold rows stamped with the lock's spelling under a
+    configured tap spelled the other way, and the exact filter downstream
+    still decides. A list even when nothing is selected, never None —
+    :func:`catalog.find` reads every tap for ``entries=None``.
+    """
+    rows = [lk for _name, lk, _scope, _base in installed_skill_rows()]
+    rows += [*lockfile.installed_rules().values(),
+             *lockfile.installed_workflows().values()]
+    keys = {registry.name_key(t) for lk in rows
+            if isinstance(t := lk.get("tap"), str) and t != "local"}
+    return catalog.tap_entries(
+        lambda name: registry.name_key(name) in keys) or []
 
 
 class InstalledSkill(NamedTuple):

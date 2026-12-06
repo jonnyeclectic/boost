@@ -162,7 +162,7 @@ def cmd_search(argv):
                              % cfg_err,
                              hint=jsonstate.read_remedy(cfg_err, paths.tilde))
         raise BoostError("no taps configured — nothing to search",
-                        hint=config.setup_hint())
+                        hint=registry.empty_state_hint())
     _check_source_filters(args)
     # Full-content (RAG) search is the default: build the index on first use so
     # every user gets BM25 ranking without having to know about `boost reindex`.
@@ -856,7 +856,7 @@ def _fetch_index(args) -> int:
     from ..core import shards
     if not registry.list_taps():
         raise BoostError("no taps configured — nothing to fetch",
-                        hint=config.setup_hint())
+                        hint=registry.empty_state_hint())
     manifest = shards.fetch_manifest()
     why = shards.keyword_incompatible(manifest)
     if why:
@@ -939,7 +939,7 @@ def cmd_reindex(argv):
         return _fetch_index(args)
     if not registry.list_taps():
         raise BoostError("no taps configured — nothing to index",
-                        hint=config.setup_hint())
+                        hint=registry.empty_state_hint())
     with spin.Spinner("building full-content index"):
         stats = rag.build(force=args.force)
     dense_stats = None
