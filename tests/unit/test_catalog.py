@@ -1148,6 +1148,51 @@ class TestSplitName:
         assert catalog.split_name(":x") == ("", "x")
 
 
+
+class TestAddressableQualified:
+    """`boost cat`, boost_info and boost_read map what was typed as `boost
+    info` does: the bare half through addressable_name, the qualifier kept."""
+
+    @pytest.fixture()
+    def slugs(self, monkeypatch):
+        calls: list[str] = []
+
+        def find(name, *_a, **_k):
+            calls.append(name)
+            return {"c++-helper": [{"name": "c--helper"}],
+                    "two+ways": [{"name": "two-ways"}, {"name": "two--ways"}],
+                    }.get(name, [])
+        monkeypatch.setattr(catalog, "find", find)
+        return calls
+
+    @pytest.mark.parametrize(("typed", "want"), [
+        ("c++-helper", "c--helper"),
+        ("cpp-tap:c++-helper", "cpp-tap:c--helper"),
+        ("owner/repo:c++-helper", "owner/repo:c--helper"),
+        # An empty qualifier is still a qualifier (split_name keeps "").
+        (":c++-helper", ":c--helper"),
+    ])
+    def test_the_bare_half_is_slugged(self, slugs, typed, want):
+        assert catalog.addressable_qualified(typed) == want
+
+    @pytest.mark.parametrize("typed", ["plain", "cpp-tap:plain"])
+    def test_a_safe_name_is_returned_as_typed_without_a_lookup(self, slugs,
+                                                                typed):
+        assert catalog.addressable_qualified(typed) == typed
+        assert slugs == []
+
+    @pytest.mark.parametrize("typed", ["two+ways", "tap:two+ways",
+                                       "nowhere+", "tap:nowhere+"])
+    def test_no_single_slug_leaves_the_name_alone(self, slugs, typed):
+        assert catalog.addressable_qualified(typed) == typed
+
+    def test_the_swap_is_noted_once_on_stderr(self, slugs, capsys):
+        catalog.addressable_qualified("cpp-tap:c++-helper")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err.count("using name 'c--helper' (from 'c++-helper')") == 1
+
+
 class TestTapMatches:
     def test_exact_owner_repo(self):
         assert catalog.tap_matches("trailofbits/skills", "trailofbits/skills") is True

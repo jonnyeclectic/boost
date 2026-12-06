@@ -1631,8 +1631,6 @@ def addressable_qualified(name: str) -> str:
     """
     qualifier, bare = split_name(name)
     slug = addressable_name(bare)
-    if slug == bare:
-        return name
     return slug if qualifier is None else "%s:%s" % (qualifier, slug)
 
 
