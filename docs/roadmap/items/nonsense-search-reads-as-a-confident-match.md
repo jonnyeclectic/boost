@@ -23,7 +23,7 @@ meter, <code>59 matches · ranked by dense vectors</code>, and, piped as an agen
 index matched nothing. <code>cmd_search</code> always builds that index first. k-NN returns its whole
 pool for any query, so the "matches" were nearest neighbours. BM25 returns rows for all 141 golden
 queries and for none of the keyboard-mash queries tried, so the label needs no score threshold.
-A typo can still land well: <code>kubernets operater</code> finds <code>operating-kubernetes</code>.
+A typo can still land well: <code>kubernetes operator</code> misspelt in both words still finds <code>operating-kubernetes</code>.
 So the rows stay and only the wording changes.
 
 With that label, the count line now reads <code>no keyword matched 'Q' — nearest N by meaning

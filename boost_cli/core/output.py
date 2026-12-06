@@ -1138,7 +1138,8 @@ def meaning_only_footer(query: str, shown: int, searchable: bool = True,
     matched nothing, and k-NN returns its whole pool for any query, so the
     rows are the nearest by meaning, not matches, and the pool size is an
     artifact of ``k``. ``shown`` is the rows on screen. A typo can still land
-    well (`kubernets operater` finds `operating-kubernetes`), so the rows are
+    well (`kubernetes operator` misspelt in both words still finds
+    `operating-kubernetes`), so the rows are
     kept and the line says what they are.
 
     ``searchable`` is False when the query held no indexed term at all
