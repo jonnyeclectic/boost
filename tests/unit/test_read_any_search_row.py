@@ -120,6 +120,14 @@ class TestSearchNextStepPath:
             "install anthropics/skills:docx (--local for this repository "
             "only)")
 
+    def test_a_meaning_only_twin_keeps_its_path_and_drops_install(self):
+        # The two halves of the train meet here: a top row no keyword
+        # matched gets no install half, and a twin still needs --path for
+        # the read half to run.
+        assert out.search_next_step("twin", "t", "a/twin",
+                                    install=False) == (
+            "read one: boost cat t:twin --path a/twin")
+
     def test_the_root_dir_is_still_named(self):
         # `--path .` selects the root copy; dropping it would print the
         # ambiguous command again.
