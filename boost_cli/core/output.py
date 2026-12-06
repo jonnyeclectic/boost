@@ -1093,7 +1093,7 @@ def format_search_row(name: str, desc: str, kind: str, tap: str, frac: float,
     return row.rstrip()
 
 
-def search_next_step(name: str, tap: str = "") -> str:
+def search_next_step(name: str, tap: str = "", path: str | None = None) -> str:
     """The note a `boost search` with no terminal on either stream closes
     on: how to read its top hit, and how to install it.
 
@@ -1103,9 +1103,21 @@ def search_next_step(name: str, tap: str = "") -> str:
     points at `boost_read`; this is the same step in commands. The name is
     tap-qualified so the command runs even where several taps ship it
     (13 real skills are called `code-reviewer`).
+
+    ``path`` is set when the hit's tap ships its name more than once
+    (:func:`catalog.same_tap_path`, the test MCP's search line applies): the
+    qualified name alone then answers "matches 9 different workflows", which
+    is what `boost cat affaan-m/ECC:e2e-runner` printed for this very line.
+    Both commands carry it. ``.`` (a copy at the tap root) is named too, since
+    leaving it off prints the ambiguous command again.
     """
     name, tap = plain(name), plain(tap)
     ref = "%s:%s" % (tap, name) if tap else name
+    if path:
+        # Deferred: util imports this module. Quoted, because a hint is
+        # pasted into a shell and a tap's directory may hold a space.
+        from .util import shell_arg
+        ref += " --path " + shell_arg(plain(path))
     return ("read one: boost cat %s · install: boost install %s "
             "(--local for this repository only)" % (ref, ref))
 

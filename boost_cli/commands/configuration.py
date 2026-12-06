@@ -1697,20 +1697,11 @@ def _hit_paths(entries: list[dict]) -> list[str | None]:
 
     Two genuinely different copies under one name+tap resolve to an ambiguity
     error, so a search that lists both must also say which ``path`` picks
-    each, or the next call cannot be made. One pass over the cached corpus,
-    grouped on the hits' own keys — not a ``find`` per hit.
+    each, or the next call cannot be made. One pass over the cached corpus;
+    the decision itself is :func:`catalog.same_tap_paths`, which `boost
+    search`'s next-step line shares.
     """
-    keys = {(e.get("name"), e.get("tap")) for e in entries}
-    groups: dict[tuple, list[dict]] = {k: [] for k in keys}
-    for e in catalog.cached_entries():
-        k = (e.get("name"), e.get("tap"))
-        if k in groups:
-            groups[k].append(e)
-    dup = {k for k, rows in groups.items()
-           if len(catalog.distinct_candidates(rows)) > 1}
-    return [str(e.get("rel_dir") or "") or None
-            if (e.get("name"), e.get("tap")) in dup else None
-            for e in entries]
+    return catalog.same_tap_paths(entries, catalog.cached_entries())
 
 
 def _tool_search(args: dict):
