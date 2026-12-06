@@ -2289,6 +2289,7 @@ def retrieve_filtered(query: str, k: int, want: int,
                       keep: Callable[[dict], bool], kind: str | None = None,
                       collapse_near_duplicates: bool = False,
                       ceiling: int = FILTER_POOL_CEILING,
+                      entries: list[dict] | None = None,
                       ) -> tuple[list[Hit] | None, str, int, bool]:
     """:func:`retrieve_any`, widened until ``want`` hits pass ``keep``.
 
@@ -2310,10 +2311,14 @@ def retrieve_filtered(query: str, k: int, want: int,
     with every cluster, round after round, up to the ceiling. A collapse over
     the whole pool could also fold a passing row into a cluster whose
     representative the filter then drops.
+
+    ``entries`` narrows the corpus before ranking (:func:`retrieve_any`), as
+    ``catalog.source_scope`` does for ``--tap``; ``keep`` then filters within it.
     """
     while True:
         report: dict = {}
-        hits, engine = retrieve_any(query, k=k, kind=kind, report=report)
+        hits, engine = retrieve_any(query, k=k, kind=kind, entries=entries,
+                                    report=report)
         if hits is None:
             return None, engine, k, False
         # An engine that does not report (a stub, a wrapper) keeps the old

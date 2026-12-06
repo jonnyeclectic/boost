@@ -1335,6 +1335,23 @@ def source_filter(tap: str | None = None, owner: str | None = None
     return keep
 
 
+def source_scope(tap: str | None = None, owner: str | None = None,
+                 ) -> list[dict] | None:
+    """Every row of the taps ``--tap``/``--owner`` select, or None if neither.
+
+    The corpus a narrowed search ranks, for the CLI and MCP alike. Ranking the
+    whole catalogue and filtering the page afterwards loses rows twice over:
+    a tap's copy of a file mirrored in a better-sourced tap is folded into that
+    copy by the dedupe and then dropped by the filter, and the dense pool
+    holds only the share of the tap that sat in the store's nearest rows.
+    ``[]`` when the taps selected hold nothing.
+    """
+    keep = source_filter(tap, owner)
+    if keep is None:
+        return None
+    return tap_entries(keep) or []
+
+
 def unmatched_source(tap: str | None, owner: str | None,
                      names: Iterable[str]) -> str | None:
     """Why ``--tap``/``--owner`` selects none of ``names``, or None if it does.

@@ -285,6 +285,10 @@ class TestDenseHardening:
                 self._real.close()
 
         monkeypatch.setattr(dense, "_connect", lambda: _FlakyConnection(real_connect()))
+        # A scope scored exactly runs no MATCH, so it still answers there;
+        # past the limit the whole store is searched, and that path falls back.
+        assert dense.retrieve("react", entries=_ENTRIES)
+        monkeypatch.setattr(dense, "SCOPE_EXACT_MAX", -1)
         assert dense.retrieve("react", entries=_ENTRIES) is None
 
     def test_scores_are_cosine_similarities(self, dense_env):
