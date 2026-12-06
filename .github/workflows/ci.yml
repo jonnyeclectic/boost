@@ -2848,7 +2848,15 @@ jobs:
           # installed wheel (data/registries.json), not the source tree
           /tmp/clean/bin/boost tap --catalog --dry-run --limit 1 | grep -Eq 'items \(dry run'
       - name: pipx install the wheel (isolated end-user install)
+        # pipx's own per-user home, not the runner image's PIPX_HOME=/opt/pipx.
+        # pipx 1.19.3 (2026-12-06) refuses to write into an environment
+        # another account can change (`changeable_by_others`: a group- or
+        # world-writable directory, or one owned by another uid, anywhere on
+        # the path), and /opt/pipx is that shared directory, so `pipx install`
+        # failed with "Cannot write the shared pip path". ~/.local/share/pipx
+        # is also where a real user's install lands.
         run: |
+          unset PIPX_HOME PIPX_BIN_DIR
           python -m pip -q install pipx
           pipx install dist/*.whl
           "$(pipx environment --value PIPX_BIN_DIR)/boost" --version | grep -Eq '^boost \S+$'
