@@ -268,7 +268,7 @@ def test_an_mcp_install_says_what_it_added(boost, sandbox, gauge_tap):
 
 
 def test_an_mcp_install_that_skips_claude_code_says_nothing(
-        boost, gauge_tap, kinds_tap, tmp_path, monkeypatch):
+        boost, gauge_tap, kinds_tap, tmp_path, monkeypatch, scans):
     # Both are written for Claude Code, and neither touches ~/.claude/skills.
     for name, reached in (("tidy", ".claude/CLAUDE.md"), ("ship", "claude-code")):
         text, is_err = _mcp("boost_install", name=name)
@@ -282,6 +282,26 @@ def test_an_mcp_install_that_skips_claude_code_says_nothing(
     assert GAUGE not in text
     boost("config", "set", "agents.claude-code.enabled", "false")
     text, is_err = _mcp("boost_install", name="gamma")
+    assert is_err is False
+    assert GAUGE not in text
+    # ...and none of them read ~/.claude/skills to find that out.
+    assert scans == []
+
+
+def test_an_mcp_reinstall_reads_nothing(boost, gauge_tap, scans):
+    _mcp("boost_install", name="alpha")
+    text, is_err = _mcp("boost_install", name="alpha")
+    assert (is_err, "nothing was changed" in text) == (False, True)
+    assert GAUGE not in text
+    assert len(scans) == 1
+
+
+def test_an_mcp_install_refused_by_a_dir_of_yours_says_nothing(
+        boost, sandbox, gauge_tap):
+    # Your own ~/.claude/skills/alpha stays where it is, the link is
+    # refused, and the listing Claude Code reads did not change.
+    _plant(sandbox, "alpha", "name: mine\ndescription: x")
+    text, is_err = _mcp("boost_install", name="alpha")
     assert is_err is False
     assert GAUGE not in text
 

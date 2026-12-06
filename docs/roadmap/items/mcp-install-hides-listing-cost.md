@@ -27,3 +27,9 @@ as the CLI (no project install, no install without a skill) and ends with the sa
 the two notes as <code>note:</code> lines from <code>usage.listing_notes</code>, the one
 function CLI <code>doctor</code> now reads them from as well, so the two cannot drift apart
 again. Neither note counts toward the issue total, as on the CLI.
+
+<b>Left as it was.</b> When the item asked for fails after its <code>requires:</code> installed,
+<code>boost_install</code> still replies with the bare error, as it did before this change: no
+line for the dependency that did install and no figure, where <code>boost install</code> warns,
+keeps going and prints both. That reply shape predates the figure, and changing it means
+reporting a partial success through an error reply.

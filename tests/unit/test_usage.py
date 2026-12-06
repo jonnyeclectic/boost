@@ -803,8 +803,30 @@ class TestListingNotes:
         self._usage(sandbox, {"other": _rec()})
         assert usage.listing_notes({}) == []
 
-    def test_without_claude_code_nothing_is_measured(self, where, sandbox,
-                                                     monkeypatch):
+    def test_the_listing_read_is_handed_to_the_unused_note(self, where,
+                                                           sandbox,
+                                                           monkeypatch):
+        # One read of alpha's SKILL.md, by the size note; the unused note
+        # takes its cost from that read rather than opening the file again.
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"other": _rec()})
+        real, read = usage.listing.skill_cost, []
+
+        def counted(skill_dir):
+            read.append(skill_dir.name)
+            return real(skill_dir)
+        monkeypatch.setattr(usage.listing, "skill_cost", counted)
+        assert len(usage.listing_notes({"alpha": {"installed_at": OLD}})) == 2
+        assert read == ["alpha"]
+
+    def test_with_claude_code_disabled_nothing_is_said(self, where, sandbox):
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"other": _rec()})
+        _row("claude-code", {"dir": "~/.claude/skills", "enabled": False})
+        assert usage.listing_notes({"alpha": {"installed_at": OLD}}) == []
+
+    def test_an_unmeasured_dir_still_asks_the_profiles(self, where, sandbox,
+                                                       monkeypatch):
         _link(where, "alpha", OLD_MS)
         self._usage(sandbox, {"other": _rec()})
         monkeypatch.setattr(usage.listing, "claude_skills_dir", lambda: None)

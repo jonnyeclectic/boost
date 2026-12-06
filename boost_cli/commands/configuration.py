@@ -2597,6 +2597,13 @@ def _tool_doctor(args: dict):
         lines.append("no registries tapped — nothing is searchable yet; ask "
                      "the user to run `boost tap --defaults` to add the "
                      "recommended ones")
+    # `boost doctor`'s listing notes, from the same function and uncounted
+    # as there: this reply was two notes short of the CLI's. Ahead of the
+    # prerequisite note, as on the CLI. Not without the agents, whose dirs
+    # are what the notes measure.
+    if not agent_errs:
+        lines.extend("note: " + message for _, message
+                     in usage.listing_notes(everything["skill"]))
     # The note CLI `boost doctor` prints, in its words, and like it not
     # counted: it is somebody else's frontmatter and boost will not install
     # the wider spellings for them (core/prereq). Left out, this reply said
@@ -2608,12 +2615,6 @@ def _tool_doctor(args: dict):
         unmet = ""
     if unmet:
         lines.append("note: " + unmet)
-    # `boost doctor`'s listing notes, from the same function and uncounted
-    # as there: this reply was one note short of the CLI's. Not without the
-    # agents, whose dirs are what the notes measure.
-    if not agent_errs:
-        lines.extend("note: " + message for _, message
-                     in usage.listing_notes(everything["skill"]))
     if total == 0:
         if tapped:
             lines.append("healthy — no issues found")
