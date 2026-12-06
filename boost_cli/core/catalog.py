@@ -813,7 +813,7 @@ def _holds(cache_file: Path, payload: str, generated: str) -> bool:
         # tried, and its failure is the warning the user gets, as before.
         return False
     return old is not None and json.dumps(
-        dict(old, generated=generated), indent=1) == payload
+        old | {"generated": generated}, indent=1) == payload
 
 
 def rebuild_tap(tap: registry.Tap) -> list[dict]:
