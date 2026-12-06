@@ -1944,8 +1944,16 @@ def _tool_info(args: dict):
         # Only the agents boost still writes for: a recorded row whose agent
         # was disabled is kept for uninstall, not reached (same as `info`).
         # Plus the ones reading the store, in boost_install's words.
-        agents_s = integrity.reach_line(kind, entry,
-                                        catalog.split_name(name)[1])
+        # A quarantined or stranded rule/workflow reaches none, as `boost
+        # info` says: quarantine keeps the rows for release, and a deleted
+        # repo took its files with it, so listing them named files not there.
+        if kind != "skill" and entry.get("quarantined"):
+            agents_s = "none (removed — quarantined)"
+        elif kind != "skill" and scopes.stranded(entry):
+            agents_s = "none (its repo no longer exists)"
+        else:
+            agents_s = integrity.reach_line(kind, entry,
+                                            catalog.split_name(name)[1])
         lines.extend(("installed: yes (%s)" % entry.get("installed_at", "?"),
                       "agents: %s" % agents_s))
         where = (_tilde(pbase) if pbase is not None
