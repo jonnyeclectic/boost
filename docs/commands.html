@@ -131,14 +131,14 @@
     <div class="group" data-group="info">
       <div class="group-h">Inspect &amp; explain</div>
       <a class="cmd-link" href="#cmd-list" data-search="list list installed skills, rules and workflows  --kind {skill,rule,workflow} --tag tag --local --json">list</a>
-      <a class="cmd-link" href="#cmd-info" data-search="info show detailed info about a skill  --json name">info</a>
-      <a class="cmd-link" href="#cmd-cat" data-search="cat print a skill or rule&#x27;s contents  --raw name">cat</a>
+      <a class="cmd-link" href="#cmd-info" data-search="info show detailed info about a skill  --json --path p name">info</a>
+      <a class="cmd-link" href="#cmd-cat" data-search="cat print a skill or rule&#x27;s contents  --raw --path p name">cat</a>
       <a class="cmd-link" href="#cmd-edit" data-search="edit open a skill&#x27;s skill.md in your editor  name">edit</a>
-      <a class="cmd-link" href="#cmd-preview" data-search="preview render a skill.md with rich formatting  name">preview</a>
+      <a class="cmd-link" href="#cmd-preview" data-search="preview render a skill.md with rich formatting  --path p name">preview</a>
       <a class="cmd-link" href="#cmd-explain" data-search="explain explain what a skill does in plain english  name">explain</a>
       <a class="cmd-link" href="#cmd-log" data-search="log git log for a skill, or boost&#x27;s activity log  -n, --limit n --diagnostics --crashes --json name">log</a>
       <a class="cmd-link" href="#cmd-home" data-search="home open an item&#x27;s github page in the browser  --print name">home</a>
-      <a class="cmd-link" href="#cmd-deps" data-search="deps show dependency &amp; conflict relationships  --json name">deps</a>
+      <a class="cmd-link" href="#cmd-deps" data-search="deps show dependency &amp; conflict relationships  --json --path p name">deps</a>
       <a class="cmd-link" href="#cmd-tag" data-search="tag custom labels for organizing skills  --list --json name mods">tag</a>
     </div>
     <div class="group" data-group="tap">
@@ -146,7 +146,7 @@
       <a class="cmd-link" href="#cmd-tap" data-search="tap add a git url, github repo, or local directory as a skill registry  --defaults --catalog --type {skill,rule,workflow} --category category --limit n --include-lists --dry-run --curated --at sha --jobs n spec">tap</a>
       <a class="cmd-link" href="#cmd-untap" data-search="untap remove a registry tap  -f, --force name">untap</a>
       <a class="cmd-link" href="#cmd-taps" data-search="taps list all configured registry taps  --json">taps</a>
-      <a class="cmd-link" href="#cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json">outdated</a>
+      <a class="cmd-link" href="#cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json --exit-code">outdated</a>
       <a class="cmd-link" href="#cmd-catalog" data-search="catalog share the tapped catalogue so others skip the clone  --export file --import file --show file --json">catalog</a>
     </div>
     <div class="group" data-group="ai">
@@ -562,10 +562,10 @@
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-info" data-search="info show detailed info about a skill  --json name">
+      <section class="cmd" id="cmd-info" data-search="info show detailed info about a skill  --json --path p name">
         <h3><span class="cname">info</span><span class="gtag">info</span></h3>
         <p class="summary">Show detailed info about a skill</p>
-        <pre class="syn">boost info [--json] name</pre>
+        <pre class="syn">boost info [--json] [--path P] name</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>name</code><span>skill, rule or workflow, installed or in a tap (owner/repo:name picks the tap)</span></div>
@@ -573,12 +573,13 @@
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
+          <div class="arg"><code>--path P</code><span>pick which copy to describe when one registry ships the name more than once (see the paths that error lists); may be a trailing path segment</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-cat" data-search="cat print a skill or rule&#x27;s contents  --raw name">
+      <section class="cmd" id="cmd-cat" data-search="cat print a skill or rule&#x27;s contents  --raw --path p name">
         <h3><span class="cname">cat</span><span class="gtag">info</span></h3>
         <p class="summary">Print a skill or rule&#x27;s contents</p>
-        <pre class="syn">boost cat [--raw] name</pre>
+        <pre class="syn">boost cat [--raw] [--path P] name</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>name</code><span>skill, rule or workflow: the installed copy, else the tap&#x27;s (owner/repo:name picks the tap)</span></div>
@@ -586,6 +587,7 @@
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--raw</code><span>no styling even on a TTY</span></div>
+          <div class="arg"><code>--path P</code><span>pick which copy to read when one registry ships the name more than once (see the paths that error lists); may be a trailing path segment</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-edit" data-search="edit open a skill&#x27;s skill.md in your editor  name">
@@ -597,13 +599,17 @@
           <div class="arg"><code>name</code><span>installed skill to open in $VISUAL or $EDITOR</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-preview" data-search="preview render a skill.md with rich formatting  name">
+      <section class="cmd" id="cmd-preview" data-search="preview render a skill.md with rich formatting  --path p name">
         <h3><span class="cname">preview</span><span class="gtag">info</span></h3>
         <p class="summary">Render a SKILL.md with rich formatting</p>
-        <pre class="syn">boost preview name</pre>
+        <pre class="syn">boost preview [--path P] name</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>name</code><span>skill, rule or workflow: the installed copy, else the tap&#x27;s (raw text when piped)</span></div>
+        </div>
+        <div class="args-h">Options</div>
+        <div class="args">
+          <div class="arg"><code>--path P</code><span>pick which copy to render when one registry ships the name more than once (see the paths that error lists); may be a trailing path segment</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-explain" data-search="explain explain what a skill does in plain english  name">
@@ -644,10 +650,10 @@
           <div class="arg"><code>--print</code><span>print the URL without opening a browser</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-deps" data-search="deps show dependency &amp; conflict relationships  --json name">
+      <section class="cmd" id="cmd-deps" data-search="deps show dependency &amp; conflict relationships  --json --path p name">
         <h3><span class="cname">deps</span><span class="gtag">info</span></h3>
         <p class="summary">Show dependency &amp; conflict relationships</p>
-        <pre class="syn">boost deps [--json] [name]</pre>
+        <pre class="syn">boost deps [--json] [--path P] [name]</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>name</code><span>skill to inspect (default: check all installed)</span></div>
@@ -655,6 +661,7 @@
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
+          <div class="arg"><code>--path P</code><span>pick which copy to inspect when one registry ships the name more than once (see the paths that error lists); may be a trailing path segment</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-tag" data-search="tag custom labels for organizing skills  --list --json name mods">
@@ -717,13 +724,14 @@
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json">
+      <section class="cmd" id="cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json --exit-code">
         <h3><span class="cname">outdated</span><span class="gtag">tap</span></h3>
         <p class="summary">Show skills, rules &amp; workflows with available updates</p>
-        <pre class="syn">boost outdated [--json]</pre>
+        <pre class="syn">boost outdated [--json] [--exit-code]</pre>
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
+          <div class="arg"><code>--exit-code</code><span>exit with 1 if any item is listed (pinned and held ones too) and 0 if none is, like `git diff --exit-code` — for gating CI</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-catalog" data-search="catalog share the tapped catalogue so others skip the clone  --export file --import file --show file --json">

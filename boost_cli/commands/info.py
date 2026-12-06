@@ -66,6 +66,31 @@ def _read(p: Path) -> str:
 _for_tap = catalog.for_tap
 
 
+def _this_copy(rec: dict | None, row: dict) -> dict | None:
+    """``rec`` when it records installing the catalog ``row`` itself, else None.
+
+    Same tap, then the recorded source by :func:`catalog.select_lock_source`'s
+    pairing (``source_dir`` against ``rel_dir``, ``source_file`` against
+    ``skill_md``). A record that predates the source field falls back to the
+    tap alone, as boost_read's does. The caller has already matched the kind.
+    """
+    if not rec or rec.get("tap") != row.get("tap"):
+        return None
+    found, moved = catalog.select_lock_source([row], rec)
+    return rec if found is not None and moved is None else None
+
+
+def _is_installed_copy(name: str, row: dict) -> bool:
+    """True when catalog ``row`` is the copy of ``name`` that is installed.
+
+    The kind is matched here, so a skill and a workflow sharing a name in one
+    tap never stand in for each other.
+    """
+    found = integrity.find_installed(name)
+    return (found is not None and found[0] == (row.get("kind") or "skill")
+            and _this_copy(found[1], row) is not None)
+
+
 def _resolve_skill_md(name: str):
     """Locate a skill's SKILL.md — installed store first, then tap clones.
 
@@ -149,18 +174,34 @@ def _materialized_text(name: str, kind: str, entry: dict):
     return None
 
 
-def _resolve_text(name: str):
+def _resolve_text(name: str, path: str | None = None):
     """Content for a named item of any kind -> (text, kind, lock, cat).
 
     Skills keep :func:`_resolve_skill_md`'s contract (store copy,
     digest-enforced, tap fallback). A rule or workflow serves its
     materialized artifact, falling back to the tap source file when no
     materialization is readable.
+
+    ``path`` (``--path``) names one tap copy of a name its tap ships more
+    than once, and that copy is served — even when another copy is
+    installed, or there is no way to read the one being weighed against it
+    (boost_read's rule). It filters catalog rows by ``rel_dir``, exactly as
+    `install --path` does (:func:`catalog.resolve_one`); it is never joined
+    onto a disk path, so a ``../`` in it matches no row and reads nothing.
+    When the copy named IS the installed one, the installed route answers, so
+    quarantine and digest enforcement hold under ``--path`` exactly as they
+    do without it — the search footer prints this form for an agent to run.
     """
+    if path:
+        cat = catalog.resolve_one(name, path=path)
+        if _is_installed_copy(name, cat):
+            return _resolve_text("%s:%s" % (cat["tap"], cat["name"]))
+        return (_read(store.source_file_for(cat)), cat.get("kind") or "skill",
+                None, cat)
     qualifier, bare = catalog.split_name(name)
     found = lockfile.find_any(bare)
     if found is None or found[0] == "skill":
-        path, lock, cat = _resolve_skill_md(name)
+        skill_md, lock, cat = _resolve_skill_md(name)
         # The lock file is the authority for an INSTALLED item, and for one
         # that is not installed it has no opinion at all — so a rule or
         # workflow that is only in a tap arrived here and was reported as a
@@ -175,7 +216,7 @@ def _resolve_text(name: str):
         # always right, only the label was not.
         kind = ((cat.get("kind") or "skill")
                 if lock is None and cat else "skill")
-        return _read(path), kind, lock, cat
+        return _read(skill_md), kind, lock, cat
     kind, entry = found
     lock = _for_tap(entry, qualifier)
     if lock is not None:
@@ -184,6 +225,15 @@ def _resolve_text(name: str):
             return text, kind, lock, None
     cat = catalog.resolve_one(name)
     return _read(store.source_file_for(cat)), kind, lock, cat
+
+
+def _add_path_flag(ap, verb: str) -> None:
+    """`--path P`, worded as `install --path` is: the readers take it so a
+    name one tap ships twice can be read before choosing which to install."""
+    ap.add_argument("--path", type=util.nonempty_str, metavar="P", default=None,
+                    help="pick which copy to %s when one registry ships the "
+                         "name more than once (see the paths that error "
+                         "lists); may be a trailing path segment" % verb)
 
 
 def _as_list(v) -> list:
@@ -681,6 +731,7 @@ def cmd_info(argv):
     ap.add_argument("name", type=util.nonempty_str, help="skill, rule or workflow, installed or in a "
                                  "tap (owner/repo:name picks the tap)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    _add_path_flag(ap, "describe")
     args = ap.parse_args(argv)
     # The name may arrive tap-qualified (`owner/repo:skill`) — exactly what the
     # ambiguity error hints at when one name lives in several taps. Split once
@@ -691,13 +742,28 @@ def cmd_info(argv):
     qualifier, name = catalog.split_name(args.name)
     # A tap's `c++-helper` is catalogued, locked and stored as `c--helper`.
     name = catalog.addressable_name(name)
+    # `--path` names one tap copy, and that row is what the card describes: an
+    # installed record speaks for it only when it records installing *that*
+    # copy, or `info --path b/twin` showed a/twin's install over b's text.
+    picked = (catalog.resolve_one(args.name, path=args.path)
+              if args.path else None)
+    picked_kind = (picked.get("kind") or "skill") if picked else None
     lock = _for_tap(lockfile.get_skill(name), qualifier)
-    if lock is None:
+    if picked is not None:
+        lock = _this_copy(lock, picked) if picked_kind == "skill" else None
+    if lock is None and picked_kind != "skill":
         # An installed rule/workflow is installed — `boost list` shows it, so
         # answering from the catalog (or "unknown") here would deny it exists.
         found = lockfile.find_any(name)
+        if picked is not None:
+            # By the picked row's own kind: a skill namesake must not stand
+            # in for the workflow the path chose.
+            rec = lockfile.all_installed()[str(picked_kind)].get(name)
+            found = (str(picked_kind), rec) if rec is not None else None
         if found is not None and found[0] != "skill":
             kentry = _for_tap(found[1], qualifier)
+            if picked is not None:
+                kentry = _this_copy(kentry, picked)
             if kentry is not None:
                 return _info_materialized(name, found[0], kentry, args.json)
     # A project-scoped skill is installed — just not at user scope. Without this
@@ -706,7 +772,12 @@ def cmd_info(argv):
     pbase = scopes.resolve_base(scopes.SCOPE_PROJECT)
     plock = (_for_tap(projectlock.get_skill(pbase, name), qualifier)
              if pbase is not None else None)
-    if lock or plock:
+    if picked is not None:
+        plock = _this_copy(plock, picked) if picked_kind == "skill" else None
+    cat: dict | None
+    if picked is not None:
+        cat = picked
+    elif lock or plock:
         matches = catalog.find(args.name)
         # Describe the copy that is installed: a tap can ship one name twice
         # -- two skill copies, or a skill and a workflow -- and the first
@@ -724,8 +795,13 @@ def cmd_info(argv):
     # entry, and `cat["kind"]` is where that lives.
     kind = (cat or {}).get("kind") or "skill"
 
-    sdir = store.skill_store_dir(name)
-    skill_dir = sdir if lock and sdir.is_dir() else None
+    # Only a name the lock holds as a skill has a store dir to ask about. A
+    # not-installed workflow is often namespaced (`git/pr-review`, 1,702 of
+    # 52,023 real entries), and the store's safe-name guard — which stays —
+    # refused it here, so `info` failed before install and worked after.
+    sdir = store.skill_store_dir(name) if lock else None
+    in_store = sdir is not None and sdir.is_dir()
+    skill_dir = sdir if in_store else None
     if skill_dir is None and plock:
         skill_dir = integrity.project_skill_dir(plock, pbase)
     installed_dir = skill_dir
@@ -787,7 +863,7 @@ def cmd_info(argv):
             "tap": (lock or plock or cat or {}).get("tap"),
             "tap_url": registry.url_for(lock or plock or cat or {}),
             "category": (cat or {}).get("category") or None,
-            "store": str(sdir) if lock and sdir.is_dir() else None,
+            "store": str(sdir) if in_store else None,
             "missing_from_store": bool(lock) and store.missing_from_store(
                 name, lock),
             "quality": score, "size": size, "files": files,
@@ -887,7 +963,7 @@ def cmd_info(argv):
     category = (cat or {}).get("category")
     if category:
         out.kv("category", category)
-    if lock and sdir.is_dir():
+    if in_store and sdir is not None:
         out.kv("store", _tilde(sdir))
     elif lock and store.is_held(lock):
         # Away on purpose: `boost heal` leaves a held copy alone, so naming
@@ -979,8 +1055,9 @@ def cmd_cat(argv):
     ap.add_argument("name", type=util.nonempty_str, help="skill, rule or workflow: the installed copy, "
                                  "else the tap's (owner/repo:name picks the tap)")
     ap.add_argument("--raw", action="store_true", help="no styling even on a TTY")
+    _add_path_flag(ap, "read")
     args = ap.parse_args(argv)
-    text, _kind, _lock, _cat = _resolve_text(args.name)
+    text, _kind, _lock, _cat = _resolve_text(args.name, args.path)
     if args.raw or not sys.stdout.isatty():
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
         return 0
@@ -1132,8 +1209,9 @@ def cmd_preview(argv):
                                  description="Render a SKILL.md with rich formatting")
     ap.add_argument("name", type=util.nonempty_str, help="skill, rule or workflow: the installed copy, "
                                  "else the tap's (raw text when piped)")
+    _add_path_flag(ap, "render")
     args = ap.parse_args(argv)
-    text, _kind, lock, cat = _resolve_text(args.name)
+    text, _kind, lock, cat = _resolve_text(args.name, args.path)
     meta, body = frontmatter.parse(text)
     if not sys.stdout.isatty():
         # A piped/redirected preview renders nothing — no ANSI, so the
@@ -1509,19 +1587,33 @@ def cmd_home(argv):
     return 0
 
 
-def _skill_dir_for_deps(name: str):
+def _skill_dir_for_deps(name: str, kind: str, cat: dict | None):
     """Best-effort on-disk skill directory for reading a bundled ``.mcp.json``
     sidecar — the installed store copy preferred, a materialized tap source
     otherwise. ``None`` when neither resolves (not a skill, or unknown
     everywhere) — an MCP declaration is a skill-only concept.
+
+    ``kind`` and ``cat`` are what :func:`_resolve_text` just answered for the
+    same name, so this describes the copy whose text was read: the row a
+    ``--path`` or ``tap:`` qualifier picked, never a fresh bare-name lookup
+    that dropped both. The store is asked only about a skill the lock holds —
+    a workflow (`git/pr-review`) has no store dir, and the store's safe-name
+    guard, which stays, refused it before install.
     """
-    sdir = store.skill_store_dir(name)
-    if sdir.is_dir():
-        return sdir
-    try:
-        cat = catalog.resolve_one(name)
-    except BoostError:
+    if kind != "skill":
         return None
+    if cat is None:
+        # Text served from an installed copy: its store dir, when the user
+        # lock holds it; else (a project-only install) the tap's.
+        bare = catalog.split_name(name)[1]
+        if lockfile.get_skill(bare) is not None:
+            sdir = store.skill_store_dir(bare)
+            if sdir.is_dir():
+                return sdir
+        try:
+            cat = catalog.resolve_one(name)
+        except BoostError:
+            return None
     try:
         return store.source_dir_for(cat)
     except BoostError:
@@ -1554,7 +1646,10 @@ def cmd_deps(argv):
                                  description="Show dependency & conflict relationships")
     ap.add_argument("name", type=util.nonempty_str, nargs="?", help="skill to inspect (default: check all installed)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    _add_path_flag(ap, "inspect")
     args = ap.parse_args(argv)
+    if args.path and not args.name:
+        ap.error("--path picks a copy of NAME; pass the name too")
     # `requires:`/`conflicts:` name an installed item, not a kind — a
     # requirement met by an installed rule or workflow is met, and denying it
     # ("✗ not installed" while `boost list` shows it) was the section-blind lie.
@@ -1568,7 +1663,7 @@ def cmd_deps(argv):
     have = prereq.installed_set(pbase)
 
     if args.name:
-        text, _kind, lock, cat = _resolve_text(args.name)
+        text, kind, lock, cat = _resolve_text(args.name, args.path)
         meta = frontmatter.parse(text)[0]
         requires = deps.requirement_names(meta)
         conflicts = deps.conflict_names(meta)
@@ -1589,8 +1684,8 @@ def cmd_deps(argv):
                 specs.setdefault(sub, installplan.install_spec(sub, dep_tap))
             req_rows.append(deps.requirement_row(req, have, subs))
         conflict_rows = [deps.conflict_row(c, have) for c in conflicts]
-        _qualifier, bare = catalog.split_name(args.name)
-        mcp_rows = _mcp_requirement_rows(_skill_dir_for_deps(bare))
+        mcp_rows = _mcp_requirement_rows(
+            _skill_dir_for_deps(args.name, kind, cat))
         # A transitively unmet requirement used to print a "✗ not installed"
         # line the exit code never counted — `has_unmet` walks the same
         # nesting the renderer does, so the two can never disagree again.
@@ -1723,6 +1818,10 @@ def cmd_tag(argv):
         # never runs; this is the same refusal, worded the same way.
         ap.error("argument name: must not be empty")
     mods = operands[1:]
+    if not args.list_all and not mods and integrity.listing_word(args.name):
+        # `tag list` is `tag --list`, as `config list` is a listing; with
+        # mods it is a skill called list, and one installed keeps its name.
+        args.name, args.list_all = None, True
 
     if args.list_all:
         if args.name:

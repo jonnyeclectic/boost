@@ -3750,6 +3750,7 @@ def cmd_pin(argv: list[str]) -> int:
                     help="also freeze the exact source commit (integrity pin)")
     _add_pin_scope(ap, "pin")
     args = ap.parse_args(argv)
+    _refuse_listing_word(args.name, "pin")
     args.name = store.installed_name(args.name, args.scope)
     row = _pin_target(args.name, args.scope, "pin", commit=args.commit)
     if args.commit and row is not None:
@@ -3788,6 +3789,7 @@ def cmd_unpin(argv: list[str]) -> int:
     # trailer prints after — it qualifies `_set_pin`'s own "unpinned" line, so
     # printing it first would leave the trailer describing a line that has
     # not appeared yet (mirrors `cmd_pin`'s ok-line-then-trailer order).
+    _refuse_listing_word(args.name, "unpin")
     args.name = store.installed_name(args.name, args.scope)
     row = _pin_target(args.name, args.scope, "unpin")
     if row is not None:
@@ -3799,6 +3801,21 @@ def cmd_unpin(argv: list[str]) -> int:
     if cleared_commit_pin:
         out.dim("  released the commit pin too", wrap=True)
     return rc
+
+
+def _refuse_listing_word(name: str, verb: str) -> None:
+    """Answer `boost pin list` with where pins are shown.
+
+    `tag list` and `quarantine list` run their listings; pin has none, and
+    "list is not installed — see what is with `boost list`" read as a lookup
+    that failed. Before the scope routing, so `--local`/`--global` get the
+    same answer; an item installed under the word is pinned as before.
+    """
+    if integrity.listing_word(name):
+        raise BoostError(
+            "%s is not installed — `boost %s` takes a name and has no listing"
+            % (name, verb),
+            hint="pinned items show `pinned` in `boost list`'s FLAGS column")
 
 
 def _add_pin_scope(ap, verb: str) -> None:
