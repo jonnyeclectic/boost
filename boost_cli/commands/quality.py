@@ -37,6 +37,7 @@ from ..core import (
     integrity,
     journal,
     jsonstate,
+    listing,
     lockfile,
     logs,
     paths,
@@ -1612,6 +1613,16 @@ def cmd_doctor(argv):
         rep.note("foreign-hooks", "%d hook%s in ~/.claude/settings.json not managed by boost "
                  "(%s) — left alone; `boost hooks` only touches its own"
                  % (len(others), _s(len(others)), ", ".join(events)), wrap=True)
+
+    # A note, never an issue: the budget it is measured against moves with
+    # the model and the user's settings, so boost states the figure and no
+    # verdict (core/listing.py). Every skill in the dir counts, boost's or not.
+    listed_in = listing.claude_skills_dir() if agents_ok else None
+    if listed_in is not None:
+        now = listing.total(listing.measure(listed_in))
+        if now.count:
+            rep.note("skill-listing",
+                     listing.doctor_line(now, paths.tilde(listed_in)), wrap=True)
 
     try:
         prereq_rows = prereq.for_installed()
