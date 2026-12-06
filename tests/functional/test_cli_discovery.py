@@ -534,6 +534,43 @@ class TestSearch:
         data = json.loads(r.out)
         assert data[0]["ranker"] == "full-content BM25"
 
+    def test_json_carries_the_passage_each_row_matched_on(self, boost, tapped):
+        # "lockstep" is in jira-integration's body, not its description: the
+        # row alone could not say why it ranked, and the engine had the
+        # passage that does, then dropped it.
+        r = boost("search", "lockstep", "--json")
+        top = json.loads(r.out)[0]
+        assert top["name"] == "jira-integration"
+        assert "lockstep" not in top["description"]
+        assert "Keep Jira in lockstep with the repository." in top["snippet"]
+        assert "\n" not in top["snippet"]
+
+    def test_json_smart_keeps_each_rows_own_passage(self, boost, tapped,
+                                                    monkeypatch):
+        # The rerank reverses BM25's order; each passage must stay with the
+        # row it came from, not the position it held.
+        monkeypatch.delenv("BOOST_NO_AI", raising=False)
+        monkeypatch.setattr("boost_cli.core.ai.available", lambda: True)
+        monkeypatch.setattr("boost_cli.core.ai.has_cli", lambda: True)
+        monkeypatch.setattr("boost_cli.core.ai.ask",
+                            lambda *a, **k: '["jira-integration", "tdd-workflow"]')
+        r = boost("search", "workflow", "--json", "--smart")
+        jira, tdd = json.loads(r.out)
+        assert (jira["name"], tdd["name"]) == ("jira-integration", "tdd-workflow")
+        assert "Keep Jira in lockstep" in jira["snippet"]
+        assert "Strict red-green-refactor" in tdd["snippet"]
+
+    def test_json_without_the_index_has_a_null_snippet(self, boost, tapped,
+                                                       monkeypatch):
+        # The substring floor keeps no passage; the key is still there, so a
+        # row reads the same whichever engine answered.
+        monkeypatch.setattr("boost_cli.core.rag.ready", lambda: False)
+        monkeypatch.setattr("boost_cli.core.rag.ensure", lambda: False)
+        r = boost("search", "brainstorming", "--json")
+        data = json.loads(r.out)
+        assert data[0]["name"] == "brainstorming"
+        assert all(row["snippet"] is None for row in data)
+
     def test_json_smart_reranks_before_printing(self, boost, tapped,
                                                 monkeypatch):
         # `--json --smart` used to be byte-identical to `--json` alone: the
