@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>575</b><span>Loop finds</span></div>
+      <div class="stat"><b>580</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -3028,6 +3028,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m">boost taps 471 → 186 git log spawns (table), concurrent; boost list 469 → 1 known_agents() reads; output byte-identical</span>
         </div>
       </article>
+
+      <article class="cap rcard" id="dense-knn-cap-drops-hybrid">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Search · Correctness</span></div>
+        <h3>A search page past 512 hits silently dropped the dense half of hybrid search</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/dense-knn-cap-drops-hybrid.md">Write-up &middot; dense-knn-cap-drops-hybrid.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">every vec0 KNN query is clamped to sqlite-vec's 4096-row limit, so a page past 512 hits keeps the dense half of hybrid search instead of silently dropping to BM25</span>
+        </div>
+      </article>
       <!-- /ROADMAP:cards -->
 
     </div>
@@ -3615,6 +3627,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★★</b></span>
           <span class="m">decay --unused lists the skills linked into Claude Code with no use in 30 days in any profile's undocumented skillUsage record, costliest first, with their listing chars; doctor notes how many</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="mcp-install-hides-listing-cost">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">MCP · UX</span></div>
+        <h3>An agent installing over MCP was never told what the install added to Claude Code's always-loaded listing</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/mcp-install-hides-listing-cost.md">Write-up &middot; mcp-install-hides-listing-cost.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">boost_install now ends with the listing figure boost install prints, and boost_doctor carries doctor's two listing notes, uncounted, from one shared function</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->
@@ -4393,6 +4417,42 @@ exactly why plausible similarity was not accepted as evidence.</p>
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★★★</b></span>
           <span class="m">a 30-line class with zero recorded mutants makes the other 7.3M weight-ms of registry.py one indivisible unit, flooring the mutation gate at 95% of its timeout at every shard count</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="qualified-lookup-reads-every-catalogue">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance · Lookup</span></div>
+        <h3>A tap-qualified name parsed all 471 catalogues to read one</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/qualified-lookup-reads-every-catalogue.md">Write-up &middot; qualified-lookup-reads-every-catalogue.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">boost info owner/repo:name 0.42 s to 0.18 s on a 471-tap install; the find inside it 408 ms to 2 ms, same rows</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="hybrid-search-reads-every-catalogue">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance · Search</span></div>
+        <h3>Once a dense store was built, every search parsed all 471 catalogues again</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/hybrid-search-reads-every-catalogue.md">Write-up &middot; hybrid-search-reads-every-catalogue.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>M</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">a hybrid search parsed all 471 catalogues for its live filter; now only the KNN pool's taps, 1.11 s to 0.98 s wall, same output</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="hybrid-page-cut-before-dedupe">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Search · Correctness</span></div>
+        <h3>A filtered hybrid search said "no matches" for a tap that had fifteen, because mirrors spent the page</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/hybrid-page-cut-before-dedupe.md">Write-up &middot; hybrid-page-cut-before-dedupe.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">hybrid fusion cuts to k after the content dedupe, not before, so a mirrored page fills, the count stops claiming to be complete, and --tap/--category keep widening until they find their matches</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

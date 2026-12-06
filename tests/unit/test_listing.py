@@ -20,6 +20,8 @@ import pytest
 from boost_cli.core import agents, listing
 from boost_cli.errors import BoostError
 
+GAUGE = "chars to Claude Code's always-loaded skill listing"
+
 needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"),
                                 reason="no named pipes on this platform")
 
@@ -524,6 +526,31 @@ class TestSnapshot:
         assert listing.snapshot(None, {"rule", "workflow"}) is None
         assert listing.snapshot(None, set()) is None
         assert scans == []
+
+
+class TestReportAfter:
+    """The install line from the listing before and the names linked."""
+
+    def test_the_named_skills_are_read_into_the_figure(self, sandbox):
+        _skill(sandbox / ".claude" / "skills", "new",
+               _md("name: new\ndescription: %s" % ("n" * 7)))
+        assert listing.report_after({"kept": 5}, ["new"], True) == (
+            "+10 %s (now 15 across 2 skills)" % GAUGE)
+
+    def test_an_unchanged_figure_is_said_only_when_reached(self, sandbox):
+        assert listing.report_after({"a": 3}, ["never-linked"], True) == (
+            "+0 %s (now 3 across 1 skill)" % GAUGE)
+        assert listing.report_after({"a": 3}, ["never-linked"], False) is None
+
+    def test_no_listing_before_reads_nothing(self, monkeypatch):
+        def remeasure(before, names):
+            raise AssertionError("read the dir")
+        monkeypatch.setattr(listing, "remeasure", remeasure)
+        assert listing.report_after(None, ["a"], True) is None
+
+    def test_none_when_claude_code_is_gone_after(self, monkeypatch):
+        monkeypatch.setattr(listing, "claude_skills_dir", lambda: None)
+        assert listing.report_after({"a": 1}, ["a"], True) is None
 
 
 class TestRemeasure:

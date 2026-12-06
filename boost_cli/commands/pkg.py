@@ -1422,10 +1422,8 @@ def cmd_install(argv: list[str]) -> int:
         # the listing; a rule or workflow written for claude-code names it
         # in `linked` too, and never changes the figure.
         skills = [r for r in results if r.kind == "skill"]
-        gauge = listing.install_report(
-            listing_before,
-            None if listing_before is None else listing.remeasure(
-                listing_before, [r.name for r in skills]),
+        gauge = listing.report_after(
+            listing_before, [r.name for r in skills],
             any(listing.CLAUDE in r.linked for r in skills))
         if gauge:
             out.info(gauge)

@@ -180,6 +180,15 @@ def _remove_store() -> None:
 # and returns the same 60 rows, so the extra candidates are pure overhead.
 RESCORE_POOL = 2048
 
+#: The largest ``LIMIT`` a vec0 KNN query accepts: past it sqlite-vec raises
+#: "k value in knn query too large, provided N and the limit is 4096"
+#: (``SQLITE_VEC_VEC0_K_MAX``). Every ``MATCH`` below is clamped to it.
+#: ``retrieve`` over-fetches :data:`_POOL` chunks per hit, so unclamped, any
+#: ``k`` over 512 raised, ``retrieve`` answered ``None``, and hybrid search
+#: quietly became BM25 alone for ``boost search --limit 129`` and for a
+#: ``--category`` search widening its pool past 512.
+VEC0_K_MAX = 4096
+
 #: How many result entries may share one byte-identical embedding.
 #:
 #: Registries paste boilerplate. On a real 657,587-chunk store the largest
@@ -2155,7 +2164,8 @@ def _knn(con: sqlite3.Connection, qblob: bytes,
         cand = [r[0] for r in con.execute(
             "SELECT rowid FROM vec_chunks_bin "
             "WHERE embedding MATCH vec_quantize_binary(vec_f32(?)) "
-            "ORDER BY distance LIMIT ?", (qblob, max(pool, RESCORE_POOL)))]
+            "ORDER BY distance LIMIT ?",
+            (qblob, min(max(pool, RESCORE_POOL), VEC0_K_MAX)))]
         if not cand:
             return []
         # Exact cosine over the candidates only. `vec_raw` is an ordinary
@@ -2202,7 +2212,7 @@ def _knn(con: sqlite3.Connection, qblob: bytes,
         ranked = [(rid, dist, b"%d" % rid) for rid, dist in con.execute(
             "SELECT rowid, distance FROM vec_chunks "
             "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-            (qblob, pool)).fetchall()]
+            (qblob, min(pool, VEC0_K_MAX))).fetchall()]
     return _expand(con, ranked, pool)
 
 
@@ -2251,6 +2261,22 @@ def entry_vectors(entry_keys: list[tuple[str, str]],
         con.close()
 
 
+def _live_entries(entries: list[dict] | None,
+                  taps: set[str]) -> dict[tuple[str, str], dict]:
+    """``entry_key -> entry`` for every row a hit may still be served from.
+
+    The filter is load-bearing: the store only syncs on a dense build, so it
+    can hold rows for a file since removed and for a tap since untapped. But
+    with no corpus handed in, only the candidates' own ``taps`` can supply a
+    match, so only those — the configured ones — are read. Reading every
+    catalogue instead (:func:`catalog.all_entries`) was 213 ms of a ~0.95 s
+    hybrid search over 471 taps, to check a pool spanning 56-98 of them.
+    """
+    if entries is None:
+        entries = catalog.tap_entries(taps.__contains__) or []
+    return {entry_key(e): e for e in entries}
+
+
 def retrieve(query: str, k: int = 60, kind: str | None = None,
              entries: list[dict] | None = None) -> list[Hit] | None:
     """Top-k dense hits for ``query``, or None to signal 'fall back to BM25'."""
@@ -2282,8 +2308,7 @@ def retrieve(query: str, k: int = 60, kind: str | None = None,
     finally:
         con.close()
 
-    entries = catalog.all_entries() if entries is None else entries
-    live = {entry_key(e): e for e in entries}
+    live = _live_entries(entries, {meta[0] for meta in by_id.values()})
     best: dict[tuple[str, str], tuple[float, str]] = {}
     # Which embedding won each entry its score. An entry that also matched on
     # a chunk of its own keeps *that* pairing, because `best` only records the

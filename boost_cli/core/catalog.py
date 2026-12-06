@@ -1196,6 +1196,31 @@ def all_entries() -> list[dict]:
     return out
 
 
+def tap_entries(keep: Callable[[str], bool]) -> list[dict] | None:
+    """:func:`all_entries` for the configured taps whose name ``keep`` accepts.
+
+    Only those taps' caches are read, in config order. A caller that already
+    knows which taps can answer — a ``tap:`` qualifier, a dense hit's tap —
+    should not parse every catalogue on the machine to keep one tap's rows:
+    on a 471-tap install that parse is ~0.2 s, and one tap's is ~1 ms.
+
+    ``None`` when no configured tap is accepted, so a caller can tell "no
+    such tap" from "a tap with nothing in it".
+
+    A tap it does not select is not loaded, so its stale cache is not
+    rescanned either: a :data:`CACHE_FORMAT` bump reaches such a tap only
+    when something reads it, as with ``rag``'s survivors-only path. Don't
+    rely on a qualified lookup to backfill the rest.
+    """
+    selected = [t for t in registry.list_taps() if keep(t.name)]
+    if not selected:
+        return None
+    out: list[dict] = []
+    for tap in selected:
+        out.extend(load_tap(tap))
+    return out
+
+
 def cached_entries() -> list[dict]:
     """:func:`all_entries`, but never writing — whatever the caches hold.
 
@@ -1399,28 +1424,40 @@ def _name_index(pool: list[dict]) -> dict[str, list[dict]]:
         hit = _NAME_INDEX.get(key)
         if hit is not None and hit[0] is pool and hit[1] == len(pool):
             return hit[2]
-        index: dict[str, list[dict]] = {}
-        for e in pool:
-            index.setdefault(e["name"], []).append(e)
-            # The name the tap wrote, when the catalog had to slug it
-            # (`日本語` -> `jp`), so `boost install 日本語` finds what the tap
-            # calls it. Only an unsafe original is indexed, and no slug is
-            # ever unsafe, so an alias can never shadow another entry's name.
-            # Keys are NFC, and `find` looks up in NFC, so a name typed in
-            # NFD (pasted from a macOS filename) meets the same bucket.
-            meta = e.get("meta")
-            aliases = {unicodedata.normalize("NFC", a) for a in (
-                _text(e, "original_name"),
-                _text(meta, "name") if isinstance(meta, dict) else "") if a}
-            for original in sorted(aliases):
-                if original != e["name"] \
-                        and not util.is_safe_component(original):
-                    index.setdefault(original, []).append(e)
+        index = _build_name_index(pool)
         _NAME_INDEX.pop(key, None)
         while len(_NAME_INDEX) >= _NAME_INDEX_SLOTS:
             del _NAME_INDEX[next(iter(_NAME_INDEX))]
         _NAME_INDEX[key] = (pool, len(pool), index)
         return index
+
+
+def _build_name_index(pool: list[dict]) -> dict[str, list[dict]]:
+    """:func:`_name_index` without the memo, for a corpus built per call.
+
+    A qualified :func:`find` reads a fresh list of its taps' rows each time,
+    so memoising it would only evict the whole-catalogue index from one of
+    the few slots — and rebuilding that costs ~0.1 s, where this costs ~3 ms
+    on the largest real tap.
+    """
+    index: dict[str, list[dict]] = {}
+    for e in pool:
+        index.setdefault(e["name"], []).append(e)
+        # The name the tap wrote, when the catalog had to slug it
+        # (`日本語` -> `jp`), so `boost install 日本語` finds what the tap
+        # calls it. Only an unsafe original is indexed, and no slug is
+        # ever unsafe, so an alias can never shadow another entry's name.
+        # Keys are NFC, and `find` looks up in NFC, so a name typed in
+        # NFD (pasted from a macOS filename) meets the same bucket.
+        meta = e.get("meta")
+        aliases = {unicodedata.normalize("NFC", a) for a in (
+            _text(e, "original_name"),
+            _text(meta, "name") if isinstance(meta, dict) else "") if a}
+        for original in sorted(aliases):
+            if original != e["name"] \
+                    and not util.is_safe_component(original):
+                index.setdefault(original, []).append(e)
+    return index
 
 
 def find(name: str, tap: str | None = None,
@@ -1430,12 +1467,24 @@ def find(name: str, tap: str | None = None,
     ``entries`` searches a corpus the caller already has instead of reading
     every tap again: a caller resolving many names in a row (one per installed
     item) would otherwise pay a full :func:`all_entries` per name.
+
+    A tap qualifier reads only the taps it can select (:func:`tap_entries`)
+    instead of every catalogue. That is the same answer: :func:`_in_tap`
+    keeps a row only when its tap passes one of the tiers, and a tap passing
+    none contributes nothing. A qualifier that selects no configured tap
+    reads everything, exactly as before.
     """
     qualifier, bare = split_name(name)
     if qualifier is not None:
         tap, name = qualifier, bare
-    pool = all_entries() if entries is None else entries
-    matches = list(_name_index(pool).get(unicodedata.normalize("NFC", name), ()))
+    key = unicodedata.normalize("NFC", name)
+    narrowed = (tap_entries(lambda t: tap_matches(t, tap))
+                if tap and entries is None else None)
+    if narrowed is not None:
+        matches = list(_build_name_index(narrowed).get(key, ()))
+    else:
+        pool = all_entries() if entries is None else entries
+        matches = list(_name_index(pool).get(key, ()))
     hits = _in_tap(matches, tap)
     # On no *hits*, not no matches: `boost/builtin:boost-first` with another
     # tap that ships a `boost-first` matched that tap's row, the qualifier

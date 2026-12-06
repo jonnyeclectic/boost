@@ -10,12 +10,17 @@ str()-coerced a non-string argument into a lookup for the skill `'None'`.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
 
 from boost_cli.commands import configuration
 from boost_cli.core import lockfile, mcp, paths
+
+#: The listing line `boost install` ends with: (delta, total, count).
+GAUGE = re.compile(r"^\+(\d+) chars to Claude Code's always-loaded "
+                   r"skill listing \(now (\d+) across (\d+) skills?\)$")
 
 
 def _tool(tool, **args):
@@ -96,6 +101,11 @@ class TestInstallPullsInRequires:
         assert set(lockfile.all_installed()["skill"]) == {"commit-messages",
                                                           "jira-integration"}
         assert lockfile.get_skill("jira-integration") == before
+        # The requirement it installed reached the listing, beside the
+        # skill already in it, and the reply says so.
+        (delta, now, count), = [tuple(map(int, m.groups())) for m in
+                                map(GAUGE.match, lines) if m]
+        assert (count, 0 < delta < now) == (2, True)
 
     def test_an_installed_request_with_its_requirements_met_changes_nothing(
             self, boost, tapped):
@@ -147,6 +157,10 @@ class TestInstallPullsInRequires:
         assert "required skill 'commit-messages' was not installed: disk full" \
             in lines[i + 1:]
         assert set(lockfile.all_installed()["skill"]) == {"jira-integration"}
+        # Only the item that installed is in the figure.
+        (delta, now, count), = [tuple(map(int, m.groups())) for m in
+                                map(GAUGE.match, lines) if m]
+        assert (count, delta == now > 0) == (1, True)
 
     def test_a_failure_of_the_requested_item_is_an_error(
             self, boost, tapped, monkeypatch):
@@ -168,6 +182,9 @@ class TestInstallPullsInRequires:
         text, is_err = _tool("boost_doctor")
         assert ("note: 1 installed item declares 1 prerequisite not installed "
                 "(commit-messages) — `boost install commit-messages`") in text
+        # In `boost doctor`'s order: the listing note, then this one.
+        notes = [ln for ln in text.splitlines() if ln.startswith("note:")]
+        assert [n.split(":")[1].split()[0] for n in notes] == ["Claude", "1"]
         # A note, as on the CLI, not an issue.
         assert text.endswith("healthy — no issues found")
         assert is_err is False
@@ -175,7 +192,12 @@ class TestInstallPullsInRequires:
     def test_doctor_says_nothing_when_requirements_are_met(self, boost, tapped):
         boost("install", "jira-integration")
         text, _ = _tool("boost_doctor")
-        assert "note:" not in text
+        # The listing-size note is doctor's too; no prerequisite note joins it.
+        notes = [ln for ln in text.splitlines() if ln.startswith("note:")]
+        assert [ln for ln in notes if "prerequisite" in ln] == []
+        assert len(notes) == 1
+        assert notes[0].startswith("note: Claude Code's always-loaded skill "
+                                   "listing: ")
 
 
 class TestInstallWarnsAboutLookalikes:

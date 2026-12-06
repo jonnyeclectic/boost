@@ -37,7 +37,6 @@ from ..core import (
     integrity,
     journal,
     jsonstate,
-    listing,
     lockfile,
     logs,
     paths,
@@ -1615,24 +1614,11 @@ def cmd_doctor(argv):
                  "(%s) — left alone; `boost hooks` only touches its own"
                  % (len(others), _s(len(others)), ", ".join(events)), wrap=True)
 
-    # A note, never an issue: the budget it is measured against moves with
-    # the model and the user's settings, so boost states the figure and no
-    # verdict (core/listing.py). Every skill in the dir counts, boost's or not.
-    listed_in = listing.claude_skills_dir() if agents_ok else None
-    costs: dict[Path, dict[str, int]] = {}
-    if listed_in is not None:
-        costs[listed_in] = listing.measure(listed_in)
-        now = listing.total(costs[listed_in])
-        if now.count:
-            rep.note("skill-listing",
-                     listing.doctor_line(now, paths.tilde(listed_in)), wrap=True)
-    # Also a note: it names candidates, and a skill unused for a month may
-    # still be wanted. Silent without Claude Code's usage data; every Claude
-    # Code profile boost links into is asked, claude-code's from `costs`.
-    unused = (usage.doctor_note(skills, usage.profiles(), costs,
-                                usage.now_ms()) if agents_ok else None)
-    if unused:
-        rep.note("unused-skills", unused, wrap=True)
+    # Notes, never issues (core/usage.listing_notes): the listing's size,
+    # stated without a verdict, and the skills with no recorded use. Every
+    # skill in ~/.claude/skills counts toward the first, boost's or not.
+    for check, message in (usage.listing_notes(skills) if agents_ok else ()):
+        rep.note(check, message, wrap=True)
 
     try:
         prereq_rows = prereq.for_installed()

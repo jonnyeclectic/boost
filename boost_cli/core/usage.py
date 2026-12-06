@@ -396,6 +396,32 @@ def doctor_note(skills: Mapping[str, object], profs: Sequence[Profile],
     return doctor_line(rep, DEFAULT_DAYS) if rep.rows else None
 
 
+def listing_notes(skills: Mapping[str, object]) -> list[tuple[str, str]]:
+    """``boost doctor``'s listing notes as ``(check, message)`` pairs: the
+    size of Claude Code's skill listing, then :func:`doctor_note`.
+
+    One source for CLI ``boost doctor`` and MCP ``boost_doctor``, so the two
+    cannot disagree by a note. ``skills`` is the user lock's. Both are notes,
+    never issues: the budget moves with the model and the user's settings,
+    and a skill unused for a month may still be wanted.
+    """
+    notes: list[tuple[str, str]] = []
+    listed_in = listing.claude_skills_dir()
+    costs: dict[Path, dict[str, int]] = {}
+    if listed_in is not None:
+        costs[listed_in] = listing.measure(listed_in)
+        now = listing.total(costs[listed_in])
+        if now.count:
+            notes.append(("skill-listing",
+                          listing.doctor_line(now, paths.tilde(listed_in))))
+    # Every Claude Code profile boost links into is asked; claude-code's
+    # costs come from the read just made.
+    unused = doctor_note(skills, profiles(), costs, now_ms())
+    if unused:
+        notes.append(("unused-skills", unused))
+    return notes
+
+
 def _iso(ms: int) -> str:
     """``ms`` in :func:`util.now_iso`'s format, by arithmetic rather than
     the platform clock: Windows' ``fromtimestamp`` raises past year 3000,

@@ -766,6 +766,79 @@ class TestDoctorNote:
                         "--unused`")
 
 
+class TestListingNotes:
+    """Doctor's two listing notes, shared by CLI and MCP doctor."""
+
+    LISTING = ("Claude Code's always-loaded skill listing: 7 chars across 1 "
+               "skill in ~/.claude/skills. Claude Code keeps the listing "
+               "within 1% of the model's context window and drops the "
+               "least-used skills' descriptions past it")
+    UNUSED = ("1 skill linked into Claude Code has no recorded use in 30 days "
+              "(7 chars of listing) · `boost decay --unused`")
+
+    @pytest.fixture
+    def where(self, sandbox, monkeypatch):
+        monkeypatch.setattr(usage, "now_ms", lambda: NOW)
+        d = sandbox / ".claude" / "skills"
+        d.mkdir(parents=True)
+        return d
+
+    def _usage(self, sandbox, records):
+        (sandbox / ".claude.json").write_text(
+            json.dumps({"skillUsage": records}), encoding="utf-8")
+
+    def test_the_size_then_the_unused(self, where, sandbox):
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"other": _rec()})
+        assert usage.listing_notes({"alpha": {"installed_at": OLD}}) == [
+            ("skill-listing", self.LISTING), ("unused-skills", self.UNUSED)]
+
+    def test_the_size_alone_when_every_skill_is_used(self, where, sandbox):
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"alpha": _rec()})
+        assert usage.listing_notes({"alpha": {"installed_at": OLD}}) == [
+            ("skill-listing", self.LISTING)]
+
+    def test_an_empty_dir_says_nothing(self, where, sandbox):
+        self._usage(sandbox, {"other": _rec()})
+        assert usage.listing_notes({}) == []
+
+    def test_the_listing_read_is_handed_to_the_unused_note(self, where,
+                                                           sandbox,
+                                                           monkeypatch):
+        # One read of alpha's SKILL.md, by the size note; the unused note
+        # takes its cost from that read rather than opening the file again.
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"other": _rec()})
+        real, read = usage.listing.skill_cost, []
+
+        def counted(skill_dir):
+            read.append(skill_dir.name)
+            return real(skill_dir)
+        monkeypatch.setattr(usage.listing, "skill_cost", counted)
+        assert len(usage.listing_notes({"alpha": {"installed_at": OLD}})) == 2
+        assert read == ["alpha"]
+
+    def test_with_claude_code_disabled_nothing_is_said(self, where, sandbox):
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"other": _rec()})
+        _row("claude-code", {"dir": "~/.claude/skills", "enabled": False})
+        assert usage.listing_notes({"alpha": {"installed_at": OLD}}) == []
+
+    def test_an_unmeasured_dir_still_asks_the_profiles(self, where, sandbox,
+                                                       monkeypatch):
+        _link(where, "alpha", OLD_MS)
+        self._usage(sandbox, {"other": _rec()})
+        monkeypatch.setattr(usage.listing, "claude_skills_dir", lambda: None)
+
+        def measure(path):
+            raise AssertionError("measured %s" % path)
+        monkeypatch.setattr(usage.listing, "measure", measure)
+        # The unused note still asks every profile, at the link's own cost.
+        assert usage.listing_notes({"alpha": {"installed_at": OLD}}) == [
+            ("unused-skills", self.UNUSED)]
+
+
 class TestJson:
     def test_the_shape(self):
         rep = usage.Report([usage.Row("a", OLD, OLD_MS, NOW - 40 * DAY, 3, 12),

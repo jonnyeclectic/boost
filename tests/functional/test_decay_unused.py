@@ -366,3 +366,35 @@ class TestDoctor:
     def test_silent_for_a_fresh_install(self, boost, installed, sandbox):
         _usage(sandbox / ".claude.json", _other())
         assert _unused_checks(_doctor(boost)[1]) == []
+
+
+class TestMcpDoctor:
+    """`boost_doctor` carries the note `boost doctor` prints, uncounted."""
+
+    @staticmethod
+    def _call():
+        from boost_cli.commands import configuration
+        from boost_cli.core import mcp
+        resp = mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "boost_doctor", "arguments": {}}},
+            version="test", registry=configuration.REGISTRY)
+        res = resp["result"]
+        return res["content"][0]["text"], res.get("isError", False)
+
+    def test_a_note_when_one_qualifies(self, boost, old, sandbox):
+        before, err_before = self._call()
+        _usage(sandbox / ".claude.json", _other())
+        after, err_after = self._call()
+        note = ("note: 1 skill linked into Claude Code has no recorded use in "
+                "30 days (%s chars of listing) · `boost decay --unused`"
+                % format(_cost("brainstorming"), ","))
+        assert note in after.splitlines()
+        assert note not in before.splitlines()
+        assert err_after == err_before
+        assert after.splitlines()[-1] == before.splitlines()[-1]
+
+    def test_silent_when_used(self, boost, old, sandbox):
+        _usage(sandbox / ".claude.json",
+               {"brainstorming": {"usageCount": 1, "lastUsedAt": _now()}})
+        assert "no recorded use" not in self._call()[0]

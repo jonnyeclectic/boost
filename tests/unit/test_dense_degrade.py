@@ -444,3 +444,11 @@ class TestTransportHint:
             shards.fetch_manifest(missing)
         assert err.value.hint == shards.transport_hint()
         assert err.value.hint.startswith(shards.TRANSPORT_LEAD)
+
+
+def test_the_rescore_pool_fits_under_the_knn_cap():
+    # The binary pass asks for at least RESCORE_POOL candidates, clamped to
+    # VEC0_K_MAX: raising the pool past the cap would be clamped silently,
+    # and the rescore would re-rank fewer rows than its constant says.
+    from boost_cli.core import dense
+    assert dense.RESCORE_POOL <= dense.VEC0_K_MAX == 4096

@@ -2209,7 +2209,17 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
     # already dropped — the copies are distinct `(tap, path)` keys, so RRF has
     # no reason to treat them as one.
     if dense_hits and bm25_hits:
-        fused = rrf_fuse([bm25_hits, dense_hits], limit=max(k, RRF_K))
+        # Fuse the whole union and cut to `k` only after the dedupe. Cutting
+        # first let mirrored copies spend the page: each dense hit of a mirror
+        # tap ties its BM25 original, the pair takes two of `k` slots and
+        # collapses into one, and a page of mirrors came back at half of `k`.
+        # `boost search` read that short page as every match there was, and
+        # `retrieve_filtered` as the engine running out, so it stopped
+        # widening. Clusters keep their order; a cluster may now be shown by a
+        # better-sourced copy that sat past the old cut, as BM25's own dedupe
+        # already chooses, and the tail fills.
+        fused = rrf_fuse([bm25_hits, dense_hits],
+                         limit=len(bm25_hits) + len(dense_hits))
         hits, engine = dedupe_by_content(_with_content(fused), k), \
             "hybrid RRF (BM25 + dense)"
     elif dense_hits:

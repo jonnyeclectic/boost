@@ -306,3 +306,72 @@ class TestSearchReportsTheTruthEndToEnd:
         assert result is not None
         _hits, label = result
         assert "dense" in label, label
+
+
+class TestFusionFillsThePageAfterDedupe:
+    """Fusion cut the list to ``k`` and only then collapsed byte-identical
+    copies, so a page of mirrored registries came back short of ``k`` while
+    BM25 alone had ``k`` distinct rows. ``boost search`` read the short page
+    as everything there was ("220 matches" at ``--limit 60``, from a pool of
+    240), and :func:`rag.retrieve_filtered` read it as the engine running out
+    and stopped widening."""
+
+    @staticmethod
+    def _wire(monkeypatch, n):
+        from boost_cli.core import dense as dense_mod
+        # BM25: n distinct bodies. Dense: the same n bodies, each found in a
+        # mirror tap, so every dense hit is a copy of a BM25 hit at its rank.
+        bm25 = [_hit("s%03d" % i) for i in range(n)]
+        dense_hits = [_hit("s%03d" % i, tap="mirror") for i in range(n)]
+        # Each engine answers at most the `k` it is asked for, as the real
+        # ones do.
+        monkeypatch.setattr(rag, "ready", lambda: True)
+        monkeypatch.setattr(rag, "retrieve",
+                            lambda _q, k=60, **_kw: list(bm25[:k]))
+        monkeypatch.setattr(dense_mod, "ready", lambda: True)
+        monkeypatch.setattr(dense_mod, "retrieve",
+                            lambda _q, k=60, **_kw: list(dense_hits[:k]))
+        # Fused hits are rebuilt without `content`, so both taps are looked up.
+        monkeypatch.setattr(rag, "content_hashes", lambda: {
+            (tap, "skills/s%03d/SKILL.md" % i): "body-%03d" % i
+            for i in range(n) for tap in ("t", "mirror")})
+
+    @pytest.mark.parametrize("k", [60, 61, 240])
+    def test_a_full_page_of_distinct_rows(self, monkeypatch, k):
+        self._wire(monkeypatch, 300)
+        hits, label = rag.retrieve_any("q", k=k)
+        assert "hybrid" in label.lower()
+        assert _names(hits) == ["s%03d" % i for i in range(k)]
+
+    def test_the_filtered_pool_widens_past_a_mirrored_page(self, monkeypatch):
+        # 300 distinct rows, of which every 20th passes the filter: 15 pass
+        # in all. The old first page was 30 rows, 2 of them passing, and
+        # being shorter than k=60 it stopped the widening there.
+        self._wire(monkeypatch, 300)
+        keep = (lambda e: int(e["name"][1:]) % 20 == 0)
+        hits, _engine, k = rag.retrieve_filtered("q", k=60, want=15, keep=keep)
+        assert sum(1 for h in hits if keep(h["entry"])) == 15
+        assert k == 960
+
+    def test_a_better_sourced_copy_past_the_old_cut_now_shows(self, monkeypatch):
+        # Dense ranks sixty other bodies first and the curated mirror of
+        # BM25's top hit 61st, so the old cut at max(k, 60) dropped it. Now
+        # the cluster keeps its place and is shown by the curated copy, as
+        # BM25's own dedupe chooses.
+        from boost_cli.core import dense as dense_mod
+        bm25 = [_hit("top")] + [_hit("b%02d" % i) for i in range(59)]
+        mirror = _hit("top", tap="mine")
+        mirror["entry"]["curated"] = True
+        dense_hits = [_hit("x%02d" % i, tap="x") for i in range(60)] + [mirror]
+        hashes = {("t", "skills/top/SKILL.md"): "body-top",
+                  ("mine", "skills/top/SKILL.md"): "body-top"}
+        monkeypatch.setattr(rag, "ready", lambda: True)
+        monkeypatch.setattr(rag, "retrieve", lambda _q, k=60, **_kw: bm25[:k])
+        monkeypatch.setattr(dense_mod, "ready", lambda: True)
+        monkeypatch.setattr(dense_mod, "retrieve",
+                            lambda _q, k=60, **_kw: dense_hits)
+        monkeypatch.setattr(rag, "content_hashes", lambda: hashes)
+        hits, _label = rag.retrieve_any("q", k=60)
+        assert (hits[0]["entry"]["name"], hits[0]["entry"]["tap"]) == (
+            "top", "mine")
+        assert len(hits) == 60

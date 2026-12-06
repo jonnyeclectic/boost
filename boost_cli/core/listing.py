@@ -239,6 +239,18 @@ def install_report(before: dict[str, int] | None, after: dict[str, int] | None,
     return install_line(delta, now)
 
 
+def report_after(before: dict[str, int] | None, names: Iterable[str],
+                 reached: bool) -> str | None:
+    """:func:`install_report` for an install that linked ``names``: the
+    listing ``before`` it, re-read for those names alone (:func:`remeasure`).
+
+    The one sequence CLI ``boost install`` and MCP ``boost_install`` share.
+    """
+    if before is None:
+        return None
+    return install_report(before, remeasure(before, names), reached)
+
+
 def doctor_line(now: Listing, where: str) -> str:
     """``boost doctor``'s note: the figure, and what Claude Code does past it."""
     return ("Claude Code's always-loaded skill listing: %s chars across %s in "
