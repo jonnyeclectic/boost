@@ -195,3 +195,65 @@ class TestTheFilterWidensOnMore:
         _hits, _engine, k, more = rag.retrieve_filtered(
             "q", k=60, want=15, keep=lambda e: False)
         assert (k, more) == (rounds, False)
+
+
+SCOPE = [_hit("s0001")["entry"]]
+
+
+class TestAScopeTheGlobalPassMissed:
+    """``entries`` narrows the corpus, and a dense pass that scored the whole
+    store (dense.SCOPE_EXACT_MAX, or a store that is not quantized) filters
+    its nearest pool down to the scope. That can leave nothing while the
+    scope's rows sit further out: a larger k reaches them, so it widens. A
+    BM25 that has nothing to say (every non-ASCII query) leaves dense alone."""
+
+    def _wire(self, monkeypatch, reach, found_at=None):
+        from boost_cli.core import dense as dense_mod
+        monkeypatch.setattr(rag, "ready", lambda: True)
+        monkeypatch.setattr(rag, "retrieve", lambda _q, k=60, **_kw: [])
+        monkeypatch.setattr(dense_mod, "ready", lambda: True)
+
+        def fake(_q, k=60, report=None, **_kw):
+            if report is not None:
+                report.update(reach)
+            return [_hit("s0001")] if found_at and k >= found_at else []
+        monkeypatch.setattr(dense_mod, "retrieve", fake)
+        monkeypatch.setattr(rag, "content_hashes", lambda: {
+            ("t", "skills/s0001/SKILL.md"): "body-0001"})
+
+    @pytest.mark.parametrize(("reach", "want"), [
+        ({"end": False, "clamped": False}, {"more": True, "widen": True}),
+        ({"end": True, "clamped": False}, {"more": False, "widen": False}),
+        ({"end": False, "clamped": True}, {"more": True, "widen": False}),
+        ({}, {"more": False, "widen": False}),       # a stub that says nothing
+    ])
+    def test_an_empty_scoped_pass(self, monkeypatch, reach, want):
+        self._wire(monkeypatch, reach)
+        assert _report(60, entries=SCOPE) == (0, want)
+
+    def test_the_whole_catalogue_is_unchanged(self, monkeypatch):
+        """Unnarrowed, an empty dense list is a thin index, not a reason to
+        widen (retrieve_any's empty-list comment)."""
+        self._wire(monkeypatch, {"end": False, "clamped": False})
+        assert _report(60) == (0, {"more": False, "widen": False})
+
+    def test_the_filter_widens_until_it_reaches_them(self, monkeypatch):
+        self._wire(monkeypatch, {"end": False, "clamped": False},
+                   found_at=960)
+        hits, _engine, k, _more = rag.retrieve_filtered(
+            "q", k=60, want=1, keep=lambda e: True, entries=SCOPE)
+        assert ([h["entry"]["name"] for h in hits], k) == (["s0001"], 960)
+
+    def test_no_dense_ranking_is_not_a_reason_to_widen(self, monkeypatch):
+        """None is no dense ranking at all (a MATCH this sqlite-vec build
+        rejects), whatever it wrote to its reach before giving up: BM25
+        answered alone, and BM25 dedupes its whole ranking."""
+        from boost_cli.core import dense as dense_mod
+        self._wire(monkeypatch, {})
+
+        def gave_up(_q, k=60, report=None, **_kw):
+            report.update(end=False, clamped=False)
+        monkeypatch.setattr(dense_mod, "retrieve", gave_up)
+        assert _report(60, entries=SCOPE) == (0, {"more": False,
+                                                  "widen": False})
+

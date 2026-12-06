@@ -102,7 +102,8 @@ class TestTapFilter:
                   "--tap", "extra-tap")
         assert ("no matches for 'workflow' in category 'testing' from tap "
                 "'extra-tap'" in r.out)
-        assert "drop --category or --tap" in r.out
+        # Nothing in the tap matched, so only --tap widens the search.
+        assert "drop --tap to widen the search" in r.out
 
 
 class TestOwnerFilter:
@@ -136,6 +137,15 @@ def _args(**kw):
 
 _ROWS = ({"tap": "acme/one"}, {"tap": "acme/two"}, {"tap": "zed/one"},
          {"tap": "local"})
+
+
+@pytest.mark.parametrize(("kw", "want"), [
+    ({"tap": "t"}, "--tap"), ({"owner": "acme"}, "--owner"),
+    ({"tap": "t", "owner": "acme", "category": "testing"}, "--tap or --owner"),
+])
+def test_the_source_flags_leave_the_category_out(kw, want):
+    from boost_cli.commands import discovery
+    assert discovery._source_flags(_args(**kw)) == want
 
 
 class TestSearchFilter:
@@ -389,3 +399,36 @@ class TestScopedEmptyStates:
         assert "none of the top" in flat
         assert "or drop --category" in flat
         assert "--category or --tap" not in flat
+
+    def test_nothing_in_the_tap_names_only_the_tap(self, boost, two_taps):
+        """Nothing in the tap matched, so dropping --category returns the
+        same empty page: only the source flag widens the search."""
+        r = boost("search", "jira", "--tap", "extra-tap",
+                  "--category", "testing")
+        flat = self._flat(r)
+        assert "drop --tap to widen the search" in flat
+        assert "--category or --tap" not in flat
+
+
+class TestANarrowedSearchWidens:
+    """A narrowed search the global dense pass answered (a store that is not
+    quantized, or a scope past dense.SCOPE_EXACT_MAX) can find none of the
+    scope's rows in the store's nearest pool. The engine says a larger k
+    reaches further, and the search must ask, with or without --category."""
+
+    def test_without_a_category(self, boost, two_taps, monkeypatch):
+        from boost_cli.core import rag
+        asked = []
+
+        def far(query, k=60, entries=None, report=None, **_kw):
+            asked.append(k)
+            hits = [{"entry": e, "score": 1.0, "snippet": ""}
+                    for e in entries or () if e["name"] == "python-style"]
+            if report is not None:
+                report.update(more=True, widen=k < 960)
+            return (hits if k >= 960 else []), "hybrid RRF (BM25 + dense)"
+        monkeypatch.setattr(rag, "retrieve_any", far)
+        r = boost("search", "代码审查", "--tap", "extra-tap")
+        assert "python-style" in r.out
+        assert asked == [60, 240, 960]
+

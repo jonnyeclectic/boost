@@ -2325,16 +2325,26 @@ def _knn_scoped(con: sqlite3.Connection, qblob: bytes, pool: int,
             % ",".join("?" * len(batch)), [vid for vid, _d in batch]))
         for vid, dist in batch:
             walked += 1
-            vkey = hashlib.sha256(blobs[vid]).digest()[:16]
+            blob = blobs.get(vid)
+            if blob is None:
+                # Deleted since the scoring read: a build or shard import
+                # committed between this search's two statements.
+                continue
+            vkey = hashlib.sha256(blob).digest()[:16]
             if per.get(vkey, 0) >= MAX_PER_VECTOR:
                 continue
             per[vkey] = per.get(vkey, 0) + 1
             ranked.append((vid, dist, vkey))
             if len(ranked) >= limit:
                 break
+    # One past the pool, so a cut is visible: a vector backs a chunk in each
+    # scoped tap holding its text, and a walk that reached the last vector
+    # has not reached the last row when `_expand` cut some.
+    rows = _expand(con, ranked, pool + 1, taps)
     if reach is not None:
-        reach.update(end=walked >= len(scored), clamped=limit < pool)
-    return _expand(con, ranked, pool, taps)
+        reach.update(end=walked >= len(scored) and len(rows) <= pool,
+                     clamped=limit < pool)
+    return rows[:pool]
 
 
 def entry_vectors(entry_keys: list[tuple[str, str]],

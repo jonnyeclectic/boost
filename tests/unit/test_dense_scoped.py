@@ -361,3 +361,70 @@ class TestThroughRetrieve:
         monkeypatch.setattr(dense, "_connect", lambda: _NoMatch(real()))
         assert dense.retrieve("skill-05", k=5, entries=B_SCOPE)
         assert dense.retrieve("skill-05", k=5, entries=ENTRIES) is None
+
+
+TWO = ["a/skills", "b/skills"]
+
+
+class TestTheEndIsTheScopesEnd:
+    """``end`` says the scope has no rows past this answer. A vector backs a
+    chunk in each tap holding its text, and `_expand` cuts at ``pool``
+    chunks, so a walk that reached the last vector can still leave rows."""
+
+    def _counts(self, con):
+        col = dense._vid_col(con)
+        return con.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT %s) FROM chunks "  # noqa: S608  column name from _vid_col
+            "WHERE tap IN (?, ?)" % col, TWO).fetchone()
+
+    def test_rows_cut_by_the_pool_are_not_the_end(self, store):
+        chunks, vectors = self._counts(store)
+        assert chunks > vectors, "the scope must share vectors between taps"
+        reach: dict = {}
+        rows = dense._knn_scoped(store, _q("skill-05"), vectors, TWO, reach)
+        assert len(rows) == vectors
+        assert reach == {"end": False, "clamped": False}
+
+    def test_every_row_is_the_end(self, store):
+        chunks, _vectors = self._counts(store)
+        reach: dict = {}
+        rows = dense._knn_scoped(store, _q("skill-05"), chunks, TWO, reach)
+        assert len(rows) == chunks
+        assert reach == {"end": True, "clamped": False}
+
+
+class _Vanishing:
+    """A connection whose ``vec_raw`` loses one row between the scoring read
+    and the blob read, as a concurrent `dense.build` or shard import deletes
+    rows between two statements of a search."""
+
+    def __init__(self, con, vid):
+        self._con, self._vid = con, vid
+
+    def __getattr__(self, name):
+        return getattr(self._con, name)
+
+    def execute(self, sql, *args):
+        cur = self._con.execute(sql, *args)
+        if "vec_distance_cosine" not in sql:
+            return cur
+        rows = cur.fetchall()
+        self._con.execute("DELETE FROM vec_raw WHERE id = ?", (self._vid,))
+
+        class _Rows:
+            def fetchall(self):
+                return rows
+        return _Rows()
+
+
+def test_a_row_deleted_mid_search_is_skipped(store):
+    col = dense._vid_col(store)
+    (vid,) = store.execute(
+        "SELECT %s FROM chunks WHERE tap = 'z/skills' "  # noqa: S608  column name from _vid_col
+        "AND path LIKE 'skills/skill-01/%%'" % col).fetchone()
+    reach: dict = {}
+    rows = dense._knn_scoped(_Vanishing(store, vid), _q("skill-01"), 60,
+                             ["z/skills"], reach)
+    names = [n for _t, n in _where(store, rows)]
+    assert names and "skill-01" not in names
+

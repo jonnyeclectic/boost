@@ -203,12 +203,15 @@ def cmd_search(argv):
         scope = catalog.source_scope(args.tap, args.owner)
         scoped = scope is not None
         keep = _category_filter(args)
-        if keep is not None:
+        if keep is not None or scoped:
             # Widen until --limit rows survive the filter: filtering one
             # page of `k` returned 10 of a category's 20 matches against a
-            # --limit of 15, the rest sitting past the cut unmentioned.
+            # --limit of 15, the rest sitting past the cut unmentioned. A
+            # scope widens too: a dense pass over the whole store can hold
+            # none of a tap's rows in its first pool.
             hits, engine, k, more = rag.retrieve_filtered(
-                query, k=k, want=args.limit, keep=keep, entries=scope,
+                query, k=k, want=args.limit, keep=keep or _any_entry,
+                entries=scope,
                 collapse_near_duplicates=args.collapse_dupes)
         else:
             report: dict = {}
@@ -311,7 +314,7 @@ def cmd_search(argv):
             # nor `boost discover` (GitHub, not these taps) would be known.
             print(out.empty_state(
                 "no matches for %r %s" % (query, _filter_words(args)),
-                "drop %s to widen the search" % _filter_flags(args)))
+                "drop %s to widen the search" % _source_flags(args)))
             _note_dropped_terms(dropped)
         else:
             # The standardized ○/→ empty state, so "nothing here" reads the same
@@ -504,6 +507,18 @@ def _filter_words(args) -> str:
     if args.owner:
         parts.append("by owner %r" % args.owner)
     return " ".join(parts)
+
+
+def _any_entry(_entry: dict) -> bool:
+    """`retrieve_filtered`'s ``keep`` for a scope with no --category."""
+    return True
+
+
+def _source_flags(args) -> str:
+    """The source flags to drop when nothing in the scope matched: dropping
+    --category returns the same empty page."""
+    return " or ".join(f for f, v in (("--tap", args.tap),
+                                      ("--owner", args.owner)) if v)
 
 
 def _filter_flags(args) -> str:
