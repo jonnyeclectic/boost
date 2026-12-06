@@ -147,6 +147,18 @@ class TestTheSearch:
         assert "retrieved" not in r.out
         assert "install:" not in r.err
 
+    def test_a_script_the_index_cannot_read_keeps_the_count_and_install(
+            self, boost, knn):
+        # BM25 keeps ASCII runs only, so a Chinese query always reaches dense
+        # alone. That is the index's blind spot, not a sign nothing matched:
+        # `小红书笔记` got a relevant top hit, so it keeps today's count line
+        # and the install half of the hint.
+        r = boost("search", "小红书笔记")
+        flat = " ".join(r.out.split())
+        assert "by meaning only" not in flat
+        assert "matches" in flat or "retrieved" in flat
+        assert "install:" in r.err
+
     def test_a_query_of_common_words_is_not_told_to_respell(self, boost, knn):
         r = boost("search", "how", "to")
         flat = " ".join(r.out.split())

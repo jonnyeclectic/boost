@@ -309,8 +309,11 @@ def cmd_search(argv):
     # means the BM25 index was built and consulted, so dense answering alone
     # can only mean BM25 matched nothing: the rows are k-NN's nearest, which
     # exist for any query. Measured: "asdfghjkl qwertyuiop" read "59 matches"
-    # and, piped, offered to install the top row.
-    meaning_only = use_rag and engine == rag.DENSE_ONLY_ENGINE
+    # and, piped, offered to install the top row. Not for a query in a script
+    # the index cannot read: BM25 keeps ASCII runs only, so `小红书笔记` always
+    # reaches dense alone, and its relevant top hit is no keyboard mash.
+    meaning_only = (use_rag and engine == rag.DENSE_ONLY_ENGINE
+                    and not mcp.has_non_ascii_letter(query.split()))
     if args.smart:
         reranked = None
         if ai.available():
