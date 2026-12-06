@@ -289,9 +289,15 @@ def cmd_search(argv):
             # cap, so a match in the category may sit past it, and "it
             # matches outside that category" would be a claim about the
             # whole catalogue made from one page of it.
+            # Narrowed before ranking, every one of those matches came from
+            # the scope, so it names the scope and only --category failed.
             print(out.empty_state(
-                "none of the top %d matches for %r are %s"
-                % (matched_before_filter, query, _filter_words(args)),
+                "none of the top %d matches for %s are %s"
+                % (matched_before_filter,
+                   "%r %s" % (query, _source_words(args)) if scoped
+                   else repr(query),
+                   "in category %r" % args.category if scoped
+                   else _filter_words(args)),
                 "narrow the query so those items rank higher, or drop %s"
                 % ("--category" if scoped else _filter_flags(args))))
             _note_dropped_terms(dropped)
@@ -499,14 +505,16 @@ def _search_filter(args):
 
 def _filter_words(args) -> str:
     """The active filters as a phrase: "in category 'x' from tap 'y'"."""
-    parts = []
-    if args.category:
-        parts.append("in category %r" % args.category)
-    if args.tap:
-        parts.append("from tap %r" % args.tap)
-    if args.owner:
-        parts.append("by owner %r" % args.owner)
-    return " ".join(parts)
+    return " ".join(filter(None, (
+        "in category %r" % args.category if args.category else "",
+        _source_words(args))))
+
+
+def _source_words(args) -> str:
+    """The source filters as a phrase: "from tap 'y' by owner 'z'"."""
+    return " ".join(filter(None, (
+        "from tap %r" % args.tap if args.tap else "",
+        "by owner %r" % args.owner if args.owner else "")))
 
 
 def _any_entry(_entry: dict) -> bool:

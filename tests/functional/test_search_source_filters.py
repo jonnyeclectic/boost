@@ -139,6 +139,20 @@ _ROWS = ({"tap": "acme/one"}, {"tap": "acme/two"}, {"tap": "zed/one"},
          {"tap": "local"})
 
 
+@pytest.mark.parametrize(("kw", "words", "source"), [
+    ({"category": "testing"}, "in category 'testing'", ""),
+    ({"tap": "t"}, "from tap 't'", "from tap 't'"),
+    ({"owner": "acme"}, "by owner 'acme'", "by owner 'acme'"),
+    ({"category": "testing", "tap": "t", "owner": "acme"},
+     "in category 'testing' from tap 't' by owner 'acme'",
+     "from tap 't' by owner 'acme'"),
+])
+def test_the_filter_phrases(kw, words, source):
+    from boost_cli.commands import discovery
+    assert discovery._filter_words(_args(**kw)) == words
+    assert discovery._source_words(_args(**kw)) == source
+
+
 @pytest.mark.parametrize(("kw", "want"), [
     ({"tap": "t"}, "--tap"), ({"owner": "acme"}, "--owner"),
     ({"tap": "t", "owner": "acme", "category": "testing"}, "--tap or --owner"),
@@ -397,6 +411,9 @@ class TestScopedEmptyStates:
                   "--category", "testing")
         flat = self._flat(r)
         assert "none of the top" in flat
+        # Every match came from the tap; only the category failed.
+        assert ("matches for 'commit' from tap 'extra-tap' are in category "
+                "'testing'" in flat)
         assert "or drop --category" in flat
         assert "--category or --tap" not in flat
 
