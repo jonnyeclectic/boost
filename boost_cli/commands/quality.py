@@ -50,6 +50,7 @@ from ..core import (
     scopes,
     staleness,
     store,
+    usage,
     util,
 )
 from ..core import output as out
@@ -1618,11 +1619,20 @@ def cmd_doctor(argv):
     # the model and the user's settings, so boost states the figure and no
     # verdict (core/listing.py). Every skill in the dir counts, boost's or not.
     listed_in = listing.claude_skills_dir() if agents_ok else None
+    costs: dict[Path, dict[str, int]] = {}
     if listed_in is not None:
-        now = listing.total(listing.measure(listed_in))
+        costs[listed_in] = listing.measure(listed_in)
+        now = listing.total(costs[listed_in])
         if now.count:
             rep.note("skill-listing",
                      listing.doctor_line(now, paths.tilde(listed_in)), wrap=True)
+    # Also a note: it names candidates, and a skill unused for a month may
+    # still be wanted. Silent without Claude Code's usage data; every Claude
+    # Code profile boost links into is asked, claude-code's from `costs`.
+    unused = (usage.doctor_note(skills, usage.profiles(), costs,
+                                usage.now_ms()) if agents_ok else None)
+    if unused:
+        rep.note("unused-skills", unused, wrap=True)
 
     try:
         prereq_rows = prereq.for_installed()
@@ -2213,12 +2223,74 @@ def cmd_fingerprint(argv):
     return 0
 
 
+def _decay_unused(days: int, as_json: bool) -> int:
+    """`boost decay --unused`: user-scope skills linked into Claude Code with
+    no recorded use in ``days`` days (core/usage.py).
+
+    Exit 0 whatever it finds, as `decay` does: it reports and never gates.
+    Without usage data it says so in one line rather than calling every
+    skill unused. Every Claude Code profile boost links into is read.
+    """
+    profs = usage.profiles()
+    skills = usage.linked(lockfile.installed(), [p.skills for p in profs])
+    found = {p.skills: usage.read(p.config) for p in profs}
+    has_data = any(m is not None for m in found.values())
+    sources = [paths.tilde(p.config) for p in profs]
+    rep = usage.Report([], 0)
+    if has_data:
+        rep = usage.report(found, skills, usage.cutoff(days, usage.now_ms()))
+    if as_json:
+        print(json.dumps(usage.as_json(has_data, sources, days, rep)))
+        return 0
+    if not skills:
+        print(out.empty_state(usage.NOT_LINKED))
+    elif not has_data:
+        # One line, unwrapped: it carries paths, which are data.
+        out.info(usage.no_data_line(sources))
+    else:
+        _print_unused(rep, days)
+    return 0
+
+
+def _print_unused(rep: usage.Report, days: int) -> None:
+    """`boost decay --unused`'s table and the lines after it."""
+    if rep.rows:
+        now = usage.now_ms()
+        out.table([(r.name, usage.age_cell(r.since, now),
+                    usage.last_cell(r.last_used), format(r.chars, ","))
+                   for r in rep.rows],
+                  headers=("SKILL", "INSTALLED", "LAST USED", "LISTING"),
+                  whole=("SKILL",))  # `boost uninstall <name>`
+        out.info(usage.summary_line(rep, days), wrap=True)
+    else:
+        print(out.empty_state(usage.none_line(days)))
+    if rep.too_new:
+        out.info(usage.too_new_line(rep.too_new, days), wrap=True)
+    if rep.unknown:
+        out.info(usage.unknown_line(rep.unknown), wrap=True)
+    if rep.rows:
+        out.dim("  " + usage.HINT, wrap=True)
+
+
 def cmd_decay(argv):
     ap = cliparse.parser(
         prog="boost decay",
         description="Flag skills irrelevant to your current stack")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--unused", action="store_true",
+                    help="list skills linked into Claude Code with no recent "
+                         "use in %s, and what they cost its skill listing"
+                         % usage.SOURCE)
+    ap.add_argument("--days", type=util.positive_int, metavar="N",
+                    help="with --unused: how recent a use must be to count, "
+                         "and how long a skill must have been installed and "
+                         "linked to be judged (default %d)"
+                         % usage.DEFAULT_DAYS)
     args = ap.parse_args(argv)
+    if args.days is not None and not args.unused:
+        ap.error("--days needs --unused")
+    if args.unused:
+        return _decay_unused(args.days or usage.DEFAULT_DAYS, args.json)
 
     rows = _decay_rows(scopes.project_dir())
     if args.json:
