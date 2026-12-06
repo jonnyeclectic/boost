@@ -257,11 +257,23 @@ def cmd_search(argv):
         out.warn("--skills-sh is ignored with --json (its output is a list "
                  "of local hits)", wrap=True, stream=sys.stderr)
     if not scored:
+        # The final miss below, on a machine holding only boost's own tap
+        # (which the no-taps error counts): the search read two built-in
+        # items, so it is a setup state, as mcp.no_results says, not a miss
+        # to take to GitHub. One test for both outputs, so they agree.
+        setup_state = (not ignored and not (dropped and not rag.tokenize(query))
+                       and not matched_before_filter and not scoped
+                       and not builtin.configured_tap_count())
+        untapped = ("no matches for %r — nothing is tapped yet, so only "
+                    "boost's own built-in items were searched" % query)
         if args.as_json:
             print(json.dumps([]))
             _warn_dropped_terms(dropped)
             if ignored:
                 out.warn("no searchable terms in %r — %s" % (query, _IGNORED_RULE),
+                         wrap=True, stream=sys.stderr)
+            if setup_state:
+                out.warn("%s; %s" % (untapped, config.setup_hint()),
                          wrap=True, stream=sys.stderr)
             return 0
         if ignored:
@@ -321,6 +333,9 @@ def cmd_search(argv):
             print(out.empty_state(
                 "no matches for %r %s" % (query, _filter_words(args)),
                 "drop %s to widen the search" % _source_flags(args)))
+            _note_dropped_terms(dropped)
+        elif setup_state:
+            print(out.empty_state(untapped, config.setup_hint()))
             _note_dropped_terms(dropped)
         else:
             # The standardized ○/→ empty state, so "nothing here" reads the same
