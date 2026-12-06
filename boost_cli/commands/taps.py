@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from typing import cast
@@ -501,6 +502,48 @@ def _tap_updated_display(raw: str | None) -> str:
 # YYYY-MM-DD it replaces, so the column does not move.
 NOT_CLONED = "not cloned"
 
+#: How many `git log -1` children `boost taps` keeps running at once. One per
+#: tap, serially, was ~6 s of the command on a 471-tap install (measured
+#: inside the macOS sandbox, which inflates spawns): 5.91 s serial, 0.95 s at
+#: eight, 0.80 s at sixteen, identical output. Local and short, so not
+#: `registry.tap_jobs`, which is a politeness bound on someone else's server.
+DATE_JOBS = 8
+
+
+def _undated_cell(cloned: bool, pin: str | None) -> str | None:
+    """The UPDATED cell of a row that does not print a date, else ``None``.
+
+    A pinned tap reads as its commit rather than its date: the date of a
+    clone held still is not what the user needs to know about it, and a tap
+    that `boost update` deliberately skips should say why on the line the
+    user is already reading. A tap with no clone at all outranks both: its
+    row is served from the cached catalogue (`catalog.load_tap` keeps a
+    stale cache on purpose), and a date there vouched for a clone that
+    `boost doctor` was simultaneously reporting missing.
+
+    `cmd_taps` asks this before reading a date as well as when it prints the
+    cell, so the two cannot drift: a date read for a row that prints
+    something else is thrown away -- for a pinned clone, a `git log` spawned
+    for nothing, 285 of 471 on a real install.
+    """
+    if not cloned:
+        return NOT_CLONED
+    if pin:
+        return "@%s" % pin[:7]
+    return None
+
+
+def _tap_dates(taps: list[registry.Tap]) -> list[str | None]:
+    """:func:`_tap_updated` for each tap, in order, :data:`DATE_JOBS` at once.
+
+    `pool.map` yields in call order whatever the completion order (the
+    guarantee `registry.add_many` relies on), so a date lands on its own row.
+    """
+    if not taps:
+        return []
+    with ThreadPoolExecutor(max_workers=min(DATE_JOBS, len(taps))) as pool:
+        return list(pool.map(_tap_updated, taps))
+
 
 def cmd_taps(argv) -> int:
     """boost taps [--json]"""
@@ -511,20 +554,30 @@ def cmd_taps(argv) -> int:
                    help="machine-readable output")
     args = p.parse_args(argv)
 
+    # Every catalogue is loaded before any date is read, as the serial loop
+    # did tap by tap: a rescan rewrites the cache file `_tap_updated` falls
+    # back to when git has no answer.
+    loaded = [(tap, len(catalog.load_tap(tap)), tap.is_cloned)
+              for tap in registry.list_taps()]
+    # A date is read only where the output prints one: every row of --json,
+    # and the table's rows that `_undated_cell` leaves to a date.
+    wanted = [i for i, (tap, _n, cloned) in enumerate(loaded)
+              if args.json or _undated_cell(cloned, tap.pin or None) is None]
+    dates = dict(zip(wanted, _tap_dates([loaded[i][0] for i in wanted]),
+                     strict=True))
     taps = []
     total = 0
-    for tap in registry.list_taps():
-        items = catalog.load_tap(tap)
-        total += len(items)
+    for i, (tap, n, cloned) in enumerate(loaded):
+        total += n
         taps.append({"name": tap.name, "url": tap.url, "curated": tap.curated,
                      # "items", not "skills": a tap can carry rules and
                      # workflows too (see `cmd_tap`, which already prints
                      # "items" for the same count). "skills" stays as a
                      # deprecated alias so an existing JSON consumer of
                      # `boost taps --json` does not break.
-                     "items": len(items), "skills": len(items),
-                     "updated": _tap_updated(tap), "pin": tap.pin or None,
-                     "cloned": tap.is_cloned})
+                     "items": n, "skills": n,
+                     "updated": dates.get(i), "pin": tap.pin or None,
+                     "cloned": cloned})
     if args.json:
         print(json.dumps(taps, indent=2))
         return 0
@@ -534,17 +587,12 @@ def cmd_taps(argv) -> int:
             hint=config.setup_hint(),
             wrap=True))
         return 0
-    # A pinned tap reads as its commit rather than its date: the date of a
-    # clone held still is not what the user needs to know about it, and a tap
-    # that `boost update` deliberately skips should say why on the line the
-    # user is already reading. A tap with no clone at all outranks both: its
-    # row is served from the cached catalogue (`catalog.load_tap` keeps a
-    # stale cache on purpose), and a date there vouched for a clone that
-    # `boost doctor` was simultaneously reporting missing.
+    # A pinned clone reads as its commit and a missing one as NOT_CLONED
+    # (`_undated_cell` says why); every other row reads as its date.
     rows = [(t["name"], str(t["items"]),
-             NOT_CLONED if not t["cloned"]
-             else "@%s" % str(t["pin"])[:7] if t["pin"]
-             else _tap_updated_display(cast("str | None", t["updated"])),
+             _undated_cell(cast(bool, t["cloned"]),
+                           cast("str | None", t["pin"]))
+             or _tap_updated_display(cast("str | None", t["updated"])),
              "★" if t["curated"] else "", out.role(_tilde(t["url"]), "muted"))
             for t in taps]
     # NAME is the argument `untap`/`update` take; the URL beside it is chrome
