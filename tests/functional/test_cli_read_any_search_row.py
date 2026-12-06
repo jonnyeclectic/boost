@@ -22,7 +22,8 @@ import subprocess
 
 import pytest
 
-from boost_cli.core import catalog, lockfile
+from boost_cli.commands import configuration
+from boost_cli.core import catalog, lockfile, mcp
 
 READERS = ("cat", "info", "preview", "deps")
 
@@ -187,6 +188,53 @@ class TestAnInstalledTwinDoesNotWin:
         mine = dup("info", "deploy", "--path", "commands")
         assert "Deploy to staging" in mine.out
         assert "not installed" not in mine.out
+
+
+class TestQuarantineHoldsUnderPath:
+    """When ``--path`` names the installed copy, the installed route answers,
+    so a quarantined item stays refused exactly as it is without the flag —
+    the search footer prints this form, and an agent will run it."""
+
+    @pytest.mark.parametrize("cmd", ("cat", "preview", "deps"))
+    def test_the_installed_copy_stays_quarantined(self, dup, cmd):
+        dup("install", "deploy", "--path", "commands")
+        dup("quarantine", "deploy")
+        assert "quarantined" in dup("cat", "deploy", expect=1).err
+        r = dup(cmd, "deploy", "--path", "commands", expect=1)
+        assert "quarantined" in r.err
+        assert "Deploy body one." not in r.out
+
+    def test_the_other_copy_still_reads(self, dup):
+        dup("install", "deploy", "--path", "commands")
+        dup("quarantine", "deploy")
+        r = dup("cat", "deploy", "--path", "tools/commands")
+        assert "Deploy body two." in r.out
+
+    def test_boost_read_with_a_path_stays_quarantined(self, dup):
+        dup("install", "deploy", "--path", "commands")
+        dup("quarantine", "deploy")
+        resp = mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "boost_read",
+                        "arguments": {"name": "deploy", "path": "commands"}}},
+            version="test", registry=configuration.REGISTRY)
+        text = resp["result"]["content"][0]["text"]
+        assert resp["result"].get("isError") is True
+        assert "quarantined" in text
+        assert "Deploy body one." not in text
+
+    def test_boost_read_says_installed_only_for_the_installed_workflow(
+            self, dup):
+        # A workflow's lock record carries `source_file`, not `source_dir`,
+        # so comparing `source_dir` called every same-tap twin installed.
+        dup("install", "deploy", "--path", "commands")
+        mine, _ = configuration._mcp_tool(
+            "boost_read", {"name": "deploy", "path": "commands"})
+        other, _ = configuration._mcp_tool(
+            "boost_read", {"name": "deploy", "path": "tools/commands"})
+        assert "installed: yes" in mine
+        assert "installed: no" in other
+        assert "Deploy body two." in other
 
 
 class TestTheSearchFooter:

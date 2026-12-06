@@ -79,6 +79,17 @@ def _this_copy(rec: dict | None, row: dict) -> dict | None:
     return rec if found is not None and moved is None else None
 
 
+def _is_installed_copy(name: str, row: dict) -> bool:
+    """True when catalog ``row`` is the copy of ``name`` that is installed.
+
+    The kind is matched here, so a skill and a workflow sharing a name in one
+    tap never stand in for each other.
+    """
+    found = integrity.find_installed(name)
+    return (found is not None and found[0] == (row.get("kind") or "skill")
+            and _this_copy(found[1], row) is not None)
+
+
 def _resolve_skill_md(name: str):
     """Locate a skill's SKILL.md — installed store first, then tap clones.
 
@@ -176,9 +187,14 @@ def _resolve_text(name: str, path: str | None = None):
     (boost_read's rule). It filters catalog rows by ``rel_dir``, exactly as
     `install --path` does (:func:`catalog.resolve_one`); it is never joined
     onto a disk path, so a ``../`` in it matches no row and reads nothing.
+    When the copy named IS the installed one, the installed route answers, so
+    quarantine and digest enforcement hold under ``--path`` exactly as they
+    do without it — the search footer prints this form for an agent to run.
     """
     if path:
         cat = catalog.resolve_one(name, path=path)
+        if _is_installed_copy(name, cat):
+            return _resolve_text("%s:%s" % (cat["tap"], cat["name"]))
         return (_read(store.source_file_for(cat)), cat.get("kind") or "skill",
                 None, cat)
     qualifier, bare = catalog.split_name(name)

@@ -1985,25 +1985,23 @@ def _tool_read(args: dict):
     if path:
         # A `path` names one tap copy, so that copy is what is served — even
         # when the other one is installed, or there would be no way to read
-        # the copy an agent is deciding whether to switch to.
+        # the copy an agent is deciding whether to switch to. When it IS the
+        # installed copy, the shared route below answers, as `boost cat
+        # --path` does, so quarantine and digest enforcement hold here too.
+        # "Installed" is judged by `info._is_installed_copy`, which pairs a
+        # workflow's `source_file` as well as a skill's `source_dir`: a
+        # `source_dir` test alone called every workflow twin installed.
         cat = catalog.resolve_one(name, path=path)
-        source = store.source_file_for(cat)
-        text = info._read(source)
-        # "installed" must describe *this* copy: with a/twin installed, a read
-        # of b/twin said "installed: yes" over text that is not on disk. An
-        # older record without `source_dir` falls back to the tap alone.
-        found = integrity.find_installed(name)
-        rec = found[1] if found is not None else None
-        here = (rec is not None and rec.get("tap") == cat.get("tap")
-                and rec.get("source_dir", cat.get("rel_dir"))
-                == cat.get("rel_dir"))
-        kind = cat.get("kind") or "skill"
-        sdir = (_installed_skill_dir(name) if here else source.parent) \
-            if kind == "skill" else None
-        return mcp.read_reply(name, text, kind=kind,
-                              installed=here, where=_installed_where(found),
-                              held=mcp.held_line(name, rec),
-                              **_companions(sdir)), False
+        if not info._is_installed_copy(name, cat):
+            source = store.source_file_for(cat)
+            found = integrity.find_installed(name)
+            kind = cat.get("kind") or "skill"
+            return mcp.read_reply(
+                name, info._read(source), kind=kind, installed=False,
+                where=_installed_where(found),
+                held=mcp.held_line(name, found[1] if found else None),
+                **_companions(source.parent if kind == "skill" else None)), \
+                False
     text, kind, lock, cat = info._resolve_text(name)
     sdir = None
     if kind == "skill":
