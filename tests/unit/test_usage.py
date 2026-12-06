@@ -37,7 +37,7 @@ def _hermetic(sandbox):
 
 
 def _iso(ms: int) -> str:
-    return util.iso_from_epoch(ms / 1000)
+    return usage._iso(ms)
 
 
 def _rec(count=1, last=NOW):
@@ -64,6 +64,17 @@ class TestConstants:
         assert _iso(usage.MAX_MS) == "9999-12-31T23:59:59Z"
         assert _iso(usage.MIN_MS) == "2001-09-09T01:46:40Z"
         assert _iso(NOW) == "2026-12-06T00:00:00Z"
+
+    def test_the_bounds_render_without_the_platform_clock(self, monkeypatch):
+        # Windows' fromtimestamp raises OSError past year 3000, and
+        # MAX_MS accepts year 9999: a far-future lastUsedAt must render,
+        # not crash `decay --unused`.
+        def windows(_when):
+            raise OSError(22, "Invalid argument")
+        monkeypatch.setattr(util, "iso_from_epoch", windows)
+        assert usage._iso(usage.MAX_MS) == "9999-12-31T23:59:59Z"
+        assert usage._iso(32_536_850_000_000) == "3001-01-19T21:53:20Z"
+        assert usage._iso(NOW + 999) == "2026-12-06T00:00:00Z"
 
 
 class TestConfigPath:
