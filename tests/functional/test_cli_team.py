@@ -25,6 +25,10 @@ from boost_cli.core import journal, lockfile, paths
 
 USER = getpass.getuser()
 
+# What a --json payload says when a prompt declined itself for want of a TTY.
+NO_TTY = ("stdin is not a terminal — pass -y or set BOOST_ASSUME_YES=1 "
+          "to skip this prompt")
+
 
 class _FakeTtyStdin(io.StringIO):
     """Scripted stdin that claims to be a terminal, so prompts actually fire."""
@@ -402,7 +406,9 @@ class TestCohort:
         monkeypatch.delenv("BOOST_ASSUME_YES")
         cancelled = boost("cohort", "delete", "pilot", "--json", expect=1)
         assert json.loads(cancelled.out) == {
-            "name": "pilot", "deleted": False, "cancelled": True}
+            "name": "pilot", "deleted": False, "cancelled": True,
+            "reason": NO_TTY}
+        assert "pass -y" in cancelled.err
         monkeypatch.setenv("BOOST_ASSUME_YES", "1")
         deleted = boost("cohort", "delete", "pilot", "--json")
         assert json.loads(deleted.out) == {"name": "pilot", "deleted": True}
@@ -864,17 +870,21 @@ class TestProfile:
         boost("profile", "save", "solo")
         boost("install", "cowboy-coding")
         monkeypatch.delenv("BOOST_ASSUME_YES")
-        r = json.loads(boost("profile", "use", "solo", "--prune",
-                             "--json").out)
+        res = boost("profile", "use", "solo", "--prune", "--json")
+        r = json.loads(res.out)
         assert r["kept_extras"] is True
         assert r["uninstalled"] == []
+        assert r["reason"] == NO_TTY
+        assert "pass -y" in res.err
 
     def test_delete_json(self, boost, installed, monkeypatch):
         boost("profile", "save", "gone")
         monkeypatch.delenv("BOOST_ASSUME_YES")
         cancelled = boost("profile", "delete", "gone", "--json", expect=1)
         assert json.loads(cancelled.out) == {
-            "name": "gone", "deleted": False, "cancelled": True}
+            "name": "gone", "deleted": False, "cancelled": True,
+            "reason": NO_TTY}
+        assert "pass -y" in cancelled.err
         monkeypatch.setenv("BOOST_ASSUME_YES", "1")
         deleted = boost("profile", "delete", "gone", "--json")
         assert json.loads(deleted.out) == {"name": "gone", "deleted": True}
@@ -1678,7 +1688,9 @@ class TestReplay:
         snap_id = lockfile.history_list()[1]["id"]
         monkeypatch.delenv("BOOST_ASSUME_YES")
         r = boost("replay", "rollback", snap_id, "--json", expect=1)
-        assert json.loads(r.out) == {"id": snap_id, "cancelled": True}
+        assert json.loads(r.out) == {"id": snap_id, "cancelled": True,
+                                     "reason": NO_TTY}
+        assert "pass -y" in r.err
 
     def test_rollback_skill_gone_from_taps(self, boost, tapped, tick_clock):
         boost("install", "brainstorming")

@@ -1442,6 +1442,17 @@ class TestStderrWaitsForStdout:
         text = term.text()
         assert text.index("report line") < text.index("notice")
 
+    def test_a_quiet_confirm_hint_lands_after_stdout(self, monkeypatch):
+        # Under --json the hint is a stderr line too; it must not overtake
+        # what the command already printed.
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=False))
+        term = _Terminal().install(monkeypatch)
+        output.info("report line")
+        assert output.confirm("go?", quiet=True) is False
+        text = term.text()
+        assert text.index("report line") < text.index(
+            output._CONFIRM_BYPASS_HINT)
+
     def test_a_stdout_write_leaves_stdout_buffered(self, monkeypatch):
         # The flush is for crossing streams; a line to stdout itself has no
         # other stream to be ordered against, so it keeps its buffering.
@@ -2142,6 +2153,39 @@ class TestConfirm:
         assert output.confirm("go?", default=False, quiet=True) is False
         assert capsys.readouterr().out == ""
 
+    def test_non_tty_declined_quiet_writes_bypass_hint_to_stderr(
+            self, monkeypatch, capsys):
+        # quiet keeps stdout clean for a --json payload, but an agent never
+        # has a TTY: dropping the hint left it no way to learn that -y was
+        # the retry. It goes to stderr instead, and only there.
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=False))
+        assert output.confirm("go?", default=False, quiet=True) is False
+        cap = capsys.readouterr()
+        assert (cap.out, cap.err) == ("", _confirm_hint_line())
+
+    def test_non_tty_declined_loud_keeps_the_hint_on_stdout(
+            self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=False))
+        assert output.confirm("go?", default=False) is False
+        cap = capsys.readouterr()
+        assert (cap.out, cap.err) == (_confirm_hint_line(), "")
+
+    def test_non_tty_declined_quiet_custom_hint_goes_to_stderr(
+            self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=False))
+        assert output.confirm("go?", quiet=True, hint="custom hint") is False
+        cap = capsys.readouterr()
+        assert (cap.out, cap.err) == ("", "custom hint\n")
+
+    @pytest.mark.parametrize("kw", [{"default": True}, {"hint": ""}])
+    def test_non_tty_quiet_prints_nothing_when_no_hint_is_due(
+            self, monkeypatch, capsys, kw):
+        # default=True proceeds (nothing declined); hint="" names no bypass.
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=False))
+        output.confirm("go?", quiet=True, **kw)
+        cap = capsys.readouterr()
+        assert (cap.out, cap.err) == ("", "")
+
     def test_non_tty_proceeding_default_true_prints_no_hint(self, monkeypatch, capsys):
         # default=True means the command proceeds — nothing was declined, so
         # naming a bypass for a prompt that never blocked would be noise.
@@ -2235,6 +2279,29 @@ class TestConfirm:
         output.confirm("Proceed", default=True)
         output.confirm("Proceed", default=False)
         assert prompts == ["Proceed [Y/n] ", "Proceed [y/N] "]
+
+
+class TestDeclineReason:
+    """The `reason` a --json payload gives for a confirm that said no."""
+
+    NOT_A_TTY = ("stdin is not a terminal — pass -y or set "
+                 "BOOST_ASSUME_YES=1 to skip this prompt")
+
+    def test_non_tty_names_the_bypass(self, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=False))
+        assert output.decline_reason() == self.NOT_A_TTY
+
+    def test_closed_stdin_is_not_a_terminal_either(self, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", None)
+        assert output.decline_reason() == self.NOT_A_TTY
+
+    def test_tty_says_the_person_declined(self, monkeypatch):
+        # Someone typed `n`: "stdin is not a terminal" would be false.
+        monkeypatch.setattr(sys, "stdin", FakeStream(tty=True))
+        assert output.decline_reason() == "declined at the prompt"
+
+    def test_the_wording_is_the_hint_confirm_prints(self):
+        assert self.NOT_A_TTY.endswith(output._CONFIRM_BYPASS_HINT)
 
 
 class TestRoleNamesAreReal:

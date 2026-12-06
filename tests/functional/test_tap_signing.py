@@ -126,6 +126,19 @@ def test_trust_remove_unknown_errors(boost):
     boost("trust", "remove", "ghost", expect=1)
 
 
+def test_trust_add_and_remove_json_print_one_document(boost, signer):
+    # Both accepted --json and printed the human "✓ ..." line on stdout, rc 0.
+    from boost_cli.core import journal
+    r = boost("trust", "add", "acme", signer.public_key_text(), "--json")
+    assert json.loads(r.out) == {"name": "acme",
+                                 "fingerprint": "1122334455667788"}
+    r = boost("trust", "remove", "acme", "--json")
+    assert json.loads(r.out) == {"removed": "acme"}
+    assert json.loads(boost("trust", "--json").out)["trusted_keys"] == []
+    assert [e["op"] for e in journal.events(action="trust")] == [
+        "remove-key", "add-key"]       # most recent first
+
+
 def test_trust_stray_positionals_are_usage_errors(boost):
     # `trust list extra1 extra2` used to print the full listing and exit 0,
     # silently dropping both words.
@@ -177,6 +190,36 @@ def test_unsigned_tap_shows_unsigned(boost, tapped):
     assert "unsigned" in boost("trust", "verify").out
 
 
+def _plant_signature(text, manifest=None):
+    from boost_cli.core import provenance, registry
+    clone = registry.get("fixture-tap").path
+    (clone / ".boost").mkdir(exist_ok=True)
+    (clone / provenance.SIGNATURE_FILE).write_text(text, encoding="utf-8")
+    if manifest is not None:
+        (clone / provenance.SIGNED_FILE).write_bytes(manifest)
+
+
+@pytest.mark.parametrize(("plant", "status", "detail"), [
+    (None, "unsigned", "no .boost/tap.manifest.minisig"),
+    ({"text": "garbage\n"}, "invalid",
+     "signature present but .boost/tap.manifest is missing"),
+    ({"text": "garbage\n", "manifest": b"boost-tap v1\n"}, "invalid",
+     "missing or misplaced 'trusted comment:' line"),
+])
+def test_verify_and_list_json_carry_the_detail(boost, tapped, plant, status,
+                                               detail):
+    # `detail` is the table's KEY / DETAIL text and the only explanation an
+    # invalid status gets; the JSON rows dropped it, leaving all-null fields.
+    if plant:
+        _plant_signature(**plant)
+    [row] = json.loads(boost("trust", "verify", "fixture-tap", "--json",
+                             expect=1).out)
+    assert row == {"tap": "fixture-tap", "status": status, "key_name": None,
+                   "fingerprint": None, "trusted_comment": None,
+                   "detail": detail}
+    assert json.loads(boost("trust", "--json").out)["taps"] == [row]
+
+
 def test_tampered_manifest_from_trusted_key_reports_invalid_not_untrusted(
         boost, fixture_tap_src, tmp_path, signer):
     """Editing a manifest after a TRUSTED key signed it must not read as an
@@ -206,6 +249,8 @@ def test_tampered_manifest_from_trusted_key_reports_invalid_not_untrusted(
     assert data[0]["status"] == "invalid"
     assert data[0]["key_name"] == "acme"
     assert data[0]["fingerprint"] == "1122334455667788"
+    assert data[0]["detail"] == ("signature by trusted key acme does not "
+                                 "verify — manifest modified?")
 
     # The sweep (no tap name) must alarm on this too, not exit 0.
     sweep = boost("trust", "verify", expect=1)

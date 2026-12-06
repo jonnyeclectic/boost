@@ -244,6 +244,21 @@ class TestCli:
         assert "cancelled" in res.out
         assert paths.lockfile_path().read_bytes() == raw
 
+    def test_a_json_rollback_declined_for_want_of_a_tty_says_so(
+            self, tap, boost, monkeypatch):
+        boost("install", "brainstorming")
+        boost("install", "commit-messages")
+        [hid] = [h["id"] for h in lockfile.history_list()]
+        raw = _corrupt()
+        monkeypatch.delenv("BOOST_ASSUME_YES")
+        res = boost("replay", "rollback", hid, "--json", expect=1)
+        assert json.loads(res.out) == {
+            "id": hid, "cancelled": True,
+            "reason": "stdin is not a terminal — pass -y or set "
+                      "BOOST_ASSUME_YES=1 to skip this prompt"}
+        assert "pass -y" in res.err
+        assert paths.lockfile_path().read_bytes() == raw
+
 
 def _snap(name: str, mtime: int):
     d = paths.lock_history_dir()
