@@ -2152,6 +2152,16 @@ def _with_content(hits: list[Hit]) -> list[Hit]:
     return filled
 
 
+#: :func:`retrieve_any`'s label when the dense store answered alone: either no
+#: BM25 index exists, or one does and matched nothing. A caller that built the
+#: BM25 index first (``cmd_search`` does, via ``ensure``) can read it as "no
+#: keyword matched" — k-NN returns its whole pool for any query at all, so
+#: those rows are the nearest by meaning, not matches. Measured on a real
+#: install: BM25 returns rows for all 141 golden queries and for none of the
+#: keyboard-mash queries tried, so the signal needs no score threshold.
+DENSE_ONLY_ENGINE = "dense vectors"
+
+
 def retrieve_any(query: str, k: int = 60, kind: str | None = None,
                  entries: list[dict] | None = None,
                  collapse_near_duplicates: bool = False,
@@ -2204,7 +2214,7 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
             "hybrid RRF (BM25 + dense)"
     elif dense_hits:
         hits, engine = dedupe_by_content(_with_content(dense_hits), k), \
-            "dense vectors"
+            DENSE_ONLY_ENGINE
     elif bm25_hits is not None:
         hits, engine = bm25_hits[:k], "BM25 full-content"     # already deduped
     else:

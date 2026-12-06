@@ -1093,7 +1093,7 @@ def format_search_row(name: str, desc: str, kind: str, tap: str, frac: float,
     return row.rstrip()
 
 
-def search_next_step(name: str, tap: str = "") -> str:
+def search_next_step(name: str, tap: str = "", install: bool = True) -> str:
     """The note a `boost search` with no terminal on either stream closes
     on: how to read its top hit, and how to install it.
 
@@ -1103,11 +1103,45 @@ def search_next_step(name: str, tap: str = "") -> str:
     points at `boost_read`; this is the same step in commands. The name is
     tap-qualified so the command runs even where several taps ship it
     (13 real skills are called `code-reviewer`).
+
+    ``install=False`` keeps only the read half, for rows no keyword matched
+    (:func:`meaning_only_footer`): `boost search "asdfghjkl qwertyuiop"` told
+    an agent to install the nearest neighbour of a keyboard mash.
     """
     name, tap = plain(name), plain(tap)
     ref = "%s:%s" % (tap, name) if tap else name
-    return ("read one: boost cat %s · install: boost install %s "
-            "(--local for this repository only)" % (ref, ref))
+    read = "read one: boost cat %s" % ref
+    if not install:
+        return read
+    return ("%s · install: boost install %s "
+            "(--local for this repository only)" % (read, ref))
+
+
+def meaning_only_footer(query: str, shown: int, searchable: bool = True,
+                        reranked_by: str = "") -> str:
+    """`boost search`'s count line when no keyword matched the query.
+
+    Said in place of "N matches · ranked by dense vectors": the BM25 index
+    matched nothing, and k-NN returns its whole pool for any query, so the
+    rows are the nearest by meaning, not matches, and the pool size is an
+    artifact of ``k``. ``shown`` is the rows on screen. A typo can still land
+    well (`kubernets operater` finds `operating-kubernetes`), so the rows are
+    kept and the line says what they are.
+
+    ``searchable`` is False when the query held no indexed term at all
+    (`how to`): the spelling is not why it matched nothing, so the line does
+    not send the user to check it. ``reranked_by`` names a ``--smart`` rerank,
+    since this line is the only place text output names its ranker.
+    """
+    if searchable:
+        line = ("no keyword matched %r — nearest %d by meaning only; check "
+                "the spelling" % (query, shown))
+    else:
+        line = ("no searchable keyword in %r — nearest %d by meaning only"
+                % (query, shown))
+    if reranked_by:
+        line += " · ranked by %s" % reranked_by
+    return line
 
 
 def install_use_now(kind: str, name: str, skill_md: str) -> str:
