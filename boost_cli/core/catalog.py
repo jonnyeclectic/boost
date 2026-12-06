@@ -1063,9 +1063,31 @@ def load_tap(tap: registry.Tap, rebuild: bool = False) -> list[dict]:
             skills, current = cached
             if current or not tap.is_cloned:
                 return skills
+            _say_rescanning()
     if tap.is_cloned:
         return rebuild_tap(tap)
     return []
+
+
+#: Whether this process has said it is rescanning stale caches: said once.
+_RESCAN_SAID = False
+
+
+def _say_rescanning() -> None:
+    """Say, once per process, that caches an older boost wrote are rescanned.
+
+    The first command after an upgrade that bumps ``CACHE_FORMAT`` rescans
+    every tap, reading each item file once: on a copy of a 471-tap install,
+    168 s inside the first ``boost search`` with nothing on screen, which reads
+    as a hang. On stderr, so ``--json`` and the MCP server's stdout stay clean.
+    """
+    global _RESCAN_SAID
+    if _RESCAN_SAID:
+        return
+    _RESCAN_SAID = True
+    output.info(output.role(
+        "rescanning tap catalogues written by an older boost — once, after "
+        "an upgrade", "muted", stream=sys.stderr), stream=sys.stderr)
 
 
 def lint_targets(entries: list[dict], tap_root: Path,
