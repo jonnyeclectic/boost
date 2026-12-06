@@ -249,7 +249,8 @@ def skill_base(entry: dict) -> str | None:
 
 
 def store_reader_names(kind: str | None, entry: dict | None,
-                       name: str | None = None) -> list[str]:
+                       name: str | None = None, *,
+                       known: dict[str, dict] | None = None) -> list[str]:
     """The enabled agents that read an installed user-scope skill from the
     canonical store itself, sorted: Gemini CLI and Codex on a default config.
 
@@ -272,7 +273,7 @@ def store_reader_names(kind: str | None, entry: dict | None,
         return []
     if name is not None and not (paths.store_dir() / name).is_dir():
         return []
-    return sorted(agents.native_store_agents())
+    return sorted(agents.native_store_agents(known=known))
 
 
 def reach_line(kind: str | None, entry: dict | None,
@@ -284,7 +285,8 @@ def reach_line(kind: str | None, entry: dict | None,
                                store_reader_names(kind, entry, name), none)
 
 
-def written_agent_names(kind: str | None, entry: dict | None) -> list[str]:
+def written_agent_names(kind: str | None, entry: dict | None, *,
+                        known: dict[str, dict] | None = None) -> list[str]:
     """The agents an installed item actually reaches, sorted and deduplicated.
 
     :func:`lockfile.agent_names` lists every *recorded* row, and a row is kept
@@ -310,6 +312,9 @@ def written_agent_names(kind: str | None, entry: dict | None) -> list[str]:
     every row was refused is fixed by a `chmod` and `boost sync`, which
     doctor names, not by enabling an agent. So its ``True`` still implies
     ``[]`` here, and the converse need not hold.
+
+    ``known``: an agent table the caller read once for many rows (`boost
+    list`), rather than one read per agent per row.
     """
     if not entry:
         return []
@@ -317,11 +322,13 @@ def written_agent_names(kind: str | None, entry: dict | None) -> list[str]:
     if kind == "skill":
         base = skill_base(entry)
         return [a for a in lockfile.agent_names(kind, entry)
-                if agents.materialization_is_written(kind, base, a)]
+                if agents.materialization_is_written(kind, base, a,
+                                                     known=known)]
     written = [m for m in entry.get("materializations") or []
                if not m.get("unwritable")
                and agents.materialization_is_written(kind, entry.get("base"),
-                                                     m.get("agent"))]
+                                                     m.get("agent"),
+                                                     known=known)]
     return lockfile.agent_names(kind, {"materializations": written})
 
 
@@ -739,6 +746,23 @@ def installed_names() -> set[str]:
     """
     names = set(chain.from_iterable(lockfile.all_installed().values()))
     return names | set(project_skills()[1])
+
+
+#: What a user types after a command to mean "show me", as `config list`,
+#: `cohort status` and six other siblings take it.
+LISTING_WORDS = frozenset({"list", "ls", "status"})
+
+
+def listing_word(name: str | None) -> bool:
+    """Whether ``name``, given where an item name goes, asks for a listing.
+
+    `tag`, `quarantine`, `pin` and `focus` take an item name where eight
+    sibling commands take an action word, so `boost tag list` answered "list
+    is not installed — see what is with `boost list`": the wrong command for
+    someone who asked for `tag --list`. An item installed under the word, in
+    either lock and of any kind, keeps the name meaning.
+    """
+    return name in LISTING_WORDS and name not in installed_names()
 
 
 def commit_status(name: str, entry: dict | None = None) -> str | None:

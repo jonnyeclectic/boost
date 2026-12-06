@@ -231,6 +231,65 @@ class TestList:
         assert "team-rules" not in r.out
         assert "no skills installed with tag #fav" in r.out
 
+    # ── the agent table is read once per command ─────────────────────────
+    # Every AGENTS cell asks which agents boost still writes for, and each
+    # answer re-read the agent table: 469 `known_agents()` calls for 92
+    # skills, ~90% of `boost list`. One read per command now -- not per
+    # process, since `boost mcp` is long-lived and agent dirs can appear.
+
+    def _every_kind(self, boost, tmp_path, monkeypatch):
+        repo = tmp_path / "myrepo"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        boost("install", "brainstorming", "tdd-workflow")
+        boost("install", "commit-messages", "--local")
+        self._seed_rule()
+        self._seed_workflow()
+
+    def _count_reads(self, monkeypatch):
+        from boost_cli.core import agents
+        reads: list[int] = []
+        real = agents.known_agents
+        monkeypatch.setattr(agents, "known_agents",
+                            lambda: (reads.append(1), real())[1])
+        return reads
+
+    @staticmethod
+    def _rows(text):
+        return {ln.split()[0]: ln for ln in text.splitlines() if ln.strip()}
+
+    def test_the_agent_table_is_read_once_per_list(self, boost, tapped,
+                                                   tmp_path, monkeypatch):
+        self._every_kind(boost, tmp_path, monkeypatch)
+        reads = self._count_reads(monkeypatch)
+        r = boost("list")
+        rows = self._rows(r.out)
+        for name in ("brainstorming", "tdd-workflow"):
+            assert "antigravity·claude·cursor·windsurf +codex·gemini" in \
+                rows[name]
+        assert "claude·codex·cursor·gemini·windsurf" in rows["commit-messages"]
+        assert "+" not in rows["commit-messages"]
+        assert "claude·cursor" in rows["team-rules"]
+        assert " claude " in rows["ship-it"]
+        assert "+agents read ~/.agents/skills directly, with no link" in r.out
+        # Five rows across three kinds and both scopes: still one read.
+        assert len(reads) == 1
+
+    def test_each_list_reads_the_agent_table_afresh(self, boost, tapped,
+                                                    tmp_path, monkeypatch):
+        self._every_kind(boost, tmp_path, monkeypatch)
+        reads = self._count_reads(monkeypatch)
+        boost("list")
+        boost("config", "set", "agents.cursor.enabled", "false")
+        reads.clear()
+        rows = self._rows(boost("list").out)
+        # The second list saw the edit: a table memoised for the process
+        # would still name cursor here.
+        assert "antigravity·claude·windsurf +codex·gemini" in \
+            rows["brainstorming"]
+        assert "cursor" not in rows["team-rules"]
+        assert len(reads) == 1
+
     # ── --kind ───────────────────────────────────────────────────────────
     # `boost list` prints three sections, so on a machine with 25 skills the
     # one rule is off the top of the screen. --kind is how you ask for the

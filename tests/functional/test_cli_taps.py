@@ -714,6 +714,102 @@ class TestTaps:
         r = boost("taps")
         assert "@sha = pinned" not in r.out
 
+    def test_the_table_dates_only_the_rows_that_print_a_date(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # A pinned clone prints its pin and a missing clone prints "not
+        # cloned", so a date read for either was thrown away -- for a pinned
+        # one, a `git log` spawned for nothing: 285 of 471 on a real install.
+        # `--json` still publishes `updated` for every row.
+        from boost_cli.commands import taps as taps_cmd
+        from boost_cli.core import gitutil
+        head = gitutil.head_commit(fixture_tap_src)
+        boost("tap", str(fixture_tap_src), "--at", head)
+        boost("tap", _copy_tap(fixture_tap_src, tmp_path / "second-tap"))
+        boost("tap", _copy_tap(fixture_tap_src, tmp_path / "third-tap"))
+        util.rmtree(paths.repos_dir() / "third-tap")
+        dated: list[str] = []
+        logged: list[str] = []
+        real_dated, real_run = taps_cmd._tap_updated, gitutil.run
+
+        def count_dated(tap):
+            dated.append(tap.name)
+            return real_dated(tap)
+
+        def count_logs(args, *a, **k):
+            if "log" in args:
+                logged.append(os.path.basename(args[args.index("-C") + 1]))
+            return real_run(args, *a, **k)
+
+        monkeypatch.setattr(taps_cmd, "_tap_updated", count_dated)
+        monkeypatch.setattr(gitutil, "run", count_logs)
+        r = boost("taps")
+        rows = {ln.split()[0]: ln for ln in r.out.splitlines()
+                if "-tap" in ln}
+        assert "@%s" % head[:7] in rows["fixture-tap"]
+        assert re.search(r"\b\d{4}-\d{2}-\d{2}\b", rows["second-tap"])
+        assert "not cloned" in rows["third-tap"]
+        assert dated == ["second-tap"]
+        assert logged == ["second-tap"]
+        dated.clear()
+        logged.clear()
+        data = json.loads(boost("taps", "--json").out)
+        assert sorted(dated) == ["fixture-tap", "second-tap", "third-tap"]
+        assert sorted(logged) == ["fixture-tap", "second-tap"]
+        assert [t["name"] for t in data] == ["fixture-tap", "second-tap",
+                                             "third-tap"]
+        assert data[0]["pin"] == head
+        assert re.match(r"^\d{4}-\d{2}-\d{2}$", data[0]["updated"])
+        assert re.match(r"^\d{4}-\d{2}-\d{2}$", data[1]["updated"])
+        assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$",
+                        data[2]["updated"])
+
+    def test_dates_are_read_concurrently_and_stay_on_their_rows(
+            self, boost, sandbox, monkeypatch):
+        # One `git log` per tap, serially, was ~6 s of `boost taps` on a
+        # 471-tap install. They run eight at a time now; the rows must still
+        # come out in config order, each with its own date, although the
+        # later taps here finish first.
+        import threading
+        import time
+
+        from boost_cli.commands import taps as taps_cmd
+        from boost_cli.core import catalog
+        names = ["t%02d" % i for i in range(12)]
+        cfg = config.load()
+        cfg["taps"] = [{"name": n, "url": "https://example.invalid/" + n}
+                       for n in names]
+        config.save(cfg)
+        for n in names:
+            (paths.repos_dir() / n).mkdir(parents=True)
+        monkeypatch.setattr(catalog, "load_tap", lambda tap, rebuild=False: [])
+        state = {"live": 0, "peak": 0}
+        lock = threading.Lock()
+
+        def date_of(name):
+            return "2026-01-%02d" % (names.index(name) + 1)
+
+        def slow_date(tap):
+            with lock:
+                state["live"] += 1
+                state["peak"] = max(state["peak"], state["live"])
+            time.sleep(0.005 * (len(names) - names.index(tap.name)))
+            with lock:
+                state["live"] -= 1
+            return date_of(tap.name)
+
+        monkeypatch.setattr(taps_cmd, "_tap_updated", slow_date)
+        r = boost("taps")
+        rows = [ln.split() for ln in r.out.splitlines()
+                if re.match(r"\s*t\d\d\s", ln)]
+        assert [(row[0], row[2]) for row in rows] == [
+            (n, date_of(n)) for n in names]
+        assert 1 < state["peak"] <= 8
+        state["peak"] = 0
+        data = json.loads(boost("taps", "--json").out)
+        assert [(t["name"], t["updated"]) for t in data] == [
+            (n, date_of(n)) for n in names]
+        assert 1 < state["peak"] <= 8
+
 
 # ── outdated ─────────────────────────────────────────────────────────────
 
@@ -1161,6 +1257,70 @@ class TestLegacyRowSource:
         assert "source changed" not in r.out
         boost("sync")
         assert self._urls() == (str(a.resolve()),) * 2
+
+
+class TestOutdatedExitCode:
+    """`outdated --exit-code` gates CI the way `git diff --exit-code` does.
+
+    `boost outdated; echo $?` printed "1 outdated …" and exited 0, so a CI
+    step could not fail on it without parsing the table. The flag makes the
+    exit status the answer: 1 when any row is reported, 0 when none is.
+    """
+
+    @pytest.fixture()
+    def bumped(self, boost, fixture_tap_src, tmp_path):
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "gate-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming")
+        _bump(tap_dir, "brainstorming", "1.4.0", "1.5.0")
+        boost("update", "--taps-only")
+        return tap_dir
+
+    def test_an_outdated_row_exits_1(self, boost, bumped):
+        r = boost("outdated", "--exit-code", expect=1)
+        # The report is unchanged; only the status says more.
+        assert "brainstorming" in r.out and "1.5.0" in r.out
+        assert "1 outdated" in r.out
+        assert r.err == ""
+
+    def test_nothing_outdated_exits_0(self, boost, installed):
+        r = boost("outdated", "--exit-code")
+        assert "everything up to date" in r.out
+
+    def test_without_the_flag_it_still_exits_0(self, boost, bumped):
+        r = boost("outdated")
+        assert "1 outdated" in r.out
+
+    def test_json_still_prints_and_sets_the_status(self, boost, bumped):
+        r = boost("outdated", "--exit-code", "--json", expect=1)
+        rows = json.loads(r.out)
+        assert [(x["name"], x["reason"]) for x in rows] == [
+            ("brainstorming", staleness.VERSION)]
+        # Without the flag the same JSON exits 0, as it always has.
+        assert json.loads(boost("outdated", "--json").out) == rows
+
+    def test_json_with_nothing_outdated_exits_0(self, boost, installed):
+        r = boost("outdated", "--json", "--exit-code")
+        assert json.loads(r.out) == []
+
+    def test_a_pinned_row_still_counts(self, boost, bumped):
+        # Every row the report shows counts: a pin holds `update` back, it
+        # does not make the copy current.
+        boost("pin", "brainstorming")
+        r = boost("outdated", "--exit-code", expect=1)
+        assert "1.4.0 (pinned)" in r.out
+
+    def test_a_source_missing_row_counts(self, boost, installed):
+        boost("untap", "fixture-tap", "--force")
+        r = boost("outdated", "--exit-code", "--json", expect=1)
+        assert [x["reason"] for x in json.loads(r.out)] == [
+            staleness.SOURCE_MISSING]
+
+    def test_help_says_what_the_status_means(self, boost):
+        r = boost("outdated", "--help")
+        flat = " ".join(r.out.split())
+        assert "--exit-code" in flat
+        assert "`git diff --exit-code`" in flat
 
 
 class TestOutdatedNotCloned:
