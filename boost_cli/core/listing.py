@@ -24,13 +24,22 @@ published figures for it disagree. Per-skill cap overrides
 the figure is the default-settings one.
 
 Only the user-scope dir Claude Code reads (``~/.claude/skills``, from the
-agent table) is measured, and every skill in it counts — boost's links and
-anyone else's directories alike — because all of them load. Plugin and
-project skills load too and are not in this figure.
+agent table) is measured, and every skill directly in it counts — boost's
+links and anyone else's directories alike — because all of them load. Plugin
+and project skills load too and are not in this figure, and neither are the
+account skills Claude Code downloads into ``~/.claude/skills/synced/``: that
+dir has no ``SKILL.md`` of its own, and this does not descend into it.
+
+A skills dir can hold thousands of entries, so each ``SKILL.md`` is read
+once, through a stat that skips anything but a regular file (a FIFO would
+block the open for good) and a read of its first :data:`HEAD` bytes.
 """
 from __future__ import annotations
 
+import errno
 import os
+import stat
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +50,13 @@ from . import agents, frontmatter
 CAP = 1536
 #: The agent whose listing this measures.
 CLAUDE = "claude-code"
+#: The most of a SKILL.md that is read. Its frontmatter and first body line
+#: are all a listing takes, and they sit far inside this; a fence still open
+#: here counts as never closed.
+HEAD = 64 * 1024
+#: A stat errno that means "no file at the end of this path", not "a file
+#: that will not open": missing, a non-directory on the way, a symlink cycle.
+_ABSENT = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP})
 
 
 @dataclass(frozen=True)
@@ -76,35 +92,65 @@ def cost(meta: dict, body: str, dirname: str) -> int:
 
 def text_cost(text: str, dirname: str) -> int:
     """:func:`cost` of a SKILL.md's text. A fence that never closes is a
-    broken skill, and counts its directory name only."""
+    broken skill, and counts its directory name only — an assumption: the
+    docs say malformed frontmatter loads "with empty metadata", not what
+    the listing then shows."""
     if frontmatter.unclosed(text):
         return len(dirname)
     meta, body = frontmatter.parse(text)
     return cost(meta, body, dirname)
 
 
+def _nonblocking(path: str, flags: int) -> int:
+    """``open``'s opener with ``O_NONBLOCK`` added where the OS has one."""
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+def read_head(path: Path) -> str:
+    """The first :data:`HEAD` bytes of ``path``, decoded; raises ``OSError``.
+
+    One bounded read, so a huge file, or a link to ``/dev/zero``, costs what
+    a small one does. Opened non-blocking: a FIFO swapped in after the
+    caller's stat reads as empty rather than waiting for a writer.
+    """
+    # Not `path.open`: it takes no `opener`.
+    with open(path, "rb", opener=_nonblocking) as f:  # noqa: FURB117
+        # None, not b"": a non-blocking pipe whose writer sent nothing.
+        head = f.read(HEAD) or b""  # noqa: FURB143
+    return head.decode("utf-8", errors="replace")
+
+
 def file_cost(skill_md: Path, dirname: str) -> int | None:
     """:func:`text_cost` of the file ``skill_md``; ``None`` when there is none.
 
-    Never raises: a file that is there but cannot be read counts ``dirname``
-    alone, which Claude Code still lists.
+    Never raises or blocks. Only a regular file is a skill: a directory, a
+    FIFO or a device named SKILL.md is not opened at all, and neither is the
+    end of a symlink cycle. A file that is there but cannot be read counts
+    ``dirname`` alone, assuming Claude Code still lists the directory.
     """
     try:
-        text = skill_md.read_text(encoding="utf-8", errors="replace")
-    except (FileNotFoundError, NotADirectoryError):
+        mode = skill_md.stat().st_mode
+    except OSError as err:
+        # EACCES on a dir with no search bit: something is there.
+        return None if err.errno in _ABSENT else len(dirname)
+    if not stat.S_ISREG(mode):
         return None
+    try:
+        text = read_head(skill_md)
     except OSError:
-        # A directory named SKILL.md is not a skill. Asked rather than read
-        # off the error, which is IsADirectoryError on POSIX and
-        # PermissionError on Windows; and `os.path`, because `Path.is_dir`
-        # raises under a dir with no search bit on Python 3.12 and 3.13.
-        return None if os.path.isdir(skill_md) else len(dirname)  # noqa: FURB146
+        return len(dirname)
     return text_cost(text, dirname)
 
 
 def skill_cost(skill_dir: Path) -> int | None:
     """:func:`file_cost` of ``skill_dir/SKILL.md``, named for the directory."""
     return file_cost(skill_dir / "SKILL.md", skill_dir.name)
+
+
+def _listed(skills_dir: Path, name: str) -> int | None:
+    """:func:`skill_cost` of entry ``name``; ``None`` for a dot entry
+    (``.trash``), which Claude Code skips."""
+    return None if name.startswith(".") else skill_cost(skills_dir / name)
 
 
 def entry_cost(entry: dict, skill_md: Path | None) -> int:
@@ -134,9 +180,7 @@ def measure(skills_dir: Path) -> dict[str, int]:
         return {}
     found = {}
     for name in names:
-        if name.startswith("."):
-            continue
-        c = skill_cost(skills_dir / name)
+        c = _listed(skills_dir, name)
         if c is not None:
             found[name] = c
     return found
@@ -159,7 +203,7 @@ def projected(current: dict[str, int], incoming: dict[str, int]
 
 
 def _skills(n: int) -> str:
-    return "%d skill%s" % (n, "" if n == 1 else "s")
+    return "%s skill%s" % (format(n, ","), "" if n == 1 else "s")
 
 
 def install_line(delta: int, now: Listing) -> str:
@@ -220,3 +264,40 @@ def current() -> dict[str, int] | None:
     """:func:`measure` of :func:`claude_skills_dir`, or ``None`` without one."""
     where = claude_skills_dir()
     return None if where is None else measure(where)
+
+
+def snapshot(only: Collection[str] | None,
+             kinds: Collection[str]) -> dict[str, int] | None:
+    """:func:`current` before an install that can change it, else ``None``.
+
+    ``only`` is the install's ``--agent`` list and ``kinds`` the item kinds
+    it holds. Only a skill's link lands in Claude Code's dir — a rule or a
+    workflow, even one written for claude-code, never does — so an install
+    with no skill, or with an agent list that leaves claude-code out, does
+    not read the dir at all.
+    """
+    if (only and CLAUDE not in only) or "skill" not in kinds:
+        return None
+    return current()
+
+
+def remeasure(before: dict[str, int],
+              names: Iterable[str]) -> dict[str, int] | None:
+    """``before`` with each of ``names`` read again: the listing after an
+    install that linked only those, or ``None`` without Claude Code's dir.
+
+    Reads the real entry rather than assuming the link, so one that was
+    refused adds nothing and one now gone drops out, while every entry the
+    install did not touch keeps its figure unread: one read per name, not
+    one per skill in the dir.
+    """
+    where = claude_skills_dir()
+    if where is None:
+        return None
+    touched = set(names)
+    after = {n: c for n, c in before.items() if n not in touched}
+    for name in touched:
+        c = _listed(where, name)
+        if c is not None:
+            after[name] = c
+    return after

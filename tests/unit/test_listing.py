@@ -10,13 +10,18 @@ exactly as plausibly as one that is right.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+import threading
 
 import pytest
 
 from boost_cli.core import agents, listing
 from boost_cli.errors import BoostError
+
+needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"),
+                                reason="no named pipes on this platform")
 
 
 def _md(fields: str, body: str = "") -> str:
@@ -28,6 +33,31 @@ def _skill(root, dirname: str, text: str):
     d.mkdir(parents=True)
     (d / "SKILL.md").write_text(text, encoding="utf-8")
     return d
+
+
+def _open_writer(fifo) -> None:
+    """Open and close ``fifo`` for writing: a reader blocked on it gets EOF."""
+    os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+
+
+def _within(seconds: float, release, fn, *args):
+    """``fn(*args)`` on a daemon thread, failing rather than hanging the run.
+
+    A read that blocks on a FIFO blocks for good, and there is no
+    pytest-timeout here, so a regression would stall the suite instead of
+    failing it. ``release`` unblocks the thread before the failure, so it
+    does not outlive the test.
+    """
+    box: dict = {}
+    thread = threading.Thread(target=lambda: box.update(v=fn(*args)),
+                              daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        release()
+        thread.join(seconds)
+        pytest.fail("%s blocked" % fn.__name__)
+    return box["v"]
 
 
 # ── cost: one skill's frontmatter ───────────────────────────────────────
@@ -151,19 +181,82 @@ class TestSkillCost:
         (tmp_path / "x" / "SKILL.md").mkdir(parents=True)
         assert listing.skill_cost(tmp_path / "x") is None
 
-    def test_a_directory_refused_the_windows_way_is_not_a_skill(self, tmp_path,
-                                                                monkeypatch):
+    def test_a_directory_is_decided_by_stat_and_never_opened(self, tmp_path,
+                                                             monkeypatch):
         # Windows opens a directory with PermissionError, not
-        # IsADirectoryError, so the type of the error cannot be the test.
+        # IsADirectoryError, so an open error cannot be the test: the stat
+        # answers before any open, and a file that will not open still lists.
         (tmp_path / "x" / "SKILL.md").mkdir(parents=True)
 
-        def refused(self, *args, **kwargs):
-            raise PermissionError(13, "Permission denied", str(self))
-        monkeypatch.setattr(type(tmp_path), "read_text", refused)
+        def refused(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        monkeypatch.setattr(listing, "read_head", refused)
         assert listing.skill_cost(tmp_path / "x") is None
         (tmp_path / "y").mkdir()
         (tmp_path / "y" / "SKILL.md").write_bytes(b"")
         assert listing.skill_cost(tmp_path / "y") == 1
+
+    @needs_fifo
+    def test_a_fifo_is_not_a_skill_and_never_blocks(self, tmp_path):
+        # Opened, a FIFO waits for a writer that never comes: `boost doctor`
+        # and every install hung on one in ~/.claude/skills.
+        _skill(tmp_path, "ok", _md("name: ok\ndescription: fine"))
+        (tmp_path / "pipe").mkdir()
+        fifo = tmp_path / "pipe" / "SKILL.md"
+        os.mkfifo(fifo)
+        assert _within(5, lambda: _open_writer(fifo),
+                       listing.measure, tmp_path) == {"ok": 6}
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX device path")
+    def test_a_skill_md_linked_to_a_device_is_not_a_skill(self, tmp_path):
+        # /dev/zero takes the same path and never ends; /dev/null is the
+        # same file type and safe to get wrong.
+        d = tmp_path / "dev"
+        d.mkdir()
+        (d / "SKILL.md").symlink_to(os.devnull)
+        assert listing.skill_cost(d) is None
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="a cycle stats as WinError 1921, not ELOOP")
+    def test_a_symlink_loop_is_not_a_skill(self, tmp_path):
+        # ELOOP is neither "missing" nor "unreadable": there is no file at
+        # the end of the chain for Claude Code to list.
+        _skill(tmp_path, "ok", _md("name: ok\ndescription: fine"))
+        (tmp_path / "loop").symlink_to(tmp_path / "loop")
+        (tmp_path / "a").symlink_to(tmp_path / "b")
+        (tmp_path / "b").symlink_to(tmp_path / "a")
+        (tmp_path / "self").mkdir()
+        (tmp_path / "self" / "SKILL.md").symlink_to(tmp_path / "self" / "SKILL.md")
+        assert listing.measure(tmp_path) == {"ok": 6}
+
+    def test_the_head_is_64_kib(self):
+        assert listing.HEAD == 64 * 1024
+
+    def test_the_read_stops_at_the_head(self, tmp_path):
+        # Only the first HEAD bytes are read: a fence that closes on the last
+        # of them is read, and one byte later it is not, so the skill counts
+        # as an unclosed fence (its directory name). A file of any size, or
+        # a link to one, costs one bounded read.
+        fields = "---\nname: n\ndescription: d\npad: "
+
+        def text(extra):
+            pad = "p" * (listing.HEAD - len(fields) - len("\n---") + extra)
+            return fields + pad + "\n---\nbody\n"
+        assert listing.skill_cost(_skill(tmp_path, "wide", text(0))) == 1 + 1
+        assert listing.skill_cost(_skill(tmp_path, "wider", text(1))) == 5
+
+    @pytest.mark.parametrize(("fields", "body", "want"), [
+        ("name: win\ndescription: crlf desc\nwhen_to_use: later", "body",
+         3 + 9 + 1 + 5),
+        ("name: win", "  First line  \nsecond", 3 + 10)])
+    def test_crlf_and_a_bom_cost_what_lf_does(self, tmp_path, fields, body,
+                                              want):
+        lf = _md(fields, body)
+        d = tmp_path / "win"
+        d.mkdir()
+        (d / "SKILL.md").write_bytes(
+            b"\xef\xbb\xbf" + lf.replace("\n", "\r\n").encode("utf-8"))
+        assert listing.skill_cost(d) == listing.text_cost(lf, "win") == want
 
     def test_a_file_where_a_skill_dir_would_be_is_not_a_skill(self, tmp_path):
         (tmp_path / "x").write_text("not a dir", encoding="utf-8")
@@ -199,6 +292,37 @@ class TestSkillCost:
         d.mkdir()
         (d / "SKILL.md").write_bytes(b"---\nname: ab\ndescription: c\xff\n---\n")
         assert listing.skill_cost(d) == 2 + 2
+
+
+class TestReadHead:
+    def test_reads_at_most_the_head(self, tmp_path):
+        f = tmp_path / "big.md"
+        f.write_bytes(b"x" * (listing.HEAD + 100))
+        assert listing.read_head(f) == "x" * listing.HEAD
+
+    @needs_fifo
+    def test_a_fifo_with_no_writer_reads_empty_at_once(self, tmp_path):
+        # A FIFO swapped in between the stat and the open: opened
+        # non-blocking, it reads as empty instead of waiting for a writer.
+        fifo = tmp_path / "p"
+        os.mkfifo(fifo)
+        assert _within(5, lambda: _open_writer(fifo),
+                       listing.read_head, fifo) == ""
+
+    @needs_fifo
+    def test_a_fifo_whose_writer_sent_nothing_reads_empty(self, tmp_path):
+        fifo = tmp_path / "p"
+        os.mkfifo(fifo)
+        # The writer is open and silent: a blocking read waits on it.
+        held = [os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)]
+        held.append(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        try:
+            assert _within(5, lambda: os.close(held.pop()),
+                           listing.read_head, fifo) == ""
+        finally:
+            for fd in held:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
 
 
 class TestEntryCost:
@@ -276,6 +400,15 @@ class TestLines:
             "+1,234 chars to Claude Code's always-loaded skill listing "
             "(now 12,345 across 1 skill)")
 
+    def test_a_count_in_the_thousands_is_separated_like_the_chars(self):
+        assert listing.install_line(66, listing.Listing(6001, 2100066)) == (
+            "+66 chars to Claude Code's always-loaded skill listing "
+            "(now 2,100,066 across 6,001 skills)")
+        assert "then 9 across 1,000 skills)" in listing.prompt_line(
+            9, listing.Listing(1000, 9))
+        assert "across 1,234 skills in d." in listing.doctor_line(
+            listing.Listing(1234, 9), "d")
+
     def test_install_line_shrink_and_zero(self):
         assert listing.install_line(-7, listing.Listing(0, 0)) == (
             "-7 chars to Claude Code's always-loaded skill listing "
@@ -349,3 +482,68 @@ class TestClaudeSkillsDir:
     def test_current_is_none_without_claude_code(self, monkeypatch):
         monkeypatch.setattr(listing, "claude_skills_dir", lambda: None)
         assert listing.current() is None
+
+
+# ── what an install reads ───────────────────────────────────────────────
+
+class TestSnapshot:
+    """The whole dir is read only for an install that can change it."""
+
+    @pytest.fixture
+    def scans(self, monkeypatch):
+        calls: list[int] = []
+
+        def counted():
+            calls.append(1)
+            return {"a": 1}
+        monkeypatch.setattr(listing, "current", counted)
+        return calls
+
+    def test_a_skill_for_every_agent_is_measured(self, scans):
+        assert listing.snapshot(None, {"skill"}) == {"a": 1}
+        assert scans == [1]
+
+    def test_an_agent_list_naming_claude_code_is_measured(self, scans):
+        assert listing.snapshot(["cursor", "claude-code"],
+                                {"rule", "skill"}) == {"a": 1}
+        assert listing.snapshot([], {"skill"}) == {"a": 1}
+        assert scans == [1, 1]
+
+    def test_agents_without_claude_code_read_nothing(self, scans):
+        assert listing.snapshot(["cursor", "windsurf"], {"skill"}) is None
+        assert scans == []
+
+    def test_rules_and_workflows_read_nothing(self, scans):
+        # A workflow's skill copy goes to the canonical store, never to
+        # ~/.claude/skills, so neither kind changes the listing.
+        assert listing.snapshot(None, {"rule", "workflow"}) is None
+        assert listing.snapshot(None, set()) is None
+        assert scans == []
+
+
+class TestRemeasure:
+    """After an install, only the names it touched are read again."""
+
+    def test_only_the_named_skills_are_read_again(self, sandbox):
+        skills = sandbox / ".claude" / "skills"
+        _skill(skills, "kept", _md("name: kept\ndescription: x"))
+        _skill(skills, "new", _md("name: new\ndescription: %s" % ("n" * 7)))
+        _skill(skills, "redone", _md("name: redone\ndescription: rr"))
+        before = {"kept": 99, "redone": 1, "gone": 4}
+        # "kept" is not named, so its stale 99 stands: proof that nothing
+        # outside the run is opened. A name with no link now drops out.
+        assert listing.remeasure(before, ["new", "redone", "gone"]) == {
+            "kept": 99, "new": 10, "redone": 8}
+        assert before == {"kept": 99, "redone": 1, "gone": 4}
+
+    def test_a_refused_link_adds_nothing(self, sandbox):
+        assert listing.remeasure({"a": 3}, ["never-linked"]) == {"a": 3}
+
+    def test_a_dot_name_is_not_listed(self, sandbox):
+        _skill(sandbox / ".claude" / "skills", ".hidden",
+               _md("name: h\ndescription: x"))
+        assert listing.remeasure({}, [".hidden"]) == {}
+
+    def test_none_without_claude_code(self, monkeypatch):
+        monkeypatch.setattr(listing, "claude_skills_dir", lambda: None)
+        assert listing.remeasure({"a": 1}, ["a"]) is None

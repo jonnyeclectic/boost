@@ -136,9 +136,9 @@ def test_with_claude_code_disabled_nothing_is_said(boost, gauge_tap,
     assert _listing_rows(boost) == []
 
 
-def test_a_rule_or_workflow_install_says_nothing(boost, sandbox, tmp_path):
-    # Both are written for claude-code, so their results name it as reached,
-    # and neither touches ~/.claude/skills.
+@pytest.fixture
+def kinds_tap(boost, sandbox, tmp_path):
+    """A tapped registry of one rule (``tidy``) and one workflow (``ship``)."""
     repo = tmp_path / "kinds-tap"
     (repo / "rules").mkdir(parents=True)
     (repo / "commands").mkdir()
@@ -153,10 +153,79 @@ def test_a_rule_or_workflow_install_says_nothing(boost, sandbox, tmp_path):
     _git(repo, "-c", "user.email=t@boost.test", "-c", "user.name=t",
          "commit", "-qm", "init")
     boost("tap", str(repo))
+    return "kinds-tap"
+
+
+def test_a_rule_or_workflow_install_says_nothing(boost, kinds_tap):
+    # Both are written for claude-code, so their results name it as reached,
+    # and neither touches ~/.claude/skills.
     for name in ("tidy", "ship"):
         r = boost("install", name)
         assert "claude-code" in r.out
         assert GAUGE not in _said(r)
+
+
+# ── what it costs to say it ─────────────────────────────────────────────
+
+@pytest.fixture
+def scans(monkeypatch):
+    """Every whole-dir read of a skills dir, by the dir it read."""
+    from boost_cli.core import listing
+    calls = []
+    real = listing.measure
+
+    def counted(where):
+        calls.append(where)
+        return real(where)
+    monkeypatch.setattr(listing, "measure", counted)
+    return calls
+
+
+def test_one_install_reads_the_dir_once(boost, gauge_tap, scans):
+    # Before the run, for the total; after it, only the link it made is
+    # read, not every SKILL.md in ~/.claude/skills a second time.
+    r = boost("install", "alpha")
+    assert "+15 %s (now 15 across 1 skill)" % GAUGE in _said(r)
+    assert len(scans) == 1
+
+
+def test_the_whole_tap_question_and_its_install_share_one_read(boost, gauge_tap,
+                                                               scans):
+    # BOOST_ASSUME_YES answers the question, so both lines are printed.
+    said = _said(boost("install", gauge_tap))
+    assert "+50 %s if installed (then 50 across 3 skills)" % GAUGE in said
+    assert "+50 %s (now 50 across 3 skills)" % GAUGE in said
+    assert len(scans) == 1
+
+
+def test_an_install_that_cannot_reach_claude_code_reads_nothing(boost,
+                                                               gauge_tap,
+                                                               kinds_tap,
+                                                               scans):
+    boost("install", "alpha", "--agent", "cursor")
+    boost("install", gauge_tap, "--dry-run", "--agent", "cursor")
+    boost("install", gauge_tap, "--agent", "cursor", expect=None)
+    boost("install", "tidy")
+    boost("install", "ship")
+    assert scans == []
+
+
+def test_a_whole_tap_dry_run_shows_the_projection(boost, gauge_tap):
+    said = _said(boost("install", gauge_tap, "--dry-run", "-y"))
+    assert "+50 %s if installed (then 50 across 3 skills)" % GAUGE in said
+    assert said.endswith("dry run — nothing was changed")
+    said = _said(boost("install", gauge_tap, "--dry-run", "--agent", "cursor"))
+    assert GAUGE not in said
+
+
+def test_the_figure_lines_are_never_folded(boost, gauge_tap, monkeypatch):
+    # A line of figures is data: folded at a narrow pane, or at the 80
+    # columns a redirected stdout falls back to, a grep for it misses.
+    monkeypatch.setenv("COLUMNS", "30")
+    r = boost("install", gauge_tap)
+    assert ("\n  +50 %s if installed (then 50 across 3 skills)\n" % GAUGE
+            in r.out)
+    assert "\n  +50 %s (now 50 across 3 skills)\n" % GAUGE in r.out
 
 
 def test_doctor_notes_the_total(boost, sandbox, gauge_tap):
