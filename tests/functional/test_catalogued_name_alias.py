@@ -124,3 +124,33 @@ def test_mcp_info_and_read_find_the_slugged_install(boost, cpp_tap, typed):
     assert "claude-code" in reach
     lines = configuration._mcp_tool("boost_info", {"name": typed})[0].splitlines()
     assert "agents: %s" % reach in lines, lines
+
+
+@pytest.mark.parametrize("typed", ["c++-helper", "cpp-tap:c++-helper"])
+def test_cat_and_read_serve_the_same_copy(boost, cpp_tap, typed):
+    """`boost cat` maps the name as boost_read and `boost info` do, so all
+    three answer from the installed copy, not the tap's current file."""
+    from boost_cli.commands import configuration
+    boost("install", "c++-helper")
+    tap_md = paths.repos_dir() / "cpp-tap" / "skills" / "c++-helper" / "SKILL.md"
+    tap_md.write_text(tap_md.read_text(encoding="utf-8") + "Upstream moved.\n",
+                      encoding="utf-8")
+    cat = boost("cat", typed, "--raw").out
+    read = configuration._mcp_tool("boost_read", {"name": typed})[0]
+    assert "Use RAII." in cat and "Use RAII." in read
+    assert "Upstream moved." not in cat
+    assert "Upstream moved." not in read
+
+
+@pytest.mark.parametrize(("typed", "want"), [
+    ("c++-helper", "c--helper"),
+    ("cpp-tap:c++-helper", "cpp-tap:c--helper"),
+    ("owner/repo:c++-helper", "owner/repo:c--helper"),
+    ("plain", "plain"),
+    ("cpp-tap:plain", "cpp-tap:plain"),
+])
+def test_addressable_qualified(boost, cpp_tap, typed, want):
+    """The bare half is mapped as `addressable_name` maps it; the tap
+    qualifier is kept, and a name needing no slug comes back as typed."""
+    assert catalog.addressable_qualified(typed) == want
+

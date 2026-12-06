@@ -1619,6 +1619,23 @@ def addressable_name(name: str) -> str:
     return slug
 
 
+def addressable_qualified(name: str) -> str:
+    """``name``, possibly ``owner/repo:name``, with its bare half mapped by
+    :func:`addressable_name` and its tap qualifier kept.
+
+    For the commands that take the qualified form whole: `boost cat`,
+    boost_info and boost_read. A tap's ``c++-helper`` is locked and stored as
+    ``c--helper``; the unmapped spelling missed the lock, so the MCP tools
+    said "installed: no" about it and `boost cat` served the tap's file in
+    place of the installed copy.
+    """
+    qualifier, bare = split_name(name)
+    slug = addressable_name(bare)
+    if slug == bare:
+        return name
+    return slug if qualifier is None else "%s:%s" % (qualifier, slug)
+
+
 def note_catalogued_as(slug: str, typed: str) -> None:
     """Say on stderr that ``typed`` is known as ``slug``, when they differ.
 

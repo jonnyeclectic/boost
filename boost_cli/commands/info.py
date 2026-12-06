@@ -1057,7 +1057,11 @@ def cmd_cat(argv):
     ap.add_argument("--raw", action="store_true", help="no styling even on a TTY")
     _add_path_flag(ap, "read")
     args = ap.parse_args(argv)
-    text, _kind, _lock, _cat = _resolve_text(args.name, args.path)
+    # Mapped as `boost info` maps it, so a slugged install (`c++-helper`,
+    # stored as `c--helper`) is read from its installed copy, as boost_read
+    # reads it, not from the tap's current file.
+    text, _kind, _lock, _cat = _resolve_text(
+        catalog.addressable_qualified(args.name), args.path)
     if args.raw or not sys.stdout.isatty():
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
         return 0
