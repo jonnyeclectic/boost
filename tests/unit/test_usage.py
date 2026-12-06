@@ -2,21 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """core.usage: which boost skills Claude Code has not used lately.
 
-Claude Code keeps per-skill use under ``skillUsage`` in its global config,
-an undocumented key, so every shape the reader does not expect must come
-back as "no usage data" — never an error, and never a half-read mapping that
-turns a used skill into "never used". The selection's edges are pinned to
-the millisecond, because a report that is off by one boundary reads exactly
-as plausibly as one that is right.
+Claude Code keeps per-skill use under ``skillUsage`` in each profile's
+global config, an undocumented key, so every shape the reader does not
+expect must come back as "no usage data" — never an error, and never a
+half-read mapping that turns a used skill into "never used". The selection's
+edges are pinned to the millisecond, because a report that is off by one
+boundary reads exactly as plausibly as one that is right.
 """
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
-from boost_cli.core import foreign, paths, usage, util
+from boost_cli.core import agents, config, foreign, paths, usage, util
+from boost_cli.errors import BoostError
 
 needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"),
                                 reason="no named pipes on this platform")
@@ -24,6 +26,7 @@ needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"),
 DAY = 86_400_000
 #: 2026-12-06T00:00:00Z, a whole second, so ISO stamps land on it exactly.
 NOW = 1_796_515_200_000
+A, B = Path("/profile-a/skills"), Path("/profile-b/skills")
 
 
 @pytest.fixture(autouse=True)
@@ -41,13 +44,21 @@ def _rec(count=1, last=NOW):
     return {"usageCount": count, "lastUsedAt": last}
 
 
+def _row(name: str, row: dict) -> None:
+    cfg = config.load()
+    cfg["agents"][name] = row
+    config.save(cfg)
+
+
 class TestConstants:
     def test_values(self):
         assert usage.DAY_MS == 86_400_000
         assert usage.DEFAULT_DAYS == 30
         assert usage.MIN_MS == 1_000_000_000_000
         assert usage.MAX_MS == 253_402_300_799_999
+        assert usage.MAX_BYTES == 64 * 1024 * 1024
         assert usage.KEY == "skillUsage"
+        assert usage.SOURCE == "Claude Code's undocumented `skillUsage` record"
 
     def test_the_bounds_render(self):
         assert _iso(usage.MAX_MS) == "9999-12-31T23:59:59Z"
@@ -64,12 +75,82 @@ class TestConfigPath:
         monkeypatch.setattr(foreign, "claude_home", lambda: tmp_path / "cc")
         assert usage.config_path() == tmp_path / "cc" / ".claude.json"
 
-    def test_the_shells_profile_is_not_read(self, sandbox, monkeypatch,
-                                            tmp_path):
+    def test_the_shells_other_profile_is_not_read(self, sandbox, monkeypatch,
+                                                  tmp_path):
         # The profile that launched this shell is not the one reading
         # boost's links in ~/.claude/skills.
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "personal"))
         assert usage.config_path() == paths.home() / ".claude.json"
+
+    @pytest.mark.parametrize("named", [".claude", ".claude/skills/..",
+                                       ".claude/"])
+    def test_naming_the_default_dir_explicitly_moves_it_inside(
+            self, sandbox, monkeypatch, named):
+        # Claude Code: join(CLAUDE_CONFIG_DIR || homedir(), ".claude.json").
+        (sandbox / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox) + "/" + named)
+        assert usage.config_path() == sandbox / ".claude" / ".claude.json"
+
+    def test_a_relative_value_is_not_honoured(self, sandbox, monkeypatch):
+        monkeypatch.chdir(sandbox)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", ".claude")
+        assert usage.config_path() == paths.home() / ".claude.json"
+
+
+class TestProfiles:
+    def test_the_claude_code_row(self, sandbox):
+        assert usage.profiles() == [usage.Profile(
+            sandbox / ".claude" / "skills", sandbox / ".claude.json")]
+
+    def test_a_row_beside_a_claude_json_is_a_profile(self, sandbox):
+        # Named to sort before claude-code: that row still comes first.
+        for name in ("aaa", "zzz"):
+            (sandbox / name / "skills").mkdir(parents=True)
+            (sandbox / name / ".claude.json").write_text("{}", encoding="utf-8")
+            _row(name, {"dir": str(sandbox / name / "skills"), "enabled": True})
+        assert usage.profiles() == [
+            usage.Profile(sandbox / ".claude" / "skills",
+                          sandbox / ".claude.json"),
+            usage.Profile(sandbox / "aaa" / "skills",
+                          sandbox / "aaa" / ".claude.json"),
+            usage.Profile(sandbox / "zzz" / "skills",
+                          sandbox / "zzz" / ".claude.json")]
+
+    def test_an_unreadable_claude_json_still_marks_one(self, sandbox):
+        (sandbox / "p" / "skills").mkdir(parents=True)
+        (sandbox / "p" / ".claude.json").symlink_to(sandbox / "nowhere")
+        _row("p", {"dir": str(sandbox / "p" / "skills"), "enabled": True})
+        assert usage.profiles()[1] == usage.Profile(
+            sandbox / "p" / "skills", sandbox / "p" / ".claude.json")
+
+    def test_rows_that_are_not_profiles(self, sandbox):
+        (sandbox / "bare" / "skills").mkdir(parents=True)
+        _row("bare", {"dir": str(sandbox / "bare" / "skills"), "enabled": True})
+        (sandbox / "odd" / "things").mkdir(parents=True)
+        (sandbox / "odd" / ".claude.json").write_text("{}", encoding="utf-8")
+        _row("odd", {"dir": str(sandbox / "odd" / "things"), "enabled": True})
+        (sandbox / "off" / "skills").mkdir(parents=True)
+        (sandbox / "off" / ".claude.json").write_text("{}", encoding="utf-8")
+        _row("off", {"dir": str(sandbox / "off" / "skills"), "enabled": False})
+        # A second row on claude-code's own dir: one profile, read as
+        # claude-code's, which keeps its config beside the dir.
+        (sandbox / ".claude" / "skills").mkdir(parents=True)
+        (sandbox / ".claude" / ".claude.json").write_text("{}",
+                                                          encoding="utf-8")
+        _row("twin", {"dir": str(sandbox / ".claude" / "skills"),
+                      "enabled": True})
+        assert usage.profiles() == [usage.Profile(
+            sandbox / ".claude" / "skills", sandbox / ".claude.json")]
+
+    def test_none_when_claude_code_is_off_and_nothing_else(self, sandbox):
+        _row("claude-code", {"dir": "~/.claude/skills", "enabled": False})
+        assert usage.profiles() == []
+
+    def test_none_when_the_table_cannot_be_read(self, sandbox, monkeypatch):
+        def boom():
+            raise BoostError("bad table")
+        monkeypatch.setattr(agents, "linking_agents", boom)
+        assert usage.profiles() == []
 
 
 class TestParse:
@@ -78,12 +159,15 @@ class TestParse:
         assert usage.parse(raw) == {"alpha": (3, NOW),
                                     "beta": (1, usage.MIN_MS)}
 
-    def test_an_empty_mapping_is_data(self):
-        assert usage.parse({}) == {}
+    def test_an_empty_mapping_is_no_data(self):
+        # Claude Code adds a key only on a real dispatch, so an empty map is
+        # no evidence that tracking ever ran.
+        assert usage.parse({}) is None
 
-    def test_plugin_keys_are_dropped(self):
+    def test_colon_keys_are_dropped_after_the_check(self):
         raw = {"alpha": _rec(), "plug:alpha": _rec(9, NOW - 5)}
         assert usage.parse(raw) == {"alpha": (1, NOW)}
+        assert usage.parse({"plug:alpha": _rec()}) == {}
 
     def test_extra_fields_are_ignored(self):
         raw = {"alpha": {**_rec(2, NOW), "firstUsedAt": 5, "x": "y"}}
@@ -124,7 +208,7 @@ class TestParse:
 
 
 class TestRead:
-    def _write(self, tmp_path, data) -> object:
+    def _write(self, tmp_path, data) -> Path:
         p = tmp_path / ".claude.json"
         p.write_text(json.dumps(data), encoding="utf-8")
         return p
@@ -183,14 +267,35 @@ class TestRead:
         p.symlink_to("/dev/zero")
         assert usage.read(p) is None
 
+    def test_a_file_past_the_size_bound_is_no_data(self, tmp_path, monkeypatch):
+        p = self._write(tmp_path, {"skillUsage": {"alpha": _rec(4, NOW)}})
+        size = p.stat().st_size
+        monkeypatch.setattr(usage, "MAX_BYTES", size)
+        assert usage.read(p) == {"alpha": (4, NOW)}
+        monkeypatch.setattr(usage, "MAX_BYTES", size - 1)
+        assert usage.read(p) is None
+
 
 def _store_skill(name: str, text: str = "---\nname: %s\ndescription: dd\n---\n"):
     d = paths.store_dir() / name
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, exist_ok=True)
     if text:
         (d / "SKILL.md").write_text(
             text % name if "%s" in text else text, encoding="utf-8")
     return d
+
+
+def _link(where: Path, name: str, ms: int, text: str | None = None) -> Path:
+    """A boost link ``where/name`` into the store, made at epoch ``ms``."""
+    link = where / name
+    link.symlink_to(_store_skill(name) if text is None
+                    else _store_skill(name, text))
+    os.utime(link, ns=(ms * 1_000_000, ms * 1_000_000), follow_symlinks=False)
+    return link
+
+
+OLD = _iso(NOW - 60 * DAY)
+OLD_MS = NOW - 60 * DAY
 
 
 class TestLinked:
@@ -200,14 +305,56 @@ class TestLinked:
         d.mkdir(parents=True)
         return d
 
+    @pytest.fixture
+    def other(self, sandbox):
+        d = sandbox / ".claude-personal" / "skills"
+        d.mkdir(parents=True)
+        return d
+
     def test_boosts_links_with_a_skill_md(self, where):
-        (where / "beta").symlink_to(_store_skill("beta"))
-        (where / "alpha").symlink_to(_store_skill("alpha"))
-        skills = {"beta": {"installed_at": "2026-01-02T03:04:05Z"},
-                  "alpha": {"installed_at": "2026-02-03T04:05:06Z"}}
-        assert usage.linked(skills, where) == [
-            usage.Linked("alpha", "2026-02-03T04:05:06Z", 5 + 2),
-            usage.Linked("beta", "2026-01-02T03:04:05Z", 4 + 2)]
+        _link(where, "beta", OLD_MS)
+        _link(where, "alpha", OLD_MS - 5)
+        skills = {"beta": {"installed_at": _iso(OLD_MS - 9000)},
+                  "alpha": {"installed_at": _iso(OLD_MS - 9000)}}
+        assert usage.linked(skills, [where]) == [
+            usage.Linked("alpha", _iso(OLD_MS - 9000), OLD_MS - 5, 5 + 2,
+                         (where,)),
+            usage.Linked("beta", _iso(OLD_MS - 9000), OLD_MS, 4 + 2,
+                         (where,))]
+
+    def test_since_is_the_later_of_install_and_link(self, where):
+        _link(where, "alpha", OLD_MS)
+        later = _iso(OLD_MS + 7000)
+        got = usage.linked({"alpha": {"installed_at": later}}, [where])
+        assert got[0].since == OLD_MS + 7000
+
+    @pytest.mark.parametrize("entry", [None, [], {"installed_at": 5},
+                                       {"installed_at": "2026-12-06T10:17:29.1Z"}])
+    def test_an_unusable_stamp_leaves_the_link_time(self, where, entry):
+        _link(where, "alpha", OLD_MS)
+        stamp = entry.get("installed_at") if isinstance(entry, dict) else None
+        assert usage.linked({"alpha": entry}, [where]) == [
+            usage.Linked("alpha", stamp if isinstance(stamp, str) else None,
+                         OLD_MS, 7, (where,))]
+
+    def test_every_profile_holding_the_link_is_named(self, where, other):
+        _link(where, "alpha", OLD_MS)
+        (other / "alpha").symlink_to(paths.store_dir() / "alpha")
+        os.utime(other / "alpha", ns=((OLD_MS + 3) * 10**6,) * 2,
+                 follow_symlinks=False)
+        got = usage.linked({"alpha": {"installed_at": OLD}}, [where, other])
+        assert got == [usage.Linked("alpha", OLD, OLD_MS + 3, 7,
+                                    (where, other))]
+        # The first profile without it is not named.
+        assert usage.linked({"alpha": {}}, [other.parent, where]) == [
+            usage.Linked("alpha", None, OLD_MS, 7, (where,))]
+        # The cost is the first holding dir's.
+        got = usage.linked({"alpha": {}}, [where, other],
+                           costs={where: {"alpha": 99}})
+        assert got[0].chars == 99
+        # A dir whose measurement lacks it does not hold it.
+        got = usage.linked({"alpha": {}}, [where, other], costs={where: {}})
+        assert got == [usage.Linked("alpha", None, OLD_MS + 3, 7, (other,))]
 
     def test_what_is_not_boosts_link_is_left_out(self, where, tmp_path):
         own = where / "own"
@@ -221,38 +368,41 @@ class TestLinked:
         _store_skill("unlinked")
         skills = {n: {"installed_at": "2026-01-01T00:00:00Z"}
                   for n in ("own", "theirs", "unlinked")}
-        assert usage.linked(skills, where) == []
+        assert usage.linked(skills, [where]) == []
 
     def test_a_link_with_no_skill_md_is_left_out(self, where):
         (where / "bare").symlink_to(_store_skill("bare", text=""))
         (where / "gone").symlink_to(paths.store_dir() / "gone")
-        skills = {"bare": {}, "gone": {}}
-        assert usage.linked(skills, where) == []
+        assert usage.linked({"bare": {}, "gone": {}}, [where]) == []
 
-    def test_measured_costs_are_used_as_given(self, where):
+    def test_measured_costs_are_used_as_given(self, where, other):
         # alpha, missing from the costs, sorts first: one skipped name must
         # not end the walk.
-        (where / "alpha").symlink_to(_store_skill("alpha"))
-        (where / "beta").symlink_to(_store_skill("beta"))
-        got = usage.linked({"alpha": {}, "beta": {}}, where, costs={"beta": 99})
-        assert got == [usage.Linked("beta", None, 99)]
+        _link(where, "alpha", OLD_MS)
+        _link(where, "beta", OLD_MS)
+        got = usage.linked({"alpha": {}, "beta": {}}, [where],
+                           costs={where: {"beta": 99}})
+        assert got == [usage.Linked("beta", None, OLD_MS, 99, (where,))]
+        # A profile the costs do not cover is measured.
+        (other / "beta").symlink_to(paths.store_dir() / "beta")
+        got = usage.linked({"beta": {}}, [other], costs={where: {"beta": 99}})
+        assert got[0].chars == 6
 
     def test_a_skipped_entry_does_not_end_the_walk(self, where):
         own = where / "aaa"
         own.mkdir()
         (own / "SKILL.md").write_text("---\nname: aaa\n---\n", encoding="utf-8")
-        (where / "zeta").symlink_to(_store_skill("zeta"))
-        got = usage.linked({"aaa": {}, "zeta": {}}, where)
-        assert got == [usage.Linked("zeta", None, 4 + 2)]
+        _link(where, "zeta", OLD_MS)
+        got = usage.linked({"aaa": {}, "zeta": {}}, [where])
+        assert got == [usage.Linked("zeta", None, OLD_MS, 4 + 2, (where,))]
 
-    @pytest.mark.parametrize("entry", [None, [], {"installed_at": 5}])
-    def test_an_unusable_stamp_is_none(self, where, entry):
-        (where / "alpha").symlink_to(_store_skill("alpha"))
-        assert usage.linked({"alpha": entry}, where) == [
-            usage.Linked("alpha", None, 7)]
+    def test_no_dirs_link_nothing(self, sandbox):
+        assert usage.linked({"alpha": {}}, []) == []
 
-    def test_no_dir_links_nothing(self, sandbox):
-        assert usage.linked({"alpha": {}}, None) == []
+    def test_the_link_time_is_its_own_not_its_targets(self, where):
+        link = _link(where, "alpha", OLD_MS + 1)
+        assert usage._link_ms(link) == OLD_MS + 1
+        assert usage._link_ms(where / "gone") is None
 
 
 class TestDeclaredName:
@@ -277,6 +427,10 @@ class TestDeclaredName:
         assert usage.declared_name(tmp_path / "absent") == ""
 
 
+def _skill(name="a", since=OLD_MS, chars=10, dirs=(A,), stamp=OLD):
+    return usage.Linked(name, stamp, since, chars, dirs)
+
+
 class TestWindow:
     def test_cutoff(self):
         assert usage.cutoff(30, NOW) == NOW - 30 * DAY
@@ -284,133 +438,181 @@ class TestWindow:
 
     def test_is_new_at_the_edge(self):
         cut = usage.cutoff(30, NOW)
-        assert usage.is_new(usage.Linked("a", _iso(cut), 1), cut) is False
-        assert usage.is_new(usage.Linked("a", _iso(cut + 1000), 1), cut) is True
-        assert usage.is_new(usage.Linked("a", _iso(cut - 1000), 1), cut) is False
+        assert usage.is_new(_skill(since=cut), cut) is False
+        assert usage.is_new(_skill(since=cut + 1), cut) is True
+        assert usage.is_new(_skill(since=cut - 1), cut) is False
 
-    @pytest.mark.parametrize("stamp", [None, "", "yesterday", "2026-12-05"])
-    def test_an_unreadable_stamp_is_judged(self, stamp):
-        assert usage.is_new(usage.Linked("a", stamp, 1), NOW) is False
+    def test_no_time_at_all_is_judged(self):
+        assert usage.is_new(_skill(since=None), NOW) is False
 
     def test_age_days(self):
-        assert usage.age_days(_iso(NOW - 3 * DAY), NOW) == 3
-        assert usage.age_days(_iso(NOW - 3 * DAY + 1000), NOW) == 2
-        assert usage.age_days(_iso(NOW), NOW) == 0
+        assert usage.age_days(NOW - 3 * DAY, NOW) == 3
+        assert usage.age_days(NOW - 3 * DAY + 1, NOW) == 2
+        assert usage.age_days(NOW, NOW) == 0
         assert usage.age_days(None, NOW) is None
-        assert usage.age_days("garbage", NOW) is None
 
     def test_now_ms_is_milliseconds(self, monkeypatch):
         monkeypatch.setattr(usage.time, "time", lambda: 1_796_515_200.5)
         assert usage.now_ms() == 1_796_515_200_500
 
 
-OLD = _iso(NOW - 60 * DAY)
+def _never(link):
+    raise AssertionError("read the frontmatter of %s" % link)
 
 
-def _never(name):
-    raise AssertionError("read the frontmatter of %s" % name)
+def _row_of(s: usage.Linked, last=None, uses=0) -> usage.Row:
+    return usage.Row(s.name, s.installed_at, s.since, last, uses, s.chars)
 
 
 class TestReport:
     cut = NOW - 30 * DAY
 
     def test_never_used_is_listed(self):
-        rep = usage.report({}, [usage.Linked("a", OLD, 10)], self.cut,
-                           lambda n: "")
-        assert rep == usage.Report([usage.Row("a", OLD, None, 0, 10)], 0)
+        s = _skill()
+        rep = usage.report({A: {}}, [s], self.cut, lambda p: "")
+        assert rep == usage.Report([_row_of(s)], 0, 0)
         assert rep.chars == 10
 
     def test_used_before_the_window_is_listed(self):
-        # An old use by directory name asks the frontmatter name too.
+        # An old use by directory name asks the frontmatter name too, of the
+        # link in the first profile holding it.
         asked = []
-        rep = usage.report({"a": (4, self.cut - 1)},
-                           [usage.Linked("a", OLD, 10)], self.cut,
-                           lambda n: asked.append(n) or "")
-        assert rep.rows == [usage.Row("a", OLD, self.cut - 1, 4, 10)]
-        assert asked == ["a"]
+        s = _skill(dirs=(A, B))
+        rep = usage.report({A: {"a": (4, self.cut - 1)}, B: {}}, [s],
+                           self.cut, lambda p: asked.append(p) or "")
+        assert rep.rows == [_row_of(s, self.cut - 1, 4)]
+        assert asked == [A / "a"]
 
     def test_used_at_the_edge_or_later_is_not(self):
         for last in (self.cut, self.cut + 1, NOW, NOW + DAY):
-            rep = usage.report({"a": (1, last)}, [usage.Linked("a", OLD, 10)],
-                               self.cut, _never)
-            assert rep == usage.Report([], 0), last
+            rep = usage.report({A: {"a": (1, last)}}, [_skill()], self.cut,
+                               _never)
+            assert rep == usage.Report([], 0, 0), last
 
     def test_too_new_is_counted_and_never_looked_up(self):
-        fresh = usage.Linked("b", _iso(self.cut + 1000), 50)
-        rep = usage.report({}, [fresh, usage.Linked("a", OLD, 10)], self.cut,
-                           lambda n: "" if n == "a" else _never(n))
-        assert rep == usage.Report([usage.Row("a", OLD, None, 0, 10)], 1)
+        fresh = _skill("b", since=self.cut + 1, chars=50)
+        rep = usage.report({A: {}}, [fresh, _skill()], self.cut,
+                           lambda p: "" if p == A / "a" else _never(p))
+        assert rep == usage.Report([_row_of(_skill())], 1, 0)
         assert rep.chars == 10
 
     def test_each_too_new_skill_counts(self):
-        fresh = [usage.Linked(n, _iso(self.cut + 1000), 5) for n in "xyz"]
-        rep = usage.report({}, fresh, self.cut, _never)
-        assert rep == usage.Report([], 3)
+        fresh = [_skill(n, since=self.cut + 1000) for n in "xyz"]
+        assert usage.report({}, fresh, self.cut, _never) == usage.Report(
+            [], 3, 0)
+
+    def test_a_profile_without_data_leaves_the_skill_out(self):
+        skills = [_skill("a", dirs=(A, B)), _skill("b", dirs=(B,)),
+                  _skill("c", dirs=(A,)), _skill("d", dirs=(B, A))]
+        rep = usage.report({A: {}, B: None}, skills, self.cut,
+                           lambda p: "")
+        assert rep == usage.Report([_row_of(skills[2])], 0, 3)
+
+    def test_a_profile_never_read_is_no_data(self):
+        rep = usage.report({}, [_skill()], self.cut, _never)
+        assert rep == usage.Report([], 0, 1)
+
+    def test_a_use_in_any_profile_counts(self):
+        rep = usage.report({A: {}, B: {"a": (2, NOW)}},
+                           [_skill(dirs=(A, B))], self.cut, _never)
+        assert rep.rows == []
+
+    def test_profiles_merge_and_the_newest_use_wins(self):
+        s = _skill(dirs=(A, B))
+        found = {A: {"a": (2, self.cut - 5)}, B: {"a": (3, self.cut - 9)}}
+        rep = usage.report(found, [s], self.cut, lambda p: "")
+        assert rep.rows == [_row_of(s, self.cut - 5, 5)]
+        found = {A: {"a": (2, self.cut - 9)}, B: {"a": (3, self.cut - 5)}}
+        rep = usage.report(found, [s], self.cut, lambda p: "")
+        assert rep.rows == [_row_of(s, self.cut - 5, 5)]
 
     def test_a_recent_use_by_directory_name_reads_no_frontmatter(self):
-        rep = usage.report({"a": (1, NOW)}, [usage.Linked("a", OLD, 10)],
-                           self.cut, _never)
+        rep = usage.report({A: {"a": (1, NOW)}}, [_skill()], self.cut, _never)
         assert rep.rows == []
 
     def test_the_frontmatter_name_answers_too(self):
-        rep = usage.report({"Fancy": (2, NOW)}, [usage.Linked("a", OLD, 10)],
-                           self.cut, lambda n: "Fancy")
+        rep = usage.report({A: {"Fancy": (2, NOW)}}, [_skill()], self.cut,
+                           lambda p: "Fancy")
         assert rep.rows == []
 
     def test_both_names_merge_and_the_newest_use_wins(self):
-        found = {"a": (2, self.cut - 5), "Fancy": (3, self.cut - 9)}
-        rep = usage.report(found, [usage.Linked("a", OLD, 10)], self.cut,
-                           lambda n: "Fancy")
-        assert rep.rows == [usage.Row("a", OLD, self.cut - 5, 5, 10)]
-        found = {"a": (2, self.cut - 9), "Fancy": (3, self.cut - 5)}
-        rep = usage.report(found, [usage.Linked("a", OLD, 10)], self.cut,
-                           lambda n: "Fancy")
-        assert rep.rows == [usage.Row("a", OLD, self.cut - 5, 5, 10)]
+        s = _skill()
+        found = {A: {"a": (2, self.cut - 5), "Fancy": (3, self.cut - 9)}}
+        rep = usage.report(found, [s], self.cut, lambda p: "Fancy")
+        assert rep.rows == [_row_of(s, self.cut - 5, 5)]
+        found = {A: {"a": (2, self.cut - 9), "Fancy": (3, self.cut - 5)}}
+        rep = usage.report(found, [s], self.cut, lambda p: "Fancy")
+        assert rep.rows == [_row_of(s, self.cut - 5, 5)]
 
     def test_one_name_twice_counts_once(self):
-        rep = usage.report({"a": (2, self.cut - 5)},
-                           [usage.Linked("a", OLD, 10)], self.cut,
-                           lambda n: "a")
-        assert rep.rows == [usage.Row("a", OLD, self.cut - 5, 2, 10)]
+        s = _skill()
+        rep = usage.report({A: {"a": (2, self.cut - 5)}}, [s], self.cut,
+                           lambda p: "a")
+        assert rep.rows == [_row_of(s, self.cut - 5, 2)]
 
     def test_no_frontmatter_name_never_matches_an_empty_key(self):
-        rep = usage.report({"": (1, NOW)}, [usage.Linked("a", OLD, 10)],
-                           self.cut, lambda n: "")
-        assert rep.rows == [usage.Row("a", OLD, None, 0, 10)]
+        s = _skill()
+        rep = usage.report({A: {"": (1, NOW)}}, [s], self.cut, lambda p: "")
+        assert rep.rows == [_row_of(s)]
 
-    def test_a_plugin_key_never_matches(self):
-        rep = usage.report({"plug:a": (1, NOW)}, [usage.Linked("a", OLD, 10)],
-                           self.cut, lambda n: "")
-        assert rep.rows == [usage.Row("a", OLD, None, 0, 10)]
+    def test_a_colon_key_never_matches(self):
+        s = _skill()
+        rep = usage.report({A: {"plug:a": (1, NOW)}}, [s], self.cut,
+                           lambda p: "")
+        assert rep.rows == [_row_of(s)]
 
     def test_costliest_first_then_by_name(self):
-        skills = [usage.Linked("c", OLD, 5), usage.Linked("b", OLD, 30),
-                  usage.Linked("a", OLD, 5), usage.Linked("d", None, 7)]
-        rep = usage.report({}, skills, self.cut, lambda n: "")
+        skills = [_skill("c", chars=5), _skill("b", chars=30),
+                  _skill("a", chars=5), _skill("d", chars=7, stamp=None)]
+        rep = usage.report({A: {}}, skills, self.cut, lambda p: "")
         assert [r.name for r in rep.rows] == ["b", "d", "a", "c"]
         assert rep.chars == 47
-        assert rep.rows[1] == usage.Row("d", None, None, 0, 7)
+        assert rep.rows[1] == _row_of(skills[3])
+
+    def test_the_default_name_reader_is_the_frontmatter(self, sandbox):
+        where = sandbox / ".claude" / "skills"
+        where.mkdir(parents=True)
+        _link(where, "a", OLD_MS, text="---\nname: Fancy\n---\n")
+        rep = usage.report({where: {"Fancy": (1, NOW)}},
+                           [_skill(dirs=(where,))], self.cut)
+        assert rep.rows == []
 
 
-def _report(*chars, too_new=0):
-    return usage.Report([usage.Row("s%d" % i, OLD, None, 0, c)
-                         for i, c in enumerate(chars)], too_new)
+def _report(*chars, too_new=0, unknown=0):
+    return usage.Report([usage.Row("s%d" % i, OLD, OLD_MS, None, 0, c)
+                         for i, c in enumerate(chars)], too_new, unknown)
 
 
 class TestLines:
     def test_summary(self):
         assert usage.summary_line(_report(1000, 234), 30) == (
-            "2 skills linked into Claude Code have no recorded use in 30 days: "
-            "1,234 chars of its always-loaded skill listing")
+            "2 skills linked into Claude Code have no use in 30 days in "
+            "Claude Code's undocumented `skillUsage` record: 1,234 chars of "
+            "its always-loaded skill listing")
         assert usage.summary_line(_report(7), 1) == (
-            "1 skill linked into Claude Code has no recorded use in 1 day: "
-            "7 chars of its always-loaded skill listing")
+            "1 skill linked into Claude Code has no use in 1 day in Claude "
+            "Code's undocumented `skillUsage` record: 7 chars of its "
+            "always-loaded skill listing")
+
+    def test_counts_take_a_separator(self):
+        assert usage._skills(1000) == "1,000 skills"
+        assert usage._skills(1) == "1 skill"
 
     def test_too_new(self):
         assert usage.too_new_line(1, 30) == (
-            "1 skill installed in the last 30 days left out: too new to judge")
+            "1 skill installed or relinked in the last 30 days left out: "
+            "too new to judge")
         assert usage.too_new_line(2, 1) == (
-            "2 skills installed in the last 1 day left out: too new to judge")
+            "2 skills installed or relinked in the last 1 day left out: "
+            "too new to judge")
+
+    def test_unknown(self):
+        assert usage.unknown_line(1) == (
+            "1 skill left out: linked into a Claude Code profile with no "
+            "readable `skillUsage`")
+        assert usage.unknown_line(3) == (
+            "3 skills left out: linked into a Claude Code profile with no "
+            "readable `skillUsage`")
 
     def test_doctor(self):
         assert usage.doctor_line(_report(1000, 234, 5), 30) == (
@@ -421,15 +623,21 @@ class TestLines:
             "(5 chars of listing) · `boost decay --unused`")
 
     def test_no_data(self):
-        assert usage.no_data_line("~/.claude.json") == (
-            "no skill usage data: ~/.claude.json has no readable "
-            "`skillUsage`, so no skill can be called unused")
+        assert usage.no_data_line(["~/.claude.json"]) == (
+            "no skill usage data: no readable `skillUsage` in ~/.claude.json, "
+            "so no skill can be called unused")
+        assert usage.no_data_line(["~/.claude.json", "~/p/.claude.json"]) == (
+            "no skill usage data: no readable `skillUsage` in ~/.claude.json, "
+            "~/p/.claude.json, so no skill can be called unused")
 
     def test_none_unused(self):
         assert usage.none_line(30) == (
             "no boost skill linked into Claude Code has gone 30 days unused")
         assert usage.none_line(1) == (
             "no boost skill linked into Claude Code has gone 1 day unused")
+
+    def test_not_linked(self):
+        assert usage.NOT_LINKED == "no boost skill is linked into Claude Code"
 
     def test_hint(self):
         assert usage.HINT == (
@@ -439,14 +647,14 @@ class TestLines:
 
 class TestCells:
     def test_age(self):
-        assert usage.age_cell(_iso(NOW - 45 * DAY), NOW) == "45d ago"
+        assert usage.age_cell(NOW - 45 * DAY, NOW) == "45d ago"
         assert usage.age_cell(None, NOW) == "?"
 
     def test_last_use(self, monkeypatch):
         seen = []
         monkeypatch.setattr(usage.util, "rel_time",
                             lambda iso: seen.append(iso) or "5w ago")
-        assert usage.last_cell(None) == "never"
+        assert usage.last_cell(None) == "none recorded"
         assert seen == []
         assert usage.last_cell(NOW - 40 * DAY) == "5w ago"
         assert seen == ["2026-10-27T00:00:00Z"]
@@ -458,80 +666,106 @@ class TestDoctorNote:
         d = sandbox / ".claude" / "skills"
         d.mkdir(parents=True)
         for name in ("alpha", "beta"):
-            (d / name).symlink_to(_store_skill(name))
+            _link(d, name, OLD_MS)
         return d
+
+    def _profs(self, where):
+        return [usage.Profile(where, where.parent.parent / ".claude.json")]
 
     def test_names_what_qualifies(self, where):
         skills = {"alpha": {"installed_at": OLD}, "beta": {"installed_at": OLD}}
-        note = usage.doctor_note(skills, where, {"alpha": 40, "beta": 2}, NOW,
-                                 load=lambda: {"beta": (1, NOW)})
+        note = usage.doctor_note(skills, self._profs(where),
+                                 {where: {"alpha": 40, "beta": 2}}, NOW,
+                                 load=lambda p: {"beta": (1, NOW)})
         assert note == ("1 skill linked into Claude Code has no recorded use "
                         "in 30 days (40 chars of listing) · `boost decay "
                         "--unused`")
 
-    def test_reads_the_frontmatter_name_from_the_dir(self, where):
+    def test_judges_a_skill_exactly_the_window_old(self, sandbox):
+        where = sandbox / ".claude" / "skills"
+        where.mkdir(parents=True)
+        edge = NOW - usage.DEFAULT_DAYS * DAY
+        _link(where, "alpha", edge)
+        note = usage.doctor_note({"alpha": {"installed_at": _iso(edge)}},
+                                 self._profs(where), {}, NOW,
+                                 load=lambda p: {"other": (1, NOW)})
+        assert note == ("1 skill linked into Claude Code has no recorded use "
+                        "in 30 days (7 chars of listing) · `boost decay "
+                        "--unused`")
+
+    def test_reads_the_frontmatter_name_from_the_link(self, where):
         (paths.store_dir() / "alpha" / "SKILL.md").write_text(
             "---\nname: Fancy\n---\n", encoding="utf-8")
-        note = usage.doctor_note({"alpha": {"installed_at": OLD}}, where,
-                                 {"alpha": 40}, NOW,
-                                 load=lambda: {"Fancy": (1, NOW)})
+        note = usage.doctor_note({"alpha": {"installed_at": OLD}},
+                                 self._profs(where), {where: {"alpha": 40}},
+                                 NOW, load=lambda p: {"Fancy": (1, NOW)})
         assert note is None
 
     def test_silent_when_all_are_used(self, where):
-        note = usage.doctor_note({"alpha": {"installed_at": OLD}}, where,
-                                 {"alpha": 40}, NOW,
-                                 load=lambda: {"alpha": (1, NOW)})
+        note = usage.doctor_note({"alpha": {"installed_at": OLD}},
+                                 self._profs(where), {where: {"alpha": 40}},
+                                 NOW, load=lambda p: {"alpha": (1, NOW)})
         assert note is None
 
     def test_silent_without_data(self, where):
-        note = usage.doctor_note({"alpha": {"installed_at": OLD}}, where,
-                                 {"alpha": 40}, NOW, load=lambda: None)
+        note = usage.doctor_note({"alpha": {"installed_at": OLD}},
+                                 self._profs(where), {where: {"alpha": 40}},
+                                 NOW, load=lambda p: None)
         assert note is None
 
-    def test_reads_no_config_with_nothing_to_judge(self, where):
-        fresh = {"alpha": {"installed_at": _iso(NOW - DAY)}}
+    def test_reads_only_the_profiles_that_hold_a_judged_skill(self, where,
+                                                              sandbox):
+        other = sandbox / "p" / "skills"
+        other.mkdir(parents=True)
+        profs = [*self._profs(where), usage.Profile(other, sandbox / "p.json")]
+        read = []
+        note = usage.doctor_note({"alpha": {"installed_at": OLD}}, profs,
+                                 {}, NOW,
+                                 load=lambda p: read.append(p) or {"x": (1, NOW)})
+        assert read == [sandbox / ".claude.json"]
+        assert note is not None
 
-        def load():
+    def test_reads_no_config_with_nothing_to_judge(self, sandbox):
+        where = sandbox / ".claude" / "skills"
+        where.mkdir(parents=True)
+        _link(where, "alpha", NOW - DAY)
+
+        def load(path):
             raise AssertionError("read the config")
-        assert usage.doctor_note(fresh, where, {"alpha": 4}, NOW,
+        assert usage.doctor_note({"alpha": {"installed_at": OLD}},
+                                 self._profs(where), {}, NOW,
                                  load=load) is None
-        assert usage.doctor_note({}, where, {}, NOW, load=load) is None
+        assert usage.doctor_note({}, self._profs(where), {}, NOW,
+                                 load=load) is None
 
     def test_the_default_loader_is_the_config(self, where, sandbox):
         (sandbox / ".claude.json").write_text(
-            json.dumps({"skillUsage": {}}), encoding="utf-8")
-        note = usage.doctor_note({"alpha": {"installed_at": OLD}}, where,
-                                 {"alpha": 40}, NOW)
+            json.dumps({"skillUsage": {"other": _rec()}}), encoding="utf-8")
+        note = usage.doctor_note({"alpha": {"installed_at": OLD}},
+                                 self._profs(where), {where: {"alpha": 40}},
+                                 NOW)
         assert note == ("1 skill linked into Claude Code has no recorded use "
                         "in 30 days (40 chars of listing) · `boost decay "
                         "--unused`")
-
-
-class TestNameReader:
-    def test_reads_from_the_dir(self, tmp_path):
-        d = tmp_path / "x"
-        d.mkdir()
-        (d / "SKILL.md").write_text("---\nname: Fancy\n---\n", encoding="utf-8")
-        assert usage.name_reader(tmp_path)("x") == "Fancy"
-
-    def test_no_dir_no_name(self):
-        assert usage.name_reader(None)("x") == ""
 
 
 class TestJson:
     def test_the_shape(self):
-        rep = usage.Report([usage.Row("a", OLD, NOW - 40 * DAY, 3, 12),
-                            usage.Row("b", None, None, 0, 5)], 2)
-        assert usage.as_json(True, "~/.claude.json", 30, rep) == {
-            "usage_data": True, "source": "~/.claude.json", "days": 30,
+        rep = usage.Report([usage.Row("a", OLD, OLD_MS, NOW - 40 * DAY, 3, 12),
+                            usage.Row("b", None, None, None, 0, 5)], 2, 4)
+        assert usage.as_json(True, ["~/.claude.json", "~/p/.claude.json"], 30,
+                             rep) == {
+            "usage_data": True,
+            "sources": ["~/.claude.json", "~/p/.claude.json"], "days": 30,
             "skills": [
                 {"name": "a", "installed_at": OLD,
+                 "since": "2026-10-07T00:00:00Z",
                  "last_used": "2026-10-27T00:00:00Z", "uses": 3, "chars": 12},
-                {"name": "b", "installed_at": None, "last_used": None,
-                 "uses": 0, "chars": 5}],
-            "total_chars": 17, "too_new": 2}
+                {"name": "b", "installed_at": None, "since": None,
+                 "last_used": None, "uses": 0, "chars": 5}],
+            "total_chars": 17, "too_new": 2, "no_usage_data": 4}
 
     def test_without_data(self):
-        assert usage.as_json(False, "~/x.json", 7, usage.Report([], 0)) == {
-            "usage_data": False, "source": "~/x.json", "days": 7,
-            "skills": [], "total_chars": 0, "too_new": 0}
+        assert usage.as_json(False, [], 7, usage.Report([], 0, 0)) == {
+            "usage_data": False, "sources": [], "days": 7,
+            "skills": [], "total_chars": 0, "too_new": 0, "no_usage_data": 0}
