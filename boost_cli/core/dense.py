@@ -2254,6 +2254,20 @@ def _scope_size(con: sqlite3.Connection, taps: list[str], cap: int) -> int:
         % ",".join("?" * len(taps)), (*taps, cap)).fetchone()[0])
 
 
+def _narrows(con: sqlite3.Connection, taps: list[str]) -> bool:
+    """Whether the store holds a chunk outside ``taps``.
+
+    `boost chat` hands :func:`retrieve` every entry it knows. That scope is the
+    whole store, and scoring it exactly would trade the two-stage pass for a
+    full scan to answer the same question. Called only once the scope is
+    known to be small, so a store it covers is small too and the probe is
+    bounded by :data:`SCOPE_EXACT_MAX`.
+    """
+    return con.execute(
+        "SELECT 1 FROM chunks WHERE tap NOT IN (%s) LIMIT 1"  # noqa: S608  interpolates only `?` placeholders
+        % ",".join("?" * len(taps)), taps).fetchone() is not None
+
+
 #: Embeddings hashed per round trip while :func:`_knn_scoped` thins its ranking.
 _HASH_BATCH = 512
 
@@ -2411,7 +2425,7 @@ def retrieve(query: str, k: int = 60, kind: str | None = None,
         try:
             if (scope is not None and quantized(con)
                     and _scope_size(con, scope, SCOPE_EXACT_MAX + 1)
-                    <= SCOPE_EXACT_MAX):
+                    <= SCOPE_EXACT_MAX and _narrows(con, scope)):
                 knn = _knn_scoped(con, qblob, pool, scope, report)
             else:
                 knn = _knn(con, qblob, pool, report)

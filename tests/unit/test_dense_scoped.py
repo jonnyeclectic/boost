@@ -256,6 +256,19 @@ class TestWhichPath:
                        entries=[e for e in ENTRIES if e["tap"] == "b/skills"])
         assert seen == ["scoped"]
 
+    def test_a_scope_of_the_whole_store_takes_the_global_one(
+            self, store, monkeypatch):
+        """`boost chat` passes every entry: nothing is narrowed."""
+        seen = self._spy(monkeypatch)
+        dense.retrieve("skill-01", k=5, entries=ENTRIES)
+        assert seen == ["global"]
+
+    def test_all_but_one_tap_is_narrowed(self, store, monkeypatch):
+        seen = self._spy(monkeypatch)
+        dense.retrieve("skill-01", k=5,
+                       entries=[e for e in ENTRIES if e["tap"] != "c/skills"])
+        assert seen == ["scoped"]
+
     def test_no_entries_take_the_global_one(self, store, monkeypatch):
         seen = self._spy(monkeypatch)
         dense.retrieve("skill-01", k=5)
@@ -301,3 +314,50 @@ class TestScopeSize:
 
     def test_no_taps_is_zero(self, store):
         assert dense._scope_size(store, [], 100) == 0
+
+
+B_SCOPE = [e for e in ENTRIES if e["tap"] == "b/skills"]
+
+
+class TestThroughRetrieve:
+    @pytest.mark.parametrize(("k", "expect"), [
+        (60, {"end": True, "clamped": False}),
+        (513, {"end": True, "clamped": True}),
+    ], ids=["under-the-cap", "over-the-cap"])
+    def test_the_reach_is_passed_on(self, store, k, expect):
+        """A pool of 8k: 480 is under VEC0_K_MAX, 4,104 is over it."""
+        report: dict = {}
+        hits = dense.retrieve("skill-05", k=k, entries=B_SCOPE, report=report)
+        assert len(hits or ()) == len(B_SCOPE)
+        assert report == expect
+
+    def test_a_scope_with_no_vectors_answers_nothing(self, store):
+        store.execute("DELETE FROM vec_raw")
+        store.commit()
+        reach: dict = {}
+        assert dense._knn_scoped(store, _q("skill-05"), 60, ["b/skills"],
+                                 reach) == []
+        assert reach == {"end": True, "clamped": False}
+        assert dense.retrieve("skill-05", k=5, entries=B_SCOPE) == []
+
+    def test_it_runs_where_match_is_rejected(self, store, monkeypatch):
+        """Some sqlite/sqlite-vec builds reject the vec0 MATCH shape, and the
+        whole-store pass falls back to BM25 there (None). A scope scored
+        exactly runs no MATCH, so it still answers."""
+        real = dense._connect
+
+        class _NoMatch:
+            def __init__(self, con):
+                self._con = con
+
+            def execute(self, sql, *a, **k):
+                if "MATCH" in sql:
+                    raise sqlite3.OperationalError(
+                        "a LIMIT or 'k = ?' constraint is required")
+                return self._con.execute(sql, *a, **k)
+
+            def close(self):
+                self._con.close()
+        monkeypatch.setattr(dense, "_connect", lambda: _NoMatch(real()))
+        assert dense.retrieve("skill-05", k=5, entries=B_SCOPE)
+        assert dense.retrieve("skill-05", k=5, entries=ENTRIES) is None

@@ -292,29 +292,13 @@ class TestTheKnnReach:
             con.close()
         assert reach == expect
 
-    def test_retrieve_passes_it_on(self, dense_env, monkeypatch):
+    def test_retrieve_passes_it_on(self, dense_env):
         dense.build(entries=_ENTRIES, force=True)
-        # Past the exact-scope limit, so the whole store is searched and
-        # filtered (test_dense_scoped.py has the narrowed path).
-        monkeypatch.setattr(dense, "SCOPE_EXACT_MAX", -1)
         report: dict = {}
         hits = dense.retrieve("skill-00", k=513, entries=_ENTRIES,
                               report=report)
         assert len(hits or ()) == len(_BODIES)
         assert report == {"end": True, "clamped": True}
-
-    @pytest.mark.parametrize(("k", "expect"), [
-        (60, {"end": True, "clamped": False}),
-        (513, {"end": True, "clamped": True}),
-    ], ids=["under-the-cap", "over-the-cap"])
-    def test_a_scope_scored_exactly_passes_it_on(self, dense_env, k, expect):
-        """A pool of 8k: 480 is under VEC0_K_MAX, 4,104 is over it."""
-        dense.build(entries=_ENTRIES, force=True)
-        report: dict = {}
-        hits = dense.retrieve("skill-00", k=k, entries=_ENTRIES,
-                              report=report)
-        assert len(hits or ()) == len(_BODIES)
-        assert report == expect
 
     def test_no_report_is_no_change(self, dense_env):
         dense.build(entries=_ENTRIES, force=True)
@@ -449,24 +433,6 @@ class TestEmptyStore:
             con.commit()
             qblob = dense._load().serialize_float32(_VEC["skill-00"])
             assert dense._knn(con, qblob, 60) == []
-        finally:
-            con.close()
-        # The whole-store path is the one that reads the binary index; a
-        # scope scored exactly reads `vec_raw` (the test below).
-        dense_env.setattr(dense, "SCOPE_EXACT_MAX", -1)
-        assert dense.retrieve("skill-00", k=5, entries=_ENTRIES) == []
-
-    def test_a_scope_with_no_vectors_yields_no_hits(self, dense_env):
-        dense.build(entries=_ENTRIES, force=True)
-        con = dense._connect()
-        try:
-            con.execute("DELETE FROM vec_raw")
-            con.commit()
-            qblob = dense._load().serialize_float32(_VEC["skill-00"])
-            reach: dict = {}
-            assert dense._knn_scoped(con, qblob, 60, ["acme/skills"],
-                                     reach) == []
-            assert reach == {"end": True, "clamped": False}
         finally:
             con.close()
         assert dense.retrieve("skill-00", k=5, entries=_ENTRIES) == []
