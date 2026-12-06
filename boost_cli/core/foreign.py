@@ -194,6 +194,62 @@ def claude_home() -> Path:
     return Path(env) if env and Path(env).is_absolute() else paths.home() / ".claude"
 
 
+def personal_shadow(name: str, base: Path, entry: dict) -> Path | None:
+    """The personal Claude Code skill that runs instead of project skill
+    ``name`` (project lock row ``entry`` under ``base``), or None.
+
+    Claude Code resolves a name two scopes share "Enterprise over personal,
+    and personal over project" (code.claude.com/docs/en/skills, "Resolve
+    skills that share a name"): with ``deploy`` in both ``~/.claude/skills``
+    and the project's ``.claude/skills``, ``/deploy`` runs the personal one.
+    So the copy a team commits never runs for a member who keeps a personal
+    skill of that name. Reported only when the two trees differ — identical
+    text runs the same either way — and never when the project's copy IS the
+    personal one (a repository rooted at ``~``). A row with no Claude Code
+    copy has nothing for Claude Code to hide.
+    """
+    from .scopes import resolve_in_base
+    row = next((m for m in entry.get("materializations") or []
+                if isinstance(m, dict) and m.get("agent") == CLAUDE), None)
+    # Through resolve_in_base, the one gate a committed path passes back to
+    # the filesystem: a doctored row must not have doctor hash a tree
+    # outside the repository.
+    project = resolve_in_base(base, str(row.get("path") or "")) if row else None
+    if project is None:
+        return None
+    personal = claude_home() / "skills" / name
+    try:
+        if not (personal / "SKILL.md").is_file() or not project.is_dir():
+            return None
+        if (personal.resolve() == project.resolve()
+                or util.sha256_dir(personal) == util.sha256_dir(project)):
+            return None
+    except OSError:
+        return None
+    return personal
+
+
+def shadow_line(name: str, personal: Path) -> str:
+    """What `install --local` and `doctor` say about :func:`personal_shadow`.
+
+    The remedy depends on whose the personal copy is, judged by topology,
+    not the lock: a link into boost's store leaves with ``boost uninstall
+    NAME --global``; anything else is a directory boost never touches, so
+    the user renames or removes it. A user install whose Claude Code link
+    was refused has a lock row while ``~/.claude/skills/NAME`` is the
+    user's own dir, and uninstalling would leave that dir where it is.
+    """
+    from .store import resolves_into_store
+    where = paths.tilde(personal)
+    fix = ("`boost uninstall %s --global` drops yours" % name
+           if resolves_into_store(personal)
+           else "rename or remove %s to run the project's" % where)
+    return ("Claude Code runs your personal %s instead of this project copy "
+            "— a personal skill wins over a project one of the same name, and "
+            "these differ (teammates without one get the project copy); %s"
+            % (where, fix))
+
+
 def plugins_root() -> Path:
     """Where Claude Code keeps plugins: ``$CLAUDE_CODE_PLUGIN_CACHE_DIR``, else
     ``<claude home>/plugins``."""

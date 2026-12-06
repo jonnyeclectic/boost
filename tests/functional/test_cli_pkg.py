@@ -213,10 +213,14 @@ class TestInstall:
         # D13: framed success card with a next-step hint
         assert "╭─ installed" in r.out
         assert "next: boost info brainstorming" in r.out
-        # the hints are printed after the box, not clipped inside it: where
-        # the text is, for this session, then where to look next
+        # the hints are printed after the box, not clipped inside it: what
+        # Claude Code now lists in every session ("brainstorming", 13, plus
+        # its 53-character description), where the text is, for this
+        # session, then where to look next
         assert r.out.rstrip("\n").endswith(
-            "╯\n  use it now: read ~/.agents/skills/brainstorming/SKILL.md — "
+            "╯\n  +66 chars to Claude Code's always-loaded skill listing "
+            "(now 66 across 1 skill)"
+            "\n  use it now: read ~/.agents/skills/brainstorming/SKILL.md — "
             "the files it names by relative path sit beside it"
             "\n  next: boost info brainstorming")
         entry = _lock()["brainstorming"]

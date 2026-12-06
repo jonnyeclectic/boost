@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>572</b><span>Loop finds</span></div>
+      <div class="stat"><b>574</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -3593,6 +3593,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m">drift told users to run a re-tap command that could not parse, and a clone without .git read as healthy while every update failed</span>
         </div>
       </article>
+
+      <article class="cap rcard" id="skill-listing-gauge">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">CLI · UX</span></div>
+        <h3><code>boost install</code> never said what a skill adds to Claude Code&rsquo;s always-loaded skill listing</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/skill-listing-gauge.md">Write-up &middot; skill-listing-gauge.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>M</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★★</b></span>
+          <span class="m">install, the whole-tap question and doctor now state the chars Claude Code lists every session; real catalog median 279, p90 603 chars per skill</span>
+        </div>
+      </article>
       <!-- /ROADMAP:cards -->
 
     </div>
@@ -6222,6 +6234,18 @@ All of the above is pure logic in <code>core/browse.py</code> under unit tests a
           <span class="m">Complexity <b>S</b></span>
           <span class="m">Impact <b>Med</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="personal-skill-shadows-project-skill">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">UX · Project scope</span></div>
+        <h3><code>install --local</code> told you to commit a project skill that Claude Code would not run on your machine</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/personal-skill-shadows-project-skill.md">Write-up &middot; personal-skill-shadows-project-skill.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Med</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">fixed — install --local and doctor name the personal copy Claude Code runs instead</span>
         </div>
       </article>
 

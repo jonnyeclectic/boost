@@ -37,6 +37,7 @@ from ..core import (
     integrity,
     journal,
     jsonstate,
+    listing,
     lockfile,
     logs,
     paths,
@@ -1201,6 +1202,14 @@ def cmd_doctor(argv):
     if pskills and not proj_issues:
         rep.ok("project-skills", "%d project skill%s intact in %s"
                % (len(pskills), _s(len(pskills)), paths.tilde(pbase)))
+    # A note, not an issue: personal-over-project is how Claude Code lets one
+    # person override a team's skill, so it may well be deliberate. It is
+    # still the one thing "intact" above cannot tell them.
+    for name, entry in sorted(pskills.items()):
+        personal = foreign.personal_shadow(name, pbase, entry)
+        if personal is not None:
+            rep.note("project-shadow", foreign.shadow_line(name, personal),
+                     wrap=True)
 
     # Rules and workflows don't live in the store — they materialize into agent
     # dirs (a file drop, or a CLAUDE.md managed block). Health = every recorded
@@ -1604,6 +1613,16 @@ def cmd_doctor(argv):
         rep.note("foreign-hooks", "%d hook%s in ~/.claude/settings.json not managed by boost "
                  "(%s) — left alone; `boost hooks` only touches its own"
                  % (len(others), _s(len(others)), ", ".join(events)), wrap=True)
+
+    # A note, never an issue: the budget it is measured against moves with
+    # the model and the user's settings, so boost states the figure and no
+    # verdict (core/listing.py). Every skill in the dir counts, boost's or not.
+    listed_in = listing.claude_skills_dir() if agents_ok else None
+    if listed_in is not None:
+        now = listing.total(listing.measure(listed_in))
+        if now.count:
+            rep.note("skill-listing",
+                     listing.doctor_line(now, paths.tilde(listed_in)), wrap=True)
 
     try:
         prereq_rows = prereq.for_installed()
