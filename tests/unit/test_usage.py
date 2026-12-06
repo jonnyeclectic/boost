@@ -26,6 +26,13 @@ DAY = 86_400_000
 NOW = 1_796_515_200_000
 
 
+@pytest.fixture(autouse=True)
+def _hermetic(sandbox):
+    """Every test under a fake HOME: a mutant that drops an explicit path
+    falls back to :func:`usage.config_path`, which must never be the real
+    ``~/.claude.json``."""
+
+
 def _iso(ms: int) -> str:
     return util.iso_from_epoch(ms / 1000)
 
@@ -223,10 +230,20 @@ class TestLinked:
         assert usage.linked(skills, where) == []
 
     def test_measured_costs_are_used_as_given(self, where):
+        # alpha, missing from the costs, sorts first: one skipped name must
+        # not end the walk.
         (where / "alpha").symlink_to(_store_skill("alpha"))
         (where / "beta").symlink_to(_store_skill("beta"))
-        got = usage.linked({"alpha": {}, "beta": {}}, where, costs={"alpha": 99})
-        assert got == [usage.Linked("alpha", None, 99)]
+        got = usage.linked({"alpha": {}, "beta": {}}, where, costs={"beta": 99})
+        assert got == [usage.Linked("beta", None, 99)]
+
+    def test_a_skipped_entry_does_not_end_the_walk(self, where):
+        own = where / "aaa"
+        own.mkdir()
+        (own / "SKILL.md").write_text("---\nname: aaa\n---\n", encoding="utf-8")
+        (where / "zeta").symlink_to(_store_skill("zeta"))
+        got = usage.linked({"aaa": {}, "zeta": {}}, where)
+        assert got == [usage.Linked("zeta", None, 4 + 2)]
 
     @pytest.mark.parametrize("entry", [None, [], {"installed_at": 5}])
     def test_an_unusable_stamp_is_none(self, where, entry):
@@ -324,6 +341,11 @@ class TestReport:
                            lambda n: "" if n == "a" else _never(n))
         assert rep == usage.Report([usage.Row("a", OLD, None, 0, 10)], 1)
         assert rep.chars == 10
+
+    def test_each_too_new_skill_counts(self):
+        fresh = [usage.Linked(n, _iso(self.cut + 1000), 5) for n in "xyz"]
+        rep = usage.report({}, fresh, self.cut, _never)
+        assert rep == usage.Report([], 3)
 
     def test_a_recent_use_by_directory_name_reads_no_frontmatter(self):
         rep = usage.report({"a": (1, NOW)}, [usage.Linked("a", OLD, 10)],
