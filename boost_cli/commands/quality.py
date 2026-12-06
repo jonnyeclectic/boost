@@ -1201,6 +1201,14 @@ def cmd_doctor(argv):
     if pskills and not proj_issues:
         rep.ok("project-skills", "%d project skill%s intact in %s"
                % (len(pskills), _s(len(pskills)), paths.tilde(pbase)))
+    # A note, not an issue: personal-over-project is how Claude Code lets one
+    # person override a team's skill, so it may well be deliberate. It is
+    # still the one thing "intact" above cannot tell them.
+    for name, entry in sorted(pskills.items()):
+        personal = foreign.personal_shadow(name, pbase, entry)
+        if personal is not None:
+            rep.note("project-shadow", foreign.shadow_line(name, personal),
+                     wrap=True)
 
     # Rules and workflows don't live in the store — they materialize into agent
     # dirs (a file drop, or a CLAUDE.md managed block). Health = every recorded
