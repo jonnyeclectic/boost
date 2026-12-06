@@ -2165,6 +2165,7 @@ DENSE_ONLY_ENGINE = "dense vectors"
 def retrieve_any(query: str, k: int = 60, kind: str | None = None,
                  entries: list[dict] | None = None,
                  collapse_near_duplicates: bool = False,
+                 report: dict | None = None,
                  ) -> tuple[list[Hit] | None, str]:
     """Fuse BM25 and dense when both are available; floor to whichever is.
 
@@ -2190,11 +2191,28 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
     does — off by default (see :data:`NEAR_DUPLICATE_THRESHOLD` for why) and a
     no-op whenever no dense store is built, since that is the only source of
     the embeddings the collapse needs.
+
+    ``report``, when given, gets two answers about what lies past this page.
+    A page shorter than ``k`` answers neither by itself: rows leave it *after*
+    the engines answer (the byte-identical dedupe, the near-duplicate
+    collapse), and the dense engine stops at its KNN cap, not at the end of
+    its store.
+
+    - ``more``: rows may exist past this page, so its length is not a count
+      of every match. The footer reads it.
+    - ``widen``: asking again with a larger ``k`` can return rows this page
+      lacks. :func:`retrieve_filtered` reads it. It is False where ``more``
+      is True only for a dense pool clamped at :data:`dense.VEC0_K_MAX`.
+
+    Both are False with no index.
     """
     from . import dense
+    if report is not None:
+        report.update(more=False, widen=False)
     pool = max(k, RRF_K)
-    dense_hits = dense.retrieve(query, k=pool, kind=kind,
-                                entries=entries) if dense.ready() else None
+    reach: dict = {}
+    dense_hits = dense.retrieve(query, k=pool, kind=kind, entries=entries,
+                                report=reach) if dense.ready() else None
     # An empty list is not the same answer as None. ``dense.retrieve`` returns
     # ``[]`` whenever every KNN neighbour was dropped for a kind mismatch or
     # for no longer being live, which is a *thin index*, not a verdict on the
@@ -2229,14 +2247,36 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
         hits, engine = bm25_hits[:k], "BM25 full-content"     # already deduped
     else:
         return None, ""
+    # BM25 needs no term here: it dedupes its whole ranking before the cut,
+    # so a short BM25 list is the end and a full one fills the page. A short
+    # dense list is the end only if its KNN reached the end of the store; a
+    # stub that reports nothing is read by its length.
+    dense_used = bool(dense_hits)
+    dense_full = dense_used and len(dense_hits or ()) >= pool
+    dense_end = reach.get("end", not dense_full)
+    widen = dense_used and (
+        dense_full or not (dense_end or reach.get("clamped", False)))
+    beyond = widen or (dense_used and not dense_end)
     # Again after fusion: RRF can still seat a competitor first (BM25 #2 +
     # dense #1 outranks BM25 #1 + dense #5), and dense alone never saw it.
     hits = promote_exact_name(hits, query)
-    if collapse_near_duplicates and hits and dense.ready():
-        vectors = dense.entry_vectors([entry_key(h["entry"]) for h in hits])
-        if vectors:
-            hits = collapse_near_duplicate_hits(hits, vectors, k)
+    # Before the collapse, which shortens a full page without ending it.
+    page_full = len(hits) >= k
+    if collapse_near_duplicates:
+        hits = _collapse_near(hits, k)
+    if report is not None:
+        report.update(more=page_full or beyond, widen=page_full or widen)
     return hits, engine
+
+
+def _collapse_near(hits: list[Hit], limit: int) -> list[Hit]:
+    """:func:`collapse_near_duplicate_hits` over ``hits`` with the store's
+    vectors, or ``hits`` unchanged when there is no dense store to ask."""
+    from . import dense
+    if not hits or not dense.ready():
+        return hits
+    vectors = dense.entry_vectors([entry_key(h["entry"]) for h in hits])
+    return collapse_near_duplicate_hits(hits, vectors, limit) if vectors else hits
 
 
 #: How far :func:`retrieve_filtered` widens the pool before giving up: a
@@ -2249,26 +2289,46 @@ def retrieve_filtered(query: str, k: int, want: int,
                       keep: Callable[[dict], bool], kind: str | None = None,
                       collapse_near_duplicates: bool = False,
                       ceiling: int = FILTER_POOL_CEILING,
-                      ) -> tuple[list[Hit] | None, str, int]:
+                      ) -> tuple[list[Hit] | None, str, int, bool]:
     """:func:`retrieve_any`, widened until ``want`` hits pass ``keep``.
 
-    Returns ``(hits, engine, k)`` — every hit of the last round, *unfiltered*,
-    and the ``k`` that round used, so the caller still knows whether the
-    final pool hit its cap. ``boost search --category`` filtered one page of
-    ``max(60, limit * 4)`` and returned whatever of it passed: 10 of a
-    category's 20 matches against a ``--limit`` of 15, with nothing saying
-    the rest sat past the cut. The pool grows fourfold until enough pass, the
-    engine runs out (fewer than ``k`` came back), or ``ceiling`` is reached.
+    Returns ``(hits, engine, k, more)`` — every hit of the last round,
+    *unfiltered*, the ``k`` that round used, and ``retrieve_any``'s ``more``
+    for it, so the caller knows whether rows may sit past the final pool.
+    ``boost search --category`` filtered one page of ``max(60, limit * 4)``
+    and returned whatever of it passed: 10 of a category's 20 matches against
+    a ``--limit`` of 15, with nothing saying the rest sat past the cut. The
+    pool grows fourfold until enough pass, a larger ``k`` can add nothing
+    (``retrieve_any``'s ``widen``), or ``ceiling`` is reached. A page shorter
+    than ``k`` is not the stop: duplicates leave the page after the engines
+    answer, and a page of mirrors once stopped the widening on its first
+    round. Stopping is not exhaustion: a dense pool clamped at its KNN cap
+    stops the widening and still returns ``more``.
+
+    The near-duplicate collapse runs once, after the last round and over
+    only the rows that pass ``keep``. Inside the loop it compared every row
+    with every cluster, round after round, up to the ceiling. A collapse over
+    the whole pool could also fold a passing row into a cluster whose
+    representative the filter then drops.
     """
     while True:
-        hits, engine = retrieve_any(query, k=k, kind=kind,
-                                    collapse_near_duplicates=collapse_near_duplicates)
+        report: dict = {}
+        hits, engine = retrieve_any(query, k=k, kind=kind, report=report)
         if hits is None:
-            return None, engine, k
+            return None, engine, k, False
+        # An engine that does not report (a stub, a wrapper) keeps the old
+        # reading of the page length.
+        more = bool(report.get("more", len(hits) >= k))
+        widen = bool(report.get("widen", more))
         if (sum(1 for h in hits if keep(h["entry"])) >= want
-                or len(hits) < k or k >= ceiling):
-            return hits, engine, k
+                or not widen or k >= ceiling):
+            break
         k = min(k * 4, ceiling)
+    if collapse_near_duplicates:
+        passing = [h for h in hits if keep(h["entry"])]
+        hits = (_collapse_near(passing, len(passing))
+                + [h for h in hits if not keep(h["entry"])])
+    return hits, engine, k, more
 
 
 HEURISTIC_ENGINE = "heuristic relevance"

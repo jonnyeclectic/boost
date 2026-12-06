@@ -554,6 +554,30 @@ class TestSearch:
         assert "top 1 of 60+ retrieved · ranked by full-content BM25" in r.out
         assert "matches ·" not in r.out
 
+    @pytest.mark.parametrize(("more", "footer"), [
+        # The rows retrieved, not k: the 30 left after mirrors went.
+        (True, "top 15 of 30+ retrieved · ranked by dense vectors"),
+        (False, "30 matches · ranked by dense vectors"),
+    ])
+    def test_a_short_page_counts_only_when_the_engines_ran_out(
+            self, boost, tapped, monkeypatch, more, footer):
+        # 30 rows for a pool of 60 is the end only if retrieval says so: a
+        # page of mirrors, or a dense pool at its KNN cap, is short and not
+        # the end. `代码审查` printed "54 matches" for a pool of 60.
+        from boost_cli.core import rag
+
+        def fake_retrieve_any(query, k=60, report=None, **kwargs):
+            if report is not None:
+                report.update(more=more, widen=more)
+            hits = [{"entry": {"name": "skill-%d" % i, "description": "d",
+                               "kind": "skill", "tap": "fixture-tap"},
+                     "score": 1.0, "content": None, "snippet": ""}
+                    for i in range(30)]
+            return hits, rag.DENSE_ONLY_ENGINE
+        monkeypatch.setattr(rag, "retrieve_any", fake_retrieve_any)
+        r = boost("search", "代码审查", "--limit", "15")
+        assert footer in r.out
+
     def test_index_build_failure_degrades_to_heuristic(self, boost, tapped,
                                                        monkeypatch):
         # If the on-demand index build fails, search must not crash — it falls

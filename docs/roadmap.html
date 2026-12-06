@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>580</b><span>Loop finds</span></div>
+      <div class="stat"><b>581</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -4453,6 +4453,18 @@ exactly why plausible similarity was not accepted as evidence.</p>
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">hybrid fusion cuts to k after the content dedupe, not before, so a mirrored page fills, the count stops claiming to be complete, and --tap/--category keep widening until they find their matches</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="search-short-page-read-as-exhaustion">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Search · Correctness</span></div>
+        <h3>A non-ASCII search said "54 matches", and "no matches" under --tap, because a short page was read as the end</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/search-short-page-read-as-exhaustion.md">Write-up &middot; search-short-page-read-as-exhaustion.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">retrieve_any reports whether rows may sit past the page, and whether widening can reach them, from the engines and the dense KNN's own reach, so a page shortened by the dedupe, the collapse or the KNN cap no longer reads as every match</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

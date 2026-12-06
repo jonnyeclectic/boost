@@ -2135,9 +2135,14 @@ def _expand(con: sqlite3.Connection, ranked: list[tuple[int, float, bytes]],
     return out
 
 
-def _knn(con: sqlite3.Connection, qblob: bytes,
-         pool: int) -> list[tuple[int, float, bytes]]:
+def _knn(con: sqlite3.Connection, qblob: bytes, pool: int,
+         reach: dict | None = None) -> list[tuple[int, float, bytes]]:
     """``(chunk_id, cosine_distance, vector_key)`` for the nearest chunks.
+
+    ``reach``, when given, gets two facts a caller cannot read off the rows:
+    ``end`` (the store ran out of vectors before the fetch did) and
+    ``clamped`` (:data:`VEC0_K_MAX` cut the fetch short of what ``pool``
+    asked for). A short answer that is not ``end`` is not the whole store.
 
     ``vector_key`` identifies the *embedding*, not the row: byte-identical
     vectors share one key, which is what :data:`MAX_PER_VECTOR` caps on.
@@ -2161,11 +2166,15 @@ def _knn(con: sqlite3.Connection, qblob: bytes,
     0.35 s more. Together: 28.2 s -> 1.05 s, 27x, with identical results.
     """
     if quantized(con):
+        want = max(pool, RESCORE_POOL)
+        limit = min(want, VEC0_K_MAX)
         cand = [r[0] for r in con.execute(
             "SELECT rowid FROM vec_chunks_bin "
             "WHERE embedding MATCH vec_quantize_binary(vec_f32(?)) "
             "ORDER BY distance LIMIT ?",
-            (qblob, min(max(pool, RESCORE_POOL), VEC0_K_MAX)))]
+            (qblob, limit))]
+        if reach is not None:
+            reach.update(end=len(cand) < limit, clamped=limit < want)
         if not cand:
             return []
         # Exact cosine over the candidates only. `vec_raw` is an ordinary
@@ -2209,10 +2218,13 @@ def _knn(con: sqlite3.Connection, qblob: bytes,
         # cheap to hash and each vector row becomes its own group. Correct
         # rather than clever — this path exists for widths `bit[N]` cannot take
         # and no real store is on it.
+        limit = min(pool, VEC0_K_MAX)
         ranked = [(rid, dist, b"%d" % rid) for rid, dist in con.execute(
             "SELECT rowid, distance FROM vec_chunks "
             "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-            (qblob, min(pool, VEC0_K_MAX))).fetchall()]
+            (qblob, limit)).fetchall()]
+        if reach is not None:
+            reach.update(end=len(ranked) < limit, clamped=limit < pool)
     return _expand(con, ranked, pool)
 
 
@@ -2278,8 +2290,15 @@ def _live_entries(entries: list[dict] | None,
 
 
 def retrieve(query: str, k: int = 60, kind: str | None = None,
-             entries: list[dict] | None = None) -> list[Hit] | None:
-    """Top-k dense hits for ``query``, or None to signal 'fall back to BM25'."""
+             entries: list[dict] | None = None,
+             report: dict | None = None) -> list[Hit] | None:
+    """Top-k dense hits for ``query``, or None to signal 'fall back to BM25'.
+
+    ``report``, when given, gets :func:`_knn`'s ``end`` and ``clamped``. Fewer
+    than ``k`` hits is not the end of the store on its own: each hit is
+    reduced from up to ``_POOL`` chunks, and past ``k = 512`` the chunk fetch
+    is clamped at :data:`VEC0_K_MAX`.
+    """
     if not ready():
         return None
     qv = embed.embed([query], input_type="query")
@@ -2292,7 +2311,7 @@ def retrieve(query: str, k: int = 60, kind: str | None = None,
     try:
         pool = max(k * _POOL, 200)
         try:
-            knn = _knn(con, mod.serialize_float32(qv[0]), pool)
+            knn = _knn(con, mod.serialize_float32(qv[0]), pool, report)
         except sqlite3.OperationalError:
             # Some sqlite3/sqlite-vec combinations (observed on Windows)
             # reject this exact query shape ("a LIMIT or 'k = ?' constraint
