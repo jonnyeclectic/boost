@@ -1072,22 +1072,34 @@ def load_tap(tap: registry.Tap, rebuild: bool = False) -> list[dict]:
 #: Whether this process has said it is rescanning stale caches: said once.
 _RESCAN_SAID = False
 
+#: The notice. "Each tap once", not "once": a command reads only the taps it
+#: needs, so the rescan after an upgrade spreads over the next few commands.
+RESCAN_NOTICE = ("rescanning tap catalogues an older boost wrote — each tap "
+                 "once, after an upgrade")
+
 
 def _say_rescanning() -> None:
     """Say, once per process, that caches an older boost wrote are rescanned.
 
-    The first command after an upgrade that bumps ``CACHE_FORMAT`` rescans
-    every tap, reading each item file once: on a copy of a 471-tap install,
-    168 s inside the first ``boost search`` with nothing on screen, which reads
-    as a hang. On stderr, so ``--json`` and the MCP server's stdout stay clean.
+    The commands after an upgrade that bumps ``CACHE_FORMAT`` rescan each
+    tap they read, one item file at a time. On a copy of a 471-tap install
+    the first ``boost search`` rescanned the 90 taps its dense pool reached
+    (47 s) and the second the other 380 before rebuilding the BM25 index
+    (190 s), with nothing on screen to say why. On stderr, so ``--json`` and
+    the MCP server's stdout stay clean.
+
+    The second of those prints under the "refreshing the search index"
+    spinner, which owns the current line on a terminal: the line is blanked
+    first, so the notice gets one of its own and the spinner redraws below it.
     """
     global _RESCAN_SAID
     if _RESCAN_SAID:
         return
     _RESCAN_SAID = True
-    output.info(output.role(
-        "rescanning tap catalogues written by an older boost — once, after "
-        "an upgrade", "muted", stream=sys.stderr), stream=sys.stderr)
+    s = sys.stderr
+    if output.color_level(s) > 0 and hasattr(s, "isatty") and s.isatty():
+        s.write("\r" + " " * output.term_width(stream=s) + "\r")
+    output.info(output.role(RESCAN_NOTICE, "muted", stream=s), stream=s)
 
 
 def lint_targets(entries: list[dict], tap_root: Path,

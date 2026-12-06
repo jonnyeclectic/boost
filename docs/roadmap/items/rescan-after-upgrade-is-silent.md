@@ -7,23 +7,26 @@ category: CLI · Feedback
 complexity: S
 impact: Medium
 wow: 1
-note: the first command after an upgrade that bumps CACHE_FORMAT says it is rescanning tap catalogues, once, on stderr, instead of sitting silent for minutes
+note: the commands after an upgrade that bumps CACHE_FORMAT say they are rescanning tap catalogues, on stderr, instead of sitting silent for minutes
 order: 395
 owner: fix/rescan-says-so
 pr:
-title: The first search after an upgrade sat silent for three minutes while every tap was rescanned
+title: The first searches after an upgrade sat silent for minutes while every tap was rescanned
 ---
 <b>The gap.</b> A <code>CACHE_FORMAT</code> bump is how a scanner fix reaches every tap on a
 machine: <code>load_tap</code> rescans each cache an older boost wrote, reading every item file
-once. Nothing said so. On a copy of a 471-tap install the first <code>boost search</code> after
-such a bump took 168 s, 137 s of it in <code>scan_dir</code> inside dense retrieval, with nothing
-on screen; the next search then rebuilt the BM25 index for 111 s, under its own spinner.
+once. Nothing said so. A command reads only the taps it needs, so the rescan spreads over the
+next few commands. On a copy of a 471-tap install, the first <code>boost search</code> after
+such a bump rescanned the 90 taps its dense pool reached and took 47 s; the second rescanned
+the other 380 and rebuilt the BM25 index, 190 s. The first said nothing; the second showed only
+&ldquo;refreshing the search index (taps changed)&rdquo;.
 
-<b>The fix.</b> <code>load_tap</code> says &ldquo;rescanning tap catalogues written by an older
-boost — once, after an upgrade&rdquo; the first time in a process it rescans a stale cache, muted,
-on stderr, so <code>--json</code> and the MCP server's stdout stay clean. A missing cache (a new
-tap, a cleaned cache) and a stale cache whose clone is gone, which is served as it is, say
-nothing.
+<b>The fix.</b> A process that rescans a stale cache says &ldquo;rescanning tap catalogues an
+older boost wrote — each tap once, after an upgrade&rdquo;, once, muted, on stderr, so
+<code>--json</code> and the MCP server's stdout stay clean. On a terminal it blanks the current
+line first, which the search-index spinner may own, so the notice gets a line of its own. A
+missing cache (a new tap, a cleaned cache) and a stale cache whose clone is gone, which is
+served as it is, say nothing.
 
-<b>Not covered.</b> The rescan still costs what it costs, and the BM25 rebuild still lands on the
-following search rather than this one.
+<b>Not covered.</b> The rescan still costs what it costs, spread over the commands that need
+the taps.
