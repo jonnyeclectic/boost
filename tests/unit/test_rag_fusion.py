@@ -349,7 +349,8 @@ class TestFusionFillsThePageAfterDedupe:
         # being shorter than k=60 it stopped the widening there.
         self._wire(monkeypatch, 300)
         keep = (lambda e: int(e["name"][1:]) % 20 == 0)
-        hits, _engine, k = rag.retrieve_filtered("q", k=60, want=15, keep=keep)
+        hits, _engine, k, _more = rag.retrieve_filtered(
+            "q", k=60, want=15, keep=keep)
         assert sum(1 for h in hits if keep(h["entry"])) == 15
         assert k == 960
 

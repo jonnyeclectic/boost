@@ -196,18 +196,23 @@ def cmd_search(argv):
             # Widen until --limit rows survive the filter: filtering one
             # page of `k` returned 10 of a category's 20 matches against a
             # --limit of 15, the rest sitting past the cut unmentioned.
-            hits, engine, k = rag.retrieve_filtered(
+            hits, engine, k, more = rag.retrieve_filtered(
                 query, k=k, want=args.limit, keep=keep,
                 collapse_near_duplicates=args.collapse_dupes)
         else:
+            report: dict = {}
             hits, engine = rag.retrieve_any(
-                query, k=k, collapse_near_duplicates=args.collapse_dupes)
+                query, k=k, collapse_near_duplicates=args.collapse_dupes,
+                report=report)
+            more = bool(report.get("more", len(hits or ()) >= k))
         hits = hits or []
-        # Retrieval never returns more than `k` — hitting that cap means
-        # there may be more matches beyond it, not that there are exactly
-        # `k`. Recorded before the category filter narrows the count further,
-        # because the cap was already in effect at retrieval time either way.
-        hit_cap = len(hits) >= k
+        # Whether matches may sit past the page, from the engines rather
+        # than the page's length: duplicates leave the page after the
+        # engines answer, and "220 matches" was a pool of 240 with its
+        # mirrors removed. Recorded before the category filter narrows the
+        # count further, because the cap was already in effect at retrieval
+        # time either way.
+        hit_cap = more
         scored = [(h["entry"], h["score"]) for h in hits]
     else:
         scored = catalog.search(query)

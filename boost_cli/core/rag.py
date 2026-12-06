@@ -2165,6 +2165,7 @@ DENSE_ONLY_ENGINE = "dense vectors"
 def retrieve_any(query: str, k: int = 60, kind: str | None = None,
                  entries: list[dict] | None = None,
                  collapse_near_duplicates: bool = False,
+                 report: dict | None = None,
                  ) -> tuple[list[Hit] | None, str]:
     """Fuse BM25 and dense when both are available; floor to whichever is.
 
@@ -2190,8 +2191,16 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
     does — off by default (see :data:`NEAR_DUPLICATE_THRESHOLD` for why) and a
     no-op whenever no dense store is built, since that is the only source of
     the embeddings the collapse needs.
+
+    ``report``, when given, gets ``more``: whether rows may exist past this
+    page. A page shorter than ``k`` is not the end by itself, because rows
+    are removed *after* the engines answer, by the byte-identical dedupe and
+    the near-duplicate collapse. So ``more`` is a full page, or an engine
+    that answered its whole pool. It is False with no index.
     """
     from . import dense
+    if report is not None:
+        report["more"] = False
     pool = max(k, RRF_K)
     dense_hits = dense.retrieve(query, k=pool, kind=kind,
                                 entries=entries) if dense.ready() else None
@@ -2229,6 +2238,12 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
         hits, engine = bm25_hits[:k], "BM25 full-content"     # already deduped
     else:
         return None, ""
+    # Read before the collapse below, which only ever shrinks the page. Past
+    # VEC0_K_MAX a dense pool comes back short of `pool` whatever the store
+    # holds, so dense stops counting as `more` exactly where widening it
+    # stops returning anything new.
+    engine_more = ((bm25_hits is not None and len(bm25_hits) >= pool)
+                   or (bool(dense_hits) and len(dense_hits or ()) >= pool))
     # Again after fusion: RRF can still seat a competitor first (BM25 #2 +
     # dense #1 outranks BM25 #1 + dense #5), and dense alone never saw it.
     hits = promote_exact_name(hits, query)
@@ -2236,6 +2251,8 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
         vectors = dense.entry_vectors([entry_key(h["entry"]) for h in hits])
         if vectors:
             hits = collapse_near_duplicate_hits(hits, vectors, k)
+    if report is not None:
+        report["more"] = len(hits) >= k or engine_more
     return hits, engine
 
 
@@ -2249,25 +2266,33 @@ def retrieve_filtered(query: str, k: int, want: int,
                       keep: Callable[[dict], bool], kind: str | None = None,
                       collapse_near_duplicates: bool = False,
                       ceiling: int = FILTER_POOL_CEILING,
-                      ) -> tuple[list[Hit] | None, str, int]:
+                      ) -> tuple[list[Hit] | None, str, int, bool]:
     """:func:`retrieve_any`, widened until ``want`` hits pass ``keep``.
 
-    Returns ``(hits, engine, k)`` — every hit of the last round, *unfiltered*,
-    and the ``k`` that round used, so the caller still knows whether the
-    final pool hit its cap. ``boost search --category`` filtered one page of
-    ``max(60, limit * 4)`` and returned whatever of it passed: 10 of a
-    category's 20 matches against a ``--limit`` of 15, with nothing saying
-    the rest sat past the cut. The pool grows fourfold until enough pass, the
-    engine runs out (fewer than ``k`` came back), or ``ceiling`` is reached.
+    Returns ``(hits, engine, k, more)`` — every hit of the last round,
+    *unfiltered*, the ``k`` that round used, and ``retrieve_any``'s ``more``
+    for it, so the caller knows whether rows may sit past the final pool.
+    ``boost search --category`` filtered one page of ``max(60, limit * 4)``
+    and returned whatever of it passed: 10 of a category's 20 matches against
+    a ``--limit`` of 15, with nothing saying the rest sat past the cut. The
+    pool grows fourfold until enough pass, nothing is left past it (``more``
+    is False), or ``ceiling`` is reached. A page shorter than ``k`` is not
+    the stop: duplicates leave the page after the engines answer, and a page
+    of mirrors once stopped the widening on its first round.
     """
     while True:
+        report: dict = {}
         hits, engine = retrieve_any(query, k=k, kind=kind,
-                                    collapse_near_duplicates=collapse_near_duplicates)
+                                    collapse_near_duplicates=collapse_near_duplicates,
+                                    report=report)
         if hits is None:
-            return None, engine, k
+            return None, engine, k, False
+        # An engine that does not report (a stub, a wrapper) keeps the old
+        # reading of the page length.
+        more = bool(report.get("more", len(hits) >= k))
         if (sum(1 for h in hits if keep(h["entry"])) >= want
-                or len(hits) < k or k >= ceiling):
-            return hits, engine, k
+                or not more or k >= ceiling):
+            return hits, engine, k, more
         k = min(k * 4, ceiling)
 
 
