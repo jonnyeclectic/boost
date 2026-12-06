@@ -443,8 +443,10 @@ def parse_block(block: str) -> dict:
             # A quoted value may start on the line after its key, as in
             # `description:` then `  "Solve competition math…`. A quoted
             # *key* (`"version": "2.0"`) opens a nested map entry instead.
-            if (meta.get(key) == "" and key not in folds and nest is None
-                    and line[0] in "'\"" and not _QUOTED_KEY.match(line)):
+            # Only the first line can: a key that has folded a line, or
+            # opened a map, no longer holds "".
+            if (meta.get(key) == "" and line[0] in "'\""
+                    and not _QUOTED_KEY.match(line)):
                 meta[key] = val = _scalar(line)
                 if val == line:
                     quotes[key], open_key = line[0], key

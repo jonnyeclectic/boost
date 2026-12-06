@@ -988,6 +988,19 @@ class TestQuotedValueOnTheNextLine:
         assert meta["description"] == want
         assert meta["name"] == "x"
 
+    @pytest.mark.parametrize(("fm", "want"), [
+        # a plain value whose continuation starts with a quote
+        ('description: Use when\n  "foo" is asked\nname: x\n',
+         'Use when "foo" is asked'),
+        # the second line of a plain value that started on the next line
+        ("description:\n  Use when\n  'foo' is asked\nname: x\n",
+         "Use when 'foo' is asked"),
+    ])
+    def test_only_the_first_line_can_open_it(self, fm, want):
+        meta = frontmatter.parse_block(fm)
+        assert meta["description"] == want
+        assert meta["name"] == "x"
+
     def test_a_quoted_key_still_opens_a_map(self):
         assert frontmatter.parse_block(
             'metadata:\n  "version": "2.0"\nname: x') == {
