@@ -196,18 +196,23 @@ def cmd_search(argv):
             # Widen until --limit rows survive the filter: filtering one
             # page of `k` returned 10 of a category's 20 matches against a
             # --limit of 15, the rest sitting past the cut unmentioned.
-            hits, engine, k = rag.retrieve_filtered(
+            hits, engine, k, more = rag.retrieve_filtered(
                 query, k=k, want=args.limit, keep=keep,
                 collapse_near_duplicates=args.collapse_dupes)
         else:
+            report: dict = {}
             hits, engine = rag.retrieve_any(
-                query, k=k, collapse_near_duplicates=args.collapse_dupes)
+                query, k=k, collapse_near_duplicates=args.collapse_dupes,
+                report=report)
+            more = bool(report.get("more", len(hits or ()) >= k))
         hits = hits or []
-        # Retrieval never returns more than `k` — hitting that cap means
-        # there may be more matches beyond it, not that there are exactly
-        # `k`. Recorded before the category filter narrows the count further,
-        # because the cap was already in effect at retrieval time either way.
-        hit_cap = len(hits) >= k
+        # Whether matches may sit past the page, from the engines rather
+        # than the page's length: duplicates leave the page after the
+        # engines answer, and "220 matches" was a pool of 240 with its
+        # mirrors removed. Recorded before the category filter narrows the
+        # count further, because the cap was already in effect at retrieval
+        # time either way.
+        hit_cap = more
         scored = [(h["entry"], h["score"]) for h in hits]
     else:
         scored = catalog.search(query)
@@ -378,7 +383,11 @@ def cmd_search(argv):
         # stopped at `k` and there may be more matches past it. Say what is
         # actually known (the cap), not a number that reads as exact but is an
         # artifact of `k = max(60, limit * 4)`.
-        footer = "top %d of %d+ retrieved · ranked by %s" % (len(shown), k, ranker)
+        # The rows retrieval answered, not `k`: a page short of `k` (its
+        # mirrors removed, a dense pool at its KNN cap) can still have more
+        # past it, and "of 60+" would count the mirrors.
+        footer = "top %d of %d+ retrieved · ranked by %s" % (
+            len(shown), matched_before_filter, ranker)
     else:
         footer = ("%d match%s · ranked by %s"
                   % (len(scored), "" if len(scored) == 1 else "es", ranker))

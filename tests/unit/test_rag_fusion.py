@@ -202,10 +202,10 @@ class TestRetrieveAnyFuses:
         monkeypatch.setattr(rag, "ready", lambda: True)
         monkeypatch.setattr(dense_mod, "ready", lambda: True)
         monkeypatch.setattr(rag, "retrieve",
-                            lambda _q, k=60, kind=None, entries=None:
+                            lambda _q, k=60, kind=None, entries=None, **_kw:
                             (seen.append(("bm25", kind, entries)), [_hit("a")])[1])
         monkeypatch.setattr(dense_mod, "retrieve",
-                            lambda _q, k=60, kind=None, entries=None:
+                            lambda _q, k=60, kind=None, entries=None, **_kw:
                             (seen.append(("dense", kind, entries)), [_hit("b")])[1])
         ents = [{"name": "a", "tap": "t", "skill_md": "skills/a/SKILL.md"}]
         rag.retrieve_any("q", kind="rule", entries=ents)
@@ -349,7 +349,8 @@ class TestFusionFillsThePageAfterDedupe:
         # being shorter than k=60 it stopped the widening there.
         self._wire(monkeypatch, 300)
         keep = (lambda e: int(e["name"][1:]) % 20 == 0)
-        hits, _engine, k = rag.retrieve_filtered("q", k=60, want=15, keep=keep)
+        hits, _engine, k, _more = rag.retrieve_filtered(
+            "q", k=60, want=15, keep=keep)
         assert sum(1 for h in hits if keep(h["entry"])) == 15
         assert k == 960
 
