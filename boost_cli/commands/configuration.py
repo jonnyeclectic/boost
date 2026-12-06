@@ -35,6 +35,7 @@ from ..core import (
     installscan,
     integrity,
     journal,
+    listing,
     localembed,
     lockfile,
     mcp,
@@ -54,6 +55,7 @@ from ..core import (
     staleness,
     store,
     typedvalue,
+    usage,
     util,
 )
 from ..core import (
@@ -2219,7 +2221,14 @@ def _tool_install(args: dict):
     lines: list[str] = [the_plan.added] if the_plan.added else []
     if tapped_line:
         lines.insert(0, tapped_line)
+    # Claude Code's listing before the run, as `boost install` reads it: a
+    # project install links into the repo, not ~/.claude, and an install
+    # with no skill in it never reaches the listing, so neither reads it.
+    listing_before = (None if scope == scopes.SCOPE_PROJECT else
+                      listing.snapshot(None, {e.get("kind") or "skill"
+                                              for e in entries}))
     done: list[dict] = []
+    skills: list[store.InstallResult] = []
     for e in entries:
         try:
             res = store.install(e, scope=scope, base=base)
@@ -2235,10 +2244,20 @@ def _tool_install(args: dict):
             continue
         lines.extend(_install_lines(res, e))
         done.append(e)
+        if res.kind == "skill":
+            skills.append(res)
     if already is not None:
         lines.append("%s — left as it was; only its missing requirements "
                      "were installed." % already.message)
     lines.extend(_scope_lines(scope, base, done))
+    # What the install added to the listing every Claude Code session
+    # loads: this is the path an agent installs by with nobody watching,
+    # and it said nothing of that cost where `boost install` did.
+    gauge = listing.report_after(listing_before, [r.name for r in skills],
+                                 any(listing.CLAUDE in r.linked
+                                     for r in skills))
+    if gauge:
+        lines.append(gauge)
     prereq_warn, prereq_hint = installplan.prerequisite_lines(done,
                                                               pbase=base)
     warnings.extend(prereq_warn)
@@ -2589,6 +2608,12 @@ def _tool_doctor(args: dict):
         unmet = ""
     if unmet:
         lines.append("note: " + unmet)
+    # `boost doctor`'s listing notes, from the same function and uncounted
+    # as there: this reply was one note short of the CLI's. Not without the
+    # agents, whose dirs are what the notes measure.
+    if not agent_errs:
+        lines.extend("note: " + message for _, message
+                     in usage.listing_notes(everything["skill"]))
     if total == 0:
         if tapped:
             lines.append("healthy — no issues found")

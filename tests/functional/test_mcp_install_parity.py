@@ -175,7 +175,12 @@ class TestInstallPullsInRequires:
     def test_doctor_says_nothing_when_requirements_are_met(self, boost, tapped):
         boost("install", "jira-integration")
         text, _ = _tool("boost_doctor")
-        assert "note:" not in text
+        # The listing-size note is doctor's too; no prerequisite note joins it.
+        notes = [ln for ln in text.splitlines() if ln.startswith("note:")]
+        assert [ln for ln in notes if "prerequisite" in ln] == []
+        assert len(notes) == 1
+        assert notes[0].startswith("note: Claude Code's always-loaded skill "
+                                   "listing: ")
 
 
 class TestInstallWarnsAboutLookalikes:
