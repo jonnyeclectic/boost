@@ -99,6 +99,17 @@ class TestOutdatedSeesProjectSkills:
         _own_tap(boost, fixture_tap_src, tmp_path, "psv-current-tap")
         boost("install", "--local", "commit-messages")
         assert json.loads(boost("outdated", "--json").out) == []
+        boost("outdated", "--exit-code")
+
+    def test_exit_code_counts_a_project_row(self, boost, fixture_tap_src,
+                                            tmp_path, repo):
+        # The repo's own lock is what a CI job in that repo gates on.
+        tap = _own_tap(boost, fixture_tap_src, tmp_path, "psv-gate-tap")
+        boost("install", "--local", "commit-messages")
+        _bump(tap, "commit-messages", "1.0.2", "1.1.0")
+        boost("update", "--taps-only")
+        r = boost("outdated", "--exit-code", expect=1)
+        assert "commit-messages (project)" in r.out
 
 
 class TestUpdateRefreshesProjectSkills:

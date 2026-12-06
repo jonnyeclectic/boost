@@ -146,7 +146,7 @@
       <a class="cmd-link" href="#cmd-tap" data-search="tap add a git url, github repo, or local directory as a skill registry  --defaults --catalog --type {skill,rule,workflow} --category category --limit n --include-lists --dry-run --curated --at sha --jobs n spec">tap</a>
       <a class="cmd-link" href="#cmd-untap" data-search="untap remove a registry tap  -f, --force name">untap</a>
       <a class="cmd-link" href="#cmd-taps" data-search="taps list all configured registry taps  --json">taps</a>
-      <a class="cmd-link" href="#cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json">outdated</a>
+      <a class="cmd-link" href="#cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json --exit-code">outdated</a>
       <a class="cmd-link" href="#cmd-catalog" data-search="catalog share the tapped catalogue so others skip the clone  --export file --import file --show file --json">catalog</a>
     </div>
     <div class="group" data-group="ai">
@@ -724,13 +724,14 @@
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json">
+      <section class="cmd" id="cmd-outdated" data-search="outdated show skills, rules &amp; workflows with available updates  --json --exit-code">
         <h3><span class="cname">outdated</span><span class="gtag">tap</span></h3>
         <p class="summary">Show skills, rules &amp; workflows with available updates</p>
-        <pre class="syn">boost outdated [--json]</pre>
+        <pre class="syn">boost outdated [--json] [--exit-code]</pre>
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
+          <div class="arg"><code>--exit-code</code><span>exit with 1 if any item is listed (pinned and held ones too) and 0 if none is, like `git diff --exit-code` — for gating CI</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-catalog" data-search="catalog share the tapped catalogue so others skip the clone  --export file --import file --show file --json">
