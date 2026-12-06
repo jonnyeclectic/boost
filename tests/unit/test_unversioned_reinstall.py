@@ -38,6 +38,23 @@ def _tap(root):
     return entry
 
 
+def _changed_upstream(entry: dict) -> dict:
+    """``entry`` after a real upstream edit: its file changed and committed,
+    the tap rescanned. A different digest alone is not a changed body any
+    more: the refusal asks the tap whether the file moved
+    (store.upstream_unchanged, test_reinstall_digest_drift.py)."""
+    clone = registry.get(entry["tap"]).path
+    f = clone / entry["skill_md"]
+    f.write_text(f.read_text(encoding="utf-8") + "an edit\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "user.email=t@t.test", "-c", "user.name=t",
+                    "commit", "-qam", "edit"], cwd=clone, check=True,
+                   capture_output=True)
+    catalog.rebuild_tap(registry.get(entry["tap"]))
+    [changed] = catalog.find("plain")
+    assert changed["content"] != entry["content"]
+    return changed
+
+
 @pytest.fixture
 def plain(sandbox, tmp_path):
     entry = _tap(tmp_path / "tap")
@@ -71,7 +88,7 @@ class TestUserScope:
     def test_a_changed_body_is_refused(self, plain):
         store.install(plain)
         with pytest.raises(BoostError) as ei:
-            store.install({**plain, "content": "0" * 16})
+            store.install(_changed_upstream(plain))
         assert type(ei.value) is BoostError
         assert ei.value.message == "plain is already installed (v0.0.0)"
 
@@ -101,7 +118,7 @@ class TestProjectScope:
     def test_a_changed_body_is_refused(self, plain, repo):
         store.install(plain, scope="project", base=str(repo))
         with pytest.raises(BoostError) as ei:
-            store.install({**plain, "content": "0" * 16}, scope="project",
+            store.install(_changed_upstream(plain), scope="project",
                           base=str(repo))
         assert type(ei.value) is BoostError
 

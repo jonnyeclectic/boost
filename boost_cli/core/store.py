@@ -29,6 +29,7 @@ from . import (
     config,
     foreign,
     gitutil,
+    installedview,
     journal,
     jsonstate,
     lockfile,
@@ -38,6 +39,7 @@ from . import (
     registry,
     scopes,
     snapshot,
+    staleness,
     util,
 )
 
@@ -3190,6 +3192,67 @@ def same_install(entry: dict, existing: dict) -> bool:
     return bool(digest) and digest == entry.get("content")
 
 
+def only_the_digest_differs(entry: dict, existing: dict) -> bool:
+    """Whether ``same_install`` refused on the content digest alone.
+
+    Both digests present and different, and the install the same in every
+    other respect ``same_install`` checks. An absent digest is not a
+    difference to explain away: CLAUDE.md, two absences are never a match.
+    The entry's side needs no test of its own, because ``same_install``
+    never matches an unversioned entry that carries none.
+    """
+    have, want = existing.get("content"), entry.get("content")
+    return (bool(have) and have != want
+            and same_install(entry, {**existing, "content": want}))
+
+
+def upstream_unchanged(entry: dict, existing: dict,
+                       copy: Path | None = None) -> bool:
+    """Whether ``existing``'s tap still holds what was installed, asked the
+    way `boost outdated` asks it.
+
+    The content digest is the parser's reading of a file, so a parser fix
+    changes it for every file the fix reads differently, without a byte of
+    any of them changing. The quoted-description fix changed 3,722 of 52,023
+    real descriptions, and re-running `boost install` on such an item went
+    from "already installed" (rc 0) to an error (rc 1) that only `boost
+    reinstall` cleared, while `boost outdated` called it up to date. So when
+    the digests are all that differ (:func:`only_the_digest_differs`), the
+    refusal asks what `outdated` asks: a rule or workflow's source file still
+    hashing to the lock's ``sha256`` (``installedview.update_of``); a skill's
+    tap at the commit it was installed from, or its source tree and exec bits
+    as installed (``staleness.upstream_reason``). Anything it cannot verify
+    (an unconfigured or uncloned tap, a tap now naming another repository,
+    an unknown HEAD, a source that cannot be read) answers False, and the
+    refusal stands.
+    """
+    try:
+        tap = registry.get(str(existing.get("tap") or ""))
+    except BoostError:
+        return False
+    if not tap.is_cloned or registry.source_changed(existing, tap):
+        return False
+    kind = entry.get("kind", "skill")
+    if kind != "skill":
+        reason, _latest = installedview.update_of(kind, existing, tap, [entry])
+        return reason is None
+    head = gitutil.head_commit(tap.path)
+    if not head:
+        return False
+    commit = str(existing.get("commit") or "")
+    source_sha, exec_changed = None, False
+    if head != commit:
+        try:
+            source_sha = skill_source_sha(entry)
+        except BoostError:
+            return False
+        exec_changed = source_exec_changed(entry, existing, copy)
+    return staleness.upstream_reason(
+        str(existing.get("version") or catalog.UNDECLARED_VERSION),
+        str(entry.get("version") or catalog.UNDECLARED_VERSION), commit, head,
+        str(existing.get("sha256") or ""), source_sha, exec_changed) is None
+
+
 def request_changes(existing: dict, only_agents: list[str] | None = None,
                     as_skill: bool | None = None) -> bool:
     """Whether an install request asks for something ``existing`` lacks.
@@ -3268,6 +3331,11 @@ def _refuse_installed(entry: dict, existing: dict, message: str,
     something, the hint names the install that applies it rather than
     ``hint``'s reinstall."""
     same = same_install(entry, existing)
+    if not same and only_the_digest_differs(entry, existing):
+        copy = (skill_store_dir(entry["name"])
+                if entry.get("kind", "skill") == "skill"
+                and scope == scopes.SCOPE_USER else None)
+        same = upstream_unchanged(entry, existing, copy)
     if same and not request_changes(existing, only_agents, as_skill):
         err: BoostError = AlreadyInstalled(
             message, hint=hint, name=entry["name"],
