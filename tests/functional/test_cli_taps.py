@@ -1163,6 +1163,70 @@ class TestLegacyRowSource:
         assert self._urls() == (str(a.resolve()),) * 2
 
 
+class TestOutdatedExitCode:
+    """`outdated --exit-code` gates CI the way `git diff --exit-code` does.
+
+    `boost outdated; echo $?` printed "1 outdated …" and exited 0, so a CI
+    step could not fail on it without parsing the table. The flag makes the
+    exit status the answer: 1 when any row is reported, 0 when none is.
+    """
+
+    @pytest.fixture()
+    def bumped(self, boost, fixture_tap_src, tmp_path):
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "gate-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming")
+        _bump(tap_dir, "brainstorming", "1.4.0", "1.5.0")
+        boost("update", "--taps-only")
+        return tap_dir
+
+    def test_an_outdated_row_exits_1(self, boost, bumped):
+        r = boost("outdated", "--exit-code", expect=1)
+        # The report is unchanged; only the status says more.
+        assert "brainstorming" in r.out and "1.5.0" in r.out
+        assert "1 outdated" in r.out
+        assert r.err == ""
+
+    def test_nothing_outdated_exits_0(self, boost, installed):
+        r = boost("outdated", "--exit-code")
+        assert "everything up to date" in r.out
+
+    def test_without_the_flag_it_still_exits_0(self, boost, bumped):
+        r = boost("outdated")
+        assert "1 outdated" in r.out
+
+    def test_json_still_prints_and_sets_the_status(self, boost, bumped):
+        r = boost("outdated", "--exit-code", "--json", expect=1)
+        rows = json.loads(r.out)
+        assert [(x["name"], x["reason"]) for x in rows] == [
+            ("brainstorming", staleness.VERSION)]
+        # Without the flag the same JSON exits 0, as it always has.
+        assert json.loads(boost("outdated", "--json").out) == rows
+
+    def test_json_with_nothing_outdated_exits_0(self, boost, installed):
+        r = boost("outdated", "--json", "--exit-code")
+        assert json.loads(r.out) == []
+
+    def test_a_pinned_row_still_counts(self, boost, bumped):
+        # Every row the report shows counts: a pin holds `update` back, it
+        # does not make the copy current.
+        boost("pin", "brainstorming")
+        r = boost("outdated", "--exit-code", expect=1)
+        assert "1.4.0 (pinned)" in r.out
+
+    def test_a_source_missing_row_counts(self, boost, installed):
+        boost("untap", "fixture-tap", "--force")
+        r = boost("outdated", "--exit-code", "--json", expect=1)
+        assert [x["reason"] for x in json.loads(r.out)] == [
+            staleness.SOURCE_MISSING]
+
+    def test_help_says_what_the_status_means(self, boost):
+        r = boost("outdated", "--help")
+        flat = " ".join(r.out.split())
+        assert "--exit-code" in flat
+        assert "`git diff --exit-code`" in flat
+
+
 class TestOutdatedNotCloned:
     """A configured tap whose clone is gone is `boost update`'s to fix, and
     `outdated` says so for every kind — not "removed upstream"."""

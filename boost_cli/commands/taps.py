@@ -661,12 +661,18 @@ def _held_tap_reason(tap_name: str, lk: dict,
 
 
 def cmd_outdated(argv) -> int:
-    """boost outdated [--json]"""
+    """boost outdated [--json] [--exit-code]"""
     p = cliparse.parser(
         prog="boost outdated",
         description="Show skills, rules & workflows with available updates")
     p.add_argument("--json", action="store_true",
                    help="machine-readable output")
+    # A CI step could not fail on "1 outdated" without parsing the table:
+    # the report always exited 0.
+    p.add_argument("--exit-code", action="store_true",
+                   help="exit with 1 if any item is listed (pinned and held "
+                        "ones too) and 0 if none is, like `git diff "
+                        "--exit-code` — for gating CI")
     args = p.parse_args(argv)
 
     results = []
@@ -799,12 +805,14 @@ def cmd_outdated(argv) -> int:
             results.append(base | {"latest": r_latest, "reason": reason,
                                    "latest_commit": None})
 
+    # Every row is something the report calls outdated, a held one included.
+    rc = 1 if args.exit_code and results else 0
     if args.json:
         print(json.dumps(results, indent=2))
-        return 0
+        return rc
     if not results:
         out.ok("everything up to date")
-        return 0
+        return rc
     # A missing row whose tap is still configured lost the item upstream;
     # re-tapping it would restore nothing, so it is worded and counted apart.
     configured = frozenset(t.name for t in registry.list_taps())
@@ -831,7 +839,7 @@ def cmd_outdated(argv) -> int:
         downgrade=reasons.count(staleness.DOWNGRADE),
         quarantined=sum(1 for r in upgrades if r["quarantined"]),
         local_edits=sum(1 for r in upgrades if r["local_edits"])))
-    return 0
+    return rc
 
 
 #: `--show` prints a table, not the full manifest — `--json` already carries
