@@ -145,7 +145,8 @@ def test_cat_and_read_serve_the_same_copy(boost, cpp_tap, typed):
 @pytest.mark.parametrize(("typed", "want"), [
     ("c++-helper", "c--helper"),
     ("cpp-tap:c++-helper", "cpp-tap:c--helper"),
-    ("owner/repo:c++-helper", "owner/repo:c--helper"),
+    # A tap that is not configured ships no alias to map.
+    ("owner/repo:c++-helper", "owner/repo:c++-helper"),
     ("plain", "plain"),
     ("cpp-tap:plain", "cpp-tap:plain"),
 ])
@@ -153,4 +154,56 @@ def test_addressable_qualified(boost, cpp_tap, typed, want):
     """The bare half is mapped as `addressable_name` maps it; the tap
     qualifier is kept, and a name needing no slug comes back as typed."""
     assert catalog.addressable_qualified(typed) == want
+
+
+def _tap_of(root, *skills):
+    """A git tap shipping ``(directory, frontmatter name, body)`` skills."""
+    for d, name, body in skills:
+        md = root / "skills" / d / "SKILL.md"
+        md.parent.mkdir(parents=True)
+        md.write_text("---\nname: %s\ndescription: %s.\n---\n\n%s\n"
+                      % (name, body, body), encoding="utf-8")
+    for argv in (("git", "init", "-q"),
+                 ("git", "config", "user.email", "t@boost.test"),
+                 ("git", "config", "user.name", "T"),
+                 ("git", "add", "-A"), ("git", "commit", "-qm", "x")):
+        subprocess.run(argv, cwd=root, check=True, capture_output=True)
+    return root
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_an_alias_whose_slug_is_another_items_name_keeps_its_item(
+        boost, tmp_path, installed):
+    """`name: Code Review` is catalogued as `code-review`, and another tap
+    ships a real `code-review`. Mapping the alias onto its slug served the
+    other item (or refused the name as ambiguous); the alias names one item,
+    and `boost cat` and boost_read keep answering with it."""
+    from boost_cli.commands import configuration
+    boost("tap", _tap_of(tmp_path / "rev-a", ("code-review", "code-review",
+                                              "Tap A reviews.")))
+    boost("tap", _tap_of(tmp_path / "rev-b", ("code-review", "Code Review",
+                                              "Tap B reviews.")))
+    if installed:
+        boost("install", "rev-a:code-review")
+    r = boost("cat", "Code Review", "--raw", expect=None)
+    assert (r.rc, "Tap B reviews." in r.out) == (0, True), r
+    assert "Tap A reviews." not in r.out
+    text, is_err = configuration._mcp_tool("boost_read", {"name": "Code Review"})
+    assert is_err is False and "Tap B reviews." in text, text
+    assert "Tap A reviews." not in text
+
+
+def test_a_qualified_alias_maps_within_its_tap(boost, tmp_path):
+    """Two taps ship `name: 日本語`, slugged from their directories to `jp`
+    and `japanese`. Across both the alias names two slugs, but `jp-a:日本語`
+    names one, so `boost cat` reads its installed copy, not the tap's file."""
+    boost("tap", _tap_of(tmp_path / "jp-a", ("jp", "日本語", "Copy A.")))
+    boost("tap", _tap_of(tmp_path / "jp-b", ("japanese", "日本語", "Copy B.")))
+    boost("install", "jp-a:日本語")
+    assert (paths.store_dir() / "jp" / "SKILL.md").is_file()
+    tap_md = paths.repos_dir() / "jp-a" / "skills" / "jp" / "SKILL.md"
+    tap_md.write_text(tap_md.read_text(encoding="utf-8") + "Upstream moved.\n",
+                      encoding="utf-8")
+    out = boost("cat", "jp-a:日本語", "--raw").out
+    assert "Copy A." in out and "Upstream moved." not in out
 

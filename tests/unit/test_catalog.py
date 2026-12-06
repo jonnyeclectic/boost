@@ -1150,47 +1150,78 @@ class TestSplitName:
 
 
 class TestAddressableQualified:
-    """`boost cat`, boost_info and boost_read map what was typed as `boost
-    info` does: the bare half through addressable_name, the qualifier kept."""
+    """`boost cat`, boost_info and boost_read map what was typed to the name
+    its install is locked under: the alias looked up with its qualifier, and
+    mapped only when the slug names nothing else."""
+
+    ROWS: ClassVar[list[dict]] = [
+        {"tap": "cpp-tap", "skill_md": "skills/c++/SKILL.md",
+         "name": "c--helper", "alias": "c++-helper"},
+        {"tap": "t", "skill_md": "a/SKILL.md", "name": "two-ways",
+         "alias": "two+ways"},
+        {"tap": "t", "skill_md": "b/SKILL.md", "name": "two--ways",
+         "alias": "two+ways"},
+        {"tap": "rev-a", "skill_md": "skills/code-review/SKILL.md",
+         "name": "code-review"},
+        {"tap": "rev-b", "skill_md": "skills/code-review/SKILL.md",
+         "name": "code-review", "alias": "Code Review"},
+        {"tap": "wf", "skill_md": "commands/frontend/c++.md",
+         "name": "frontend/c--", "alias": "frontend/c++"},
+    ]
 
     @pytest.fixture()
-    def slugs(self, monkeypatch):
+    def finds(self, monkeypatch):
         calls: list[str] = []
 
         def find(name, *_a, **_k):
             calls.append(name)
-            return {"c++-helper": [{"name": "c--helper"}],
-                    "two+ways": [{"name": "two-ways"}, {"name": "two--ways"}],
-                    }.get(name, [])
+            qualifier, bare = catalog.split_name(name)
+            return [r for r in self.ROWS
+                    if bare in (r["name"], r.get("alias"))
+                    and (not qualifier or r["tap"] == qualifier)]
         monkeypatch.setattr(catalog, "find", find)
         return calls
 
     @pytest.mark.parametrize(("typed", "want"), [
         ("c++-helper", "c--helper"),
         ("cpp-tap:c++-helper", "cpp-tap:c--helper"),
-        ("owner/repo:c++-helper", "owner/repo:c--helper"),
         # An empty qualifier is still a qualifier (split_name keeps "").
         (":c++-helper", ":c--helper"),
+        # Within rev-b the slug names only rev-b's row.
+        ("rev-b:Code Review", "rev-b:code-review"),
+        # One unsafe path part is enough to look the name up.
+        ("frontend/c++", "frontend/c--"),
     ])
-    def test_the_bare_half_is_slugged(self, slugs, typed, want):
+    def test_an_alias_naming_one_item_is_slugged(self, finds, typed, want):
         assert catalog.addressable_qualified(typed) == want
 
-    @pytest.mark.parametrize("typed", ["plain", "cpp-tap:plain"])
-    def test_a_safe_name_is_returned_as_typed_without_a_lookup(self, slugs,
-                                                                typed):
-        assert catalog.addressable_qualified(typed) == typed
-        assert slugs == []
+    def test_the_alias_is_looked_up_with_its_qualifier(self, finds):
+        catalog.addressable_qualified("cpp-tap:c++-helper")
+        assert finds == ["cpp-tap:c++-helper", "cpp-tap:c--helper"]
 
-    @pytest.mark.parametrize("typed", ["two+ways", "tap:two+ways",
-                                       "nowhere+", "tap:nowhere+"])
-    def test_no_single_slug_leaves_the_name_alone(self, slugs, typed):
+    @pytest.mark.parametrize("typed", ["plain", "cpp-tap:plain",
+                                       "frontend/test", "tap:frontend/test"])
+    def test_a_safe_name_is_returned_without_a_lookup(self, finds, typed):
         assert catalog.addressable_qualified(typed) == typed
+        assert finds == []
 
-    def test_the_swap_is_noted_once_on_stderr(self, slugs, capsys):
+    @pytest.mark.parametrize("typed", [
+        "two+ways", "t:two+ways",          # the alias names two slugs
+        "nowhere+", "tap:nowhere+",        # it names none
+        "rival:c++-helper",                # not in the tap it qualifies
+        "Code Review",                     # its slug is rev-a's own name
+    ])
+    def test_an_alias_naming_no_single_item_is_kept(self, finds, typed,
+                                                     capsys):
+        assert catalog.addressable_qualified(typed) == typed
+        assert capsys.readouterr().err == ""
+
+    def test_the_swap_is_noted_once_on_stderr(self, finds, capsys):
         catalog.addressable_qualified("cpp-tap:c++-helper")
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert captured.err.count("using name 'c--helper' (from 'c++-helper')") == 1
+        assert captured.err.count(
+            "using name 'c--helper' (from 'c++-helper')") == 1
 
 
 class TestTapMatches:

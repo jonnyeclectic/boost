@@ -1620,18 +1620,43 @@ def addressable_name(name: str) -> str:
 
 
 def addressable_qualified(name: str) -> str:
-    """``name``, possibly ``owner/repo:name``, with its bare half mapped by
-    :func:`addressable_name` and its tap qualifier kept.
+    """``name``, possibly ``owner/repo:name``, mapped to the catalog name its
+    installed copy is locked under, with any tap qualifier kept.
 
     For the commands that take the qualified form whole: `boost cat`,
     boost_info and boost_read. A tap's ``c++-helper`` is locked and stored as
     ``c--helper``; the unmapped spelling missed the lock, so the MCP tools
     said "installed: no" about it and `boost cat` served the tap's file in
     place of the installed copy.
+
+    Narrower than :func:`addressable_name`, in two ways:
+
+    - The alias is looked up *with* its qualifier, so ``a:日本語`` maps to
+      tap a's slug even when another tap's ``日本語`` slugs differently.
+    - It maps only when the slug names nothing else. ``name: Code Review``
+      is catalogued as ``code-review``; when another tap ships a real
+      ``code-review``, the slug would read that item's lock row and file,
+      so the alias is kept and resolves to the one item it names.
+
+    A name whose path parts are all safe is returned before any catalog
+    read: it needs no slug, and `boost cat frontend/test` serves a
+    workflow from the lock without reading every tap.
     """
     qualifier, bare = split_name(name)
-    slug = addressable_name(bare)
-    return slug if qualifier is None else "%s:%s" % (qualifier, slug)
+    if all(util.is_safe_component(p)
+           for p in bare.split(workflows.NAMESPACE_SEP)):
+        return name
+    hits = find(name)
+    slugs = {e["name"] for e in hits}
+    if len(slugs) != 1:
+        return name
+    slug = slugs.pop()
+    target = slug if qualifier is None else "%s:%s" % (qualifier, slug)
+    own = {(e.get("tap"), e.get("skill_md")) for e in hits}
+    if any((e.get("tap"), e.get("skill_md")) not in own for e in find(target)):
+        return name
+    note_catalogued_as(slug, bare)
+    return target
 
 
 def note_catalogued_as(slug: str, typed: str) -> None:
