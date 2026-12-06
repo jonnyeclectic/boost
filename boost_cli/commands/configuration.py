@@ -64,7 +64,7 @@ from ..core import (
 from ..core import discovery as discovery_core
 from ..core import output as out
 from ..errors import AlreadyInstalled, BoostError
-from ._common import _s
+from ._common import _require_lock_integrity, _s
 
 _tilde = paths.tilde
 
@@ -759,6 +759,8 @@ def cmd_policy(argv) -> int:
         return 0
 
     # check
+    # Over a broken lock there was nothing to check, and the check passed.
+    _require_lock_integrity()
     pol = policy.load()
     everything = lockfile.all_installed()
     # The user lock's skills, plus the current project's: a skill installed

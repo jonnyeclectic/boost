@@ -1966,6 +1966,9 @@ def cmd_lint(argv):
             # Label it with the name boost installs it under, not its dir.
             targets.append((util.lint_label(p), p))
         if not names or other_names:
+            # Only this branch reads the lock: a tap or a directory lints
+            # the same over a broken one.
+            _require_lock_integrity()
             targets += [(r.name, row_dir(r))
                         for r in _iter_installed_rows(other_names or None)]
     if not targets:
@@ -2132,6 +2135,9 @@ def cmd_test(argv):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
 
+    # As for `boost verify`: a lock that cannot be read over a populated store
+    # would iterate zero entries and pass the gate with nothing tested.
+    _require_lock_integrity()
     rows, failed_count = [], 0
     # The failed-check names, uncoloured. `rows` holds them wrapped in role()
     # escapes for the table, which is display, not data — a consumer parsing
@@ -2926,6 +2932,16 @@ def cmd_health(argv):
         if not args.json:
             out.kv(key, display)
 
+    # Not raised as `verify` does — this is a dashboard — but a lock that
+    # cannot be read hands every row below an empty skeleton, which read as
+    # "healthy" over a populated store. Same wording as the gates.
+    lock: dict[str, Any]
+    try:
+        _require_lock_integrity()
+        lock = {"ok": True, "error": None, "hint": None}
+    except BoostError as e:
+        lock = {"ok": False, "error": e.message, "hint": e.hint}
+
     # Skills-only used to be the whole dashboard, so a rule or workflow could
     # drift — or vanish from the store entirely — invisibly: the skills line
     # and the drift row below both only ever saw `_iter_installed()`. Walking
@@ -3036,7 +3052,7 @@ def cmd_health(argv):
     # the store dir is gone, the source is gone, no agent was ever written,
     # or the repo a `--local` row was installed into has been deleted. Leaving `unreachable` out would be the bug this status was
     # added for, wearing a new word.
-    attention = (bool(broken) or not coverage_ok
+    attention = (not lock["ok"] or bool(broken) or not coverage_ok
                  or drift_counts.get("store-missing", 0) > 0
                  or drift_counts.get("source-missing", 0) > 0
                  or drift_counts.get("unreachable", 0) > 0
@@ -3044,7 +3060,7 @@ def cmd_health(argv):
                  or journal.read_error() is not None
                  or not journal.rotation_healthy())
     if args.json:
-        print(json.dumps(data | {"ok": not attention,
+        print(json.dumps(data | {"lock": lock, "ok": not attention,
                                  "status": "needs attention" if attention
                                  else "healthy"}, indent=2))
     elif attention:
