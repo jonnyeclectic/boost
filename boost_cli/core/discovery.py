@@ -29,24 +29,36 @@ from collections.abc import Callable
 
 from . import injectscan, output
 
-_RATE_LIMIT_MARKERS = ("rate limit", "gh auth login")
 _RATE_LIMIT_HINT = ("GitHub rate limit hit — wait a minute or authenticate: "
                      "`gh auth login` / GH_TOKEN")
+# Matched lowercased: gh's own suggestions when it has no usable login.
+_AUTH_MARKERS = ("gh auth login", "gh_token")
+_AUTH_HINT = ("GitHub code search needs authentication — run `gh auth login` "
+              "or set GH_TOKEN")
+#: `gh`'s exit status when a command needs a login it does not have.
+GH_EXIT_AUTH = 4
 
 
-def gh_failure_hint(raw: str) -> str:
+def gh_failure_hint(raw: str, returncode: int | None = None) -> str:
     """A one-line, boost-native hint for a failed ``gh api`` call.
 
     `gh` reports rate limiting and auth failures as multi-line prose plus a
     JSON blob — passed straight through as a :class:`BoostError` hint it
     reads as noise with no boost-native next step. Detected here by the
-    markers `gh` itself uses (a rate-limit message, an HTTP 403, or its own
-    ``gh auth login`` suggestion) and replaced with one line naming the fix.
-    Anything else falls back to the tool's own last few lines, which is at
-    least specific to what broke.
+    markers `gh` itself uses and replaced with one line naming the fix: a
+    rate-limit message first, then a missing login (its ``gh auth login`` or
+    ``GH_TOKEN`` suggestion, or exit status 4), then a bare HTTP 403. A
+    missing login used to read as "rate limit hit — wait a minute", and no
+    amount of waiting logs anyone in. Anything else falls back to the tool's
+    own last few lines, which is at least specific to what broke.
     """
     lowered = raw.lower()
-    if any(marker in lowered for marker in _RATE_LIMIT_MARKERS) or "403" in raw:
+    if "rate limit" in lowered:
+        return _RATE_LIMIT_HINT
+    if (returncode == GH_EXIT_AUTH
+            or any(marker in lowered for marker in _AUTH_MARKERS)):
+        return _AUTH_HINT
+    if "403" in raw:
         return _RATE_LIMIT_HINT
     tail = "\n".join(raw.strip().splitlines()[-3:])
     return tail or "check `gh auth status`"

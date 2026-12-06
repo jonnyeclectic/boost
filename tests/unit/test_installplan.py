@@ -546,9 +546,9 @@ class TestSameTapAmbiguity:
         assert e.value.message == ("'twin' matches 2 different skills in "
                                    "dup: a/twin, b/twin")
         assert e.value.hint == (
-            "that registry ships one name twice — install one with `boost "
-            "install dup:twin --path <one of the above>`, then retry; raise "
-            "it "
+            "that registry ships one name twice — read one with `boost cat "
+            "dup:twin --path <one of the above>`, or install one with `boost "
+            "install dup:twin --path <one of the above>` and retry; raise it "
             "with the tap")
 
 

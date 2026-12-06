@@ -6,6 +6,11 @@ from __future__ import annotations
 
 from boost_cli.core import discovery
 
+AUTH_HINT = ("GitHub code search needs authentication — run `gh auth login` "
+             "or set GH_TOKEN")
+RATE_HINT = ("GitHub rate limit hit — wait a minute or authenticate: "
+             "`gh auth login` / GH_TOKEN")
+
 
 class TestGhFailureHint:
     def test_rate_limit_message_gets_the_friendly_hint(self):
@@ -24,11 +29,45 @@ class TestGhFailureHint:
             "GitHub rate limit hit — wait a minute or authenticate: "
             "`gh auth login` / GH_TOKEN")
 
-    def test_gh_auth_login_suggestion_gets_the_friendly_hint(self):
+    def test_gh_auth_login_suggestion_names_the_login(self):
+        # A missing login is not a rate limit: waiting a minute fixes nothing.
         raw = "gh: To authenticate, please run `gh auth login`."
-        assert discovery.gh_failure_hint(raw) == (
-            "GitHub rate limit hit — wait a minute or authenticate: "
-            "`gh auth login` / GH_TOKEN")
+        assert discovery.gh_failure_hint(raw) == AUTH_HINT
+
+    def test_gh_token_suggestion_names_the_login(self):
+        raw = "gh: set the GH_TOKEN environment variable"
+        assert discovery.gh_failure_hint(raw) == AUTH_HINT
+
+    def test_gh_not_logged_in_message_names_the_login(self):
+        # gh 2.106's words with no login and no token (it exits 4).
+        raw = ("To get started with GitHub CLI, please run:  gh auth login\n"
+               "Alternatively, populate the GH_TOKEN environment variable "
+               "with a GitHub API authentication token.\n")
+        assert discovery.gh_failure_hint(raw) == AUTH_HINT
+        assert discovery.gh_failure_hint(raw, returncode=4) == AUTH_HINT
+
+    def test_gh_auth_exit_code_alone_names_the_login(self):
+        assert discovery.gh_failure_hint("gh: something new",
+                                         returncode=4) == AUTH_HINT
+        assert discovery.gh_failure_hint("", returncode=4) == AUTH_HINT
+
+    def test_another_exit_code_keeps_the_raw_tail(self):
+        assert discovery.gh_failure_hint("gh: something new",
+                                         returncode=1) == "gh: something new"
+        assert discovery.gh_failure_hint("gh: something new",
+                                         returncode=None) == "gh: something new"
+
+    def test_a_rate_limit_wins_over_a_login_suggestion(self):
+        raw = ("gh: API rate limit exceeded.\n"
+               "Try authenticating with:  gh auth login")
+        assert discovery.gh_failure_hint(raw) == RATE_HINT
+
+    def test_a_login_suggestion_wins_over_a_bare_403(self):
+        raw = "gh: HTTP 403\nTry authenticating with:  gh auth login"
+        assert discovery.gh_failure_hint(raw) == AUTH_HINT
+
+    def test_both_hints_are_one_line(self):
+        assert "\n" not in AUTH_HINT and "\n" not in RATE_HINT
 
     def test_unrelated_failure_falls_back_to_the_raw_tail(self):
         # A 404 shares no marker with the rate-limit cluster, so the user

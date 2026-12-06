@@ -628,6 +628,12 @@ def cmd_quarantine(argv):
     ap.add_argument("--json", action="store_true", dest="as_json",
                     help="machine-readable output (--list)")
     args = ap.parse_args(argv)
+    if (not args.release and not args.list_mode
+            and integrity.listing_word(args.name)):
+        # `quarantine list` is `--list` (and takes its --json) unless an
+        # item is installed under that name. Before the checks below, which
+        # would refuse the --json a listing accepts.
+        args.name, args.list_mode = None, True
 
     modes = sum(1 for m in (args.name, args.release, args.list_mode) if m)
     if modes != 1:

@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from boost_cli.core import catalog, gitutil, registry
+from boost_cli.core import builtin, catalog, gitutil, rag, registry, util
 
 
 @pytest.fixture()
@@ -193,6 +193,69 @@ class TestHeal:
         assert _cache("fixture-tap")[1]["format"] == catalog.CACHE_FORMAT
         boost("heal")
         assert scans == ["fixture-tap"]          # and then left alone
+
+
+class TestBuiltinTap:
+    """boost/builtin has no `.git`, so its HEAD is "" and its cache is never
+    `cache_is_fresh`: `update` and `heal` rescan it on every run. Before the
+    rescan learned to leave an unchanged cache alone, each of those rewrote
+    the file with a new `generated` stamp, so a no-op `boost update` sent the
+    next search into a full BM25 rebuild (21 s at 52k entries). The fixture
+    tap alone never showed it: nothing registers the builtin there, which is
+    how the first repro passed vacuously."""
+
+    LATER = "2099-01-01T00:00:00Z"
+
+    @pytest.fixture()
+    def indexed(self, boost, tapped, monkeypatch):
+        builtin.ensure_tap()        # what install, setup and mcp register do
+        tap = registry.get(builtin.BUILTIN_TAP)
+        catalog.rebuild_tap(tap)
+        boost("search", "brainstorming")
+        assert rag.stale() is False
+        # A rewrite now differs in its bytes too, even inside one second.
+        monkeypatch.setattr(util, "now_iso", lambda: self.LATER)
+        return tap
+
+    @staticmethod
+    def _snapshot(tap):
+        return tap.cache_file.read_bytes(), tap.cache_file.stat().st_mtime_ns
+
+    def test_a_noop_update_leaves_the_search_index_fresh(self, boost, indexed,
+                                                         scans):
+        before = self._snapshot(indexed)
+        r = boost("update")
+        assert "boost/builtin: refreshed from the installed package" in r.out
+        assert scans == [builtin.BUILTIN_TAP]        # rescanned, as before
+        assert self._snapshot(indexed) == before     # but not rewritten
+        assert rag.stale() is False
+
+    def test_a_noop_heal_leaves_the_search_index_fresh(self, boost, indexed,
+                                                       scans):
+        before = self._snapshot(indexed)
+        boost("heal")
+        assert scans == [builtin.BUILTIN_TAP]
+        assert self._snapshot(indexed) == before
+        assert rag.stale() is False
+
+    def test_a_revised_builtin_still_reaches_the_cache(self, boost, indexed,
+                                                       tmp_path, monkeypatch):
+        # A newer wheel shipping a revised rule is the change `update` exists
+        # to carry, and the skipped write must not swallow it.
+        name = builtin.BUILTIN_RULES[0] + ".mdc"
+        shipped = (builtin.source_dir() / name).read_text(encoding="utf-8")
+        newer = tmp_path / "newer-wheel"
+        newer.mkdir()
+        (newer / name).write_text(shipped.replace(
+            "description: ", "description: Revised. ", 1), encoding="utf-8")
+        monkeypatch.setattr(builtin, "source_dir", lambda: newer)
+        boost("update")
+        data = json.loads(indexed.cache_file.read_text(encoding="utf-8"))
+        assert data["generated"] == self.LATER
+        rule = next(e for e in data["skills"]
+                    if e["name"] == builtin.BUILTIN_RULES[0])
+        assert rule["description"].startswith("Revised. ")
+        assert rag.stale() is True
 
 
 def _move_clone_past_cache(own_tap):
