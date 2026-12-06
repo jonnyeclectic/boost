@@ -1188,16 +1188,19 @@ def ensure_cloned(tap: Tap) -> bool:
     return True
 
 
-def off_pin(tap: Tap) -> str | None:
+def off_pin(tap: Tap, head: str | None = None) -> str | None:
     """The clone's HEAD when ``tap`` is pinned and its clone is not at the
     pin, else ``None``.
 
     ``None`` too when the answer is unknowable (no git, no clone, an
     unresolvable HEAD): an unread HEAD is not evidence of a move.
+    ``head`` is the clone's HEAD from a caller that already read it (doctor
+    shares one read with :func:`catalog.stale_commit`); ``None`` reads it.
     """
     if not tap.pin or not tap.is_cloned or not gitutil.has_git():
         return None
-    head = gitutil.head_commit(tap.path)
+    if head is None:
+        head = gitutil.head_commit(tap.path)
     return head if head and head.lower() != tap.pin.lower() else None
 
 

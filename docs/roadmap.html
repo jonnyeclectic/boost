@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>563</b><span>Loop finds</span></div>
+      <div class="stat"><b>564</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -2990,6 +2990,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">a workflow install overwrote the user's own slash command and uninstall deleted it (now left alone, recorded as foreign, and written by sync once moved aside); a slot move orphaned old files; edited files were deleted; Gemini kept $ARGUMENTS literal</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="per-tap-git-spawns-in-status-commands">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance</span></div>
+        <h3><code>boost doctor</code> forked <code>git rev-parse HEAD</code> 755 times on 471 taps &mdash; HEAD is a file</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/per-tap-git-spawns-in-status-commands.md">Write-up &middot; per-tap-git-spawns-in-status-commands.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">doctor forked git 755 times on 471 taps, and now forks it 0 times</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

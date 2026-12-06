@@ -3834,20 +3834,24 @@ class TestSelfUpdate:
     def _fake_git(self, monkeypatch, *, before, after, described):
         """Stub gitutil so self-update sees a controlled HEAD move + describe.
 
-        ``rev-parse HEAD`` returns ``before`` until the pull runs, ``after``
-        afterwards; ``describe`` returns ``described``; ``pull`` is a no-op.
+        HEAD reads ``before`` until the pull runs, ``after`` afterwards;
+        ``describe`` returns ``described``; ``pull`` is a no-op. HEAD is
+        stubbed at ``head_commit``, not at ``run``: in a checkout whose
+        ``.git`` is a directory (CI's) it is read from the files, and a
+        ``rev-parse`` answer in ``fake_run`` would never be asked.
         """
         calls = []
         pulled = {"done": False}
         monkeypatch.setattr("boost_cli.core.gitutil.is_repo", lambda p: True)
+        monkeypatch.setattr(
+            "boost_cli.core.gitutil.head_commit",
+            lambda repo: (after if pulled["done"] else before).strip())
 
         def fake_run(args, **kw):
             calls.append(list(args))
             if "pull" in args:
                 pulled["done"] = True
                 return _proc(args, 0)
-            if "rev-parse" in args:
-                return _proc(args, 0, out=(after if pulled["done"] else before))
             if "describe" in args:
                 return _proc(args, 0, out=described)
             return _proc(args, 0)
