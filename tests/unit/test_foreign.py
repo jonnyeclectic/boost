@@ -1252,8 +1252,11 @@ class TestPersonalShadow:
     def test_boosts_own_copy_is_told_to_uninstall(self, tmp_path,
                                                   monkeypatch):
         from boost_cli.core import store
-        monkeypatch.setattr(store, "resolves_into_store", lambda _p: True)
+        asked = []
+        monkeypatch.setattr(store, "resolves_into_store",
+                            lambda p: asked.append(p) or True)
         line = foreign.shadow_line("notes", tmp_path / "notes")
+        assert asked == [tmp_path / "notes"]
         assert line.endswith("`boost uninstall notes --global` drops yours")
         assert "instead of this project copy" in line
 
@@ -1262,8 +1265,11 @@ class TestPersonalShadow:
         # refused has a lock row while ~/.claude/skills/notes is the user's
         # own dir, and `uninstall --global` would leave that dir in place.
         from boost_cli.core import store
-        monkeypatch.setattr(store, "resolves_into_store", lambda _p: False)
+        asked = []
+        monkeypatch.setattr(store, "resolves_into_store",
+                            lambda p: asked.append(p) or False)
         line = foreign.shadow_line("notes", tmp_path / "notes")
+        assert asked == [tmp_path / "notes"]
         assert "uninstall" not in line
         assert line.endswith("rename or remove %s to run the project's"
                              % paths.tilde(tmp_path / "notes"))
