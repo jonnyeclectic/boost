@@ -32,6 +32,7 @@ from ..core import (
     installscan,
     integrity,
     journal,
+    listing,
     lockfile,
     paths,
     prereq,
@@ -79,6 +80,31 @@ def _print_plan(the_plan: installplan.InstallPlan) -> None:
         out.info(the_plan.added)
     for line in the_plan.dep_warnings:
         out.warn(line, wrap=True)
+
+
+def _listing_now(scope: str | None) -> dict[str, int] | None:
+    """Claude Code's skill listing as it stands, when an install at ``scope``
+    can change it: a project install links into the repo, not ``~/.claude``."""
+    return None if scope == scopes.SCOPE_PROJECT else listing.current()
+
+
+def _say_listing_projection(entries: list[dict], scope: str | None,
+                            only: list[str] | None) -> None:
+    """Before the whole-tap question: what a yes adds to Claude Code's listing.
+
+    Read from each skill's file in the clone, which the sparse cone always
+    holds, so nothing is materialized before the answer.
+    """
+    now = None if only and listing.CLAUDE not in only else _listing_now(scope)
+    if now is None:
+        return
+    # Once, not per entry: `entry_path` reads the tap list when given none.
+    clones = {t.name: t.path for t in registry.list_taps()}
+    incoming = {e["name"]: listing.entry_cost(e, rag.entry_path(e, clones))
+                for e in entries if (e.get("kind") or "skill") == "skill"}
+    if incoming:
+        out.info(listing.prompt_line(*listing.projected(now, incoming)),
+                 wrap=True)
 
 
 def _check_agents(names: list[str] | None) -> list[str] | None:
@@ -1131,10 +1157,11 @@ def cmd_install(argv: list[str]) -> int:
     # MCP-server offer that may follow is a separate, machine-wide decision,
     # and a hint naming BOOST_ASSUME_YES here would hand an agent the one
     # switch that answers both.
-    if (expansions and not args.dry_run and not args.yes
-            and not out.confirm(
-                "install %s?" % _plural(len(entries), noun),
-                hint="pass -y to skip this prompt")):
+    asking = bool(expansions) and not args.dry_run and not args.yes
+    if asking:
+        _say_listing_projection(entries, args.scope, only)
+    if asking and not out.confirm("install %s?" % _plural(len(entries), noun),
+                                  hint="pass -y to skip this prompt"):
         out.info("cancelled")
         return 1
 
@@ -1303,6 +1330,9 @@ def cmd_install(argv: list[str]) -> int:
         return 1 if failed else 0
 
     results = []
+    # Measured either side of the run rather than summed from the entries, so
+    # the figure is what Claude Code will read: a refused link adds nothing.
+    listing_before = _listing_now(args.scope)
     # Asked once, after the loop, for a run of several items: see
     # _offer_mcp_batch. A single install offers in its own report.
     pending: list[store.InstallResult] | None = [] if multi else None
@@ -1360,6 +1390,16 @@ def cmd_install(argv: list[str]) -> int:
                                        _tilde(r0.dest / "SKILL.md")),
                    "next: boost info %s" % r0.name]
         print(out.panel(lines, title="installed", hue="green"))
+        # Below the box too: panel() would clip a line of figures. Only a
+        # skill's link reaches the listing; a rule or workflow written for
+        # claude-code names it in `linked` too, and never changes the figure.
+        gauge = listing.install_report(
+            listing_before,
+            None if listing_before is None else listing.current(),
+            any(r.kind == "skill" and listing.CLAUDE in r.linked
+                for r in results))
+        if gauge:
+            out.info(gauge, wrap=True)
         # Below the box, not in it: panel() clips each line to the pane, and a
         # clipped command (`boost info typescript-react-…`) is one that does
         # not run. A command is data, so it is printed whole and unwrapped —

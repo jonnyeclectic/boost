@@ -1,0 +1,175 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""Functional tests: install and doctor say what Claude Code's listing holds.
+
+Every figure below is worked out by hand from the tap this file builds, not
+read back from ``core.listing``, so a wrong formula cannot agree with itself:
+
+* ``alpha``: name 5 + description 10 = 15
+* ``beta``: name 4 + description 20, a space, ``when_to_use`` 5 = 30
+* ``gamma``: name 5, ``disable-model-invocation: true`` = 5
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+
+GAUGE = "chars to Claude Code's always-loaded skill listing"
+
+SKILLS = {
+    "alpha": "name: alpha\ndescription: %s" % ("a" * 10),
+    "beta": "name: beta\ndescription: %s\nwhen_to_use: %s" % ("b" * 20, "w" * 5),
+    "gamma": "name: gamma\ndescription: %s\ndisable-model-invocation: true"
+             % ("g" * 30),
+}
+
+
+def _git(root, *args):
+    subprocess.run(["git", "-C", str(root), *args], check=True,
+                   capture_output=True)
+
+
+@pytest.fixture
+def gauge_tap(boost, sandbox, tmp_path):
+    """A tapped registry of the three skills above; returns its tap name."""
+    repo = tmp_path / "gauge-tap"
+    for name, fields in SKILLS.items():
+        d = repo / "skills" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\n%s\nversion: 1.0.0\n---\n\n# %s\n\nUse it.\n" % (fields, name),
+            encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=t@boost.test", "-c", "user.name=t",
+         "commit", "-qm", "init")
+    boost("tap", str(repo))
+    return "gauge-tap"
+
+
+def _plant(sandbox, dirname, fields):
+    d = sandbox / ".claude" / "skills" / dirname
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text("---\n%s\n---\n" % fields, encoding="utf-8")
+
+
+def _listing_rows(boost):
+    r = boost("doctor", "--json", expect=None)
+    return [c for c in json.loads(r.out)["checks"] if c["name"] == "skill-listing"]
+
+
+def _said(r) -> str:
+    """Stdout with the pane wrapping folded back into single spaces."""
+    return " ".join(r.out.split())
+
+
+def test_one_install_says_what_it_added(boost, gauge_tap):
+    r = boost("install", "alpha")
+    assert "+15 %s (now 15 across 1 skill)" % GAUGE in _said(r)
+
+
+def test_skills_boost_does_not_own_count_too(boost, sandbox, gauge_tap):
+    # name "hand" 4 + description 6 = 10, in a real dir boost never wrote.
+    _plant(sandbox, "hand-made", "name: hand\ndescription: hhhhhh")
+    r = boost("install", "alpha")
+    assert "+15 %s (now 25 across 2 skills)" % GAUGE in _said(r)
+
+
+def test_a_whole_tap_install_sums_its_skills(boost, gauge_tap):
+    r = boost("install", gauge_tap, "-y")
+    assert "+50 %s (now 50 across 3 skills)" % GAUGE in _said(r)
+
+
+def test_the_whole_tap_question_shows_the_figure_first(boost, sandbox, gauge_tap,
+                                                       monkeypatch):
+    monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+    _plant(sandbox, "hand-made", "name: hand\ndescription: hhhhhh")
+    said = _said(boost("install", gauge_tap, expect=1))
+    line = "+50 %s if installed (then 60 across 4 skills)" % GAUGE
+    assert line in said
+    assert said.index(line) < said.index("cancelled")
+
+
+def test_the_question_counts_a_reinstall_as_the_difference(boost, sandbox,
+                                                           gauge_tap,
+                                                           monkeypatch):
+    boost("install", "alpha")
+    monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+    r = boost("install", gauge_tap, "--force", expect=1)
+    # alpha is relisted at the same 15, so only beta and gamma are new.
+    assert "+35 %s if installed (then 50 across 3 skills)" % GAUGE in _said(r)
+
+
+def test_a_reinstall_reports_an_unchanged_figure(boost, gauge_tap):
+    boost("install", "alpha")
+    r = boost("install", "alpha", "--force")
+    assert "+0 %s (now 15 across 1 skill)" % GAUGE in _said(r)
+
+
+def test_an_install_that_skips_claude_code_says_nothing(boost, gauge_tap,
+                                                        monkeypatch):
+    r = boost("install", "alpha", "--agent", "cursor")
+    assert GAUGE not in _said(r)
+    monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+    r = boost("install", gauge_tap, "--agent", "cursor", expect=1)
+    assert GAUGE not in _said(r)
+
+
+def test_a_project_install_says_nothing(boost, gauge_tap, monkeypatch):
+    r = boost("install", "alpha", "--local")
+    assert GAUGE not in _said(r)
+    monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+    r = boost("install", gauge_tap, "--local", expect=1)
+    assert GAUGE not in _said(r)
+
+
+def test_with_claude_code_disabled_nothing_is_said(boost, gauge_tap,
+                                                   monkeypatch):
+    boost("config", "set", "agents.claude-code.enabled", "false")
+    r = boost("install", "alpha")
+    assert GAUGE not in _said(r)
+    monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+    r = boost("install", gauge_tap, expect=1)
+    assert GAUGE not in _said(r)
+    assert _listing_rows(boost) == []
+
+
+def test_a_rule_or_workflow_install_says_nothing(boost, sandbox, tmp_path):
+    # Both are written for claude-code, so their results name it as reached,
+    # and neither touches ~/.claude/skills.
+    repo = tmp_path / "kinds-tap"
+    (repo / "rules").mkdir(parents=True)
+    (repo / "commands").mkdir()
+    (repo / "rules" / "tidy.mdc").write_text(
+        "---\ndescription: Keep it tidy\nglobs: \"*.py\"\n---\n\nUse ruff.\n",
+        encoding="utf-8")
+    (repo / "commands" / "ship.md").write_text(
+        "---\ndescription: Ship a release\n---\n\nRun the release.\n",
+        encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=t@boost.test", "-c", "user.name=t",
+         "commit", "-qm", "init")
+    boost("tap", str(repo))
+    for name in ("tidy", "ship"):
+        r = boost("install", name)
+        assert "claude-code" in r.out
+        assert GAUGE not in _said(r)
+
+
+def test_doctor_notes_the_total(boost, sandbox, gauge_tap):
+    _plant(sandbox, "hand-made", "name: hand\ndescription: hhhhhh")
+    boost("install", gauge_tap, "-y")
+    message = ("Claude Code's always-loaded skill listing: 60 chars across "
+               "4 skills in ~/.claude/skills. Claude Code keeps the listing "
+               "within 1% of the model's context window and drops the "
+               "least-used skills' descriptions past it")
+    assert _listing_rows(boost) == [{"name": "skill-listing", "status": "info",
+                                     "message": message, "hint": None}]
+    assert message in _said(boost("doctor", expect=None))
+
+
+def test_doctor_is_silent_with_no_skills(boost, sandbox):
+    assert _listing_rows(boost) == []
