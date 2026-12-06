@@ -2010,6 +2010,7 @@ def _tool_read(args: dict):
                 name, info._read(source), kind=kind, installed=False,
                 where=_installed_where(found),
                 held=mcp.held_line(name, found[1] if found else None),
+                path=path,
                 **_companions(source.parent if kind == "skill" else None)), \
                 False
     text, kind, lock, cat = info._resolve_text(name)
@@ -2020,7 +2021,7 @@ def _tool_read(args: dict):
     return mcp.read_reply(name, text, kind=kind, installed=lock is not None,
                           where=(_installed_where(integrity.find_installed(name))
                                  if lock is not None else None),
-                          held=mcp.held_line(name, lock),
+                          held=mcp.held_line(name, lock), path=path,
                           **_companions(sdir)), False
 
 

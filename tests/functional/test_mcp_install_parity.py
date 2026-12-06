@@ -11,6 +11,7 @@ str()-coerced a non-string argument into a lookup for the skill `'None'`.
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 
 import pytest
@@ -294,6 +295,24 @@ class TestOneTapShippingANameTwice:
         assert is_err is True
         assert text.startswith("Error: no copy of 'twin' whose path ends "
                                "with 'c/twin'")
+
+    def test_a_truncated_read_names_a_command_that_returns_this_copy(
+            self, boost, sandbox, tmp_path):
+        """The notice's `boost cat` must carry the path, or it serves the
+        installed a/twin (or an ambiguity error) instead of b/twin's rest."""
+        tail = "THE LAST LINE OF b/twin"
+        long_b = _md("twin", "second copy") + "\n".join(
+            "step %d of the long copy" % i for i in range(1000)) + "\n" + tail
+        assert len(long_b) > mcp.READ_LIMIT
+        boost("tap", _git_tap(tmp_path / "dup", {
+            "a/twin": _md("twin", "first copy of twin"), "b/twin": long_b}))
+        _tool("boost_install", name="twin", path="a/twin")
+        text, is_err = _tool("boost_read", name="twin", path="b/twin")
+        assert is_err is False and tail not in text
+        cmd = re.search(r"read the rest with `([^`]+)`\]$", text)
+        assert cmd is not None, text[-200:]
+        assert cmd.group(1) == "boost cat twin --path b/twin"
+        assert tail in boost(*shlex.split(cmd.group(1))[1:]).out
 
     def test_info_and_install_take_the_path(self, twin_tap):
         text, is_err = _tool("boost_info", name="twin", path="b/twin")
