@@ -1206,6 +1206,11 @@ def tap_entries(keep: Callable[[str], bool]) -> list[dict] | None:
 
     ``None`` when no configured tap is accepted, so a caller can tell "no
     such tap" from "a tap with nothing in it".
+
+    A tap it does not select is not loaded, so its stale cache is not
+    rescanned either: a :data:`CACHE_FORMAT` bump reaches such a tap only
+    when something reads it, as with ``rag``'s survivors-only path. Don't
+    rely on a qualified lookup to backfill the rest.
     """
     selected = [t for t in registry.list_taps() if keep(t.name)]
     if not selected:

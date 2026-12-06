@@ -195,3 +195,18 @@ class TestUnchangedWhereNoTapIsNamed:
             catalog.resolve_one("minio/skills:pr-reviw")
         assert str(err.value) == "no skill named 'pr-reviw' in tap minio/skills"
         assert "pr-review" in (getattr(err.value, "hint", "") or "")
+
+
+class TestQualifiedFindLeavesTheIndexMemoAlone:
+    def test_qualified_finds_never_evict_the_whole_catalogue_index(
+            self, three_taps):
+        # A narrowed pool's index is built, not memoised: a run of
+        # qualified lookups must not push the whole-catalogue index out of
+        # its few slots and cost the next unqualified find a full rebuild.
+        catalog._NAME_INDEX.clear()
+        catalog.find("pr-review")
+        before = dict(catalog._NAME_INDEX)
+        for _ in range(catalog._NAME_INDEX_SLOTS + 1):
+            catalog.find("minio/skills:pr-review")
+        after = dict(catalog._NAME_INDEX)
+        assert after == before
