@@ -153,12 +153,13 @@ def linked(skills: Mapping[str, object], where: Path | None,
 
 
 def declared_name(skill_dir: Path) -> str:
-    """The frontmatter ``name`` of ``skill_dir``'s SKILL.md, or ``""``."""
+    """The frontmatter ``name`` of ``skill_dir``'s SKILL.md, or ``""``.
+
+    A fence that never closes parses as no frontmatter, so it has none.
+    """
     try:
         text = listing.read_head(skill_dir / "SKILL.md")
     except OSError:
-        return ""
-    if frontmatter.unclosed(text):
         return ""
     name = frontmatter.parse(text)[0].get("name")
     return name.strip() if isinstance(name, str) else ""

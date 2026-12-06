@@ -239,10 +239,11 @@ class TestLinked:
 
 
 class TestDeclaredName:
-    def test_the_frontmatter_name(self, tmp_path):
+    @pytest.mark.parametrize("value", ["Fancy Name", '"  Fancy Name  "'])
+    def test_the_frontmatter_name(self, tmp_path, value):
         d = tmp_path / "dir-name"
         d.mkdir()
-        (d / "SKILL.md").write_text("---\nname:  Fancy Name \n---\n",
+        (d / "SKILL.md").write_text("---\nname: %s\n---\n" % value,
                                     encoding="utf-8")
         assert usage.declared_name(d) == "Fancy Name"
 
