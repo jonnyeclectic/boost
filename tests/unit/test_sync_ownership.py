@@ -884,6 +884,73 @@ class TestSortUnrecorded:
         assert got["unrecorded_store"] == ["brainstorming", "pr-me"]
 
 
+MISSING = lockfile.Integrity(False, "missing")
+
+
+class TestMissingLockDirs:
+    """What a missing lock leaves in the store: `(lost, unreadable)`.
+
+    The gates fail on it, so it must say what `boost doctor`'s lock line says:
+    an entry sync will not record is not lost, or the gates stay red after
+    the `boost sync` their error prescribes."""
+
+    def test_a_fresh_store_asks_nothing_else(self, sandbox, monkeypatch):
+        monkeypatch.setattr(agents, "check", lambda: pytest.fail("agents"))
+        monkeypatch.setattr(store, "sort_unrecorded",
+                            lambda *a, **k: pytest.fail("sorted"))
+        assert store.missing_lock_dirs(MISSING) == ([], [])
+
+    def test_what_boost_installed_is_lost(self, installed):
+        _mine("pr-me")
+        paths.lockfile_path().unlink()
+        assert store.missing_lock_dirs(MISSING) == (["brainstorming", "pr-me"], [])
+
+    def test_a_store_link_to_their_own_skill_is_not(self, sandbox):
+        theirs = _skill(paths.home() / ".claude" / "skills" / "my-notes")
+        paths.store_dir().mkdir(parents=True, exist_ok=True)
+        (paths.store_dir() / "my-notes").symlink_to(theirs)
+        assert store.has_content() is True
+        assert store.missing_lock_dirs(MISSING) == ([], [])
+
+    def test_a_name_no_lock_can_hold_is_not(self, sandbox):
+        _mine("x copy")
+        assert store.has_content() is True
+        assert store.missing_lock_dirs(MISSING) == ([], [])
+
+    @posix_modes
+    def test_a_dir_boost_cannot_read_is_named_apart(self, sandbox):
+        d = _mine("locked")
+        d.chmod(0)
+        try:
+            assert store.missing_lock_dirs(MISSING) == (
+                [], [("locked", str(d))])
+        finally:
+            d.chmod(0o700)
+
+    def test_a_broken_agent_config_counts_every_skill_a_lock_could_hold(
+            self, sandbox, monkeypatch):
+        # Whose a dir is cannot be told without the agents' dirs, so every
+        # skill under a name a lock could hold counts, and none is unreadable.
+        # Nothing here may resolve an agent: the row below makes that raise,
+        # and the gate would answer with the agent's error, not the lock's.
+        monkeypatch.delenv("BOOST_T11_NOPE", raising=False)
+        cfg = config.load()
+        cfg["agents"].setdefault("cursor", {})["dir"] = "${BOOST_T11_NOPE}/skills"
+        config.save(cfg)
+        theirs = _skill(paths.home() / ".claude" / "skills" / "my-notes")
+        paths.store_dir().mkdir(parents=True, exist_ok=True)
+        (paths.store_dir() / "my-notes").symlink_to(theirs)
+        _mine("x copy")
+        (paths.store_dir() / "synced").mkdir()
+        assert agents.check()
+        assert store.missing_lock_dirs(MISSING) == (["my-notes"], [])
+
+    def test_the_check_passed_in_is_the_one_read(self, installed, monkeypatch):
+        paths.lockfile_path().unlink()
+        monkeypatch.setattr(lockfile, "check", lambda: pytest.fail("read"))
+        assert store.missing_lock_dirs(MISSING) == (["brainstorming"], [])
+
+
 class TestPlanIssues:
     def test_counts_problems_and_not_notes(self):
         plan = {"missing_links": [("a", "cursor")], "foreign_store": [1, 2],

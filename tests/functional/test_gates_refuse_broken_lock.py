@@ -17,12 +17,19 @@ Three states, pinned for each command:
   did not: rc 1 with the remedy;
 * **corrupt lock** — rc 1 with the remedy, store populated or not.
 
+"Populated" means something `boost sync` would re-record. A missing lock over
+store entries it would not — the user's link to their own Claude skill, a
+Finder duplicate — is the fresh-HOME answer, as in `boost doctor`, and a dir
+boost cannot read is named with the remedy doctor gives for it.
+
 The whole of stdout is parsed in `--json` mode, so a broken state must still
 leave exactly one document there.
 """
 from __future__ import annotations
 
 import json
+import os
+import sys
 
 import pytest
 
@@ -121,6 +128,96 @@ class TestMissingLockOverPopulatedStore:
         r = boost("health")
         assert "● needs attention (run boost doctor)" in r.out
         assert "● healthy" not in r.out
+
+
+def _their_skill_linked_into_the_store(name: str = "my-skill") -> None:
+    """The user's own alias: a skill kept in ~/.claude/skills, linked into the
+    store so the agents that read the store see it too. boost never installed
+    it, and `boost sync` does not record it."""
+    theirs = paths.home() / ".claude" / "skills" / name
+    theirs.mkdir(parents=True, exist_ok=True)
+    (theirs / "SKILL.md").write_text(
+        "---\nname: %s\ndescription: The user's own skill.\n---\n\n# x\n"
+        % name, encoding="utf-8")
+    paths.store_dir().mkdir(parents=True, exist_ok=True)
+    (paths.store_dir() / name).symlink_to(theirs)
+
+
+def _finder_duplicate(name: str = "x copy") -> None:
+    d = paths.store_dir() / name
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text("---\nname: x\ndescription: d\n---\n",
+                                encoding="utf-8")
+
+
+#: Store entries `boost sync` does not record, by how they got there.
+UNRECORDED = {"their-link": _their_skill_linked_into_the_store,
+              "finder-copy": _finder_duplicate}
+
+#: chmod cannot take the owner's own read or search access away on Windows,
+#: and root reads through any mode.
+posix_modes = pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permission bits, as a user other than root")
+
+
+class TestMissingLockOverAStoreSyncWouldNotRecord:
+    """A missing lock is a fault only over what `boost sync` would re-record.
+
+    A store entry boost never installed — the user's link to their own
+    Claude skill, a Finder duplicate whose name no lock can hold — kept every
+    gate at "lock file missing … run `boost sync`" for good: sync records
+    neither, so it never wrote the lock the error asked for, and `boost
+    doctor` called the same machine "no lock file yet — nothing installed".
+    """
+
+    @pytest.mark.parametrize("state", sorted(UNRECORDED))
+    @pytest.mark.parametrize("argv", [*GATES, ("verify", "--json"),
+                                      ("drift", "--json")], ids=_ids)
+    def test_every_gate_exits_zero(self, boost, sandbox, state, argv):
+        UNRECORDED[state]()
+        assert not paths.lockfile_path().exists()
+        doc = json.loads(boost(*argv).out)
+        assert "error" not in doc
+
+    @pytest.mark.parametrize("state", sorted(UNRECORDED))
+    def test_health_is_healthy_and_agrees_with_doctor(self, boost, sandbox,
+                                                      state):
+        UNRECORDED[state]()
+        doc = json.loads(boost("health", "--json").out)
+        assert doc["lock"] == {"ok": True, "error": None, "hint": None}
+        assert doc["ok"] is True
+        assert "no lock file yet — nothing installed" in boost("doctor").out
+
+    def test_the_skills_boost_installed_still_fail_it(self, boost, installed):
+        # The same alias beside boost's own records changes nothing: those
+        # are what sync re-records.
+        _their_skill_linked_into_the_store()
+        paths.lockfile_path().unlink()
+        assert json.loads(boost("test", "--json", expect=1).out) == MISSING
+
+    @posix_modes
+    def test_a_store_dir_boost_cannot_read_names_that_not_sync(self, boost,
+                                                               sandbox):
+        # Not "nothing installed": it may be a skill the lock had, and doctor
+        # is red over it. But `boost sync` cannot read it either, so the
+        # remedy is the one doctor gives — make it readable.
+        d = paths.store_dir() / "locked"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text("---\nname: locked\n---\n",
+                                    encoding="utf-8")
+        d.chmod(0)
+        try:
+            want = {"error": "locked: ~/.agents/skills/locked cannot be read, "
+                             "so boost cannot tell whose it is or record it — "
+                             "make it readable, then re-run `boost sync`",
+                    "hint": None}
+            assert json.loads(boost("verify", "--json", expect=1).out) == want
+            assert json.loads(boost("test", "--json", expect=1).out) == want
+            doc = json.loads(boost("health", "--json").out)
+            assert doc["lock"] == {"ok": False, **want}
+        finally:
+            d.chmod(0o700)
 
 
 class TestCorruptLock:

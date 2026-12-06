@@ -50,19 +50,24 @@ def _require_lock_integrity() -> None:
     `cmd_verify`/`cmd_drift` would iterate zero entries and report "nothing
     installed" for exactly the state they exist to catch: a store with real
     skills in it and no record of them. A missing lock over an empty store is
-    a fresh install, not a fault, so only that combination passes silently;
-    corrupt or wrong-schema is always reported, store empty or not, matching
+    a fresh install, not a fault, and so is one over store entries `boost
+    sync` would not record (`store.missing_lock_dirs`) — the user's link to
+    their own Claude skill, a Finder duplicate — or the remedy below would
+    change nothing; a dir boost cannot read is named with its own remedy.
+    Corrupt or wrong-schema is always reported, store empty or not, matching
     `boost doctor`'s wording so the two commands never disagree.
     """
     integ = lockfile.check()
     if integ.ok:
         return
     if integ.problem == "missing":
-        if not store.has_content():
-            return
-        raise BoostError(
-            "lock file missing — the store has skills but nothing is recorded",
-            hint="run `boost sync`")
+        lost, unreadable = store.missing_lock_dirs(integ)
+        if lost:
+            raise BoostError("lock file missing — the store has skills but "
+                             "nothing is recorded", hint="run `boost sync`")
+        if unreadable:
+            raise BoostError(store.unreadable_line(unreadable))
+        return
     if integ.problem in ("corrupt", "unreadable"):
         raise BoostError("lock file %s — %s"
                          % (lockfile.fault(integ), lockfile.remedy(integ)))
