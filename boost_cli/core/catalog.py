@@ -796,8 +796,31 @@ def _case_collisions(repo: Path) -> list[list[str]]:
         return []
 
 
+def _holds(cache_file: Path, payload: str, generated: str) -> bool:
+    """True when ``cache_file`` already says what ``payload`` does, but for
+    when it was ``generated``.
+
+    The file is re-serialized the way :func:`rebuild_tap` writes, stamped with
+    the new ``generated``, and compared as text: a JSON value compares ``1``
+    equal to ``True``, and its text does not. A missing, unreadable or corrupt
+    file holds nothing, so the scan is written over it as before.
+    """
+    try:
+        old = jsonstate.read_object(cache_file)[0]
+    except OSError:
+        # A cache dir that is not searchable (0o600) makes `Path.exists`
+        # raise rather than answer. Nothing can be compared, so the write is
+        # tried, and its failure is the warning the user gets, as before.
+        return False
+    return old is not None and json.dumps(
+        dict(old, generated=generated), indent=1) == payload
+
+
 def rebuild_tap(tap: registry.Tap) -> list[dict]:
     """Rescan a cloned tap and rewrite its JSON cache file -> entries.
+
+    The file is left alone, bytes and mtime, when the rescan found exactly
+    what it already says apart from its ``generated`` stamp (:func:`_holds`).
 
     Raises BoostError when the tap is not cloned; also drops the
     in-process entry cache so an immediate load sees the rebuild.
@@ -816,43 +839,55 @@ def rebuild_tap(tap: registry.Tap) -> list[dict]:
         # before `add` refused the name): the scan is the answer, and writing
         # it would replace the BM25 index. See registry.Tap.owns_cache_file.
         return entries
+    generated = util.now_iso()
     payload = json.dumps({
         "tap": tap.name,
         "url": tap.url,
         "format": CACHE_FORMAT,
-        "generated": util.now_iso(),
+        "generated": generated,
         "commit": gitutil.head_commit(tap.path),
         "tap_category": config.registry_categories().get(tap.name, ""),
         "skills": entries,
     }, indent=1)
-    # Replaced, not rewritten in place: a cache file this process cannot
-    # write (what one `sudo boost` run leaves behind) turned the next
-    # CACHE_FORMAT bump into exit 70 on search, info, update and heal — and
-    # `update`, the remedy, crashed the same way. A replace needs the
-    # directory writable, so a read-only dir holding a writable file falls
-    # back to the in-place write that always worked there. If neither lands
-    # (a full disk), the scan in hand is still the answer: a cache is a
-    # speed-up, and failing to keep one is never an error (see load_tap).
-    # That includes a cache dir it cannot create under a read-only ~/.boost,
-    # which exited 70 here before `reindex` reached the error it owes.
-    try:
-        paths.ensure_dirs()
-        util.atomic_write_text(tap.cache_file, payload)
-    except OSError:
+    # A rescan that found what the file already says leaves it alone, bytes
+    # and mtime: `rag.stale` is stat-only, so a rewrite whose only news is
+    # `generated` sent the next search into a full BM25 rebuild. The built-in
+    # tap paid that on every no-op `update` and `heal` — no `.git`, so no HEAD,
+    # so `cache_is_fresh` can never spare it the rescan. Any other difference
+    # (an entry, the commit, the category, the format) is still written.
+    if not _holds(tap.cache_file, payload, generated):
+        # Replaced, not rewritten in place: a cache file this process cannot
+        # write (what one `sudo boost` run leaves behind) turned the next
+        # CACHE_FORMAT bump into exit 70 on search, info, update and heal —
+        # and `update`, the remedy, crashed the same way. A replace needs the
+        # directory writable, so a read-only dir holding a writable file falls
+        # back to the in-place write that always worked there. If neither
+        # lands (a full disk), the scan in hand is still the answer: a cache
+        # is a speed-up, and failing to keep one is never an error (see
+        # load_tap). That includes a cache dir it cannot create under a
+        # read-only ~/.boost, which exited 70 here before `reindex` reached
+        # the error it owes.
         try:
-            tap.cache_file.write_text(payload, encoding="utf-8")
-        except OSError as e:
-            # Once per tap per process: a command loads a tap more than once.
-            if tap.name not in _UNSAVED:
-                _UNSAVED.add(tap.name)
-                # Name the nearest directory that exists: when the cache
-                # dir itself could not be created, it is its parent that
-                # refuses, which is what rag._unsaved names too.
-                where = paths.nearest_existing(tap.cache_file.parent)
-                output.warn("could not save the catalog cache for %s (%s) — "
-                            "this command uses a fresh scan; make %s writable"
-                            % (tap.name, e.strerror or e, paths.tilde(where)),
-                            stream=sys.stderr, wrap=True)
+            paths.ensure_dirs()
+            util.atomic_write_text(tap.cache_file, payload)
+        except OSError:
+            try:
+                tap.cache_file.write_text(payload, encoding="utf-8")
+            except OSError as e:
+                # Once per tap per process: a command loads a tap more than
+                # once.
+                if tap.name not in _UNSAVED:
+                    _UNSAVED.add(tap.name)
+                    # Name the nearest directory that exists: when the cache
+                    # dir itself could not be created, it is its parent that
+                    # refuses, which is what rag._unsaved names too.
+                    where = paths.nearest_existing(tap.cache_file.parent)
+                    output.warn("could not save the catalog cache for %s "
+                                "(%s) — this command uses a fresh scan; make "
+                                "%s writable"
+                                % (tap.name, e.strerror or e,
+                                   paths.tilde(where)),
+                                stream=sys.stderr, wrap=True)
     # Drop the mtime-keyed cache so a rebuild is visible to an immediately
     # following load even when the filesystem mtime granularity is coarse.
     _ENTRY_CACHE.pop(str(tap.cache_file), None)
