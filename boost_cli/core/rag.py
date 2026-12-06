@@ -2215,7 +2215,9 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
         # collapses into one, and a page of mirrors came back at half of `k`.
         # `boost search` read that short page as every match there was, and
         # `retrieve_filtered` as the engine running out, so it stopped
-        # widening. The top of the page is unchanged: only the tail fills.
+        # widening. Clusters keep their order; a cluster may now be shown by a
+        # better-sourced copy that sat past the old cut, as BM25's own dedupe
+        # already chooses, and the tail fills.
         fused = rrf_fuse([bm25_hits, dense_hits],
                          limit=len(bm25_hits) + len(dense_hits))
         hits, engine = dedupe_by_content(_with_content(fused), k), \

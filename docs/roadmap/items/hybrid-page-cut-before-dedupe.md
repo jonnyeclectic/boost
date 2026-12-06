@@ -28,10 +28,18 @@ dense hit from a mirror tap ties its BM25 original on rank, so the pair took two
   &mdash; drop --tap&rdquo;. The tap has fifteen.
 
 <b>The fix.</b> Fuse the whole union of both rankings, then dedupe, then cut to <code>k</code>.
-The top of every page is unchanged: on three real queries the 60 rows (name and tap) are
-identical to main's, and only the count changes, to &ldquo;top 60 of 240+ retrieved&rdquo;.
-The same tap-filtered search now lists its fifteen.
+Clusters keep their order. On three real queries the 60 rows (name and tap) are identical to
+main's, and only the count changes, to &ldquo;top 60 of 240+ retrieved&rdquo;. Two things
+can differ elsewhere, both as BM25&rsquo;s own dedupe already behaves: a cluster may now be
+shown by a better-sourced copy (<code>curated</code>, or higher shipped confidence) that sat
+past the old cut, and when the old page was short, an exact-name hit admitted into the new
+tail is promoted to row 1. The same tap-filtered search now lists its fifteen.
 
-<b>Not covered.</b> A dense-only store (no BM25 index) still dedupes a page of
-<code>max(k, 60)</code> and can come back short; that layout only exists while BM25 is
-building.
+<b>Not covered.</b> A page shorter than <code>k</code> is still read as the engine running out
+on three paths, all as on main: the dense-only branch (the BM25 index exists but matches
+nothing, which is every non-ASCII query), where mirrors in the dense pool still collapse; a
+hybrid page whose BM25 side has fewer than <code>k</code> distinct matches and whose dense side
+is mostly their mirrors; and <code>--collapse-near-duplicates</code>, which can only shrink the
+page after the cut. The fix is for <code>retrieve_any</code> to report exhaustion from the
+engines&rsquo; raw lengths rather than the page&rsquo;s, for <code>retrieve_filtered</code> and
+<code>boost search</code> to read.
