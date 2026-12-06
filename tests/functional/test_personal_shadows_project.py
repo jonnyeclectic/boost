@@ -63,6 +63,18 @@ class TestInstallLocal:
         assert "instead of this project copy" in said
         assert "`boost uninstall brainstorming --global`" in said
 
+    def test_a_refused_link_is_not_told_to_uninstall(self, boost, tapped,
+                                                     repo):
+        # The user's own dir was there first, so the user install's link
+        # was refused: a lock row exists, yet `uninstall --global` would
+        # unlink other agents and leave this dir in place.
+        _write_foreign()
+        boost("install", "brainstorming")
+        said = _said(boost("install", "--local", "brainstorming"))
+        assert "instead of this project copy" in said
+        assert "rename or remove ~/.claude/skills/brainstorming" in said
+        assert "boost uninstall brainstorming --global" not in said
+
     def test_an_identical_personal_skill_says_nothing(self, boost, tapped,
                                                       repo):
         # The same text runs either way, so there is nothing to act on.

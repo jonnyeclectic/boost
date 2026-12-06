@@ -208,10 +208,13 @@ def personal_shadow(name: str, base: Path, entry: dict) -> Path | None:
     personal one (a repository rooted at ``~``). A row with no Claude Code
     copy has nothing for Claude Code to hide.
     """
-    project = next((Path(base) / m["path"]
-                    for m in entry.get("materializations") or []
-                    if isinstance(m, dict) and m.get("agent") == CLAUDE
-                    and isinstance(m.get("path"), str) and m["path"]), None)
+    from .scopes import resolve_in_base
+    row = next((m for m in entry.get("materializations") or []
+                if isinstance(m, dict) and m.get("agent") == CLAUDE), None)
+    # Through resolve_in_base, the one gate a committed path passes back to
+    # the filesystem: a doctored row must not have doctor hash a tree
+    # outside the repository.
+    project = resolve_in_base(base, str(row.get("path") or "")) if row else None
     if project is None:
         return None
     personal = claude_home() / "skills" / name
@@ -229,14 +232,17 @@ def personal_shadow(name: str, base: Path, entry: dict) -> Path | None:
 def shadow_line(name: str, personal: Path) -> str:
     """What `install --local` and `doctor` say about :func:`personal_shadow`.
 
-    The remedy depends on whose the personal copy is: one boost installed
-    leaves with ``boost uninstall NAME --global``; any other is a directory
-    boost never touches, so the user renames or removes it.
+    The remedy depends on whose the personal copy is, judged by topology,
+    not the lock: a link into boost's store leaves with ``boost uninstall
+    NAME --global``; anything else is a directory boost never touches, so
+    the user renames or removes it. A user install whose Claude Code link
+    was refused has a lock row while ``~/.claude/skills/NAME`` is the
+    user's own dir, and uninstalling would leave that dir where it is.
     """
-    from . import lockfile
+    from .store import resolves_into_store
     where = paths.tilde(personal)
     fix = ("`boost uninstall %s --global` drops yours" % name
-           if lockfile.get_skill(name) is not None
+           if resolves_into_store(personal)
            else "rename or remove %s to run the project's" % where)
     return ("Claude Code runs your personal %s instead of this project copy "
             "— a personal skill wins over a project one of the same name, and "
