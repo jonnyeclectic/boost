@@ -1818,6 +1818,10 @@ def cmd_tag(argv):
         # never runs; this is the same refusal, worded the same way.
         ap.error("argument name: must not be empty")
     mods = operands[1:]
+    if not args.list_all and not mods and integrity.listing_word(args.name):
+        # `tag list` is `tag --list`, as `config list` is a listing; with
+        # mods it is a skill called list, and one installed keeps its name.
+        args.name, args.list_all = None, True
 
     if args.list_all:
         if args.name:
