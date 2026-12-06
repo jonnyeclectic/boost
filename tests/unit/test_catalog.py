@@ -1576,8 +1576,12 @@ class TestResolveOne:
             _entry("planner", "reg/pack", rel_dir=".codex-plugin/skills/planner"),
             _entry("planner-pro", "reg/pack", rel_dir="skills/planner-pro"),
             _entry("planner-lite", "reg/pack", rel_dir="skills/planner-lite")]))
+        # `plan`, not `planne`: this pins the BM25 tier, and `planne` is now a
+        # typo of `planner` close enough (0.92) for the difflib tier to answer
+        # first. `plan` is 0.73 from it, under the typo cutoff, so it still
+        # reaches the scored list whose mirrors this test is about.
         with pytest.raises(BoostError) as ei:
-            catalog.resolve_one("planne")
+            catalog.resolve_one("plan")
         listed = ei.value.hint.replace("closest matches: ", "").split(", ")
         assert len(listed) == 3, listed
         assert len(set(listed)) == 3, listed
@@ -1619,6 +1623,96 @@ class TestResolveOne:
         with pytest.raises(BoostError) as ei:
             catalog.resolve_one("brainstormng")
         assert ei.value.hint == "closest matches: brainstorming"
+
+    def test_a_loose_near_miss_still_reaches_the_fallback(self, sandbox):
+        # 'brainstormxyz' is 0.77 from 'brainstorming': under the typo
+        # cutoff, so the first tier passes, and `search()` scores it zero. The
+        # default-cutoff difflib fallback is the only tier that can answer.
+        _fake_taps(("t", [_entry("brainstorming", "t")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("brainstormxyz")
+        assert ei.value.hint == "closest matches: brainstorming"
+
+    # -- a typo against a real-sized catalogue -------------------------------
+    # At 52k entries some name always shares a token with the query, so
+    # `search()` never scores nothing and the difflib fallback never fired:
+    # `boost info pr-reveiw` suggested "0-preflight, 000-project-conventions,
+    # agent-platform-prompt-management". These three rows reproduce that shape.
+    _SHARES_PR = (
+        _entry("pr-review", "t", desc="review a pull request",
+               rel_dir="skills/pr-review"),
+        _entry("pr-merge-helper", "t", desc="merge a pr",
+               rel_dir="skills/pr-merge-helper"),
+        _entry("0-preflight", "t", desc="preflight checks before a pr",
+               rel_dir="skills/0-preflight"))
+
+    def test_a_one_letter_typo_suggests_the_name_it_misspells(self, sandbox):
+        _fake_taps(("t", list(self._SHARES_PR)))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("pr-reveiw")
+        assert ei.value.message == "no skill named 'pr-reveiw' in any tap"
+        assert ei.value.hint == "closest matches: pr-review"
+
+    def test_typo_suggestions_keep_difflibs_order(self, sandbox):
+        # Catalogue order puts `code-reviewer` first; difflib ranks
+        # `code-review` (0.91) above it (0.83), and that is the order shown.
+        _fake_taps(("t", [_entry("code-reviewer", "t", rel_dir="a"),
+                          _entry("code-review", "t", rel_dir="b"),
+                          _entry("code-search", "t", rel_dir="c")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("code-reveiw")
+        assert ei.value.hint == "closest matches: code-review, code-reviewer"
+
+    def test_a_typo_names_the_trusted_copy_first_within_a_name(self, sandbox):
+        # Difflib order between names, `rag.source_rank` between the copies
+        # of one: the ★ tap's `code-reviewer` is labelled before the plain
+        # tap's, and neither jumps ahead of the closer `code-review`.
+        _fake_taps(("plain", [_entry("code-review", "plain", rel_dir="a"),
+                              _entry("code-reviewer", "plain", rel_dir="b")]),
+                   ("starred", [_entry("code-reviewer", "starred",
+                                       curated=True)]))
+        self._star("starred")
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("code-reveiw")
+        assert ei.value.hint == ("closest matches: code-review, "
+                                 "starred:code-reviewer, plain:code-reviewer")
+
+    @staticmethod
+    def _star(tap):
+        """Mark ``tap`` curated in config too: `_fake_taps` writes False."""
+        cfg = config.load()
+        for t in cfg["taps"]:
+            t["curated"] = t["name"] == tap
+        config.save(cfg)
+
+    def test_nonsense_with_no_close_name_falls_back_to_search(self, sandbox):
+        # Nothing within the typo cutoff, so the scored list answers as before.
+        _fake_taps(("t", list(self._SHARES_PR)))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("definitely-not-a-skill-xyz")
+        assert ei.value.hint == (
+            "closest matches: 0-preflight, pr-merge-helper, pr-review")
+
+    def test_the_typo_tier_uses_the_strict_cutoff(self, sandbox):
+        # 'pr-reveiw-xyz' is 0.73 from 'pr-review': a match at difflib's
+        # default 0.6, not at the 0.8 the typo tier uses. Leading with it
+        # would put a loose guess ahead of every scored hit, so the scored
+        # list still answers here.
+        _fake_taps(("t", list(self._SHARES_PR)))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("pr-reveiw-xyz")
+        assert ei.value.hint == (
+            "closest matches: 0-preflight, pr-merge-helper, pr-review")
+
+    def test_a_qualified_typo_only_suggests_names_in_that_tap(self, sandbox):
+        # The close name lives in another tap: suggesting it under `a:` would
+        # be a name that qualifier can never resolve.
+        _fake_taps(("a", [_entry("pr-merge-helper", "a", desc="merge a pr")]),
+                   ("b", [_entry("pr-review", "b", desc="review a pr")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("a:pr-reveiw")
+        assert ei.value.message == "no skill named 'pr-reveiw' in tap a"
+        assert ei.value.hint == "closest matches: pr-merge-helper"
 
     def test_unknown_tap_qualifier_is_named_not_the_skill(self, sandbox):
         # The skill exists — the *tap* qualifier is what is wrong. The old
@@ -1676,6 +1770,23 @@ class TestResolveOne:
             catalog.resolve_one("dup")
         assert ei.value.message == "'dup' exists in multiple taps: owner/alpha, beta"
         assert ei.value.hint == "qualify it, e.g. `owner/alpha:dup`"
+
+    def test_ambiguity_example_names_the_most_trusted_tap(self, sandbox):
+        # The example is the copy the user is told to type, so it is the one
+        # `rag.source_rank` prefers — the user's own ★ here — not whichever
+        # tap happens to be listed first. The list itself keeps its order.
+        _fake_taps(("first", [_entry("dup", "first", desc="one")]),
+                   ("starred", [_entry("dup", "starred", desc="two",
+                                       curated=True)]),
+                   ("third", [_entry("dup", "third", desc="three")]))
+        self._star("starred")
+        assert [(e["tap"], e["curated"]) for e in catalog.find("dup")] == [
+            ("first", False), ("starred", True), ("third", False)]
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.message == (
+            "'dup' exists in multiple taps: first, starred, third")
+        assert ei.value.hint == "qualify it, e.g. `starred:dup`"
 
 
 class TestResolveOneVendoredCopies:
