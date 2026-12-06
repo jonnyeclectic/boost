@@ -1892,6 +1892,14 @@ def _tool_info(args: dict):
     # name never matched the bare-keyed lock, so `fix2:x` read "installed: no"
     # right after boost_install had installed it.
     found = integrity.find_installed(name)
+    if found is not None and path:
+        # `path` names one tap copy, as `boost info --path` reads it: the
+        # installed record speaks for that copy only when it records
+        # installing it, or b/twin read "installed: yes" with a/twin's text.
+        from . import info
+        if not info._is_installed_copy(
+                name, catalog.resolve_one(name, path=path)):
+            found = None
     kind, entry, pbase = found if found is not None else ("skill", None, None)
     if entry:
         # The installed copy's own catalog row, never another tap's: version

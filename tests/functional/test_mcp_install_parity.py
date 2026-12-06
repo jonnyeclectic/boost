@@ -279,6 +279,22 @@ class TestOneTapShippingANameTwice:
         assert "installed: yes" in a
         assert "installed: no" in b
 
+    def test_info_describes_the_path_copy_not_the_installed_one(self, twin_tap):
+        """`boost info twin --path b/twin` describes b, not installed: the
+        installed a/twin's record must not stand in for the copy asked for."""
+        _tool("boost_install", name="twin", path="a/twin")
+        lines = _tool("boost_info", name="twin", path="b/twin")[0].splitlines()
+        assert "description: second copy of twin different" in lines
+        assert "installed: no" in lines
+        assert not any(ln.startswith("agents:") for ln in lines)
+        lines = _tool("boost_info", name="twin", path="a/twin")[0].splitlines()
+        assert "description: first copy of twin" in lines
+        assert any(ln.startswith("installed: yes") for ln in lines)
+        text, is_err = _call("boost_info", name="twin", path="c/twin")
+        assert is_err is True
+        assert text.startswith("Error: no copy of 'twin' whose path ends "
+                               "with 'c/twin'")
+
     def test_info_and_install_take_the_path(self, twin_tap):
         text, is_err = _tool("boost_info", name="twin", path="b/twin")
         assert is_err is False
