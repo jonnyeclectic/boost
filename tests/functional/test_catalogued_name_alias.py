@@ -104,3 +104,23 @@ def test_store_refusal_suggests_the_slug(sandbox):
         with pytest.raises(BoostError) as exc:
             store.skill_store_dir(bad)
         assert exc.value.hint is None, bad
+
+
+@pytest.mark.parametrize("typed", ["c++-helper", "cpp-tap:c++-helper"])
+def test_mcp_info_and_read_find_the_slugged_install(boost, cpp_tap, typed):
+    """boost_info and boost_read map the name as `boost info` does, so the
+    item just installed as `c--helper` is not reported "installed: no"."""
+    from boost_cli.commands import configuration
+    boost("install", "c++-helper")
+    assert json.loads(boost("info", typed, "--json").out)["installed"]
+    for tool in ("boost_info", "boost_read"):
+        text, is_err = configuration._mcp_tool(tool, {"name": typed})
+        lines = text.splitlines()
+        assert is_err is False, (tool, text)
+        assert any(ln.startswith("installed: yes") for ln in lines), (tool, text)
+    from boost_cli.core import integrity, lockfile
+    reach = integrity.reach_line("skill", lockfile.get_skill("c--helper"),
+                                 "c--helper")
+    assert "claude-code" in reach
+    lines = configuration._mcp_tool("boost_info", {"name": typed})[0].splitlines()
+    assert "agents: %s" % reach in lines, lines

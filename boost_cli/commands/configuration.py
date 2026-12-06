@@ -1881,11 +1881,26 @@ def _installed_facts(name: str, kind: str, entry: dict, pbase, src: dict,
     return lines
 
 
+def _addressable(name: str) -> str:
+    """``name`` with its bare half mapped as `boost info` maps it.
+
+    A tap's ``c++-helper`` is locked and stored as ``c--helper``
+    (:func:`catalog.addressable_name`); the unmapped spelling missed the
+    lock, so boost_info and boost_read said "installed: no" about it.
+    """
+    qualifier, bare = catalog.split_name(name)
+    slug = catalog.addressable_name(bare)
+    if slug == bare:
+        return name
+    return slug if qualifier is None else "%s:%s" % (qualifier, slug)
+
+
 @_path_hint
 def _tool_info(args: dict):
     name = mcp.str_arg(args, "name") or ""
     if not name.strip():
         return mcp.needs_name("boost_info"), True
+    name = _addressable(name)
     path = mcp.str_arg(args, "path")
     # The resolver `boost info` uses: split a `tap:name`, hold the qualifier
     # against the installed record, and ask the project lock too. The unsplit
@@ -1992,6 +2007,7 @@ def _tool_read(args: dict):
     path = mcp.str_arg(args, "path")
     if not name.strip():
         return mcp.needs_name("boost_read"), True
+    name = _addressable(name)
     if path:
         # A `path` names one tap copy, so that copy is what is served — even
         # when the other one is installed, or there would be no way to read
