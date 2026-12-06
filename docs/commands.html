@@ -171,7 +171,7 @@
       <a class="cmd-link" href="#cmd-test" data-search="test validate installed skills against quality checks validate installed skills against quality checks (exits 1 when any skill fails) --json name">test</a>
       <a class="cmd-link" href="#cmd-fingerprint" data-search="fingerprint deterministic hash of the skill environment  --verbose --json">fingerprint</a>
       <a class="cmd-link" href="#cmd-quarantine" data-search="quarantine isolate a problematic skill, rule or workflow without uninstalling  --release name --list --json name">quarantine</a>
-      <a class="cmd-link" href="#cmd-decay" data-search="decay flag skills irrelevant to your current stack  --json">decay</a>
+      <a class="cmd-link" href="#cmd-decay" data-search="decay flag skills irrelevant to your current stack  --json --unused --days n">decay</a>
       <a class="cmd-link" href="#cmd-heal" data-search="heal self-diagnose &amp; repair the boost environment  --dry-run --prune-duplicates --as-skill">heal</a>
       <a class="cmd-link" href="#cmd-conflict" data-search="conflict detect contradictory rules between skills detect contradictory rules between skills (exits 1 when any conflict is found) --json">conflict</a>
       <a class="cmd-link" href="#cmd-changelog" data-search="changelog show an item&#x27;s upstream change history  -n n --json name">changelog</a>
@@ -966,13 +966,15 @@
           <div class="arg"><code>--json</code><span>machine-readable output (--list)</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-decay" data-search="decay flag skills irrelevant to your current stack  --json">
+      <section class="cmd" id="cmd-decay" data-search="decay flag skills irrelevant to your current stack  --json --unused --days n">
         <h3><span class="cname">decay</span><span class="gtag">chk</span></h3>
         <p class="summary">Flag skills irrelevant to your current stack</p>
-        <pre class="syn">boost decay [--json]</pre>
+        <pre class="syn">boost decay [--json] [--unused] [--days N]</pre>
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
+          <div class="arg"><code>--unused</code><span>list skills linked into Claude Code that it records no recent use of, and what they cost its skill listing</span></div>
+          <div class="arg"><code>--days N</code><span>with --unused: how recent a use must be to count, and how old an install must be to judge (default 30)</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-heal" data-search="heal self-diagnose &amp; repair the boost environment  --dry-run --prune-duplicates --as-skill">
