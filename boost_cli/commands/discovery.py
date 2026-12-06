@@ -383,7 +383,11 @@ def cmd_search(argv):
         # stopped at `k` and there may be more matches past it. Say what is
         # actually known (the cap), not a number that reads as exact but is an
         # artifact of `k = max(60, limit * 4)`.
-        footer = "top %d of %d+ retrieved · ranked by %s" % (len(shown), k, ranker)
+        # The rows retrieval answered, not `k`: a page short of `k` (its
+        # mirrors removed, a dense pool at its KNN cap) can still have more
+        # past it, and "of 60+" would count the mirrors.
+        footer = "top %d of %d+ retrieved · ranked by %s" % (
+            len(shown), matched_before_filter, ranker)
     else:
         footer = ("%d match%s · ranked by %s"
                   % (len(scored), "" if len(scored) == 1 else "es", ranker))

@@ -69,7 +69,9 @@ def test_no_index_is_passed_through(monkeypatch):
     assert rag.retrieve_filtered("q", k=60, want=15, keep=_ui) == (None, "", 60, False)
 
 
-def test_kind_and_collapse_reach_the_engine(monkeypatch):
+def test_kind_reaches_the_engine_and_the_collapse_does_not(monkeypatch):
+    # The collapse runs once after the widening (see the next test), so
+    # every round asks the engine for an uncollapsed page.
     seen = {}
 
     def fake(query, k=60, kind=None, collapse_near_duplicates=False,
@@ -79,7 +81,25 @@ def test_kind_and_collapse_reach_the_engine(monkeypatch):
     monkeypatch.setattr(rag, "retrieve_any", fake)
     rag.retrieve_filtered("q", k=60, want=1, keep=_ui, kind="rule",
                           collapse_near_duplicates=True)
-    assert seen == {"query": "q", "kind": "rule", "collapse": True}
+    assert seen == {"query": "q", "kind": "rule", "collapse": False}
+
+
+def test_the_collapse_runs_once_over_the_passing_rows(monkeypatch):
+    calls = _wire(monkeypatch, total=1000, ui_from=300)
+    collapsed: list[list[str]] = []
+
+    def fake_collapse(hits, limit):
+        collapsed.append([h["entry"]["name"] for h in hits])
+        assert limit == len(hits)
+        return hits[::2]
+    monkeypatch.setattr(rag, "_collapse_near", fake_collapse)
+    hits, _engine, k, _more = rag.retrieve_filtered(
+        "q", k=60, want=15, keep=_ui, collapse_near_duplicates=True)
+    assert (calls, k) == ([60, 240, 960], 960)
+    assert collapsed == [["i%d" % i for i in range(300, 960)]]
+    names = [h["entry"]["name"] for h in hits]
+    assert names == (["i%d" % i for i in range(300, 960, 2)]
+                     + ["i%d" % i for i in range(300)])
 
 
 def test_the_default_ceiling():

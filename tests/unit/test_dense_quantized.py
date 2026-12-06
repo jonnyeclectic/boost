@@ -260,6 +260,53 @@ class TestAPagePastTheKnnCap:
             con.close()
 
 
+class TestTheKnnReach:
+    """``_knn`` says whether it reached the end of the store and whether the
+    KNN cap cut its fetch, since a short answer alone cannot tell the two
+    apart: 2,128 of a real store came back for a pool of 3,840 and read as
+    every match."""
+
+    @pytest.mark.parametrize("legacy", [False, True],
+                             ids=["quantized", "legacy"])
+    @pytest.mark.parametrize(("pool", "cap", "expect"), [
+        (2, 4096, {"end": False, "clamped": False}),
+        (5, 3, {"end": False, "clamped": True}),
+        (1000, 4096, {"end": True, "clamped": False}),
+        (10_000, 4096, {"end": True, "clamped": True}),
+    ], ids=["inside", "clamped", "ended", "ended-and-clamped"])
+    def test_it_reports_end_and_clamp(self, dense_env, monkeypatch, legacy,
+                                      pool, cap, expect):
+        dense.build(entries=_ENTRIES, force=True)
+        if legacy:
+            _demote_to_legacy()
+        # The binary pass never fetches fewer than RESCORE_POOL; lowered so a
+        # 16-entry store can be larger than the fetch.
+        monkeypatch.setattr(dense, "RESCORE_POOL", 1)
+        monkeypatch.setattr(dense, "VEC0_K_MAX", cap)
+        reach: dict = {}
+        con = dense._connect()
+        try:
+            dense._knn(con, dense._load().serialize_float32(_VEC["skill-00"]),
+                       pool, reach)
+        finally:
+            con.close()
+        assert reach == expect
+
+    def test_retrieve_passes_it_on(self, dense_env):
+        dense.build(entries=_ENTRIES, force=True)
+        report: dict = {}
+        hits = dense.retrieve("skill-00", k=513, entries=_ENTRIES,
+                              report=report)
+        assert len(hits or ()) == len(_BODIES)
+        assert report == {"end": True, "clamped": True}
+
+    def test_no_report_is_no_change(self, dense_env):
+        dense.build(entries=_ENTRIES, force=True)
+        assert ([h["entry"]["name"] for h in dense.retrieve(
+            "skill-00", k=60, entries=_ENTRIES) or ()]
+            == _expected_order("skill-00"))
+
+
 def _demote_to_legacy() -> None:
     """Rewrite a quantized store into the old float32 layout.
 

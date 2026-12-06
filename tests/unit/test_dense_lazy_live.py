@@ -83,7 +83,7 @@ def store(sandbox, tmp_path, monkeypatch):
     monkeypatch.setattr(dense, "_connect", lambda: sqlite3.connect(str(dbfile)))
     monkeypatch.setattr(embed, "embed", lambda texts, **_k: [[1.0, 0.0]])
     # A distinct vector key per row, so the per-vector cap never fires.
-    monkeypatch.setattr(dense, "_knn", lambda _con, _q, _pool: [
+    monkeypatch.setattr(dense, "_knn", lambda _con, _q, _pool, _reach=None: [
         (cid, dist, b"v%d" % cid) for cid, _t, _p, _k, dist in _POOL])
     _fake_taps(("acme/skills", [_row("jest", "acme/skills")]),
                ("idle/tap", [_row("y", "idle/tap")]),
@@ -152,7 +152,7 @@ class TestNonLiveCandidatesAreStillDropped:
             ("other/tap", "lint", 0.85, "snip 4")]
 
     def test_no_configured_candidate_tap_is_an_empty_page(self, store, loads):
-        store.setattr(dense, "_knn", lambda _c, _q, _p: [(1, 0.0, b"v1")])
+        store.setattr(dense, "_knn", lambda _c, _q, _p, _r=None: [(1, 0.0, b"v1")])
         assert dense.retrieve("q", k=10) == []
         assert loads == []
 
