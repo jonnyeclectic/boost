@@ -46,7 +46,7 @@ langchain-ai/skills-benchmarks          9195f8c296f7076152cf5c698d6abd4f84853eb9
 minio/skills                            3876951916f8315d534cb73b07a7b019e47c02b4     5     5
 OneWave-AI/claude-skills                b2267d9171af4f56848d82992381b20b89b44056   233   230
 quarkusio/quarkusdev-skills             b7c025b996bb4b9c3054740b242d1f368ae0eadd     5     5
-sickn33/antigravity-awesome-skills      782f68446a14547133838e57bb677ebbddfc0cec  6634  2117
+sickn33/antigravity-awesome-skills      782f68446a14547133838e57bb677ebbddfc0cec  6634  2109
 tuanhaviet22/magento-skills             32d21015bd8eb46b8351fc87a8988ddca44de0f7     5     5
 anthropics/claude-agent-sdk-python      c34ea6b06cd1bf820371297b8e82836fca0faa60     6     6
 eclosion-labs/terraform-cursor-plugin   bcaad7033598c7bbb4efd73483b49962bd3398d9    41    41
