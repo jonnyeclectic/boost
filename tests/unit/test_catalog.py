@@ -1903,8 +1903,9 @@ class TestResolveOneVendoredCopies:
         with pytest.raises(catalog.SameTapAmbiguity) as excinfo:
             catalog.resolve_one("t:dbg")
         assert excinfo.value.hint == (
-            "that registry ships one name twice — install one with `boost "
-            "install t:dbg --path <one of the above>`, then retry; raise it "
+            "that registry ships one name twice — read one with `boost cat "
+            "t:dbg --path <one of the above>`, or install one with `boost "
+            "install t:dbg --path <one of the above>` and retry; raise it "
             "with the tap")
         assert excinfo.value.qualified == "t:dbg"
         got = catalog.resolve_one(excinfo.value.qualified, path="a/dbg")
@@ -1918,12 +1919,16 @@ class TestResolveOneVendoredCopies:
                           _entry("dbg", tap, desc="rust", rel_dir="b/dbg")]))
         with pytest.raises(catalog.SameTapAmbiguity) as excinfo:
             catalog.resolve_one("dbg")
+        spec = "'fix-ture'\"'\"'s-é:dbg'"
         assert excinfo.value.hint == (
-            "that registry ships one name twice — install one with `boost "
-            "install 'fix-ture'\"'\"'s-\u00e9:dbg' --path <one of the above>`, "
-            "then retry; raise it with the tap")
-        cmd = excinfo.value.hint.split("`")[1].split(" --path")[0]
-        assert shlex.split(cmd) == ["boost", "install", "%s:dbg" % tap]
+            "that registry ships one name twice — read one with `boost cat "
+            "%s --path <one of the above>`, or install one with `boost "
+            "install %s --path <one of the above>` and retry; raise it with "
+            "the tap" % (spec, spec))
+        read, install = (excinfo.value.hint.split("`")[i].split(" --path")[0]
+                         for i in (1, 3))
+        assert shlex.split(read) == ["boost", "cat", "%s:dbg" % tap]
+        assert shlex.split(install) == ["boost", "install", "%s:dbg" % tap]
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell quoting")
     def test_the_path_grammar_hint_quotes_tap_and_path(self, sandbox):

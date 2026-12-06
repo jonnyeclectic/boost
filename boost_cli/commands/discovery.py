@@ -382,10 +382,12 @@ def cmd_search(argv):
         # Through out.info, which flushes stdout first: a bare print to stderr
         # reached `boost search x 2>&1` -- how an agent's shell reads -- above
         # the rows still sitting in stdout's pipe buffer.
+        # A top row its tap ships more than once also names its --path, or
+        # the printed `boost cat tap:name` answers "matches N different".
         top = shown[0][0]
         out.info(out.role(out.search_next_step(
-            top["name"], top.get("tap") or ""), "muted", stream=sys.stderr),
-            stream=sys.stderr)
+            top["name"], top.get("tap") or "", catalog.same_tap_path(top)),
+            "muted", stream=sys.stderr), stream=sys.stderr)
     if use_rag:
         _note_stem_expansions(query)
         _note_dropped_terms(dropped)

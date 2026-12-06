@@ -1785,6 +1785,45 @@ def distinct_candidates(matches: list[dict]) -> list[dict]:
     return [best] if best is not None else matches.copy()
 
 
+def same_tap_paths(hits: list[dict], pool: Iterable[dict]) -> list[str | None]:
+    """Each hit's ``rel_dir`` when its tap ships its name as more than one
+    distinct item, else None — the ``--path`` (or MCP ``path``) that picks it.
+
+    Two genuinely different copies under one (name, tap) resolve to
+    :class:`SameTapAmbiguity`, so a search that shows one must also say which
+    path reaches it, or the next command cannot be typed. Copies that render
+    identically collapse to one (:func:`distinct_candidates`) and need no
+    path. ``pool`` is the corpus to count copies in; one pass over it, grouped
+    on the hits' own keys, rather than a :func:`find` per hit.
+    """
+    groups: dict[tuple, list[dict]] = {
+        (e.get("name"), e.get("tap")): [] for e in hits}
+    for e in pool:
+        rows = groups.get((e.get("name"), e.get("tap")))
+        if rows is not None:
+            rows.append(e)
+    dup = {k for k, rows in groups.items()
+           if len(distinct_candidates(rows)) > 1}
+    return [(str(e.get("rel_dir") or "") or None)
+            if (e.get("name"), e.get("tap")) in dup else None for e in hits]
+
+
+def same_tap_path(entry: dict) -> str | None:
+    """:func:`same_tap_paths` for one row, counted in its own tap's cache.
+
+    For a caller holding one row — `boost search`'s next-step line — where
+    reading every tap's cache (as MCP's ten-hit reply does) would cost more
+    than the search. Cache only, never a rescan, like :func:`cached_entries`:
+    it decides a hint, and a tap whose cache is missing names no path.
+    """
+    try:
+        tap = registry.get(str(entry.get("tap") or ""))
+    except BoostError:
+        return None
+    cached = _cached_tap(tap)
+    return same_tap_paths([entry], cached[0] if cached else [])[0]
+
+
 class SameTapAmbiguity(BoostError):
     """One tap ships a name more than once, as genuinely different items.
 
@@ -1915,16 +1954,17 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             # boost cannot pick, and telling the user to "qualify by tap" is
             # advice that reproduces this very error. Name the paths instead.
             paths = ", ".join(sorted(str(e.get("rel_dir", "?")) for e in matches))
-            # `--path` only disambiguates for `install` (and, for an unrelated
-            # reason, `recommend`/`infer` — their `--path` is a project
-            # directory, not this). Every other caller of resolve_one — adapt,
-            # run, log, home, explain, cat, … — has no such flag, so a hint
-            # naming it here earned "unrecognized arguments: --path", exit 2,
-            # from the CLI's own suggestion. `install --path` always works
-            # regardless of which command hit this error, and callers here
-            # resolve an *installed* copy through the lock file before ever
-            # reaching the catalog (see e.g. `_resolve_skill_md`,
-            # `_resolve_skill`), so installing one clears the ambiguity for
+            # `--path` disambiguates for `install` and the four readers —
+            # `cat`, `info`, `preview`, `deps` — and for nothing else
+            # (`recommend`/`infer` take a `--path` that is a project
+            # directory, not this). Other callers of resolve_one — adapt, run,
+            # log, home, explain, … — have no such flag, so the hint names
+            # only commands that take it: `cat --path` to read a copy before
+            # choosing (the step search's next-step line points at), and
+            # `install --path`, which works whichever command hit this error,
+            # since callers resolve an *installed* copy through the lock file
+            # before ever reaching the catalog (see e.g. `_resolve_skill_md`,
+            # `_resolve_skill`) — installing one clears the ambiguity for
             # every command that would otherwise hit it again.
             kinds = {str(e.get("kind") or "skill") for e in matches}
             if len(kinds) == 1:
@@ -1936,18 +1976,19 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                 paths = ", ".join(sorted(
                     "%s (%s)" % (e.get("rel_dir", "?"), e.get("kind") or "skill")
                     for e in matches))
+            # Qualified, always: the bare name with `--path` resolves across
+            # every tap, so when another registry ships it too the suggested
+            # command failed with the cross-tap error — naming the wrong tap
+            # — or, for identical copies, quietly installed the other
+            # registry's.
+            spec = util.shell_arg("%s:%s" % (taps[0], bare))
             raise SameTapAmbiguity(
                 "%r matches %d different %s in %s: %s"
                 % (bare, len(matches), noun, taps[0], paths),
-                # Qualified, always: the bare name with `--path` resolves
-                # across every tap, so when another registry ships it too the
-                # suggested command failed with the cross-tap error — naming
-                # the wrong tap — or, for identical copies, quietly installed
-                # the other registry's.
-                hint="that registry ships one name twice — install one with "
-                     "`boost install %s --path <one of the above>`, then "
-                     "retry; raise it with the tap"
-                     % util.shell_arg("%s:%s" % (taps[0], bare)),
+                hint="that registry ships one name twice — read one with "
+                     "`boost cat %s --path <one of the above>`, or install "
+                     "one with `boost install %s --path <one of the above>` "
+                     "and retry; raise it with the tap" % (spec, spec),
                 bare=bare, qualified="%s:%s" % (taps[0], bare),
                 paths=sorted(str(e.get("rel_dir", "?")) for e in matches))
         # Several taps, one thing. Registries mirror each other constantly, so
