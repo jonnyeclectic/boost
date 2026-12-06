@@ -19,6 +19,7 @@ short helpful message rather than raising.
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
@@ -529,7 +530,7 @@ def read_reply(name: str, text: str, *, kind: str = "skill",
                installed: bool = False, limit: int = READ_LIMIT,
                where: str | None = None, held: str | None = None,
                companions: Sequence[str] = (),
-               skill_dir: str | None = None) -> str:
+               skill_dir: str | None = None, path: str | None = None) -> str:
     """`boost_read`'s reply: a header, then the item's own content.
 
     The header exists because the body alone does not say what the agent is
@@ -555,6 +556,10 @@ def read_reply(name: str, text: str, *, kind: str = "skill",
 
     ``companions`` (:func:`store.companion_files`) and ``skill_dir`` add the
     line that says the text is not the whole skill (:func:`companions_line`).
+
+    ``path`` is the copy the caller picked, carried into that command as
+    ``--path``: without it `boost cat` served the installed twin, or refused
+    the name as ambiguous, instead of the rest of this document.
     """
     head = ["name: %s" % name]
     if kind != "skill":
@@ -575,7 +580,9 @@ def read_reply(name: str, text: str, *, kind: str = "skill",
         if len(cut) < limit // 2:
             cut = body[:limit]
         body = ("%s\n\n[truncated at %d of %d characters — read the rest with "
-                "`boost cat %s`]" % (cut, len(cut), len(text), name))
+                "`boost cat %s%s`]" % (cut, len(cut), len(text), name,
+                                       " --path " + shlex.quote(path)
+                                       if path else ""))
     return "\n".join(head) + "\n\n" + body
 
 

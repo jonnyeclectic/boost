@@ -87,6 +87,17 @@ class TestTruncationIsAnnounced:
         body = "z" * (mcp.READ_LIMIT + 500)
         assert "`boost cat x`" in mcp.read_reply("x", body)
 
+    def test_the_notice_carries_the_path_that_picked_the_copy(self):
+        # Without it `boost cat x` serves the installed twin, or refuses the
+        # name as ambiguous, rather than the rest of this copy.
+        body = "z" * (mcp.READ_LIMIT + 500)
+        assert mcp.read_reply("x", body, path="b/x").endswith(
+            "read the rest with `boost cat x --path b/x`]")
+        assert mcp.read_reply("x", body, path="my dir/x").endswith(
+            "read the rest with `boost cat x --path 'my dir/x'`]")
+        assert mcp.read_reply("x", body, path=None).endswith(
+            "read the rest with `boost cat x`]")
+
     def test_the_notice_reports_both_the_cut_and_the_true_size(self):
         # Without the true size the agent cannot tell "a bit more" from
         # "forty times more", which is the whole decision it is making.

@@ -1886,12 +1886,21 @@ def _tool_info(args: dict):
     name = mcp.str_arg(args, "name") or ""
     if not name.strip():
         return mcp.needs_name("boost_info"), True
+    name = catalog.addressable_qualified(name)
     path = mcp.str_arg(args, "path")
     # The resolver `boost info` uses: split a `tap:name`, hold the qualifier
     # against the installed record, and ask the project lock too. The unsplit
     # name never matched the bare-keyed lock, so `fix2:x` read "installed: no"
     # right after boost_install had installed it.
     found = integrity.find_installed(name)
+    if found is not None and path:
+        # `path` names one tap copy, as `boost info --path` reads it: the
+        # installed record speaks for that copy only when it records
+        # installing it, or b/twin read "installed: yes" with a/twin's text.
+        from . import info
+        if not info._is_installed_copy(
+                name, catalog.resolve_one(name, path=path)):
+            found = None
     kind, entry, pbase = found if found is not None else ("skill", None, None)
     if entry:
         # The installed copy's own catalog row, never another tap's: version
@@ -1921,8 +1930,16 @@ def _tool_info(args: dict):
         # Only the agents boost still writes for: a recorded row whose agent
         # was disabled is kept for uninstall, not reached (same as `info`).
         # Plus the ones reading the store, in boost_install's words.
-        agents_s = integrity.reach_line(kind, entry,
-                                        catalog.split_name(name)[1])
+        # A quarantined or stranded rule/workflow reaches none, as `boost
+        # info` says: quarantine keeps the rows for release, and a deleted
+        # repo took its files with it, so listing them named files not there.
+        if kind != "skill" and entry.get("quarantined"):
+            agents_s = "none (removed — quarantined)"
+        elif kind != "skill" and scopes.stranded(entry):
+            agents_s = "none (its repo no longer exists)"
+        else:
+            agents_s = integrity.reach_line(kind, entry,
+                                            catalog.split_name(name)[1])
         lines.extend(("installed: yes (%s)" % entry.get("installed_at", "?"),
                       "agents: %s" % agents_s))
         where = (_tilde(pbase) if pbase is not None
@@ -1984,6 +2001,7 @@ def _tool_read(args: dict):
     path = mcp.str_arg(args, "path")
     if not name.strip():
         return mcp.needs_name("boost_read"), True
+    name = catalog.addressable_qualified(name)
     if path:
         # A `path` names one tap copy, so that copy is what is served — even
         # when the other one is installed, or there would be no way to read
@@ -2002,6 +2020,7 @@ def _tool_read(args: dict):
                 name, info._read(source), kind=kind, installed=False,
                 where=_installed_where(found),
                 held=mcp.held_line(name, found[1] if found else None),
+                path=path,
                 **_companions(source.parent if kind == "skill" else None)), \
                 False
     text, kind, lock, cat = info._resolve_text(name)
@@ -2012,7 +2031,7 @@ def _tool_read(args: dict):
     return mcp.read_reply(name, text, kind=kind, installed=lock is not None,
                           where=(_installed_where(integrity.find_installed(name))
                                  if lock is not None else None),
-                          held=mcp.held_line(name, lock),
+                          held=mcp.held_line(name, lock), path=path,
                           **_companions(sdir)), False
 
 

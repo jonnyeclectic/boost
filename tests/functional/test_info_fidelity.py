@@ -287,8 +287,27 @@ class TestMcpCarriesTheProjectScope:
         util.rmtree(proj)
         listed = _tool("boost_list")[0].splitlines()
         assert "style v1.0.0 (mytap) [rule] [project %s (gone)]" % where in listed
-        assert "scope: project (%s (gone))" % where in _tool(
-            "boost_info", name="style")[0].splitlines()
+        lines = _tool("boost_info", name="style")[0].splitlines()
+        assert "scope: project (%s (gone))" % where in lines
+        # `boost info` says nothing is materialized: the recorded agents
+        # went with the repo.
+        assert "agents: none (its repo no longer exists)" in lines
+
+
+class TestMcpAgentsAreWhatIsOnDisk:
+    def test_a_quarantined_rule_reaches_no_agent(self, boost, mytap):
+        """Quarantine keeps `materializations` for release; `boost info`
+        calls listing them a lie about files it just removed."""
+        boost("install", "style")
+        before = _tool("boost_info", name="style")[0].splitlines()
+        assert any(ln.startswith("agents: ") and ln != "agents: none"
+                   for ln in before), before
+        boost("quarantine", "style")
+        assert _kv(boost("info", "style").out, "materialized") == \
+            "(removed — quarantined)"
+        lines = _tool("boost_info", name="style")[0].splitlines()
+        assert "agents: none (removed — quarantined)" in lines
+        assert "quarantined: yes" in lines
 
 
 def test_a_rule_without_frontmatter_description_records_the_catalogs(
