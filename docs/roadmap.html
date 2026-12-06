@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>583</b><span>Loop finds</span></div>
+      <div class="stat"><b>584</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -6365,6 +6365,18 @@ All of the above is pure logic in <code>core/browse.py</code> under unit tests a
           <span class="m">Impact <b>Medium</b></span>
           <span class="m">Wow <b class="wow">★</b></span>
           <span class="m">the commands after an upgrade that bumps CACHE_FORMAT say they are rescanning tap catalogues, on stderr, instead of sitting silent for minutes</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="search-tap-filters-after-ranking">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Search · Correctness</span></div>
+        <h3>--tap JetBrains/skills "web design guidelines" did not show the tap's web-design-guidelines</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/search-tap-filters-after-ranking.md">Write-up &middot; search-tap-filters-after-ranking.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>M</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">--tap and --owner narrow the corpus before ranking, as MCP boost_search already did, so a tap's own copy of a mirrored skill is found and a narrowed dense search scores the scope exactly in one pass</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

@@ -2254,9 +2254,14 @@ def retrieve_any(query: str, k: int = 60, kind: str | None = None,
     dense_used = bool(dense_hits)
     dense_full = dense_used and len(dense_hits or ()) >= pool
     dense_end = reach.get("end", not dense_full)
-    widen = dense_used and (
+    # A narrowed pass that scored the whole store (`dense.SCOPE_EXACT_MAX`, or
+    # a store that is not quantized) filters its nearest pool down to
+    # ``entries``, which can leave nothing while the scope's rows sit further
+    # out. Its reach still says whether a larger k gets further.
+    dense_ran = dense_used or (entries is not None and dense_hits is not None)
+    widen = dense_ran and (
         dense_full or not (dense_end or reach.get("clamped", False)))
-    beyond = widen or (dense_used and not dense_end)
+    beyond = widen or (dense_ran and not dense_end)
     # Again after fusion: RRF can still seat a competitor first (BM25 #2 +
     # dense #1 outranks BM25 #1 + dense #5), and dense alone never saw it.
     hits = promote_exact_name(hits, query)
@@ -2289,6 +2294,7 @@ def retrieve_filtered(query: str, k: int, want: int,
                       keep: Callable[[dict], bool], kind: str | None = None,
                       collapse_near_duplicates: bool = False,
                       ceiling: int = FILTER_POOL_CEILING,
+                      entries: list[dict] | None = None,
                       ) -> tuple[list[Hit] | None, str, int, bool]:
     """:func:`retrieve_any`, widened until ``want`` hits pass ``keep``.
 
@@ -2310,10 +2316,14 @@ def retrieve_filtered(query: str, k: int, want: int,
     with every cluster, round after round, up to the ceiling. A collapse over
     the whole pool could also fold a passing row into a cluster whose
     representative the filter then drops.
+
+    ``entries`` narrows the corpus before ranking (:func:`retrieve_any`), as
+    ``catalog.source_scope`` does for ``--tap``; ``keep`` then filters within it.
     """
     while True:
         report: dict = {}
-        hits, engine = retrieve_any(query, k=k, kind=kind, report=report)
+        hits, engine = retrieve_any(query, k=k, kind=kind, entries=entries,
+                                    report=report)
         if hits is None:
             return None, engine, k, False
         # An engine that does not report (a stub, a wrapper) keeps the old
