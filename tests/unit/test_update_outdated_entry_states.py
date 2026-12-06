@@ -114,6 +114,98 @@ class TestRequireReadable:
         assert lockfile.corrupt_backups() == []
 
 
+# ── integrity.require_readable_locks ─────────────────────────────────────
+
+
+@pytest.fixture()
+def proj(sandbox, tmp_path, monkeypatch):
+    """A project directory that looks like a git repo, cd'd into."""
+    d = tmp_path / "rl-repo"
+    (d / ".git").mkdir(parents=True)
+    monkeypatch.chdir(d)
+    return d.resolve()
+
+
+def _write_project_lock(base: Path, text: str) -> None:
+    p = projectlock.lock_path(base)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+_HEALTHY_PROJECT = json.dumps({"version": projectlock.SCHEMA_VERSION,
+                               "skills": {}})
+
+
+class TestRequireReadableLocks:
+    """Both locks `outdated` and `update` walk: a CI runner has no user lock,
+    and a merge conflict in the repo's committed one read as nothing
+    installed, which `outdated --exit-code` answered at exit 0."""
+
+    def test_no_locks_pass(self, proj):
+        assert integrity.require_readable_locks() is None
+
+    def test_healthy_locks_pass(self, proj):
+        _write_lock(json.dumps({"version": lockfile.SCHEMA_VERSION,
+                                "skills": {}}))
+        _write_project_lock(proj, _HEALTHY_PROJECT)
+        assert integrity.require_readable_locks() is None
+
+    def test_a_corrupt_project_lock_is_refused(self, proj):
+        _write_project_lock(proj, "<<<<<<< HEAD\n{}\n")
+        err = projectlock.check(proj)
+        assert err is not None
+        assert not isinstance(err, jsonstate.Unreadable)
+        with pytest.raises(BoostError) as ei:
+            integrity.require_readable_locks()
+        assert ei.value.message == ("project lock is corrupt — boost cannot "
+                                    "tell what is installed (%s)" % err)
+        assert ei.value.hint == projectlock.recover_hint(proj)
+        assert ei.value.wrap is True
+
+    def test_an_unreadable_project_lock_names_the_read(self, sandbox,
+                                                       monkeypatch):
+        # A directory on the name: the read itself fails, bytes unseen. The
+        # repo sits under HOME so the path is shown the way doctor shows it.
+        repo = Path(paths.home()) / "rl-repo"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        projectlock.lock_path(repo).mkdir(parents=True)
+        err = projectlock.check(repo)
+        assert isinstance(err, jsonstate.Unreadable)
+        with pytest.raises(BoostError) as ei:
+            integrity.require_readable_locks()
+        assert ei.value.message == (
+            "project lock ~/rl-repo/.boost/skill-lock.json cannot be read "
+            "(%s) — boost cannot tell what is installed" % err.reason)
+        assert ei.value.hint == jsonstate.read_remedy(err, paths.tilde)
+        assert ei.value.wrap is True
+
+    def test_a_corrupt_user_lock_is_refused_with_a_healthy_project_one(
+            self, proj):
+        _write_lock("not json")
+        _write_project_lock(proj, _HEALTHY_PROJECT)
+        with pytest.raises(BoostError) as ei:
+            integrity.require_readable_locks()
+        assert ei.value.message == ("lock file is corrupt — boost cannot "
+                                    "tell what is installed")
+
+    def test_the_user_lock_is_named_first(self, proj):
+        _write_lock("not json")
+        _write_project_lock(proj, "not json")
+        with pytest.raises(BoostError) as ei:
+            integrity.require_readable_locks()
+        assert ei.value.message.startswith("lock file is corrupt")
+
+    def test_with_no_project_only_the_user_lock_is_asked(self, sandbox,
+                                                         monkeypatch):
+        # Standing in $HOME there is no project, so a lock-shaped file there
+        # is not one of the locks `outdated` reads.
+        home = Path(paths.home())
+        monkeypatch.chdir(home)
+        _write_project_lock(home, "not json")
+        assert integrity.require_readable_locks() is None
+
+
 # ── registry.NoSuchTap ───────────────────────────────────────────────────
 
 

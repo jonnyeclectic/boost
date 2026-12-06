@@ -724,7 +724,8 @@ def cmd_outdated(argv) -> int:
     args = p.parse_args(argv)
     # A corrupt lock reads as an empty one, which answered "everything up to
     # date" at exit 0 — `--exit-code` passing a CI gate for the wrong reason.
-    lockfile.require_readable()
+    # The repo's own lock too: a CI runner's HOME has no user lock at all.
+    integrity.require_readable_locks()
 
     results = []
     heads = {}  # tap name -> HEAD commit ("" when unknown)

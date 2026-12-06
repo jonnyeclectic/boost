@@ -25,8 +25,10 @@ from boost_cli.core import (
     catalog,
     config,
     gitutil,
+    integrity,
     lockfile,
     paths,
+    projectlock,
     registry,
     util,
 )
@@ -150,6 +152,87 @@ class TestUnreadableLock:
             in r.out
 
 
+@pytest.fixture()
+def repo(tmp_path, monkeypatch):
+    """A project directory that looks like a git repo, cd'd into."""
+    d = tmp_path / "entry-repo"
+    (d / ".git").mkdir(parents=True)
+    monkeypatch.chdir(d)
+    return d.resolve()
+
+
+@pytest.fixture()
+def local_src(boost, fixture_tap_src, tmp_path, repo):
+    """brainstorming installed `--local` into ``repo`` and nothing in the
+    user lock — a CI runner's fresh HOME in a repo that commits its skills."""
+    copy = tmp_path / "entry-ptap"
+    shutil.copytree(fixture_tap_src, copy)
+    boost("tap", copy)
+    boost("install", "--local", "brainstorming")
+    paths.lockfile_path().unlink(missing_ok=True)
+    return copy
+
+
+def _conflict_project_lock(repo) -> str:
+    """Leave merge-conflict markers in the repo's lock; returns check()'s
+    answer for it."""
+    p = projectlock.lock_path(repo)
+    text = p.read_text(encoding="utf-8")
+    p.write_text("<<<<<<< HEAD\n%s=======\n%s>>>>>>> theirs\n" % (text, text),
+                 encoding="utf-8")
+    err = projectlock.check(repo)
+    assert err is not None
+    return err
+
+
+class TestUnreadableProjectLock:
+    def test_outdated_exit_code_refuses(self, boost, local_src, repo):
+        _bump(local_src, "brainstorming", "1.4.0", "1.5.0")
+        boost("update", "--taps-only")
+        assert "brainstorming (project)" in boost(
+            "outdated", "--exit-code", expect=1).out     # the healthy answer
+        err = _conflict_project_lock(repo)
+        r = boost("outdated", "--exit-code", expect=1)
+        assert "up to date" not in _said(r)
+        assert r.out == ""
+        assert ("Error: project lock is corrupt — boost cannot tell what is "
+                "installed") in _said(r)
+        assert "hint: %s" % projectlock.remedy(repo, err) in _said(r)
+        assert "up to date" not in _said(boost("outdated", expect=1))
+
+    def test_outdated_json_gets_the_error_envelope(self, boost, local_src,
+                                                   repo):
+        err = _conflict_project_lock(repo)
+        r = boost("outdated", "--json", "--exit-code", expect=1)
+        assert json.loads(r.out) == {
+            "error": "project lock is corrupt — boost cannot tell what is "
+                     "installed (%s)" % err,
+            "hint": projectlock.remedy(repo, err)}
+
+    def test_update_refuses_before_any_tap_moves(self, boost, local_src,
+                                                 repo):
+        tap = registry.get("entry-ptap")
+        before = gitutil.head_commit(tap.path)
+        md = integrity.project_skill_dir(
+            projectlock.get_skill(repo, "brainstorming"), repo) / "SKILL.md"
+        _bump(local_src, "brainstorming", "1.4.0", "1.5.0")
+        _conflict_project_lock(repo)
+        r = boost("update", "-y", expect=1)
+        assert "up to date" not in _said(r)
+        assert ("Error: project lock is corrupt — boost cannot tell what is "
+                "installed") in _said(r)
+        assert gitutil.head_commit(tap.path) == before
+        assert "version: 1.4.0" in md.read_text(encoding="utf-8")
+
+    def test_update_taps_only_still_refreshes(self, boost, local_src, repo):
+        tap = registry.get("entry-ptap")
+        before = gitutil.head_commit(tap.path)
+        _bump(local_src, "brainstorming", "1.4.0", "1.5.0")
+        _conflict_project_lock(repo)
+        boost("update", "--taps-only")
+        assert gitutil.head_commit(tap.path) != before
+
+
 # ── (b) a config.json boost cannot read ──────────────────────────────────
 
 
@@ -197,6 +280,36 @@ class TestCorruptConfig:
         assert "no taps configured" in _said(r)
         assert broken_config in _said(r)
 
+    @pytest.mark.parametrize("argv, refusal", [
+        (("update", "--shards"),
+         "Error: no taps configured — nothing to refresh"),
+        (("reindex", "--fetch-shards"),
+         "Error: no taps configured — nothing to fetch"),
+        (("recommend",), "Error: no skills in any tap to recommend from"),
+        (("browse",), "Error: no skills available to browse"),
+    ])
+    def test_the_shard_and_catalogue_refusals_name_it_too(
+            self, boost, broken_config, argv, refusal):
+        r = boost(*argv, expect=1)
+        assert refusal in _said(r)
+        assert broken_config in _said(r)
+        assert "`boost quickstart` taps the" not in _said(r)
+        assert config.setup_hint() not in _said(r)
+
+    def test_trending_names_the_clone(self, boost, fixture_tap_src,
+                                      tmp_path):
+        # Its empty state is reached only with no install journalled.
+        copy = tmp_path / "entry-tap"
+        shutil.copytree(fixture_tap_src, copy)
+        boost("tap", copy)
+        p = paths.config_path()
+        p.write_bytes(p.read_bytes()[:40])
+        r = boost("trending")
+        assert "no curated skills available" in _said(r)
+        assert ("re-add it with `boost tap %s`" % util.shell_arg(str(copy))
+                in _said(r))
+        assert config.setup_hint() not in _said(r)
+
     def test_the_warning_says_any_write_moves_it_aside(self, boost,
                                                        broken_config):
         r = boost("taps")
@@ -209,6 +322,25 @@ class TestCorruptConfig:
         assert broken_config in sentence
         assert sentence in _said(boost("doctor", expect=1))
         assert sentence in _said(boost("update", expect=1))
+
+
+class TestHealthyEmptyStatesUnchanged:
+    """A fresh HOME keeps each command's own setup advice, word for word."""
+
+    @pytest.mark.parametrize("argv, rc, hint", [
+        (("update", "--shards"), 1, "`boost quickstart` taps the starters "
+         "and loads their vectors in one pass"),
+        (("reindex", "--fetch-shards"), 1, "`boost quickstart` taps the "
+         "defaults and fetches their vectors in one pass"),
+        (("recommend",), 1, None),
+        (("browse",), 1, None),
+        (("trending",), 0, None),
+    ])
+    def test_the_setup_hint_is_unchanged(self, boost, sandbox, argv, rc,
+                                         hint):
+        r = boost(*argv, expect=rc)
+        assert (hint or config.setup_hint()) in _said(r)
+        assert "boost is running on defaults" not in _said(r)
 
 
 # ── (c) an installed name where a tap goes ───────────────────────────────

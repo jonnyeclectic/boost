@@ -2502,8 +2502,9 @@ def _ingest_shards(args) -> int:
     taps = registry.list_taps()
     if not taps:
         raise BoostError("no taps configured — nothing to refresh",
-                         hint="`boost quickstart` taps the starters and loads "
-                              "their vectors in one pass")
+                         hint=registry.empty_state_hint(
+                             "`boost quickstart` taps the starters and loads "
+                             "their vectors in one pass"))
     manifest = shards.fetch_manifest()
     why = shards.incompatible(manifest)
     if why:
@@ -2733,8 +2734,8 @@ def cmd_update(argv: list[str]) -> int:
         # the run pulled every tap, upgraded nothing and said "everything up
         # to date" at exit 0. Refused here, it changes nothing, and the
         # remedy plus one re-run is the whole fix. `--taps-only` never reads
-        # the lock, so it still runs.
-        lockfile.require_readable()
+        # the lock, so it still runs. Both locks: the repo's is walked too.
+        integrity.require_readable_locks()
     try:
         results, failures = registry.update(args.tap or None,
                                             force=args.force)

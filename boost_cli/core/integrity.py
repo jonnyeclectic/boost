@@ -33,6 +33,7 @@ from . import (
     agents,
     catalog,
     config,
+    jsonstate,
     lockfile,
     paths,
     projectlock,
@@ -650,6 +651,31 @@ def find_installed(name: str) -> tuple[str, dict, Path | None] | None:
     if entry is not None:
         return "skill", entry, base
     return None
+
+
+def require_readable_locks() -> None:
+    """Raise while either lock :func:`installed_skill_rows` walks is unusable.
+
+    The user lock first (:func:`lockfile.require_readable`), then the current
+    project's: :func:`projectlock.read` hands a corrupt one's reader an empty
+    skeleton too, so a merge conflict left in a committed
+    ``.boost/skill-lock.json`` had `outdated --exit-code` print "everything
+    up to date" at exit 0 on a CI runner, whose fresh HOME has no user lock
+    to refuse. Worded as :func:`projectlock.refuse_corrupt` words it, with
+    the same remedy; a missing project lock, or no project, passes.
+    """
+    lockfile.require_readable()
+    base = scopes.resolve_base(scopes.SCOPE_PROJECT)
+    err = None if base is None else projectlock.check(base)
+    if err is None:
+        return
+    if isinstance(err, jsonstate.Unreadable):
+        what = "%s cannot be read (%s) — boost cannot tell what is installed" \
+            % (paths.tilde(err.path), err.reason)
+    else:
+        what = "is corrupt — boost cannot tell what is installed (%s)" % err
+    raise BoostError("project lock %s" % what,
+                     hint=projectlock.remedy(base, err), wrap=True)
 
 
 def installed_not_tap(name: str) -> BoostError | None:

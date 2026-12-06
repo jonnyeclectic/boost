@@ -787,8 +787,9 @@ def _fetch_shards(args) -> int:
     from ..core import dense, shards
     if not registry.list_taps():
         raise BoostError("no taps configured — nothing to fetch",
-                        hint="`boost quickstart` taps the defaults and fetches "
-                             "their vectors in one pass")
+                        hint=registry.empty_state_hint(
+                            "`boost quickstart` taps the defaults and fetches "
+                            "their vectors in one pass"))
     manifest = shards.fetch_manifest()
     why = shards.incompatible(manifest)
     if why:
@@ -1689,7 +1690,7 @@ def cmd_recommend(argv):
                             hint="try `boost recommend` with no --category")
     elif not entries:
         raise BoostError("no skills in any tap to recommend from",
-                        hint=config.setup_hint())
+                        hint=registry.empty_state_hint())
     stack = detect_stack(target)
     agg: dict[str, dict[str, Any]] = {}
     for kw in stack["keywords"]:
@@ -2980,7 +2981,7 @@ def cmd_browse(argv):
     entries = sorted(catalog.all_entries(), key=operator.itemgetter("name"))
     if not entries:
         raise BoostError("no skills available to browse",
-                        hint=config.setup_hint())
+                        hint=registry.empty_state_hint())
     categories = _tap_categories()
     if args.categories:
         return _print_categories(entries, categories, args.by_count)
@@ -3065,7 +3066,7 @@ def cmd_trending(argv):
         out.heading("curated picks (no local install data yet)")
         if not curated:
             print(out.empty_state("no curated skills available",
-                                  hint=config.setup_hint(),
+                                  hint=registry.empty_state_hint(),
                                   wrap=True))
             return 0
         # reserve name/version/kind columns
