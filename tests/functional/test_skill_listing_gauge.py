@@ -242,3 +242,89 @@ def test_doctor_notes_the_total(boost, sandbox, gauge_tap):
 
 def test_doctor_is_silent_with_no_skills(boost, sandbox):
     assert _listing_rows(boost) == []
+
+
+# ── the MCP tools say the same ─────────────────────────────────────────
+
+def _mcp(tool, **args):
+    """Through the JSON-RPC handler, as an agent's host calls it."""
+    from boost_cli.commands import configuration
+    from boost_cli.core import mcp
+    resp = mcp.handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": tool, "arguments": args}},
+        version="test", registry=configuration.REGISTRY)
+    res = resp["result"]
+    return res["content"][0]["text"], res.get("isError", False)
+
+
+def test_an_mcp_install_says_what_it_added(boost, sandbox, gauge_tap):
+    # boost_install is the path an agent takes with nobody watching; it
+    # used to say nothing of what the install added to every session.
+    _plant(sandbox, "hand-made", "name: hand\ndescription: hhhhhh")
+    text, is_err = _mcp("boost_install", name="beta")
+    assert is_err is False
+    assert "+30 %s (now 40 across 2 skills)" % GAUGE in text.splitlines()
+
+
+def test_an_mcp_install_that_skips_claude_code_says_nothing(
+        boost, gauge_tap, kinds_tap, tmp_path, monkeypatch, scans):
+    # Both are written for Claude Code, and neither touches ~/.claude/skills.
+    for name, reached in (("tidy", ".claude/CLAUDE.md"), ("ship", "claude-code")):
+        text, is_err = _mcp("boost_install", name=name)
+        assert (is_err, reached in text) == (False, True)
+        assert GAUGE not in text
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    text, is_err = _mcp("boost_install", name="alpha", scope="project")
+    assert is_err is False
+    assert GAUGE not in text
+    boost("config", "set", "agents.claude-code.enabled", "false")
+    text, is_err = _mcp("boost_install", name="gamma")
+    assert is_err is False
+    assert GAUGE not in text
+    # ...and none of them read ~/.claude/skills to find that out.
+    assert scans == []
+
+
+def test_an_mcp_reinstall_reads_nothing(boost, gauge_tap, scans):
+    _mcp("boost_install", name="alpha")
+    text, is_err = _mcp("boost_install", name="alpha")
+    assert (is_err, "nothing was changed" in text) == (False, True)
+    assert GAUGE not in text
+    assert len(scans) == 1
+
+
+def test_an_mcp_install_refused_by_a_dir_of_yours_says_nothing(
+        boost, sandbox, gauge_tap):
+    # Your own ~/.claude/skills/alpha stays where it is, the link is
+    # refused, and the listing Claude Code reads did not change.
+    _plant(sandbox, "alpha", "name: mine\ndescription: x")
+    text, is_err = _mcp("boost_install", name="alpha")
+    assert is_err is False
+    assert GAUGE not in text
+
+
+def test_an_mcp_install_reads_the_dir_once(boost, gauge_tap, scans):
+    text, _ = _mcp("boost_install", name="alpha")
+    assert "+15 %s (now 15 across 1 skill)" % GAUGE in text
+    assert len(scans) == 1
+
+
+def test_mcp_doctor_notes_the_total_without_counting_it(boost, sandbox,
+                                                        gauge_tap):
+    _plant(sandbox, "hand-made", "name: hand\ndescription: hhhhhh")
+    boost("install", gauge_tap, "-y")
+    text, is_err = _mcp("boost_doctor")
+    assert is_err is False
+    assert ("note: Claude Code's always-loaded skill listing: 60 chars across "
+            "4 skills in ~/.claude/skills. Claude Code keeps the listing "
+            "within 1% of the model's context window and drops the "
+            "least-used skills' descriptions past it") in text.splitlines()
+    assert text.splitlines()[-1] == "healthy — no issues found"
+
+
+def test_mcp_doctor_is_silent_with_no_skills(boost, sandbox, gauge_tap):
+    text, _ = _mcp("boost_doctor")
+    assert "skill listing" not in text
