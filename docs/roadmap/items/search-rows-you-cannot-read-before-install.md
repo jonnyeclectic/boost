@@ -7,11 +7,11 @@ category: CLI · Search · Read
 complexity: S
 impact: High
 wow: 4
-note: the piped search's own "read one" line printed a command that failed, for 2,130 ambiguous names and 1,702 namespaced workflows
+note: for 2,130 same-tap twins the piped search's own "read one" command failed; for 1,702 namespaced workflows info and deps failed until installed
 order: 385
 owner: fix/read-any-search-row
 pr:
-title: <code>boost search</code> listed rows the CLI could not read before installing &mdash; 2,130 same-tap twins and 1,702 namespaced workflows
+title: Search rows the CLI could not inspect before installing &mdash; <code>cat</code> failed on 2,130 same-tap twins, <code>info</code>/<code>deps</code> on 1,702 namespaced workflows
 ---
 Two gaps, both measured on a real 471-tap install (52,023 entries).
 

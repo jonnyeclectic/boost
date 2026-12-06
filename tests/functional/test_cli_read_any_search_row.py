@@ -22,7 +22,7 @@ import subprocess
 
 import pytest
 
-from boost_cli.core import lockfile
+from boost_cli.core import catalog, lockfile
 
 READERS = ("cat", "info", "preview", "deps")
 
@@ -216,6 +216,9 @@ class TestTheSearchFooter:
             "skills/mirror/SKILL.md": same,
             ".openclaw/skills/mirror/SKILL.md": same}))
         note = self._note(boost("search", "mirrored"))
+        # Two rows really are catalogued, or "no --path" would hold vacuously.
+        assert sorted(e["rel_dir"] for e in catalog.find("mir:mirror")) == [
+            ".openclaw/skills/mirror", "skills/mirror"]
         assert "--path" not in note
         assert "Same body." in boost("cat", "mir:mirror").out
 
