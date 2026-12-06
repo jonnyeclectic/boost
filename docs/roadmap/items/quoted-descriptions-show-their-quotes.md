@@ -26,10 +26,14 @@ one decoded only the three escapes boost's own <code>dump</code> writes, so 214 
 <b>The fix.</b> <code>frontmatter.parse_block</code> keeps a quoted value open until an
 unescaped closing quote, reads every line inside it as text (an item-shaped or
 <code>k: v</code>-shaped line included), joins the lines as YAML folds them, honours an
-escaped line break, and decodes <code>''</code> and every YAML 1.2 double-quoted escape. A
-quote that never closes is folded as plain text, exactly as before. Re-parsing every item
-on that install with the old and new parser: 3,699 descriptions and 5 other fields change,
-every one from its written form to its YAML reading, and nothing else differs.
+escaped line break, and decodes <code>''</code> and every YAML 1.2 double-quoted escape
+(surrogate pairs included). A quoted value may start on the line after its key; a comment
+after the closing quote is dropped. A quote that never closes is folded as plain text,
+exactly as before. Because the reader now decodes every escape, <code>dump</code> escapes
+everything it decodes, so a store copy never holds a raw <code>\r</code> or ESC that ends
+the line for another YAML reader. Re-parsing every item on that install with the old and
+new parser: 3,722 descriptions and 7 other fields change, every one from its written form
+to its YAML reading, no changed value still starts with a quote, and nothing else differs.
 <code>CACHE_FORMAT</code> 13 rescans existing caches so the fix reaches them without a re-tap.
 
 <b>Not covered.</b> A blank line inside a quoted value joins with a space where YAML keeps a

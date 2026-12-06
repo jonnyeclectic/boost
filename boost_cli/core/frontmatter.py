@@ -15,6 +15,7 @@ Supports the subset actually used by skill files:
 """
 from __future__ import annotations
 
+import json
 import re
 from contextlib import suppress
 
@@ -70,19 +71,29 @@ def unclosed(text: str) -> bool:
     return not any(line.strip() in ("---", "...") for line in lines[1:])
 
 
+#: What a double-quoted scalar must not hold raw beyond what JSON escapes:
+#: DEL and the C1 controls (``\x85`` among them, which ends a line), the two
+#: Unicode line separators, and a byte-order mark. JSON leaves all of them
+#: as they are with ``ensure_ascii=False``.
+_DUMP_UNPRINTABLE = re.compile("[\x7f-\x9f\u2028\u2029\ufeff]")
+
+#: A character that cannot sit in a bare scalar: every control but tab,
+#: and everything `_DUMP_UNPRINTABLE` names.
+_BARE_UNSAFE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]")
+
+
 def _dump_escape(s: str) -> str:
-    """Escape `s` for a double-quoted scalar; `_dump_unescape` inverts this."""
-    out = []
-    for ch in s:
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        else:
-            out.append(ch)
-    return "".join(out)
+    """Escape `s` for a double-quoted scalar; `_dump_unescape` inverts this.
+
+    JSON's escapes are YAML's, so a JSON string body is a valid double-quoted
+    scalar once the characters JSON leaves raw are escaped too. Writing only
+    ``\\``, ``"`` and newline was enough while the reader decoded only
+    those; it decodes every escape now, and a description holding ``\r``
+    (typed as an escape upstream) was written back raw, where it ends the
+    line for every YAML reader and for ``str.splitlines``.
+    """
+    return _DUMP_UNPRINTABLE.sub(lambda m: "\\u%04x" % ord(m.group()),
+                                 json.dumps(s, ensure_ascii=False)[1:-1])
 
 
 #: YAML 1.2's double-quoted escapes (spec 5.7) that stand for one character.
@@ -96,11 +107,18 @@ _YAML_ESCAPES = {
 #: One escape: a backslash and the character it guards, or a hex code point.
 #: A backslash before anything else is not an escape and stays as written.
 _DUMP_ESCAPE = re.compile(
-    r'\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0abt\tnvfre "/\\NLP_])')
+    r'\\(u([Dd][89ABab][0-9A-Fa-f]{2})\\u([Dd][C-Fc-f][0-9A-Fa-f]{2})'
+    r'|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0abt\tnvfre "/\\NLP_])')
 
 
 def _unescape_one(m: re.Match) -> str:
+    """One escape `_DUMP_ESCAPE` matched, as the character it stands for."""
     e = m.group(1)
+    if m.group(2):
+        # A UTF-16 surrogate pair, as `json.dumps` writes anything past
+        # U+FFFF: YAML has `\\U` for that, but readers take the pair too.
+        return chr(0x10000 + ((int(m.group(2), 16) - 0xD800) << 10)
+                   + int(m.group(3), 16) - 0xDC00)
     if len(e) == 1:
         return _YAML_ESCAPES[e]
     cp = int(e[1:], 16)
@@ -140,6 +158,18 @@ def _unquote(q: str, inner: str) -> str:
     return _dump_unescape(inner) if q == '"' else inner.replace("''", "'")
 
 
+#: A quoted scalar that closes on its own line, with an optional comment
+#: after the closing quote. Group 1 is what sits between the quotes.
+_CLOSED = {
+    "'": re.compile(r"'((?:[^']|'')*)'(?:\s+#.*)?", re.DOTALL),
+    '"': re.compile(r'"((?:[^"\\]|\\.)*)"(?:\s+#.*)?', re.DOTALL),
+}
+
+
+#: A quoted mapping key: the quote closes and a colon follows it.
+_QUOTED_KEY = re.compile(r"""(?:'(?:[^']|'')*'|"(?:[^"\\]|\\.)*")\s*:(?:\s|$)""")
+
+
 def _closes(line: str, q: str) -> bool:
     """Whether a continuation ``line`` ends a scalar quoted with ``q``.
 
@@ -163,14 +193,23 @@ def _flow_join(parts: list[str], q: str) -> str | None:
     shows it on one line. In double quotes a line ending in an unescaped
     backslash is an escaped line break and joins with nothing. ``None`` when
     the scalar never closes, so the caller keeps the plain fold.
+
+    One join at the end, as `_fold_join` does: building the string a line at a
+    time re-copied it per line, and PyYAML's long-line style ends every line
+    in a backslash. Only the parity of a line's own trailing backslashes is
+    read: a run that spans the join keeps the later line's parity, because an
+    escaped break removes one backslash from an odd run, leaving an even one.
     """
-    text = parts[0]
+    pieces = [parts[0]]
     for line in parts[1:]:
-        if q == '"' and (len(text) - len(text.rstrip("\\"))) % 2:
-            text = text[:-1] + line
+        last = pieces[-1]
+        if q == '"' and (len(last) - len(last.rstrip("\\"))) % 2:
+            pieces[-1] = last[:-1]
         else:
-            text += " " + line
-    if len(text) < 2 or not _closes(text[1:], q):
+            pieces.append(" ")
+        pieces.append(line)
+    text = "".join(pieces)
+    if not _closes(text[1:], q):
         return None
     return _unquote(q, text[1:-1]).strip()
 
@@ -193,13 +232,14 @@ def _needs_quoting(s: str) -> bool:
         return False
     if s != s.strip():
         return True
-    if "\n" in s or ":" in s or "#" in s:
+    if "\n" in s or ":" in s or "#" in s or _BARE_UNSAFE.search(s):
         return True
     if s in _BLOCK_SCALAR_TOKENS:
         return True
     if s.startswith("[") and s.endswith("]"):
         return True
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
+    # A bare value cannot start with a quote: the reader takes it to open one.
+    if s[0] in "'\"":
         return True
     low = s.lower()
     if low in ("true", "false", "null") or s == "~":
@@ -218,9 +258,12 @@ def _scalar(raw: str):
     if not s:
         return ""
     # Closed only by a quote that is not itself escaped: `'ends with ''` and
-    # `"ends with \"` open a value that goes on to the next line.
-    if len(s) >= 2 and s[0] in "'\"" and _closes(s[1:], s[0]):
-        return _unquote(s[0], s[1:-1])
+    # `"ends with \"` open a value that goes on to the next line. A comment
+    # may follow the closing quote, as YAML allows.
+    if s[0] in "'\"":
+        closed = _CLOSED[s[0]].fullmatch(s)
+        if closed:
+            return _unquote(s[0], closed.group(1))
     # YAML 1.2 core schema only: true/false and null/~. The 1.1 aliases
     # (yes/no/on/off, none) are NOT coerced — they are ordinary English words
     # that legitimately appear as a skill's name or tag ("on", "none"), and
@@ -384,17 +427,27 @@ def parse_block(block: str) -> dict:
                     fold(key, line)
                 continue
             in_block = False
+        # Inside an open quote every deeper line is text, whatever it looks
+        # like: `#42`, `- item` and `k: v` included.
+        if (open_key is not None and top_indent is not None
+                and indent > top_indent):
+            fold(open_key, line, strip=False)
+            if _closes(line, quotes[open_key]):
+                open_key = None
+            continue
         if line.startswith("#"):
             continue
         if top_indent is not None and indent > top_indent:
             if skipping:
                 continue
-            # Inside an open quote every line is text, whatever it looks
-            # like: `- item` and `k: v` included.
-            if open_key is not None:
-                fold(open_key, line, strip=False)
-                if _closes(line, quotes[open_key]):
-                    open_key = None
+            # A quoted value may start on the line after its key, as in
+            # `description:` then `  "Solve competition math…`. A quoted
+            # *key* (`"version": "2.0"`) opens a nested map entry instead.
+            if (meta.get(key) == "" and key not in folds and nest is None
+                    and line[0] in "'\"" and not _QUOTED_KEY.match(line)):
+                meta[key] = val = _scalar(line)
+                if val == line:
+                    quotes[key], open_key = line[0], key
                 continue
             # A deeper line under a key holding a non-empty plain string is a
             # folded continuation even when it carries ": " — a multi-line
@@ -465,6 +518,13 @@ def parse_block(block: str) -> dict:
                 quotes[key], open_key = head[0], key
     for pending in list(folds):
         settle(pending)
+    # A quote that opened and took no line after it: read a malformed
+    # one-liner as the old reader did, between its first and last quotes
+    # (`'Say 'hi''` is "Say 'hi'", `"C:\"` is `C:\`).
+    for qk, q in quotes.items():
+        qv = meta.get(qk)
+        if isinstance(qv, str) and len(qv) >= 2 and qv[-1] == q:
+            meta[qk] = _unquote(q, qv[1:-1])
     return meta
 
 
