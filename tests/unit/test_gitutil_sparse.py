@@ -219,6 +219,60 @@ class TestMaterializeIsCheapInALoop:
         assert len(calls) == 1, "is_sparse must be cached per repo"
 
 
+class TestIsMaterialized:
+    """What `materialize` would do, answered without doing it."""
+
+    def _clone(self, tmp_path, sparse=True):
+        src = _repo_with_asset(tmp_path / "src")
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(src), clone, sparse=sparse)
+        return clone
+
+    def test_a_sparse_clone_before_and_after(self, tmp_path):
+        clone = self._clone(tmp_path)
+        assert gitutil.is_materialized(clone, "skills/demo") is False
+        gitutil.materialize(clone, "skills/demo")
+        assert gitutil.is_materialized(clone, "skills/demo") is True
+
+    def test_narrowing_un_materializes_it(self, tmp_path):
+        clone = self._clone(tmp_path)
+        gitutil.materialize(clone, "skills/demo")
+        gitutil.set_sparse_cone(clone)
+        assert gitutil.is_materialized(clone, "skills/demo") is False
+
+    def test_the_root_needs_the_whole_tree(self, tmp_path):
+        clone = self._clone(tmp_path)
+        gitutil.materialize(clone, "skills/demo")
+        assert gitutil.is_materialized(clone, ".") is False
+
+    def test_a_full_clone_is_always_on_disk(self, tmp_path):
+        clone = self._clone(tmp_path, sparse=False)
+        gitutil._SPARSE.clear()
+        assert gitutil.is_materialized(clone, "skills/demo") is True
+
+    def test_every_spelling_must_be_in_the_cone(self, tmp_path, monkeypatch):
+        """A dir whose NFC and NFD spellings differ needs both patterns:
+        the index may hold either, so one alone can match nothing."""
+        repo = tmp_path / "r"
+        (repo / ".git" / "info").mkdir(parents=True)
+        cone = repo / ".git" / "info" / "sparse-checkout"
+        monkeypatch.setitem(gitutil._SPARSE, str(repo), True)
+        nfc, nfd = "skills/caf\u00e9", "skills/cafe\u0301"
+        cone.write_text("/*.md\n/%s/*\n" % nfc, encoding="utf-8")
+        assert gitutil.is_materialized(repo, nfd) is False
+        cone.write_text("/*.md\n/%s/*\n/%s/*\n" % (nfc, nfd),
+                        encoding="utf-8")
+        assert gitutil.is_materialized(repo, nfd) is True
+
+    def test_it_never_widens_the_cone(self, tmp_path, monkeypatch):
+        clone = self._clone(tmp_path)
+
+        def widen(*a):
+            raise AssertionError("widened the cone")
+        monkeypatch.setattr(gitutil, "_sparse_add", widen)
+        assert gitutil.is_materialized(clone, "skills/demo") is False
+
+
 class TestMaterialize:
     def test_materialize_adds_the_dir_rather_than_replacing_the_cone(
             self, monkeypatch, tmp_path):

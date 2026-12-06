@@ -3225,6 +3225,11 @@ def upstream_unchanged(entry: dict, existing: dict,
     (an unconfigured or uncloned tap, a tap now naming another repository,
     an unknown HEAD, a source that cannot be read) answers False, and the
     refusal stands.
+
+    It never reaches the network. A skill's tree is read only when
+    ``gitutil.is_materialized`` says it is on disk: after `boost compact`
+    it is not, and checking it out again on a blobless clone would download
+    it, for a command that was going to refuse anyway.
     """
     try:
         tap = registry.get(str(existing.get("tap") or ""))
@@ -3242,6 +3247,9 @@ def upstream_unchanged(entry: dict, existing: dict,
     commit = str(existing.get("commit") or "")
     source_sha, exec_changed = None, False
     if head != commit:
+        if not gitutil.is_materialized(tap.path,
+                                       str(entry.get("rel_dir") or ".")):
+            return False
         try:
             source_sha = skill_source_sha(entry)
         except BoostError:

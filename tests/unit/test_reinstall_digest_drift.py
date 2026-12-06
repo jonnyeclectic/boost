@@ -136,8 +136,10 @@ def test_a_versioned_item_is_still_decided_by_its_version(sandbox, tmp_path):
         store.install(changed)
 
 
+BASE = {"tap": "t", "version": "0.0.0", "content": "a" * 16}
+
+
 class TestOnlyTheDigestDiffers:
-    BASE = {"tap": "t", "version": "0.0.0", "content": "a" * 16}
 
     @pytest.mark.parametrize(("entry", "want"), [
         ({**BASE, "content": "b" * 16}, True),
@@ -147,11 +149,11 @@ class TestOnlyTheDigestDiffers:
         ({**BASE, "content": "b" * 16, "tap": "other"}, False),
     ])
     def test_it(self, entry, want):
-        assert store.only_the_digest_differs(entry, dict(self.BASE)) is want
+        assert store.only_the_digest_differs(entry, dict(BASE)) is want
 
     def test_a_row_without_a_digest(self):
-        row = {k: v for k, v in self.BASE.items() if k != "content"}
-        assert store.only_the_digest_differs(dict(self.BASE), row) is False
+        row = {k: v for k, v in BASE.items() if k != "content"}
+        assert store.only_the_digest_differs(dict(BASE), row) is False
 
 
 class TestUpstreamUnchanged:
@@ -200,6 +202,22 @@ class TestUpstreamUnchanged:
         monkeypatch.setattr(store, "source_exec_changed",
                             lambda entry, lk, copy: True)
         assert store.upstream_unchanged(_entry("skill"), row) is False
+
+    def test_a_moved_tap_whose_skill_is_not_on_disk_reads_nothing(
+            self, tap, monkeypatch):
+        """After `boost compact` the skill's tree is outside the cone, and
+        reading it would fetch: the refusal stands without a read."""
+        row = self._installed()
+        _git(tap.path, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+        asked = []
+        monkeypatch.setattr(gitutil, "is_materialized",
+                            lambda repo, rel: asked.append((repo, rel)) or False)
+
+        def no_read(entry):
+            raise AssertionError("read a tree that is not on disk")
+        monkeypatch.setattr(store, "skill_source_sha", no_read)
+        assert store.upstream_unchanged(_entry("skill"), row) is False
+        assert asked == [(tap.path, _entry("skill")["rel_dir"])]
 
     def test_a_moved_tap_with_the_same_source(self, tap):
         row = self._installed()
