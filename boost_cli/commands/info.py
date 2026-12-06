@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .. import cliparse
 from ..core import (
+    agents,
     ai,
     builtin,
     capabilities,
@@ -302,14 +303,17 @@ def _print_wrapped(text: str) -> None:
 
 # ---------------------------------------------------------------- commands
 
-def _materialized_agents(kind, entry, name=None):
+def _materialized_agents(kind, entry, name=None, known=None):
     """Abbreviated agent column for any kind: the agents boost still writes
     for it, not every recorded row or link (`integrity.written_agent_names`),
     then ``+`` and the agents that read a user-scope skill from the store
-    without one (`integrity.store_reader_names`)."""
+    without one (`integrity.store_reader_names`). ``known`` is the agent
+    table `cmd_list` read once for every row (`agents._table`)."""
     written = "·".join(a.split("-")[0]
-                       for a in integrity.written_agent_names(kind, entry))
-    native = "·".join(integrity.store_reader_names(kind, entry, name))
+                       for a in integrity.written_agent_names(kind, entry,
+                                                              known=known))
+    native = "·".join(integrity.store_reader_names(kind, entry, name,
+                                                   known=known))
     return "%s +%s" % (written, native) if native and written else (
         written or ("+" + native if native else ""))
 
@@ -330,7 +334,7 @@ def _scope_flag(entry: dict) -> list[str]:
                      "danger" if scopes.stranded(entry) else "muted")]
 
 
-def _kind_table(heading, kind, items, extra=None):
+def _kind_table(heading, kind, items, extra=None, known=None):
     """Render an installed rule/workflow table. ``extra`` is an optional
     ``(column, key)`` pair for a per-kind column (e.g. a workflow's slot); the
     count line names ``kind``, which also decides which agents count as
@@ -346,7 +350,8 @@ def _kind_table(heading, kind, items, extra=None):
         e = items[name]
         quarantined = bool(e.get("quarantined"))
         agents_cell = ("—" if quarantined
-                       else _materialized_agents(noun, e, name) or "none")
+                       else _materialized_agents(noun, e, name, known)
+                       or "none")
         flags = ([out.aurora("pinned", "yellow")] if e.get("pinned") else []) + \
                 ([out.aurora("quarantined", "pink")] if quarantined else []) + \
                 _scope_flag(e)
@@ -463,6 +468,10 @@ def cmd_list(argv):
             hint=("boost search <topic>" if builtin.configured_tap_count()
                  else "%s && boost search <topic>" % config.SETUP_CMD)))
         return 0
+    # One read of the agent table for every AGENTS cell below, which re-read
+    # it per agent per row: 469 reads for 92 skills, ~90% of this command.
+    # Read here, past --json and the empty state, which never consult it.
+    known = agents.known_agents()
     if skills:
         out.heading("installed skills")
         rows: list[tuple] = []   # 5 columns, as for project skills below
@@ -480,7 +489,7 @@ def cmd_list(argv):
                      if e.get("sidelined_by") else []) + \
                     [out.role("#" + t, "muted") for t in e.get("tags") or []]
             rows.append((name, e.get("version", "?"), e.get("tap", "?"),
-                         _materialized_agents("skill", e, name),
+                         _materialized_agents("skill", e, name, known),
                          " ".join(flags)))
         # NAME is what `uninstall`/`update`/`cat` take, and AGENTS is a list
         # of names: `brainstorm…` is neither, so both are kept whole and the
@@ -494,7 +503,7 @@ def cmd_list(argv):
                                    if args.tag else ""), "cyan"))
         # The `+` half of AGENTS (`_materialized_agents`) says something no
         # other column does, so it is said once, under the table.
-        if any(integrity.store_reader_names("skill", e, n)
+        if any(integrity.store_reader_names("skill", e, n, known=known)
                for n, e in skills.items()):
             out.dim("  +agents read %s directly, with no link"
                     % _tilde(paths.store_dir()))
@@ -512,7 +521,7 @@ def cmd_list(argv):
         # holds `update` off this row, and a pinned row that looked like any
         # other was visible only in --json.
         rows = [(name, e.get("version", "?"), e.get("tap", "?"),
-                 _materialized_agents("skill", e),
+                 _materialized_agents("skill", e, known=known),
                  " ".join(([out.role("modified", "warn")]
                            if name in pedited else [])
                           + ([out.aurora("pinned", "yellow")]
@@ -524,10 +533,10 @@ def cmd_list(argv):
                               % (projectlock.LOCK_DIRNAME,
                                  projectlock.LOCK_FILENAME), "muted"))
     if rules:
-        _kind_table("installed rules", "rule", rules)
+        _kind_table("installed rules", "rule", rules, known=known)
     if workflows:
         _kind_table("installed workflows", "workflow", workflows,
-                    extra=("SLOT", "slot"))
+                    extra=("SLOT", "slot"), known=known)
     return 0
 
 

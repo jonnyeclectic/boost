@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>563</b><span>Loop finds</span></div>
+      <div class="stat"><b>567</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -2990,6 +2990,42 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">a workflow install overwrote the user's own slash command and uninstall deleted it (now left alone, recorded as foreign, and written by sync once moved aside); a slot move orphaned old files; edited files were deleted; Gemini kept $ARGUMENTS literal</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="per-tap-git-spawns-in-status-commands">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance</span></div>
+        <h3><code>boost doctor</code> forked <code>git rev-parse HEAD</code> 755 times on 471 taps &mdash; HEAD is a file</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/per-tap-git-spawns-in-status-commands.md">Write-up &middot; per-tap-git-spawns-in-status-commands.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">doctor forked git 755 times on 471 taps, and now forks it 0 times</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="noop-update-restamps-the-builtin-cache">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance · Bug</span></div>
+        <h3>A no-op <code>boost update</code> rewrote the built-in tap's cache, so the next search rebuilt the whole 52k-entry BM25 index</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/noop-update-restamps-the-builtin-cache.md">Write-up &middot; noop-update-restamps-the-builtin-cache.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">every "everything up to date" rewrote one 3.5 KB file, and the next search paid a full BM25 rebuild for it</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="taps-and-list-redo-per-row-work">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Performance</span></div>
+        <h3><code>boost taps</code> spawned 471 serial <code>git log</code>s to print 186 dates, and <code>boost list</code> read the agent table 469 times for one answer</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/taps-and-list-redo-per-row-work.md">Write-up &middot; taps-and-list-redo-per-row-work.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Med</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">boost taps 471 → 186 git log spawns (table), concurrent; boost list 469 → 1 known_agents() reads; output byte-identical</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->
@@ -6128,6 +6164,18 @@ All of the above is pure logic in <code>core/browse.py</code> under unit tests a
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">boost_discover_github named a repo's GitHub blurb instead of the skill that matched, repeated repos, and returned fewer rows than asked; search never said discover existed once dense vectors made empty results rare</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="typo-suggestions-lose-to-shared-tokens">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">DX · Bug</span></div>
+        <h3>On 52,023 entries, <code>boost info pr-reveiw</code> suggested <code>0-preflight</code>: the difflib fallback never fired, and 4 of 6 one-letter typos never surfaced the name they misspelled</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/typo-suggestions-lose-to-shared-tokens.md">Write-up &middot; typo-suggestions-lose-to-shared-tokens.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Med</b></span>
+          <span class="m">Wow <b class="wow">★★★</b></span>
+          <span class="m">regression of audit-name-miss-errors-unknown-tap-qualifier-unnamed-no-close-matc at real catalogue size</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

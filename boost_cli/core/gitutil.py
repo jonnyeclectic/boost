@@ -1071,11 +1071,74 @@ def head_commit(repo: Path) -> str:
     "git is required" error from inside it — which ended `boost doctor` (and
     its `--json`) at the first cached tap, before its verdict, on the one
     machine where doctor's own "git not found" row was the useful line.
+
+    Read from ``.git`` itself where :func:`_head_from_files` can, and asked of
+    `git rev-parse HEAD` everywhere else. Called once per tap by doctor,
+    health, fingerprint and every name lookup that misses, it forked git 755
+    times for one `boost doctor` over 471 taps. Never cached: `pull` reads it
+    on both sides of a fetch, and `boost mcp` is one process for a session.
     """
     if not has_git():
         return ""
+    head = _head_from_files(repo)
+    if head:
+        return head
     proc = run(["-C", str(repo), "rev-parse", "HEAD"], check=False)
     return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+#: A SHA-1 object id as git writes one. A SHA-256 repository's 64 characters
+#: do not match, so :func:`_head_from_files` leaves those to git.
+_SHA1 = re.compile(r"[0-9a-f]{40}")
+
+
+def _head_from_files(repo: Path) -> str:
+    """HEAD's commit read from ``repo/.git``, or "" to leave it to git.
+
+    Answers the layouts a tap clone has: ``.git/HEAD`` holding a hash (a
+    pinned tap, detached), or ``ref: refs/…`` naming a loose ref file or a
+    ``packed-refs`` line. Over 471 real clones it agreed with `rev-parse`
+    on every one. "" for anything else, so git answers exactly as before: a
+    ``.git`` *file* (a worktree or submodule, whose refs live elsewhere), a
+    reftable store, a SHA-256 id, an unborn branch, a ref that is itself a
+    symref, a ref name git would refuse, an unreadable file, no ``.git`` at
+    all (the builtin tap, where rev-parse walks up into parent dirs).
+    """
+    git_dir = Path(repo) / ".git"
+    if not git_dir.is_dir() or (git_dir / "reftable").exists():
+        return ""
+    try:
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        if _SHA1.fullmatch(head):
+            return head
+        if not head.startswith("ref: refs/"):
+            return ""
+        ref = head.removeprefix("ref: ")
+        # `..` would leave .git; reftable's HEAD names `refs/heads/.invalid`.
+        if any(not part or part.startswith(".") for part in ref.split("/")):
+            return ""
+        try:
+            sha = (git_dir / ref).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            # Only an absent loose ref defers to packed-refs: a present one
+            # shadows it, so a loose value git might read differently is
+            # git's to read, not a reason to take the packed line.
+            sha = _packed_ref(git_dir / "packed-refs", ref)
+    except (OSError, ValueError):     # UnicodeDecodeError is a ValueError
+        return ""
+    return sha if _SHA1.fullmatch(sha) else ""
+
+
+def _packed_ref(packed: Path, ref: str) -> str:
+    """The hash ``packed`` records for ``ref``, or "". Raises OSError when
+    there is no ``packed-refs`` file."""
+    for line in packed.read_text(encoding="utf-8").splitlines():
+        if line.startswith(("#", "^")):
+            continue     # the header, and the commit a tag above peels to
+        sha, _, name = line.partition(" ")
+        if name == ref:
+            return sha
+    return ""
 
 
 #: git's words, lowercased, for a fetch by SHA of a commit the remote does not

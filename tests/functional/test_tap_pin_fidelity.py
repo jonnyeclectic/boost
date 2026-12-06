@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 from boost_cli.core import gitutil, registry, util
 
@@ -87,6 +88,26 @@ class TestPinnedTapReclone:
         assert gitutil.head_commit(clone) == pin
         assert registry.get("four").pin == pin
         boost("doctor")                       # rc 0: the remedy worked
+
+    def test_doctor_reads_each_clones_head_once(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        """The off-pin and stale-catalog checks share one HEAD read per clone.
+        Each used to resolve it on its own: 755 `git rev-parse HEAD` spawns
+        over 471 taps, 284 of them the second read of a pinned tap."""
+        src, pin, _head = _two_commit_tap(fixture_tap_src, tmp_path)
+        boost("tap", src, "--at", pin)
+        boost("tap", fixture_tap_src)
+        reads = []
+        real = gitutil.head_commit
+
+        def counted(repo):
+            reads.append(Path(repo).name)
+            return real(repo)
+        monkeypatch.setattr(gitutil, "head_commit", counted)
+
+        boost("doctor")
+
+        assert sorted(reads) == ["fixture-tap", "four"]
 
 
 class TestDriftRemovedUpstream:
