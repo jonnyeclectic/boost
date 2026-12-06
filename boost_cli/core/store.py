@@ -29,7 +29,7 @@ from . import (
     config,
     foreign,
     gitutil,
-    installedview,
+    integrity,
     journal,
     jsonstate,
     lockfile,
@@ -3200,10 +3200,25 @@ def only_the_digest_differs(entry: dict, existing: dict) -> bool:
     difference to explain away: CLAUDE.md, two absences are never a match.
     The entry's side needs no test of its own, because ``same_install``
     never matches an unversioned entry that carries none.
+
+    Two more conditions, because nothing else asks them here:
+
+    * a skill only. A rule or workflow is rendered from its parsed
+      frontmatter (a Gemini command's TOML description, the lock's
+      ``description``), so a changed reading is a changed install even when
+      its file is byte-identical, and `boost reinstall` is the remedy the
+      refusal names;
+    * the same source directory the row records. A tap can ship one name in
+      two directories (`catalog.select_lock_source`), and a different digest
+      there is a different skill, which this must not call installed.
     """
+    if entry.get("kind", "skill") != "skill":
+        return False
+    if existing.get("source_dir") != entry.get("rel_dir", "."):
+        return False
     have, want = existing.get("content"), entry.get("content")
     return (bool(have) and have != want
-            and same_install(entry, {**existing, "content": want}))
+            and same_install(entry, existing | {"content": want}))
 
 
 def upstream_unchanged(entry: dict, existing: dict,
@@ -3217,19 +3232,20 @@ def upstream_unchanged(entry: dict, existing: dict,
     real descriptions, and re-running `boost install` on such an item went
     from "already installed" (rc 0) to an error (rc 1) that only `boost
     reinstall` cleared, while `boost outdated` called it up to date. So when
-    the digests are all that differ (:func:`only_the_digest_differs`), the
-    refusal asks what `outdated` asks: a rule or workflow's source file still
-    hashing to the lock's ``sha256`` (``installedview.update_of``); a skill's
-    tap at the commit it was installed from, or its source tree and exec bits
-    as installed (``staleness.upstream_reason``). Anything it cannot verify
-    (an unconfigured or uncloned tap, a tap now naming another repository,
-    an unknown HEAD, a source that cannot be read) answers False, and the
-    refusal stands.
+    the digests are all that differ (:func:`only_the_digest_differs`, a skill
+    at its recorded source), the refusal asks what `outdated` asks of a
+    skill: its tap at the commit it was installed from, or its source tree
+    and exec bits as installed (``staleness.upstream_reason``). Anything it
+    cannot verify (an unconfigured or uncloned tap, a tap now naming another
+    repository, an unknown HEAD, a source that cannot be read) answers
+    False, and the refusal stands.
 
-    It never reaches the network. A skill's tree is read only when
-    ``gitutil.is_materialized`` says it is on disk: after `boost compact`
-    it is not, and checking it out again on a blobless clone would download
-    it, for a command that was going to refuse anyway.
+    It never reaches the network or writes the clone. A skill's tree is read
+    only when it is on disk (``gitutil.is_materialized``: after `boost
+    compact` it is not) and none of its links leads to a path the read would
+    check out first (:func:`link_targets_to_fetch`, which also names any
+    directory a link leads to). On a blobless clone either would widen the
+    cone and download, for a command that was going to refuse anyway.
     """
     try:
         tap = registry.get(str(existing.get("tap") or ""))
@@ -3237,18 +3253,17 @@ def upstream_unchanged(entry: dict, existing: dict,
         return False
     if not tap.is_cloned or registry.source_changed(existing, tap):
         return False
-    kind = entry.get("kind", "skill")
-    if kind != "skill":
-        reason, _latest = installedview.update_of(kind, existing, tap, [entry])
-        return reason is None
     head = gitutil.head_commit(tap.path)
     if not head:
         return False
     commit = str(existing.get("commit") or "")
     source_sha, exec_changed = None, False
     if head != commit:
-        if not gitutil.is_materialized(tap.path,
-                                       str(entry.get("rel_dir") or ".")):
+        rel = str(entry.get("rel_dir") or ".")
+        if not gitutil.is_materialized(tap.path, rel):
+            return False
+        if link_targets_to_fetch(tap.path,
+                                 tap.path if rel == "." else tap.path / rel):
             return False
         try:
             source_sha = skill_source_sha(entry)
@@ -3332,7 +3347,8 @@ def _refuse_installed(entry: dict, existing: dict, message: str,
                       hint: str, wrap: bool = False,
                       only_agents: list[str] | None = None,
                       as_skill: bool | None = None,
-                      scope: str = "user") -> BoostError:
+                      scope: str = "user",
+                      base: Path | None = None) -> BoostError:
     """The "already installed" refusal, as :class:`AlreadyInstalled` when
     :func:`same_install` says re-running it would be a no-op and the request
     adds nothing to it (:func:`request_changes`). When the request does add
@@ -3340,9 +3356,11 @@ def _refuse_installed(entry: dict, existing: dict, message: str,
     ``hint``'s reinstall."""
     same = same_install(entry, existing)
     if not same and only_the_digest_differs(entry, existing):
-        copy = (skill_store_dir(entry["name"])
-                if entry.get("kind", "skill") == "skill"
-                and scope == scopes.SCOPE_USER else None)
+        # The copy whose exec bits stand in for a row that recorded none,
+        # as `boost outdated` picks it for each scope.
+        copy = (integrity.project_skill_dir(existing, base)
+                if scope == scopes.SCOPE_PROJECT and base is not None
+                else skill_store_dir(entry["name"]))
         same = upstream_unchanged(entry, existing, copy)
     if same and not request_changes(existing, only_agents, as_skill):
         err: BoostError = AlreadyInstalled(
@@ -3603,7 +3621,8 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
                 "%s is already installed in this project (v%s)"
                 % (name, existing.get("version")),
                 "`boost reinstall %s --local` to force" % name,
-                only_agents=only_agents, scope=scopes.SCOPE_PROJECT)
+                only_agents=only_agents, scope=scopes.SCOPE_PROJECT,
+                base=resolved_base)
         return existing
     refuse_case_collision(name, lockfile.installed())
     refuse_copy_case_collision(name)

@@ -41,10 +41,13 @@ lock compares an unversioned re-install by that digest. Measured on a fixture in
 by the old parser: <code>boost install</code> of the same unversioned skill, rule or
 workflow went from "already installed" (exit 0) to an error (exit 1) that only
 <code>boost reinstall</code> cleared, while <code>boost outdated</code> called it up to
-date. When the digests are all that differ, the refusal now asks what
-<code>outdated</code> asks (the rule or workflow file still hashing to the lock, the skill's
-tap at its install commit or its tree as installed), writes nothing, and never fetches: a
-skill tree that <code>boost compact</code> took off disk keeps the refusal.
+date. For a skill at the directory it was installed from, when the digests are all that
+differ, the refusal now asks what <code>outdated</code> asks (the tap at its install commit,
+or the tree and exec bits as installed), writes nothing, and never fetches: a tree that
+<code>boost compact</code> took off disk, or a link leading out of the clone's cone, keeps
+the refusal. A rule or workflow keeps it too, and its <code>boost reinstall</code> hint is
+the remedy: it is rendered from its parsed description (a Gemini command's TOML, the lock's
+<code>description</code>), so a changed reading is a changed install.
 
 <b>Not covered.</b> A blank line inside a quoted value joins with a space where YAML keeps a
 line break, because every reader of a description shows it on one line. <code>boost info</code> on an
