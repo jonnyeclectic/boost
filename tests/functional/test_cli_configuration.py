@@ -2789,6 +2789,88 @@ class TestMcp:
                 "nothing to do") in r.out
         assert "registered boost as an MCP server for Gemini CLI" in r.out
 
+    # An older boost registered with `no_proxy=*` in the env. Claude Code
+    # keeps the old entry on a second `mcp add` ("already exists"), so the
+    # upgrade never reached it and the proxy stayed off; the other three
+    # hosts replace the entry on add. These answer each claude call in turn.
+
+    def _claude_answers(self, monkeypatch, *answers):
+        monkeypatch.setattr(
+            "boost_cli.commands.configuration.shutil.which",
+            lambda c: "/usr/local/bin/" + c if c == "claude" else None)
+        calls, queue = [], list(answers)
+
+        def fake_run(cmd, **kw):
+            calls.append([pathlib.PurePosixPath(cmd[0]).name, *cmd[1:]])
+            rc, err = queue.pop(0)
+            return _proc(cmd, rc, err=err)
+
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake_run)
+        return calls
+
+    def _claude_json(self, env):
+        from boost_cli.core import mcphost
+        cfg = pathlib.Path(mcphost.user_config_path(
+            mcphost.CLAUDE, os.environ, str(paths.home())))
+        cfg.write_text(json.dumps({"mcpServers": {"boost": {
+            "type": "stdio", "command": self._shim(),
+            "args": ["mcp", "--stdio"], "env": env}}}), encoding="utf-8")
+
+    _EXISTS = (1, "MCP server boost already exists in user config")
+    _REMOVE = ("claude", "mcp", "remove", "--scope", "user", "boost")
+
+    def test_a_registration_carrying_no_proxy_is_replaced(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+                           "no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS, (0, ""),
+                                     (0, ""))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed")
+        assert calls == [self._claude_add(), list(self._REMOVE),
+                         self._claude_add()], calls
+        out = _flat(r.out)
+        assert "nothing to do" not in out
+        assert "no_proxy=*" in out
+        assert ("registered boost as an MCP server for Claude Code "
+                "(scope: user)") in out
+
+    def test_a_users_own_no_proxy_is_left_alone(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "corp.internal"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS)
+        r = boost("mcp", "register", "--host", "claude", "--no-seed")
+        assert calls == [self._claude_add()], calls
+        assert ("already registered with Claude Code (~/.claude.json) — "
+                "nothing to do") in r.out
+
+    def test_a_failed_remove_keeps_the_entry_and_names_the_command(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS,
+                                     (1, "permission denied"))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed",
+                  expect=1)
+        assert calls == [self._claude_add(), list(self._REMOVE)], calls
+        both = _flat(r.out + r.err)
+        assert "nothing to do" not in both
+        assert "permission denied" in both
+        assert "claude mcp remove --scope user boost" in both
+
+    def test_a_failed_re_add_is_reported_with_the_add_to_run(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS, (0, ""),
+                                     (1, "disk full"))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed",
+                  expect=1)
+        assert calls == [self._claude_add(), list(self._REMOVE),
+                         self._claude_add()], calls
+        both = _flat(r.out + r.err)
+        assert "disk full" in both
+        assert "run it yourself: " + shlex.join(
+            ["claude", *self._claude_add()[1:]]) in both
+
     def test_a_real_failure_on_one_host_still_reaches_the_next(
             self, boost, sandbox, monkeypatch):
         seen = self._clis_with_results(monkeypatch, {

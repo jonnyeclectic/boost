@@ -997,3 +997,98 @@ class TestShellLine:
     def test_a_plain_argv_is_printed_unchanged(self):
         assert mcphost.shell_line(["claude", "mcp", "remove", "boost"]) \
             == "claude mcp remove boost"
+
+
+class TestStaleLaunchEnv:
+    """A registration an older boost wrote with ``no_proxy=*``.
+
+    Claude Code answers a second ``mcp add`` with "already exists" and keeps
+    the old entry, so re-running ``boost mcp register`` after upgrading left
+    the proxy switched off. These pin what counts as boost's own leftover:
+    the exact pair, at top-level ``mcpServers.boost.env``, and nothing when
+    the file cannot say.
+    """
+
+    @staticmethod
+    def _doc(env, *, name="boost"):
+        import json
+        return json.dumps({"mcpServers": {name: {
+            "type": "stdio", "command": SHIM, "args": ["mcp", "--stdio"],
+            "env": env}}})
+
+    def test_the_pair_boost_used_to_write_is_stale(self):
+        text = self._doc({"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+                          "no_proxy": "*"})
+        assert mcphost.stale_launch_env(text) == ["no_proxy"]
+
+    def test_the_retired_pair_is_exactly_no_proxy_star(self):
+        # The pair this release stopped writing, and never back in LAUNCH_ENV.
+        assert mcphost.RETIRED_LAUNCH_ENV == {"no_proxy": "*"}
+        assert not set(mcphost.RETIRED_LAUNCH_ENV) & set(mcphost.LAUNCH_ENV)
+
+    def test_a_users_own_no_proxy_value_is_not_boosts(self):
+        # Replacing the entry would wipe a value boost never wrote.
+        text = self._doc({"no_proxy": "corp.internal"})
+        assert mcphost.stale_launch_env(text) == []
+
+    def test_a_current_registration_is_not_stale(self):
+        text = self._doc(dict(mcphost.LAUNCH_ENV))
+        assert mcphost.stale_launch_env(text) == []
+
+    def test_an_entry_without_env_is_not_stale(self):
+        import json
+        text = json.dumps({"mcpServers": {"boost": {"command": SHIM}}})
+        assert mcphost.stale_launch_env(text) == []
+
+    def test_only_the_named_server_is_read(self):
+        # Another server carrying the pair is not boost's to replace.
+        text = self._doc({"no_proxy": "*"}, name="other")
+        assert mcphost.stale_launch_env(text) == []
+        assert mcphost.stale_launch_env(text, name="other") == ["no_proxy"]
+
+    def test_a_project_scoped_entry_is_not_read(self):
+        # `.claude.json` also keeps `projects.<path>.mcpServers`, which a
+        # `--scope user` add never touches and a `--scope user` remove
+        # cannot reach.
+        import json
+        text = json.dumps({"projects": {"/repo": {"mcpServers": {"boost": {
+            "env": {"no_proxy": "*"}}}}}})
+        assert mcphost.stale_launch_env(text) == []
+
+    @pytest.mark.parametrize("text", [
+        None, "", "{not json", "[]", '"x"',
+        '{"mcpServers": []}', '{"mcpServers": {"boost": "x"}}',
+        '{"mcpServers": {"boost": {"env": ["no_proxy=*"]}}}',
+    ])
+    def test_anything_it_cannot_read_is_not_stale(self, text):
+        assert mcphost.stale_launch_env(text) == []
+
+
+class TestStaleRegistration:
+    """Reads the host's user config through :func:`user_config_path`."""
+
+    def test_reads_the_file_the_host_writes(self, tmp_path):
+        import json
+        (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "boost": {"env": {"no_proxy": "*"}}}}), encoding="utf-8")
+        assert mcphost.stale_registration(
+            mcphost.CLAUDE, {}, tmp_path) == ["no_proxy"]
+
+    def test_follows_the_hosts_config_home(self, tmp_path):
+        import json
+        home, cfg = tmp_path / "home", tmp_path / "cfg"
+        home.mkdir()
+        cfg.mkdir()
+        (cfg / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "boost": {"env": {"no_proxy": "*"}}}}), encoding="utf-8")
+        env = {"CLAUDE_CONFIG_DIR": str(cfg)}
+        assert mcphost.stale_registration(
+            mcphost.CLAUDE, env, home) == ["no_proxy"]
+        assert mcphost.stale_registration(mcphost.CLAUDE, {}, home) == []
+
+    def test_a_missing_file_is_not_stale(self, tmp_path):
+        assert mcphost.stale_registration(mcphost.CLAUDE, {}, tmp_path) == []
+
+    def test_an_undecodable_file_is_not_stale(self, tmp_path):
+        (tmp_path / ".claude.json").write_bytes(b"\xff\xfe{")
+        assert mcphost.stale_registration(mcphost.CLAUDE, {}, tmp_path) == []
