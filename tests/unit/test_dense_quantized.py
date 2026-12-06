@@ -303,13 +303,18 @@ class TestTheKnnReach:
         assert len(hits or ()) == len(_BODIES)
         assert report == {"end": True, "clamped": True}
 
-    def test_a_scope_scored_exactly_is_never_clamped(self, dense_env):
+    @pytest.mark.parametrize(("k", "expect"), [
+        (60, {"end": True, "clamped": False}),
+        (513, {"end": True, "clamped": True}),
+    ], ids=["under-the-cap", "over-the-cap"])
+    def test_a_scope_scored_exactly_passes_it_on(self, dense_env, k, expect):
+        """A pool of 8k: 480 is under VEC0_K_MAX, 4,104 is over it."""
         dense.build(entries=_ENTRIES, force=True)
         report: dict = {}
-        hits = dense.retrieve("skill-00", k=513, entries=_ENTRIES,
+        hits = dense.retrieve("skill-00", k=k, entries=_ENTRIES,
                               report=report)
         assert len(hits or ()) == len(_BODIES)
-        assert report == {"end": True, "clamped": False}
+        assert report == expect
 
     def test_no_report_is_no_change(self, dense_env):
         dense.build(entries=_ENTRIES, force=True)

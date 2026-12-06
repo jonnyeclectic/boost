@@ -206,6 +206,33 @@ class TestReach:
         dense._knn_scoped(store, _q("skill-05"), 2, ["a/skills"], reach)
         assert reach == {"end": False, "clamped": False}
 
+    def test_the_knn_cap_clamps_it(self, store, monkeypatch):
+        """Every kept id is bound into an `IN`: unclamped, a 56k-chunk scope
+        at a widened pool raised "too many SQL variables"."""
+        monkeypatch.setattr(dense, "VEC0_K_MAX", 3)
+        reach: dict = {}
+        rows = dense._knn_scoped(store, _q("skill-05"), 10, ["a/skills"],
+                                 reach)
+        assert len(rows) == 3
+        assert reach == {"end": False, "clamped": True}
+
+    def test_a_pool_at_the_cap_is_not_clamped(self, store, monkeypatch):
+        monkeypatch.setattr(dense, "VEC0_K_MAX", 3)
+        reach: dict = {}
+        dense._knn_scoped(store, _q("skill-05"), 3, ["a/skills"], reach)
+        assert reach == {"end": False, "clamped": False}
+
+    def test_a_widened_pool_binds_no_more_than_sqlite_allows(self, store,
+                                                             monkeypatch):
+        """The real limit, scaled down. One tap of nine vectors, hashed two
+        at a time, so the widest `IN` is `_expand`'s: four ids clamped (plus
+        the tap and the cap) fit in ten variables, nine unclamped do not."""
+        monkeypatch.setattr(dense, "VEC0_K_MAX", 4)
+        monkeypatch.setattr(dense, "_HASH_BATCH", 2)
+        store.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+        rows = dense._knn_scoped(store, _q("skill-05"), 1000, ["a/skills"])
+        assert len(rows) == 4
+
     def test_a_pool_filled_by_the_last_row_is_the_end(self, store):
         reach: dict = {}
         n = len(TAPS["z/skills"])

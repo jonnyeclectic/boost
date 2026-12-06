@@ -2268,7 +2268,14 @@ def _knn_scoped(con: sqlite3.Connection, qblob: bytes, pool: int,
     none, and ``retrieve_filtered`` widened round after round to find more,
     re-embedding the query each time. Scoring the scope's own vectors is exact
     and finishes in one pass, so ``reach`` reports ``end`` once the scope's
-    vectors are all ranked and never ``clamped``.
+    vectors are all ranked.
+
+    It keeps :data:`VEC0_K_MAX` vectors at most, as :func:`_knn` does, and
+    reports ``clamped`` when that is less than ``pool``. Not for the same
+    reason: every vector id it keeps is bound into :func:`_expand`'s ``IN``
+    and every chunk id into ``retrieve``'s, and `retrieve_filtered` widens
+    ``k`` to 16,384, a pool of 131,072. Unclamped, a 55,997-chunk scope at a
+    pool of 40,000 raised "too many SQL variables" (SQLite's limit: 32,766).
 
     The thinning is :func:`_knn`'s, applied inside the scope: at most
     :data:`MAX_PER_VECTOR` per byte-identical embedding, and per vector the
@@ -2293,10 +2300,11 @@ def _knn_scoped(con: sqlite3.Connection, qblob: bytes, pool: int,
         "SELECT r.id, vec_distance_cosine(r.embedding, ?) AS d FROM vec_raw r "  # noqa: S608  column name from _vid_col; taps are bound
         "WHERE r.id IN (SELECT %s FROM chunks WHERE tap IN (%s)) "
         "ORDER BY d, r.id" % (col, holes), (qblob, *taps)).fetchall()
+    limit = min(pool, VEC0_K_MAX)
     ranked: list[tuple[int, float, bytes]] = []
     per: dict[bytes, int] = {}
     walked = 0
-    while walked < len(scored) and len(ranked) < pool:
+    while walked < len(scored) and len(ranked) < limit:
         batch = scored[walked:walked + _HASH_BATCH]
         blobs = dict(con.execute(
             "SELECT id, embedding FROM vec_raw WHERE id IN (%s)"  # noqa: S608  interpolates only `?` placeholders
@@ -2308,10 +2316,10 @@ def _knn_scoped(con: sqlite3.Connection, qblob: bytes, pool: int,
                 continue
             per[vkey] = per.get(vkey, 0) + 1
             ranked.append((vid, dist, vkey))
-            if len(ranked) >= pool:
+            if len(ranked) >= limit:
                 break
     if reach is not None:
-        reach.update(end=walked >= len(scored), clamped=False)
+        reach.update(end=walked >= len(scored), clamped=limit < pool)
     return _expand(con, ranked, pool, taps)
 
 
