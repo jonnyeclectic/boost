@@ -296,6 +296,34 @@ def catalog_category_miss(category: str,
     return line + " categories are " + ", ".join(known)
 
 
+#: ``(rows, by_name, categories)``: the rows :func:`load_registry_catalog`
+#: last handed back and the two views derived from them.
+_REGISTRY_VIEWS: tuple[list, dict[str, dict], dict[str, str]] | None = None
+
+
+def _registry_views() -> tuple[dict[str, dict], dict[str, str]]:
+    """``(by_name, categories)`` for the current rows, derived once per parse.
+
+    `catalog._cache_record` asks for a tap's category on every cache file it
+    parses — 471 times in one search on a real install — and each call
+    re-keyed all 686 rows. The views are kept while the loader hands back the
+    *same row objects*, which :func:`load_registry_catalog` does exactly as
+    long as the file's stat stamp holds; a rewritten file, or a loader
+    swapped for other rows, derives them again. Callers get copies.
+    """
+    global _REGISTRY_VIEWS
+    rows = load_registry_catalog()
+    memo = _REGISTRY_VIEWS
+    if (memo is not None and len(memo[0]) == len(rows)
+            and all(a is b for a, b in zip(memo[0], rows, strict=True))):
+        return memo[1], memo[2]
+    by_name = _rows_by_name(rows)
+    categories = {name: row["category"] for name, row in by_name.items()
+                  if row.get("category")}
+    _REGISTRY_VIEWS = (rows, by_name, categories)
+    return by_name, categories
+
+
 def registry_rows_by_name() -> dict[str, dict]:
     """Each bundled registry row under its name and under every name it had.
 
@@ -311,9 +339,14 @@ def registry_rows_by_name() -> dict[str, dict]:
     that row is the repository the name points at now. Malformed rows are
     skipped, so a damaged data file reads as fewer rows, not a crash.
     """
+    return dict(_registry_views()[0])
+
+
+def _rows_by_name(rows: list) -> dict[str, dict]:
+    """:func:`registry_rows_by_name` over ``rows``, uncached."""
     out: dict[str, dict] = {}
     moved: list[dict] = []
-    for row in load_registry_catalog():
+    for row in rows:
         if isinstance(row, dict) and row.get("name"):
             out[str(row["name"])] = row
             if row.get("formerly"):
@@ -334,9 +367,7 @@ def registry_categories() -> dict:
     falls back to this when the item declares none of its own. A tap held
     under a row's former name has the row's category
     (:func:`registry_rows_by_name`)."""
-    return {name: row["category"]
-            for name, row in registry_rows_by_name().items()
-            if row.get("category")}
+    return dict(_registry_views()[1])
 
 
 #: What every surface prints beside a catalogue row whose repository GitHub
