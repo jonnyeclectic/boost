@@ -1151,3 +1151,125 @@ class TestNewestMtime:
             return real(p, *a, **kw)
         monkeypatch.setattr(foreign.os, "lstat", flaky)
         assert foreign.newest_mtime(d) == 200
+
+
+# ── personal_shadow / shadow_line ─────────────────────────────────────────
+
+
+class TestPersonalShadow:
+    """Claude Code: "personal over project" for a shared skill name."""
+
+    ROW = ".claude/skills/notes"
+
+    def _setup(self, tmp_path, monkeypatch, mine="mine", team="team",
+               rows=None):
+        home = tmp_path / "claude"
+        monkeypatch.setattr(foreign, "claude_home", lambda: home)
+        base = tmp_path / "repo"
+        _skill(base / self.ROW, team)
+        personal = home / "skills" / "notes"
+        if mine is not None:
+            _skill(personal, mine)
+        entry = {"materializations": rows if rows is not None else [
+            {"agent": "cursor", "path": ".cursor/skills/notes"},
+            {"agent": foreign.CLAUDE, "path": self.ROW}]}
+        return base, entry, personal
+
+    def test_a_differing_personal_skill_is_returned(self, tmp_path,
+                                                    monkeypatch):
+        base, entry, personal = self._setup(tmp_path, monkeypatch)
+        assert foreign.personal_shadow("notes", base, entry) == personal
+
+    def test_identical_trees_are_not_a_shadow(self, tmp_path, monkeypatch):
+        base, entry, _ = self._setup(tmp_path, monkeypatch, mine="same",
+                                     team="same")
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    def test_no_personal_skill_md_is_not_a_shadow(self, tmp_path,
+                                                  monkeypatch):
+        base, entry, personal = self._setup(tmp_path, monkeypatch,
+                                            mine=None)
+        personal.mkdir(parents=True)
+        (personal / "README.md").write_text("x", encoding="utf-8")
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    def test_a_missing_project_copy_is_not_a_shadow(self, tmp_path,
+                                                    monkeypatch):
+        base, entry, _ = self._setup(tmp_path, monkeypatch)
+        shutil.rmtree(base / self.ROW)
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    @pytest.mark.parametrize("rows", [
+        [{"agent": "cursor", "path": ".claude/skills/notes"}],
+        [{"agent": foreign.CLAUDE, "path": ""}],
+        [{"agent": foreign.CLAUDE, "path": None}],
+        ["not-a-dict"],
+        [],
+    ])
+    def test_a_row_with_no_claude_copy_is_not_a_shadow(self, tmp_path,
+                                                       monkeypatch, rows):
+        base, entry, _ = self._setup(tmp_path, monkeypatch, rows=rows)
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    def test_no_materializations_key_is_not_a_shadow(self, tmp_path,
+                                                     monkeypatch):
+        base, _entry, _ = self._setup(tmp_path, monkeypatch)
+        assert foreign.personal_shadow("notes", base, {}) is None
+
+    @pytest.mark.parametrize("path", ["../outside", "/abs/outside"])
+    def test_a_row_escaping_the_repo_is_refused_unread(self, tmp_path,
+                                                       monkeypatch, path):
+        # A doctored committed lock must not make doctor hash a tree outside
+        # the repo (scopes.resolve_in_base is the single gate).
+        base, _entry, _ = self._setup(tmp_path, monkeypatch)
+        _skill(tmp_path / "outside", "elsewhere")
+        if path.startswith("/"):
+            path = str(tmp_path / "outside")
+
+        def boom(_p, **_kw):
+            raise AssertionError("hashed an escaping row")
+        monkeypatch.setattr(foreign.util, "sha256_dir", boom)
+        entry = {"materializations": [{"agent": foreign.CLAUDE,
+                                       "path": path}]}
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    def test_the_personal_dir_being_the_project_copy_is_not_a_shadow(
+            self, tmp_path, monkeypatch):
+        base, entry, personal = self._setup(tmp_path, monkeypatch,
+                                            mine=None)
+        personal.parent.mkdir(parents=True)
+        personal.symlink_to(base / self.ROW, target_is_directory=True)
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    def test_an_unreadable_tree_is_not_a_shadow(self, tmp_path, monkeypatch):
+        base, entry, _ = self._setup(tmp_path, monkeypatch)
+
+        def denied(_p, **_kw):
+            raise PermissionError("denied")
+        monkeypatch.setattr(foreign.util, "sha256_dir", denied)
+        assert foreign.personal_shadow("notes", base, entry) is None
+
+    def test_boosts_own_copy_is_told_to_uninstall(self, tmp_path,
+                                                  monkeypatch):
+        from boost_cli.core import store
+        asked = []
+        monkeypatch.setattr(store, "resolves_into_store",
+                            lambda p: asked.append(p) or True)
+        line = foreign.shadow_line("notes", tmp_path / "notes")
+        assert asked == [tmp_path / "notes"]
+        assert line.endswith("`boost uninstall notes --global` drops yours")
+        assert "instead of this project copy" in line
+
+    def test_any_other_copy_is_told_to_rename(self, tmp_path, monkeypatch):
+        # Topology, not the lock: a user install whose claude-code link was
+        # refused has a lock row while ~/.claude/skills/notes is the user's
+        # own dir, and `uninstall --global` would leave that dir in place.
+        from boost_cli.core import store
+        asked = []
+        monkeypatch.setattr(store, "resolves_into_store",
+                            lambda p: asked.append(p) or False)
+        line = foreign.shadow_line("notes", tmp_path / "notes")
+        assert asked == [tmp_path / "notes"]
+        assert "uninstall" not in line
+        assert line.endswith("rename or remove %s to run the project's"
+                             % paths.tilde(tmp_path / "notes"))

@@ -465,6 +465,22 @@ def _say_already_installed(err: AlreadyInstalled) -> None:
         out.info("hint: " + err.hint, stream=sys.stderr, wrap=True)
 
 
+def _warn_personal_shadow(res) -> None:
+    """Say when Claude Code will run a personal skill in place of this
+    project install (:func:`foreign.personal_shadow`): the commit hint above
+    is still right for teammates, but not for this machine."""
+    try:
+        base = scopes.resolve_base(scopes.SCOPE_PROJECT)
+        row = projectlock.get_skill(base, res.name) or {}
+    except (BoostError, OSError):
+        return
+    if base is None:
+        return
+    personal = foreign.personal_shadow(res.name, base, row)
+    if personal is not None:
+        out.warn(foreign.shadow_line(res.name, personal), wrap=True)
+
+
 def _commit_hint(res) -> str:
     """What a teammate needs committed to get this project install.
 
@@ -545,6 +561,7 @@ def _report_result(res: store.InstallResult, no_mcp: bool = False,
         out.ok("project lock updated (%s/%s)"
                % (projectlock.LOCK_DIRNAME, projectlock.LOCK_FILENAME))
         out.dim("  %s" % _commit_hint(res), wrap=True)
+        _warn_personal_shadow(res)
         _warn_submodules(res)
         _warn_injection(res)
         _warn_secrets(res)
