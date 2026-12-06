@@ -351,12 +351,28 @@ def project_dotdir(agent: str, skills_dir) -> str:
     return declared
 
 
-def enabled_agents() -> dict[str, Path]:
+def _table(known: dict[str, dict] | None) -> dict[str, dict]:
+    """``known`` when the caller already read the agent table, else a fresh
+    :func:`known_agents`.
+
+    A read resolves every agent's dir (:func:`aliases_store`), and `boost list`
+    paid for one per agent per row: 469 reads, 6,572 ``Path.resolve`` and
+    59,611 ``lstat`` calls for 92 skills, ~90% of the command. A command that
+    asks about many rows reads the table once and hands it down as ``known=``.
+    Not a memo: ``boost mcp`` is one long process, an agent dir can appear
+    between two of its calls, and a table cached for the process would go on
+    answering for a machine that has moved on. ``is None``, not truthiness:
+    ``{}`` is a table with no agents in it.
+    """
+    return known_agents() if known is None else known
+
+
+def enabled_agents(*, known: dict[str, dict] | None = None) -> dict[str, Path]:
     """{name: dir Path} for just the agents whose "enabled" flag is true."""
-    return {n: s["dir"] for n, s in known_agents().items() if s["enabled"]}
+    return {n: s["dir"] for n, s in _table(known).items() if s["enabled"]}
 
 
-def linking_agents() -> dict[str, Path]:
+def linking_agents(*, known: dict[str, dict] | None = None) -> dict[str, Path]:
     """The enabled agents that need a skill *symlinked* into their own dir.
 
     Most agents do: they only look inside their own config directory, so a
@@ -379,7 +395,7 @@ def linking_agents() -> dict[str, Path]:
     (:func:`materializing_agents` for rules, :func:`workflow_agents` for
     workflows), because those have no canonical store to be read from.
     """
-    return {n: s["dir"] for n, s in known_agents().items()
+    return {n: s["dir"] for n, s in _table(known).items()
             if s["enabled"] and s["links_skills"]}
 
 
@@ -611,7 +627,7 @@ def sweep_dirs() -> list[Path]:
                         *(d for _agent, d in former_link_dirs())])
 
 
-def project_agents() -> dict[str, Path]:
+def project_agents(*, known: dict[str, dict] | None = None) -> dict[str, Path]:
     """Enabled agents whose *project* layout boost actually knows.
 
     Project scope is derived from the agent's own dotdir
@@ -624,16 +640,19 @@ def project_agents() -> dict[str, Path]:
     at all; until that is verified against the CLI, the honest answer is to
     leave it out of project scope rather than invent a path for it.
     """
-    return {n: s["dir"] for n, s in known_agents().items()
+    return {n: s["dir"] for n, s in _table(known).items()
             if s["enabled"] and s["project_scope"]}
 
 
-def agents_for_scope(base) -> dict[str, Path]:
+def agents_for_scope(base, *,
+                     known: dict[str, dict] | None = None) -> dict[str, Path]:
     """Enabled agents for user scope (``base is None``) or project scope."""
-    return enabled_agents() if base is None else project_agents()
+    return (enabled_agents(known=known) if base is None
+            else project_agents(known=known))
 
 
-def materializing_agents(base=None) -> dict[str, Path]:
+def materializing_agents(base=None, *, known: dict[str, dict] | None = None,
+                         ) -> dict[str, Path]:
     """Agents a *rule* or *workflow* may be written into.
 
     A skill is a directory boost symlinks; a rule and a workflow are files
@@ -646,11 +665,13 @@ def materializing_agents(base=None) -> dict[str, Path]:
     Antigravity CLI is the current case. Its rules arrive anyway, through the
     ``gemini`` agent, which already writes the ``~/.gemini/GEMINI.md`` it reads.
     """
-    return {n: d for n, d in agents_for_scope(base).items()
-            if not known_agents()[n]["skills_only"]}
+    table = _table(known)
+    return {n: d for n, d in agents_for_scope(base, known=table).items()
+            if not table[n]["skills_only"]}
 
 
-def workflow_agents(base=None) -> dict[str, Path]:
+def workflow_agents(base=None, *, known: dict[str, dict] | None = None,
+                    ) -> dict[str, Path]:
     """Agents a *workflow* may be written into: :func:`materializing_agents`
     minus those with no verified slash-command format.
 
@@ -670,11 +691,13 @@ def workflow_agents(base=None) -> dict[str, Path]:
     `.windsurf/workflows/` and `~/.codeium/windsurf/global_workflows/`, not
     the `commands/`/`agents/` slots boost writes (see :data:`config.DEFAULTS`).
     """
-    return {n: d for n, d in materializing_agents(base).items()
-            if known_agents()[n]["workflows"]}
+    table = _table(known)
+    return {n: d for n, d in materializing_agents(base, known=table).items()
+            if table[n]["workflows"]}
 
 
-def materialization_is_written(kind: str, base, agent) -> bool:
+def materialization_is_written(kind: str, base, agent, *,
+                               known: dict[str, dict] | None = None) -> bool:
     """Whether boost still writes ``agent`` for a row of ``kind`` at ``base``.
 
     A rule or workflow records one materialization row per agent it was
@@ -703,15 +726,18 @@ def materialization_is_written(kind: str, base, agent) -> bool:
     is what an uninstall removes, see :func:`unlinking_agents`), but boost no
     longer writes it -- the same answer a rule's row gets, so `boost list`
     stops naming the agent for one kind and not the others.
+
+    ``known`` is an agent table the caller already read (see :func:`_table`).
     """
     if not agent:
         return True
     if kind == "skill":
-        writes = linking_agents() if base is None else project_agents()
+        writes = (linking_agents(known=known) if base is None
+                  else project_agents(known=known))
     elif kind == "workflow":
-        writes = workflow_agents(base)
+        writes = workflow_agents(base, known=known)
     else:
-        writes = materializing_agents(base)
+        writes = materializing_agents(base, known=known)
     return agent in writes
 
 
@@ -896,14 +922,15 @@ def dedupes_by_path() -> set[str]:
             if s["enabled"] and s["dedupes_by_path"]}
 
 
-def native_store_agents() -> dict[str, Path]:
+def native_store_agents(*, known: dict[str, dict] | None = None,
+                        ) -> dict[str, Path]:
     """Enabled agents that read the canonical store without a symlink.
 
     The complement of :func:`linking_agents` within :func:`enabled_agents` —
     reported at install time so "linked → a · b · c" never reads as "and not
     the agent you actually use".
     """
-    return {n: s["dir"] for n, s in known_agents().items()
+    return {n: s["dir"] for n, s in _table(known).items()
             if s["enabled"] and not s["links_skills"]}
 
 

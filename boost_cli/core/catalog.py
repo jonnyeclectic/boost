@@ -796,8 +796,31 @@ def _case_collisions(repo: Path) -> list[list[str]]:
         return []
 
 
+def _holds(cache_file: Path, payload: str, generated: str) -> bool:
+    """True when ``cache_file`` already says what ``payload`` does, but for
+    when it was ``generated``.
+
+    The file is re-serialized the way :func:`rebuild_tap` writes, stamped with
+    the new ``generated``, and compared as text: a JSON value compares ``1``
+    equal to ``True``, and its text does not. A missing, unreadable or corrupt
+    file holds nothing, so the scan is written over it as before.
+    """
+    try:
+        old = jsonstate.read_object(cache_file)[0]
+    except OSError:
+        # A cache dir that is not searchable (0o600) makes `Path.exists`
+        # raise rather than answer. Nothing can be compared, so the write is
+        # tried, and its failure is the warning the user gets, as before.
+        return False
+    return old is not None and json.dumps(
+        old | {"generated": generated}, indent=1) == payload
+
+
 def rebuild_tap(tap: registry.Tap) -> list[dict]:
     """Rescan a cloned tap and rewrite its JSON cache file -> entries.
+
+    The file is left alone, bytes and mtime, when the rescan found exactly
+    what it already says apart from its ``generated`` stamp (:func:`_holds`).
 
     Raises BoostError when the tap is not cloned; also drops the
     in-process entry cache so an immediate load sees the rebuild.
@@ -816,43 +839,55 @@ def rebuild_tap(tap: registry.Tap) -> list[dict]:
         # before `add` refused the name): the scan is the answer, and writing
         # it would replace the BM25 index. See registry.Tap.owns_cache_file.
         return entries
+    generated = util.now_iso()
     payload = json.dumps({
         "tap": tap.name,
         "url": tap.url,
         "format": CACHE_FORMAT,
-        "generated": util.now_iso(),
+        "generated": generated,
         "commit": gitutil.head_commit(tap.path),
         "tap_category": config.registry_categories().get(tap.name, ""),
         "skills": entries,
     }, indent=1)
-    # Replaced, not rewritten in place: a cache file this process cannot
-    # write (what one `sudo boost` run leaves behind) turned the next
-    # CACHE_FORMAT bump into exit 70 on search, info, update and heal — and
-    # `update`, the remedy, crashed the same way. A replace needs the
-    # directory writable, so a read-only dir holding a writable file falls
-    # back to the in-place write that always worked there. If neither lands
-    # (a full disk), the scan in hand is still the answer: a cache is a
-    # speed-up, and failing to keep one is never an error (see load_tap).
-    # That includes a cache dir it cannot create under a read-only ~/.boost,
-    # which exited 70 here before `reindex` reached the error it owes.
-    try:
-        paths.ensure_dirs()
-        util.atomic_write_text(tap.cache_file, payload)
-    except OSError:
+    # A rescan that found what the file already says leaves it alone, bytes
+    # and mtime: `rag.stale` is stat-only, so a rewrite whose only news is
+    # `generated` sent the next search into a full BM25 rebuild. The built-in
+    # tap paid that on every no-op `update` and `heal` — no `.git`, so no HEAD,
+    # so `cache_is_fresh` can never spare it the rescan. Any other difference
+    # (an entry, the commit, the category, the format) is still written.
+    if not _holds(tap.cache_file, payload, generated):
+        # Replaced, not rewritten in place: a cache file this process cannot
+        # write (what one `sudo boost` run leaves behind) turned the next
+        # CACHE_FORMAT bump into exit 70 on search, info, update and heal —
+        # and `update`, the remedy, crashed the same way. A replace needs the
+        # directory writable, so a read-only dir holding a writable file falls
+        # back to the in-place write that always worked there. If neither
+        # lands (a full disk), the scan in hand is still the answer: a cache
+        # is a speed-up, and failing to keep one is never an error (see
+        # load_tap). That includes a cache dir it cannot create under a
+        # read-only ~/.boost, which exited 70 here before `reindex` reached
+        # the error it owes.
         try:
-            tap.cache_file.write_text(payload, encoding="utf-8")
-        except OSError as e:
-            # Once per tap per process: a command loads a tap more than once.
-            if tap.name not in _UNSAVED:
-                _UNSAVED.add(tap.name)
-                # Name the nearest directory that exists: when the cache
-                # dir itself could not be created, it is its parent that
-                # refuses, which is what rag._unsaved names too.
-                where = paths.nearest_existing(tap.cache_file.parent)
-                output.warn("could not save the catalog cache for %s (%s) — "
-                            "this command uses a fresh scan; make %s writable"
-                            % (tap.name, e.strerror or e, paths.tilde(where)),
-                            stream=sys.stderr, wrap=True)
+            paths.ensure_dirs()
+            util.atomic_write_text(tap.cache_file, payload)
+        except OSError:
+            try:
+                tap.cache_file.write_text(payload, encoding="utf-8")
+            except OSError as e:
+                # Once per tap per process: a command loads a tap more than
+                # once.
+                if tap.name not in _UNSAVED:
+                    _UNSAVED.add(tap.name)
+                    # Name the nearest directory that exists: when the cache
+                    # dir itself could not be created, it is its parent that
+                    # refuses, which is what rag._unsaved names too.
+                    where = paths.nearest_existing(tap.cache_file.parent)
+                    output.warn("could not save the catalog cache for %s "
+                                "(%s) — this command uses a fresh scan; make "
+                                "%s writable"
+                                % (tap.name, e.strerror or e,
+                                   paths.tilde(where)),
+                                stream=sys.stderr, wrap=True)
     # Drop the mtime-keyed cache so a rebuild is visible to an immediately
     # following load even when the filesystem mtime granularity is coarse.
     _ENTRY_CACHE.pop(str(tap.cache_file), None)
@@ -1658,7 +1693,8 @@ def _suggestions(scored, limit: int = 3) -> list[str]:
     return labels
 
 
-def _fuzzy_suggestions(query: str, entries: list[dict], limit: int = 3) -> list[str]:
+def _fuzzy_suggestions(query: str, entries: list[dict], limit: int = 3,
+                       cutoff: float = 0.6) -> list[str]:
     """Edit-distance fallback for a miss ``search`` scored nothing for.
 
     ``search`` needs a shared token or substring, so a one-character typo like
@@ -1669,9 +1705,55 @@ def _fuzzy_suggestions(query: str, entries: list[dict], limit: int = 3) -> list[
     misses. Names only, not the tap-qualifying dance ``_suggestions`` does for
     scored hits: a query this close to nothing never produced a match to
     qualify in the first place.
+
+    At ``cutoff`` :data:`TYPO_CUTOFF` it is also the first tier, through
+    :func:`_typo_suggestions`; the default stays difflib's own 0.6 here.
     """
     names = sorted({e["name"] for e in entries})
-    return difflib.get_close_matches(query, names, n=limit)
+    return difflib.get_close_matches(query, names, n=limit, cutoff=cutoff)
+
+
+#: How close a missed name must be to a real one for difflib to answer before
+#: ``search`` does: two substituted letters in a ten-letter name score 0.8.
+TYPO_CUTOFF = 0.8
+
+
+def _typo_suggestions(query: str, entries: list[dict], limit: int = 3
+                      ) -> list[str]:
+    """Names difflib rates within :data:`TYPO_CUTOFF` of ``query``, as labels.
+
+    This runs *before* ``search``, not only when it scores nothing. In a
+    real-sized catalogue some name always shares a token with the query, so the
+    old fallback never ran: over 52,023 entries `boost info pr-reveiw`
+    suggested "0-preflight, 000-project-conventions,
+    agent-platform-prompt-management", because they share "pr" and ties sort
+    alphabetically. Of six one-typo names tried, four never surfaced the
+    intended name. At this cutoff difflib ranks the intended name first for all
+    six, and finds nothing for `definitely-not-a-skill-xyz`, which still
+    reaches ``search`` as before.
+
+    Labelled by :func:`_suggestions`, so a name that more than one tap ships is
+    tap-qualified, as it is for a scored hit: the bare name would not resolve
+    either. Closest name first; between copies of one name,
+    :func:`rag.source_rank` (the user's own ★ first), so the tap offered is the
+    one the ambiguity error below would also name.
+
+    A query that real names *contain* is a word, not a typo: `oauth` is one
+    edit from `auth` (0.89), and leading with `auth, auth0` hid every
+    `oauth-*` skill ``search`` ranks for it. So when some name contains the
+    query, only the close names that contain it too are kept; a truncation
+    such as `pr-revie` still leads with `pr-review`, and a word with no such
+    close name falls through to ``search``.
+    """
+    from . import rag
+    close = _fuzzy_suggestions(query, entries, limit, cutoff=TYPO_CUTOFF)
+    q = query.lower()
+    if any(q in e["name"].lower() for e in entries):
+        close = [n for n in close if q in n.lower()]
+    rank = {n: i for i, n in enumerate(close)}
+    hits = sorted((e for e in entries if e["name"] in rank),
+                  key=lambda e: (rank[e["name"]], rag.source_rank(e)))
+    return _suggestions([(e, 0.0) for e in hits], limit)
 
 
 def distinct_candidates(matches: list[dict]) -> list[dict]:
@@ -1701,6 +1783,45 @@ def distinct_candidates(matches: list[dict]) -> list[dict]:
         return matches.copy()
     best = _same_thing(matches)
     return [best] if best is not None else matches.copy()
+
+
+def same_tap_paths(hits: list[dict], pool: Iterable[dict]) -> list[str | None]:
+    """Each hit's ``rel_dir`` when its tap ships its name as more than one
+    distinct item, else None — the ``--path`` (or MCP ``path``) that picks it.
+
+    Two genuinely different copies under one (name, tap) resolve to
+    :class:`SameTapAmbiguity`, so a search that shows one must also say which
+    path reaches it, or the next command cannot be typed. Copies that render
+    identically collapse to one (:func:`distinct_candidates`) and need no
+    path. ``pool`` is the corpus to count copies in; one pass over it, grouped
+    on the hits' own keys, rather than a :func:`find` per hit.
+    """
+    groups: dict[tuple, list[dict]] = {
+        (e.get("name"), e.get("tap")): [] for e in hits}
+    for e in pool:
+        rows = groups.get((e.get("name"), e.get("tap")))
+        if rows is not None:
+            rows.append(e)
+    dup = {k for k, rows in groups.items()
+           if len(distinct_candidates(rows)) > 1}
+    return [(str(e.get("rel_dir") or "") or None)
+            if (e.get("name"), e.get("tap")) in dup else None for e in hits]
+
+
+def same_tap_path(entry: dict) -> str | None:
+    """:func:`same_tap_paths` for one row, counted in its own tap's cache.
+
+    For a caller holding one row — `boost search`'s next-step line — where
+    reading every tap's cache (as MCP's ten-hit reply does) would cost more
+    than the search. Cache only, never a rescan, like :func:`cached_entries`:
+    it decides a hint, and a tap whose cache is missing names no path.
+    """
+    try:
+        tap = registry.get(str(entry.get("tap") or ""))
+    except BoostError:
+        return None
+    cached = _cached_tap(tap)
+    return same_tap_paths([entry], cached[0] if cached else [])[0]
 
 
 class SameTapAmbiguity(BoostError):
@@ -1788,17 +1909,22 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             query = bare
             search_entries = [e for e in all_entries() if e["tap"] in known]
             where = "in tap %s" % ", ".join(known)
+        candidates = (search_entries if search_entries is not None
+                      else all_entries())
+        # A near-miss of a real name first: search scoring cannot tell a typo
+        # from a token the query merely shares (see _typo_suggestions).
+        typo = _typo_suggestions(query, candidates)
         # The whole scored list, not a pre-sliced top 3 — see _suggestions:
         # slicing first collapses to one suggestion exactly when a registry
         # mirrors a skill per agent, which is the case it exists to handle.
-        scored = search(query, entries=search_entries)
+        scored = [] if typo else search(query, entries=search_entries)
         hint = None
-        if scored:
+        if typo:
+            hint = "closest matches: " + ", ".join(typo)
+        elif scored:
             hint = "closest matches: " + ", ".join(_suggestions(scored))
         else:
-            fuzzy = _fuzzy_suggestions(
-                query, search_entries if search_entries is not None
-                else all_entries())
+            fuzzy = _fuzzy_suggestions(query, candidates)
             if fuzzy:
                 hint = "closest matches: " + ", ".join(fuzzy)
             elif not builtin.configured_tap_count():
@@ -1828,16 +1954,17 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             # boost cannot pick, and telling the user to "qualify by tap" is
             # advice that reproduces this very error. Name the paths instead.
             paths = ", ".join(sorted(str(e.get("rel_dir", "?")) for e in matches))
-            # `--path` only disambiguates for `install` (and, for an unrelated
-            # reason, `recommend`/`infer` — their `--path` is a project
-            # directory, not this). Every other caller of resolve_one — adapt,
-            # run, log, home, explain, cat, … — has no such flag, so a hint
-            # naming it here earned "unrecognized arguments: --path", exit 2,
-            # from the CLI's own suggestion. `install --path` always works
-            # regardless of which command hit this error, and callers here
-            # resolve an *installed* copy through the lock file before ever
-            # reaching the catalog (see e.g. `_resolve_skill_md`,
-            # `_resolve_skill`), so installing one clears the ambiguity for
+            # `--path` disambiguates for `install` and the four readers —
+            # `cat`, `info`, `preview`, `deps` — and for nothing else
+            # (`recommend`/`infer` take a `--path` that is a project
+            # directory, not this). Other callers of resolve_one — adapt, run,
+            # log, home, explain, … — have no such flag, so the hint names
+            # only commands that take it: `cat --path` to read a copy before
+            # choosing (the step search's next-step line points at), and
+            # `install --path`, which works whichever command hit this error,
+            # since callers resolve an *installed* copy through the lock file
+            # before ever reaching the catalog (see e.g. `_resolve_skill_md`,
+            # `_resolve_skill`) — installing one clears the ambiguity for
             # every command that would otherwise hit it again.
             kinds = {str(e.get("kind") or "skill") for e in matches}
             if len(kinds) == 1:
@@ -1849,18 +1976,19 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                 paths = ", ".join(sorted(
                     "%s (%s)" % (e.get("rel_dir", "?"), e.get("kind") or "skill")
                     for e in matches))
+            # Qualified, always: the bare name with `--path` resolves across
+            # every tap, so when another registry ships it too the suggested
+            # command failed with the cross-tap error — naming the wrong tap
+            # — or, for identical copies, quietly installed the other
+            # registry's.
+            spec = util.shell_arg("%s:%s" % (taps[0], bare))
             raise SameTapAmbiguity(
                 "%r matches %d different %s in %s: %s"
                 % (bare, len(matches), noun, taps[0], paths),
-                # Qualified, always: the bare name with `--path` resolves
-                # across every tap, so when another registry ships it too the
-                # suggested command failed with the cross-tap error — naming
-                # the wrong tap — or, for identical copies, quietly installed
-                # the other registry's.
-                hint="that registry ships one name twice — install one with "
-                     "`boost install %s --path <one of the above>`, then "
-                     "retry; raise it with the tap"
-                     % util.shell_arg("%s:%s" % (taps[0], bare)),
+                hint="that registry ships one name twice — read one with "
+                     "`boost cat %s --path <one of the above>`, or install "
+                     "one with `boost install %s --path <one of the above>` "
+                     "and retry; raise it with the tap" % (spec, spec),
                 bare=bare, qualified="%s:%s" % (taps[0], bare),
                 paths=sorted(str(e.get("rel_dir", "?")) for e in matches))
         # Several taps, one thing. Registries mirror each other constantly, so
@@ -1874,9 +2002,15 @@ def resolve_one(name: str, path: str | None = None) -> dict:
         best = _same_thing(matches)
         if best is not None:
             return best
+        # The example is the copy the user will type, so make it the one
+        # boost would pick between identical bodies: `rag.source_rank`, the
+        # user's own ★ first. `min` is stable, so a tie keeps the first tap
+        # listed. The list keeps its order; only the example moves.
+        from . import rag
+        trusted = min(matches, key=rag.source_rank)["tap"]
         raise BoostError(
             "%r exists in multiple taps: %s" % (name, ", ".join(taps)),
-            hint="qualify it, e.g. `%s:%s`" % (taps[0], bare))
+            hint="qualify it, e.g. `%s:%s`" % (trusted, bare))
     return matches[0]
 
 

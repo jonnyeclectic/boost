@@ -15,6 +15,7 @@ So the pin lives in config.json beside the tap, `update` skips a pinned tap, and
 `--force` is the one way past it — which also drops the pin, because deciding to
 move a tap is deciding to stop holding it still.
 """
+import dataclasses
 import time
 
 import pytest
@@ -388,6 +389,28 @@ class TestOffPin:
         util.rmtree(tap.path)
         monkeypatch.setattr(gitutil, "head_commit", lambda repo: "b" * 40)
         assert registry.off_pin(tap) is None
+
+    def test_a_head_the_caller_resolved_is_not_read_again(
+            self, sandbox, fake_clone, monkeypatch):
+        """doctor reads each clone's HEAD once and hands it to both checks;
+        resolving it again here was 284 of its 755 reads."""
+        tap = self._tap()
+        monkeypatch.setattr(gitutil, "head_commit",
+                            lambda repo: pytest.fail("HEAD read twice"))
+        assert registry.off_pin(tap, head="b" * 40) == "b" * 40
+        assert registry.off_pin(tap, head=SHA.upper()) is None
+        assert registry.off_pin(tap, head="") is None
+
+    def test_a_given_head_does_not_skip_the_gates(self, sandbox, fake_clone,
+                                                  monkeypatch):
+        tap = self._tap()
+        assert registry.off_pin(dataclasses.replace(tap, pin=""),
+                                head="b" * 40) is None
+        monkeypatch.setattr(gitutil, "has_git", lambda: False)
+        assert registry.off_pin(tap, head="b" * 40) is None
+        monkeypatch.setattr(gitutil, "has_git", lambda: True)
+        util.rmtree(tap.path)
+        assert registry.off_pin(tap, head="b" * 40) is None
 
 
 class TestUpdateReturnsAnOffPinClone:

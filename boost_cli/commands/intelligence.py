@@ -1211,6 +1211,11 @@ def cmd_focus(argv: list[str]) -> int:
     ap.add_argument("--status", action="store_true", help="show current focus")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
+    if (not args.clear and len(args.skills) == 1
+            and integrity.listing_word(args.skills[0])):
+        # `focus list` / `focus status` is `--status` unless a skill is
+        # installed under that name; beside other names it is one of them.
+        args.skills, args.status = [], True
 
     state_path = paths.state_dir() / _FOCUS_STATE
     if args.clear:
