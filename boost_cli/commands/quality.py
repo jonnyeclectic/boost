@@ -750,6 +750,13 @@ def cmd_doctor(argv):
     configured = builtin.configured_tap_count()
     tap_ok = 0
     for tap in taps:
+        # A pinned clone's HEAD is read once, for both the off-pin and the
+        # stale-catalog check below. Each read it for itself: 755 reads over
+        # 471 taps, 284 of them a pinned tap's second. It is read exactly
+        # where off_pin used to; `None` (unpinned) leaves stale_commit to
+        # read it only when its cache records a commit.
+        head = (gitutil.head_commit(tap.path) if tap.pin and tap.is_cloned
+                and not tap.is_broken_clone else None)
         if not tap.is_cloned and tap.pin:
             # Doctor reads no network, so it cannot know the pin is gone
             # upstream -- but `boost update` alone failed forever when it
@@ -762,7 +769,7 @@ def cmd_doctor(argv):
             bad("tap", "tap %s not cloned — run `boost update`" % tap.name)
         elif tap.is_broken_clone:
             bad("tap", registry.broken_clone_line(tap.name), wrap=True)
-        elif (head := registry.off_pin(tap)) is not None:
+        elif (moved_to := registry.off_pin(tap, head=head)) is not None:
             # Before the stale-catalog check: its remedy, `heal`, rescans the
             # cache to match the off-pin tree and turns this line green with
             # the clone still on the wrong commit. `update <name>` checks the
@@ -770,8 +777,8 @@ def cmd_doctor(argv):
             bad("tap", "tap %s is pinned at %s but its clone is at %s — run "
                 "`boost update %s` to return it, or `boost update --force %s` "
                 "to follow its default branch"
-                % (tap.name, tap.pin[:7], head[:7], util.shell_arg(tap.name),
-                   util.shell_arg(tap.name)),
+                % (tap.name, tap.pin[:7], moved_to[:7],
+                   util.shell_arg(tap.name), util.shell_arg(tap.name)),
                 wrap=True)
         elif locks := gitutil.stale_locks(tap.path):
             # A killed git's lock fails every update and install in this
@@ -787,7 +794,7 @@ def cmd_doctor(argv):
                 % (tap.name, util.shell_arg(tap.name), " once %s is %s"
                    % (_tilde(cache_block), "moved aside" if cache_moved
                       else "writable") if cache_block else ""), wrap=True)
-        elif (moved := catalog.stale_commit(tap)) is not None:
+        elif (moved := catalog.stale_commit(tap, head=head)) is not None:
             # load_tap serves a cache from another commit as-is, so every
             # lookup answers from the old tree until something rescans it.
             bad("tap", "tap %s catalog is stale (scanned at %s, clone at %s) "
