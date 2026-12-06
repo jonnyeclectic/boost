@@ -306,3 +306,44 @@ class TestSearchReportsTheTruthEndToEnd:
         assert result is not None
         _hits, label = result
         assert "dense" in label, label
+
+
+class TestFusionFillsThePageAfterDedupe:
+    """Fusion cut the list to ``k`` and only then collapsed byte-identical
+    copies, so a page of mirrored registries came back short of ``k`` while
+    BM25 alone had ``k`` distinct rows. ``boost search`` read the short page
+    as everything there was ("220 matches" at ``--limit 60``, from a pool of
+    240), and :func:`rag.retrieve_filtered` read it as the engine running out
+    and stopped widening."""
+
+    @staticmethod
+    def _wire(monkeypatch, n):
+        from boost_cli.core import dense as dense_mod
+        # BM25: n distinct bodies. Dense: the same n bodies, each found in a
+        # mirror tap, so every dense hit is a copy of a BM25 hit at its rank.
+        bm25 = [_hit("s%03d" % i) for i in range(n)]
+        dense_hits = [_hit("s%03d" % i, tap="mirror") for i in range(n)]
+        monkeypatch.setattr(rag, "ready", lambda: True)
+        monkeypatch.setattr(rag, "retrieve", lambda *_a, **_k: list(bm25))
+        monkeypatch.setattr(dense_mod, "ready", lambda: True)
+        monkeypatch.setattr(dense_mod, "retrieve", lambda *_a, **_k: dense_hits)
+        # Fused hits are rebuilt without `content`, so both taps are looked up.
+        monkeypatch.setattr(rag, "content_hashes", lambda: {
+            (tap, "skills/s%03d/SKILL.md" % i): "body-%03d" % i
+            for i in range(n) for tap in ("t", "mirror")})
+
+    @pytest.mark.parametrize("k", [10, 60, 240])
+    def test_a_full_page_of_distinct_rows(self, monkeypatch, k):
+        self._wire(monkeypatch, max(k, rag.RRF_K))
+        hits, label = rag.retrieve_any("q", k=k)
+        assert "hybrid" in label.lower()
+        assert _names(hits) == ["s%03d" % i for i in range(k)]
+
+    def test_the_filtered_pool_widens_past_a_mirrored_page(self, monkeypatch):
+        # 300 distinct rows, of which every 20th passes the filter: 15 pass
+        # in all. A short first page used to stop the widening at 3.
+        self._wire(monkeypatch, 300)
+        keep = (lambda e: int(e["name"][1:]) % 20 == 0)
+        hits, _engine, k = rag.retrieve_filtered("q", k=60, want=15, keep=keep)
+        assert sum(1 for h in hits if keep(h["entry"])) == 15
+        assert k == 960
