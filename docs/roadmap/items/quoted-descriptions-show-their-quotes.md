@@ -7,7 +7,7 @@ category: Catalog · Correctness
 complexity: S
 impact: Medium
 wow: 2
-note: the frontmatter parser reads a quoted value as YAML does, across lines and through its escapes, so 3,699 real descriptions stop showing their own quotes, doubled quotes and \u escapes
+note: the frontmatter parser reads a quoted value as YAML does, across lines and through its escapes, so 3,722 real descriptions stop showing their own quotes, doubled quotes and \u escapes
 order: 394
 owner: fix/frontmatter-multiline-quoted
 pr:
