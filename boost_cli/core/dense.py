@@ -2251,6 +2251,22 @@ def entry_vectors(entry_keys: list[tuple[str, str]],
         con.close()
 
 
+def _live_entries(entries: list[dict] | None,
+                  taps: set[str]) -> dict[tuple[str, str], dict]:
+    """``entry_key -> entry`` for every row a hit may still be served from.
+
+    The filter is load-bearing: the store only syncs on a dense build, so it
+    can hold rows for a file since removed and for a tap since untapped. But
+    with no corpus handed in, only the candidates' own ``taps`` can supply a
+    match, so only those — the configured ones — are read. Reading every
+    catalogue instead (:func:`catalog.all_entries`) was 213 ms of a ~0.95 s
+    hybrid search over 471 taps, to check a pool spanning 56-98 of them.
+    """
+    if entries is None:
+        entries = catalog.tap_entries(taps.__contains__) or []
+    return {entry_key(e): e for e in entries}
+
+
 def retrieve(query: str, k: int = 60, kind: str | None = None,
              entries: list[dict] | None = None) -> list[Hit] | None:
     """Top-k dense hits for ``query``, or None to signal 'fall back to BM25'."""
@@ -2282,8 +2298,7 @@ def retrieve(query: str, k: int = 60, kind: str | None = None,
     finally:
         con.close()
 
-    entries = catalog.all_entries() if entries is None else entries
-    live = {entry_key(e): e for e in entries}
+    live = _live_entries(entries, {meta[0] for meta in by_id.values()})
     best: dict[tuple[str, str], tuple[float, str]] = {}
     # Which embedding won each entry its score. An entry that also matched on
     # a chunk of its own keeps *that* pairing, because `best` only records the
