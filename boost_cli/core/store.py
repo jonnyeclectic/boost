@@ -9607,6 +9607,24 @@ def _repair_source_present(repair: StoreRepair) -> bool:
     return (tap.path / repair.cat_entry.get("skill_md", "")).is_file()
 
 
+#: The remedy for a skill whose tap is configured with no clone: `update`
+#: clones it, and the next `heal` reinstalls from it.
+_RECLONE_HINT = "run `boost update`, then `boost heal`"
+
+
+def _tap_uncloned(tap_name: str) -> bool:
+    """Whether ``tap_name`` is a configured tap with no clone on disk.
+
+    A source in a clone boost has not got is not a source that has gone: a
+    clone deleted by hand, or one an install could not make again (offline),
+    dropped the row as "source gone", and the skill with it for good.
+    """
+    try:
+        return not registry.get(tap_name).is_cloned
+    except BoostError:
+        return False
+
+
 def _lock_source(name: str, tap_name: str, entry: dict,
                  kind: str | None = None) -> tuple[dict | None, str | None]:
     """The catalog entry a repair would reinstall ``name`` from, and a warning.
@@ -9662,6 +9680,12 @@ def plan_missing_store(name: str) -> StoreRepair:
                 "tap", cat_entry=cat_entry, warning=warning,
                 preview="would reinstall %s from %s" % (name, tap_name),
                 applied="reinstalled missing %s from %s" % (name, tap_name))
+        if _tap_uncloned(tap_name):
+            # No clone and no catalogue to plan from, and nothing that says
+            # the source has gone either.
+            msg = _not_restored(name, "tap %s is not cloned" % tap_name,
+                                _RECLONE_HINT)
+            return StoreRepair("declined", msg, msg)
     return StoreRepair(
         "drop",
         preview="would drop %s from the lock (store dir missing, source gone)" % name,
@@ -10407,7 +10431,14 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
             # does the run fall through to the drop. Any other refusal (a
             # capability policy, a store refusing the write) keeps the row:
             # dropping it reported "source gone" over a source in place and
-            # threw away the version, scope and tags the row recorded.
+            # threw away the version, scope and tags the row recorded. So
+            # does a tap clone the install could not make again (offline),
+            # asked after the attempt: a clone that lands without the file
+            # is the evidence the source has gone, and still drops.
+            if (repair.cat_entry is not None
+                    and _tap_uncloned(repair.cat_entry["tap"])):
+                actions.append(_not_restored(name, err.message, _RECLONE_HINT))
+                continue
             if _repair_source_present(repair):
                 actions.append(_not_restored(name, err.message, err.hint))
                 continue
