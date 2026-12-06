@@ -2229,9 +2229,15 @@ def _tool_install(args: dict):
                                               for e in entries}))
     done: list[dict] = []
     skills: list[store.InstallResult] = []
+    # BOOST_NO_MCP_OFFER skips the project .mcp.json write, as `boost install
+    # --local` honours it (pkg._mcp_declined). Unset, None replays what the
+    # lock row recorded, as this path always has.
+    record_mcp = (False if typedvalue.env_flag("BOOST_NO_MCP_OFFER",
+                                               unknown=True) else None)
     for e in entries:
         try:
-            res = store.install(e, scope=scope, base=base)
+            res = store.install(e, scope=scope, base=base,
+                                record_mcp=record_mcp)
         except BoostError as err:
             if e is entry:
                 raise
@@ -2357,6 +2363,14 @@ def _mcp_server_row(res: store.InstallResult, row: dict) -> list[str]:
 
 def _project_mcp_note(res: store.InstallResult, name: str) -> str:
     """What a project install did with one declared server's .mcp.json row."""
+    if res.mcp_skipped and name not in res.mcp_present:
+        # Skipped is not absent: a row the file already held is still there,
+        # and falls through to "already in" below.
+        return "not recorded in this repository's %s (%s)" % (
+            mcpdecl.SIDECAR,
+            "BOOST_NO_MCP_OFFER" if typedvalue.env_flag(
+                "BOOST_NO_MCP_OFFER", unknown=True)
+            else "the project lock records --no-mcp")
     if name in res.mcp_recorded:
         return ("recorded in this repository's %s; commit it to share it"
                 % mcpdecl.SIDECAR)
