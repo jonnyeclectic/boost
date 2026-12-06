@@ -564,6 +564,66 @@ class TestInfoQualifiedName:
         assert "[not installed]" in r.out
         assert re.search(r"latest\s+9\.9\.9", r.out)
 
+    @staticmethod
+    def _installed_tap_dropped_it(monkeypatch):
+        # fixture-tap's HEAD no longer ships brainstorming (removed upstream,
+        # then `update --taps-only`); rival-tap's copy, given a category so
+        # its absence below is a real check, is the only row left.
+        from boost_cli.core import catalog as core_catalog
+        real_all_entries = core_catalog.all_entries
+
+        def dropped():
+            rows = []
+            for e in real_all_entries():
+                if e.get("name") == "brainstorming":
+                    if e.get("tap") == "fixture-tap":
+                        continue
+                    e = dict(e, category="rival-category")
+                rows.append(e)
+            return rows
+
+        monkeypatch.setattr(core_catalog, "all_entries", dropped)
+
+    def test_an_installed_skill_is_never_described_by_another_taps_row(
+            self, boost, rival_tap, monkeypatch):
+        # Installed 1.4.0 from fixture-tap. With that tap's row gone, the card
+        # fell back to rival-tap's: "update available" to 9.9.9, its text as
+        # "upstream" and its category, all under "tap fixture-tap". boost_info
+        # answers from the installed tap's row or none.
+        boost("install", "fixture-tap:brainstorming")
+        self._installed_tap_dropped_it(monkeypatch)
+        r = boost("info", "brainstorming")
+        assert "9.9.9" not in r.out
+        assert "update available" not in r.out
+        assert not re.search(r"^\s*latest\s", r.out, re.M)
+        assert "upstream" not in r.out
+        assert "A rival ideation skill" not in r.out
+        assert "rival-category" not in r.out
+        assert "[installed]" in r.out
+        assert re.search(r"version\s+1\.4\.0", r.out)
+        assert re.search(r"tap\s+fixture-tap", r.out)
+        assert "Structured ideation" in r.out
+        data = json.loads(boost("info", "brainstorming", "--json").out)
+        assert data["latest"] is None
+        assert data["category"] is None
+        assert data["upstream_description"] is None
+        assert data["tap"] == "fixture-tap"
+        assert data["installed"]["version"] == "1.4.0"
+
+    def test_a_lock_naming_no_tap_still_takes_the_first_skill_row(
+            self, boost, rival_tap, monkeypatch):
+        # An older lock recorded no tap: there is nothing to narrow by, so the
+        # first skill row is still the best description there is.
+        from boost_cli.core import lockfile
+        boost("install", "fixture-tap:brainstorming")
+        data = lockfile.read()
+        data["skills"]["brainstorming"].pop("tap", None)
+        lockfile.write(data)
+        self._installed_tap_dropped_it(monkeypatch)
+        data = json.loads(boost("info", "brainstorming", "--json").out)
+        assert data["latest"] == "9.9.9"
+        assert data["category"] == "rival-category"
+
     def test_unknown_skill_in_a_real_tap_still_errors(self, boost, rival_tap):
         r = boost("info", "rival-tap:definitely-nope", expect=1)
         assert "no skill named" in r.err

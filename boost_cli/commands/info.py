@@ -782,10 +782,15 @@ def cmd_info(argv):
         # Describe the copy that is installed: a tap can ship one name twice
         # -- two skill copies, or a skill and a workflow -- and the first
         # same-tap row showed the other item's description beside this one's
-        # `source`. Only a skill row can describe an installed skill.
-        cat = (catalog.installed_row(matches, "skill", lock or plock or {})
-               or next((e for e in matches
-                        if (e.get("kind") or "skill") == "skill"), None))
+        # `source`. Only a skill row can describe an installed skill, and only
+        # one from the installed tap: another tap's homonym made the card
+        # report its version as "update available" and its text as upstream.
+        # A lock with no tap (older format) has nothing to narrow by.
+        rec = lock or plock or {}
+        cat = (catalog.installed_row(matches, "skill", rec)
+               or (None if rec.get("tap") else
+                   next((e for e in matches
+                         if (e.get("kind") or "skill") == "skill"), None)))
     else:
         cat = catalog.resolve_one(args.name)   # raises if unknown anywhere
     # `lock`/`plock` only ever hold a *skill* lock entry (they read the
@@ -1057,7 +1062,11 @@ def cmd_cat(argv):
     ap.add_argument("--raw", action="store_true", help="no styling even on a TTY")
     _add_path_flag(ap, "read")
     args = ap.parse_args(argv)
-    text, _kind, _lock, _cat = _resolve_text(args.name, args.path)
+    # Mapped as `boost info` maps it, so a slugged install (`c++-helper`,
+    # stored as `c--helper`) is read from its installed copy, as boost_read
+    # reads it, not from the tap's current file.
+    text, _kind, _lock, _cat = _resolve_text(
+        catalog.addressable_qualified(args.name), args.path)
     if args.raw or not sys.stdout.isatty():
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
         return 0

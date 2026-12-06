@@ -257,11 +257,23 @@ def cmd_search(argv):
         out.warn("--skills-sh is ignored with --json (its output is a list "
                  "of local hits)", wrap=True, stream=sys.stderr)
     if not scored:
+        # The final miss below, on a machine holding only boost's own tap
+        # (which the no-taps error counts): the search read two built-in
+        # items, so it is a setup state, as mcp.no_results says, not a miss
+        # to take to GitHub. One test for both outputs, so they agree.
+        setup_state = (not ignored and not (dropped and not rag.tokenize(query))
+                       and not matched_before_filter and not scoped
+                       and not builtin.configured_tap_count())
+        untapped = ("no matches for %r — nothing is tapped yet, so only "
+                    "boost's own built-in items were searched" % query)
         if args.as_json:
             print(json.dumps([]))
             _warn_dropped_terms(dropped)
             if ignored:
                 out.warn("no searchable terms in %r — %s" % (query, _IGNORED_RULE),
+                         wrap=True, stream=sys.stderr)
+            if setup_state:
+                out.warn("%s; %s" % (untapped, config.setup_hint()),
                          wrap=True, stream=sys.stderr)
             return 0
         if ignored:
@@ -289,9 +301,15 @@ def cmd_search(argv):
             # cap, so a match in the category may sit past it, and "it
             # matches outside that category" would be a claim about the
             # whole catalogue made from one page of it.
+            # Narrowed before ranking, every one of those matches came from
+            # the scope, so it names the scope and only --category failed.
             print(out.empty_state(
-                "none of the top %d matches for %r are %s"
-                % (matched_before_filter, query, _filter_words(args)),
+                "none of the top %d matches for %s are %s"
+                % (matched_before_filter,
+                   "%r %s" % (query, _source_words(args)) if scoped
+                   else repr(query),
+                   "in category %r" % args.category if scoped
+                   else _filter_words(args)),
                 "narrow the query so those items rank higher, or drop %s"
                 % ("--category" if scoped else _filter_flags(args))))
             _note_dropped_terms(dropped)
@@ -315,6 +333,9 @@ def cmd_search(argv):
             print(out.empty_state(
                 "no matches for %r %s" % (query, _filter_words(args)),
                 "drop %s to widen the search" % _source_flags(args)))
+            _note_dropped_terms(dropped)
+        elif setup_state:
+            print(out.empty_state(untapped, config.setup_hint()))
             _note_dropped_terms(dropped)
         else:
             # The standardized ○/→ empty state, so "nothing here" reads the same
@@ -499,14 +520,16 @@ def _search_filter(args):
 
 def _filter_words(args) -> str:
     """The active filters as a phrase: "in category 'x' from tap 'y'"."""
-    parts = []
-    if args.category:
-        parts.append("in category %r" % args.category)
-    if args.tap:
-        parts.append("from tap %r" % args.tap)
-    if args.owner:
-        parts.append("by owner %r" % args.owner)
-    return " ".join(parts)
+    return " ".join(filter(None, (
+        "in category %r" % args.category if args.category else "",
+        _source_words(args))))
+
+
+def _source_words(args) -> str:
+    """The source filters as a phrase: "from tap 'y' by owner 'z'"."""
+    return " ".join(filter(None, (
+        "from tap %r" % args.tap if args.tap else "",
+        "by owner %r" % args.owner if args.owner else "")))
 
 
 def _any_entry(_entry: dict) -> bool:
