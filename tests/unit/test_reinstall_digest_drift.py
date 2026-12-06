@@ -93,6 +93,21 @@ class TestReinstall:
         with pytest.raises(AlreadyInstalled):
             store.install(_entry(kind))
 
+    def test_check_existing_says_the_same(self, tap, kind):
+        """`boost_install` (MCP) and `browse` decide on check_existing."""
+        store.install(_entry(kind))
+        _drift(kind)
+        with pytest.raises(AlreadyInstalled):
+            store.check_existing(_entry(kind))
+
+    def test_nothing_is_written(self, tap, kind):
+        store.install(_entry(kind))
+        _drift(kind)
+        row = GET[kind](ITEMS[kind][1])
+        with pytest.raises(AlreadyInstalled):
+            store.install(_entry(kind))
+        assert GET[kind](ITEMS[kind][1]) == row
+
     def test_a_changed_file_is_still_refused(self, tap, kind):
         store.install(_entry(kind))
         changed = _edit_upstream(tap, kind)

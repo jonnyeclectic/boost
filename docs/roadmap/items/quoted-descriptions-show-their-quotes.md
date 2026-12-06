@@ -36,5 +36,18 @@ new parser: 3,722 descriptions and 7 other fields change, every one from its wri
 to its YAML reading, no changed value still starts with a quote, and nothing else differs.
 <code>CACHE_FORMAT</code> 13 rescans existing caches so the fix reaches them without a re-tap.
 
+The rescan also changes the content digest of every item whose reading changed, and the
+lock compares an unversioned re-install by that digest. Measured on a fixture installed
+by the old parser: <code>boost install</code> of the same unversioned skill, rule or
+workflow went from "already installed" (exit 0) to an error (exit 1) that only
+<code>boost reinstall</code> cleared, while <code>boost outdated</code> called it up to
+date. When the digests are all that differ, the refusal now asks what
+<code>outdated</code> asks (the rule or workflow file still hashing to the lock, the skill's
+tap at its install commit or its tree as installed), writes nothing, and never fetches: a
+skill tree that <code>boost compact</code> took off disk keeps the refusal.
+
 <b>Not covered.</b> A blank line inside a quoted value joins with a space where YAML keeps a
-line break, because every reader of a description shows it on one line.
+line break, because every reader of a description shows it on one line. <code>boost info</code> on an
+installed rule or workflow from an affected tap shows an <code>upstream</code> line beside
+its description until it is reinstalled, because the store copy still holds the old
+reading.
