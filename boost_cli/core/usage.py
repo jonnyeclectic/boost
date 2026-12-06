@@ -43,6 +43,7 @@ import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from itertools import starmap
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
@@ -63,6 +64,7 @@ DAY_MS = 86_400_000
 MIN_MS = 10**12
 #: The largest one that renders as a date (9999-12-31T23:59:59.999Z).
 MAX_MS = 253_402_300_799_999
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 #: The largest config file read. Parsing costs about three times the file's
 #: size in memory, on every ``doctor`` run; a real one is a few MB.
 MAX_BYTES = 64 * 1024 * 1024
@@ -395,7 +397,10 @@ def doctor_note(skills: Mapping[str, object], profs: Sequence[Profile],
 
 
 def _iso(ms: int) -> str:
-    return util.iso_from_epoch(ms / 1000)
+    """``ms`` in :func:`util.now_iso`'s format, by arithmetic rather than
+    the platform clock: Windows' ``fromtimestamp`` raises past year 3000,
+    and :data:`MAX_MS` admits year 9999."""
+    return (_EPOCH + timedelta(milliseconds=ms)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def age_cell(since: int | None, now: int) -> str:
