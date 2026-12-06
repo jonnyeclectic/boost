@@ -103,11 +103,28 @@ def test_check_existing_says_the_same(item, scope):
         store.check_existing(entry, **scope)
 
 
+def _changed_upstream(entry: dict) -> dict:
+    """``entry`` after a real upstream edit, committed and rescanned: a
+    different digest alone no longer reads as a changed body
+    (store.upstream_unchanged, test_reinstall_digest_drift.py)."""
+    tap = registry.get(entry["tap"])
+    f = tap.path / entry["skill_md"]
+    f.write_text(f.read_text(encoding="utf-8") + "an edit\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "user.email=t@t.test", "-c", "user.name=t",
+                    "commit", "-qam", "edit"], cwd=tap.path, check=True,
+                   capture_output=True)
+    catalog.rebuild_tap(tap)
+    [changed] = [e for e in catalog.find(entry["name"])
+                 if e.get("kind") == entry.get("kind")]
+    assert changed["content"] != entry["content"]
+    return changed
+
+
 def test_a_changed_body_is_refused(item, scope):
     entry, _get, _put = item
     store.install(entry, **scope)
     with pytest.raises(BoostError) as ei:
-        store.install({**entry, "content": "0" * 16}, **scope)
+        store.install(_changed_upstream(entry), **scope)
     assert type(ei.value) is BoostError
     assert ei.value.message == "%s is already installed" % entry["name"]
 

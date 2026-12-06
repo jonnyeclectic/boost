@@ -1719,11 +1719,11 @@ def _tool_search(args: dict):
     why = catalog.unmatched_source(tap, owner, (t.name for t in taps))
     if why and taps:
         return why + " — boost_list's tap names, or omit the filter", True
-    keep = catalog.source_filter(tap, owner)
     # The corpus itself is narrowed, not the ten results: filtering a page of
-    # ten afterwards could return none of a tap's matches.
-    scope = None if keep is None else [
-        e for t in taps if keep(t.name) for e in catalog.load_tap(t)]
+    # ten afterwards could return none of a tap's matches. The CLI's --tap
+    # narrows through the same function, so the two answer alike.
+    keep = catalog.source_filter(tap, owner)
+    scope = catalog.source_scope(tap, owner)
     rag.ensure()  # build the full-content index on first use (BM25 by default)
     # smart=True is stated, not inherited. It is `rag.search`'s default, so this
     # path was spending an LLM call per search by accident of a signature —

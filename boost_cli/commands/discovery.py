@@ -186,24 +186,38 @@ def cmd_search(argv):
     engine = ""
     hit_cap = False
     k = 0
+    # Whether --tap/--owner narrowed the corpus before ranking (the index
+    # path), rather than the page after it (the substring floor). Narrowed,
+    # an empty page says nothing about the taps outside the scope, and a
+    # page the filters emptied was emptied by --category alone.
+    scoped = False
     if use_rag:
         # retrieve_any, not retrieve: this picks the dense backend when one is
         # built and floors to BM25 otherwise, so the CLI and the MCP server
         # answer from the same engine instead of the CLI being BM25-only.
         k = max(60, args.limit * 4)
-        keep = _search_filter(args)
-        if keep is not None:
+        # --tap/--owner narrow the corpus before ranking, as MCP boost_search
+        # does: filtering the ranked page afterwards dropped a tap's copy of a
+        # file mirrored elsewhere (the dedupe kept the other copy) and widened
+        # round after round to find the tap in a global dense pool.
+        scope = catalog.source_scope(args.tap, args.owner)
+        scoped = scope is not None
+        keep = _category_filter(args)
+        if keep is not None or scoped:
             # Widen until --limit rows survive the filter: filtering one
             # page of `k` returned 10 of a category's 20 matches against a
-            # --limit of 15, the rest sitting past the cut unmentioned.
+            # --limit of 15, the rest sitting past the cut unmentioned. A
+            # scope widens too: a dense pass over the whole store can hold
+            # none of a tap's rows in its first pool.
             hits, engine, k, more = rag.retrieve_filtered(
-                query, k=k, want=args.limit, keep=keep,
+                query, k=k, want=args.limit, keep=keep or _any_entry,
+                entries=scope,
                 collapse_near_duplicates=args.collapse_dupes)
         else:
             report: dict = {}
             hits, engine = rag.retrieve_any(
-                query, k=k, collapse_near_duplicates=args.collapse_dupes,
-                report=report)
+                query, k=k, entries=scope,
+                collapse_near_duplicates=args.collapse_dupes, report=report)
             more = bool(report.get("more", len(hits or ()) >= k))
         hits = hits or []
         # Whether matches may sit past the page, from the engines rather
@@ -279,7 +293,7 @@ def cmd_search(argv):
                 "none of the top %d matches for %r are %s"
                 % (matched_before_filter, query, _filter_words(args)),
                 "narrow the query so those items rank higher, or drop %s"
-                % _filter_flags(args)))
+                % ("--category" if scoped else _filter_flags(args))))
             _note_dropped_terms(dropped)
         elif matched_before_filter:
             # The query matched; only the filter emptied the list. "no
@@ -288,10 +302,19 @@ def cmd_search(argv):
             print(out.empty_state(
                 "no matches for %r %s" % (query, _filter_words(args)),
                 "it matches outside that %s — drop %s%s"
-                % ("filter" if args.tap or args.owner else "category",
-                   _filter_flags(args),
+                % ("filter" if (args.tap or args.owner) and not scoped
+                   else "category",
+                   "--category" if scoped else _filter_flags(args),
                    ", or `boost browse --categories` lists them"
                    if args.category else "")))
+            _note_dropped_terms(dropped)
+        elif scoped:
+            # Nothing in the taps the filter selected matched, and the rest of
+            # the catalogue was never searched: neither "it matches outside"
+            # nor `boost discover` (GitHub, not these taps) would be known.
+            print(out.empty_state(
+                "no matches for %r %s" % (query, _filter_words(args)),
+                "drop %s to widen the search" % _source_flags(args)))
             _note_dropped_terms(dropped)
         else:
             # The standardized ○/→ empty state, so "nothing here" reads the same
@@ -452,13 +475,20 @@ def _skills_sh_section(query: str, args) -> None:
         out.info(line if i else out.role(line, "muted"))
 
 
+def _category_filter(args):
+    """The --category predicate, or None if unset."""
+    if not args.category:
+        return None
+    categories = _tap_categories()
+    return lambda e: catalog.matches_category(e, args.category, categories)
+
+
 def _search_filter(args):
     """One predicate for --category, --tap and --owner, or None if unset."""
     tests = []
-    if args.category:
-        categories = _tap_categories()
-        tests.append(lambda e: catalog.matches_category(
-            e, args.category, categories))
+    category = _category_filter(args)
+    if category is not None:
+        tests.append(category)
     source = catalog.source_filter(args.tap, args.owner)
     if source is not None:
         tests.append(lambda e: source(str(e.get("tap") or "")))
@@ -477,6 +507,18 @@ def _filter_words(args) -> str:
     if args.owner:
         parts.append("by owner %r" % args.owner)
     return " ".join(parts)
+
+
+def _any_entry(_entry: dict) -> bool:
+    """`retrieve_filtered`'s ``keep`` for a scope with no --category."""
+    return True
+
+
+def _source_flags(args) -> str:
+    """The source flags to drop when nothing in the scope matched: dropping
+    --category returns the same empty page."""
+    return " or ".join(f for f, v in (("--tap", args.tap),
+                                      ("--owner", args.owner)) if v)
 
 
 def _filter_flags(args) -> str:

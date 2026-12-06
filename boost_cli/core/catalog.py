@@ -88,7 +88,11 @@ from . import (
 #        `src/agents/AGENTS.md`) is dropped, a lowercase `changelog.md` or
 #        `security.md` command is an item again, and so is any doc-named file
 #        whose frontmatter describes an item (`commands/sc/index.md`)
-CACHE_FORMAT = 12
+#  13 -- `frontmatter` reads a quoted value as YAML does: one that goes on
+#        past its first line is joined and unquoted, `''` and every
+#        double-quoted escape are decoded, so 3,599 descriptions that showed
+#        their own quotes, and 366 that showed `''`, read as written
+CACHE_FORMAT = 13
 # A cache is also stale when the tap's curated category has moved since it was
 # written: `category` falls back to that value at scan time, so recategorising
 # a registry in `registries.json` reached no machine that had already tapped it
@@ -1367,6 +1371,23 @@ def source_filter(tap: str | None = None, owner: str | None = None
         return ((not tap or tap_matches(name, tap))
                 and (not owner or owner_matches(name, owner)))
     return keep
+
+
+def source_scope(tap: str | None = None, owner: str | None = None,
+                 ) -> list[dict] | None:
+    """Every row of the taps ``--tap``/``--owner`` select, or None if neither.
+
+    The corpus a narrowed search ranks, for the CLI and MCP alike. Ranking the
+    whole catalogue and filtering the page afterwards loses rows twice over:
+    a tap's copy of a file mirrored in a better-sourced tap is folded into that
+    copy by the dedupe and then dropped by the filter, and the dense pool
+    holds only the share of the tap that sat in the store's nearest rows.
+    ``[]`` when the taps selected hold nothing.
+    """
+    keep = source_filter(tap, owner)
+    if keep is None:
+        return None
+    return tap_entries(keep) or []
 
 
 def unmatched_source(tap: str | None, owner: str | None,

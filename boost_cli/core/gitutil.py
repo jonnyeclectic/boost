@@ -608,19 +608,36 @@ def materialize(repo: Path, rel_dir: str) -> None:
     degrading to a silently incomplete copy is the bug this function exists to
     prevent.
     """
-    rel = rel_dir.strip("/")
-    if rel in ("", "."):
-        rel = "."
-        patterns = ["/*"]
-    else:
-        patterns = ["/%s/*" % sparse_escape(form) for form in _spellings(rel)]
-    have = _sparse_list(repo)
-    if have is not None and all(p in have for p in patterns):
-        return
-    if not is_sparse(Path(repo)):
+    rel, patterns = _dir_patterns(rel_dir)
+    if is_materialized(repo, rel_dir):
         return
     _sparse_add(Path(repo), patterns, rel)
     _require_checked_out(Path(repo), rel)
+
+
+def _dir_patterns(rel_dir: str) -> tuple[str, list[str]]:
+    """``(rel, patterns)``: the cone patterns that check out all of
+    ``rel_dir``, ``rel`` being the path :func:`materialize` reports."""
+    rel = rel_dir.strip("/")
+    if rel in ("", "."):
+        return ".", ["/*"]
+    return rel, ["/%s/*" % sparse_escape(form) for form in _spellings(rel)]
+
+
+def is_materialized(repo: Path, rel_dir: str) -> bool:
+    """Whether all of ``rel_dir`` is already on disk: :func:`materialize`
+    would return without touching git, so reading it costs no fetch.
+
+    For a caller that may read a skill's tree but must not widen the cone
+    to do it. A widened cone checks the new paths out, and on a blobless
+    clone that downloads them. `boost compact` narrows a clone back to the
+    Markdown cone, which un-materializes every installed skill.
+    """
+    _rel, patterns = _dir_patterns(rel_dir)
+    have = _sparse_list(repo)
+    if have is not None and all(p in have for p in patterns):
+        return True
+    return not is_sparse(Path(repo))
 
 
 #: Passed to every git call that writes or reads a sparse pattern or an index

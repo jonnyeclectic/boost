@@ -102,7 +102,8 @@ class TestTapFilter:
                   "--tap", "extra-tap")
         assert ("no matches for 'workflow' in category 'testing' from tap "
                 "'extra-tap'" in r.out)
-        assert "drop --category or --tap" in r.out
+        # Nothing in the tap matched, so only --tap widens the search.
+        assert "drop --tap to widen the search" in r.out
 
 
 class TestOwnerFilter:
@@ -136,6 +137,15 @@ def _args(**kw):
 
 _ROWS = ({"tap": "acme/one"}, {"tap": "acme/two"}, {"tap": "zed/one"},
          {"tap": "local"})
+
+
+@pytest.mark.parametrize(("kw", "want"), [
+    ({"tap": "t"}, "--tap"), ({"owner": "acme"}, "--owner"),
+    ({"tap": "t", "owner": "acme", "category": "testing"}, "--tap or --owner"),
+])
+def test_the_source_flags_leave_the_category_out(kw, want):
+    from boost_cli.commands import discovery
+    assert discovery._source_flags(_args(**kw)) == want
 
 
 class TestSearchFilter:
@@ -283,3 +293,142 @@ class TestMcpSearch:
         props = spec["inputSchema"]["properties"]
         assert props["tap"]["type"] == props["owner"]["type"] == "string"
         assert spec["inputSchema"]["required"] == ["query"]
+
+
+MIRRORED = ("---\nname: mirror-me\ndescription: Lint commit messages before "
+            "a push\n---\n\n# mirror-me\n\nThe same file in two registries.\n")
+
+
+@pytest.fixture()
+def mirrored(boost, tmp_path):
+    """Two uncurated taps holding one skill byte for byte. `aaa-tap` wins
+    the byte-identical dedupe's tie (same score, then name, then tap), so
+    a search of the whole catalogue shows its copy and never `zzz-tap`'s."""
+    for tap in ("aaa-tap", "zzz-tap"):
+        root = tmp_path / tap
+        d = root / "skills" / "mirror-me"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(MIRRORED, encoding="utf-8")
+        for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "s"]):
+            subprocess.run(["git", "-c", "user.email=t@t.test", "-c",
+                            "user.name=t", *argv], cwd=root, check=True,
+                           capture_output=True)
+        boost("tap", root)
+    return "zzz-tap"
+
+
+class TestAMirroredCopyIsTheTapsOwn:
+    """--tap narrows the corpus before the dedupe, not the page after it.
+
+    Filtering afterwards folded the tap's copy into the other tap's and then
+    dropped that one: on a real install, `--tap JetBrains/skills "web design
+    guidelines"` showed neither of the tap's own `web-design-guidelines`.
+    """
+
+    def test_unfiltered_shows_one_copy(self, boost, mirrored):
+        r = boost("search", "lint commit messages", "--json")
+        rows = [e for e in json.loads(r.out) if e["name"] == "mirror-me"]
+        assert [e["tap"] for e in rows] == ["aaa-tap"]
+
+    def test_the_cli_finds_the_taps_copy(self, boost, mirrored):
+        r = boost("search", "lint commit messages", "--tap", mirrored,
+                  "--json")
+        assert [(e["name"], e["tap"]) for e in json.loads(r.out)] == [
+            ("mirror-me", mirrored)]
+
+    def test_with_a_category_too(self, boost, mirrored, monkeypatch):
+        """--category takes the widening path; the scope still applies."""
+        monkeypatch.setattr(catalog, "matches_category",
+                            lambda e, c, cats=None: True)
+        r = boost("search", "lint commit messages", "--tap", mirrored,
+                  "--category", "git", "--json")
+        assert [(e["name"], e["tap"]) for e in json.loads(r.out)] == [
+            ("mirror-me", mirrored)]
+
+    def test_mcp_answers_alike(self, mirrored):
+        from boost_cli.commands import configuration
+        text, err = configuration._tool_search(
+            {"query": "lint commit messages", "tap": mirrored})
+        assert err is False
+        assert "mirror-me" in text and mirrored in text
+
+
+class TestSourceScope:
+    def test_no_filter_is_none(self):
+        assert catalog.source_scope() is None
+
+    def test_the_taps_rows(self, two_taps):
+        rows = catalog.source_scope(tap="extra-tap")
+        assert {e["tap"] for e in rows} == {"extra-tap"}
+        assert {e["name"] for e in rows} == {"react-patterns", "python-style"}
+
+    def test_a_tap_that_holds_nothing_is_an_empty_scope(self, monkeypatch):
+        """Not None: None means "no filter", and the search would rank the
+        whole catalogue for a tap that has nothing in it."""
+        monkeypatch.setattr(catalog, "tap_entries", lambda keep: [])
+        assert catalog.source_scope(tap="empty/tap") == []
+
+
+class TestScopedEmptyStates:
+    """Narrowed before ranking, an emptied page was emptied by --category."""
+
+    def _flat(self, r):
+        return " ".join(r.out.split())
+
+    def test_a_category_that_empties_a_matching_tap(self, boost, two_taps):
+        r = boost("search", "commit", "--tap", "extra-tap",
+                  "--category", "testing")
+        flat = self._flat(r)
+        assert ("no matches for 'commit' in category 'testing' from tap "
+                "'extra-tap'" in flat)
+        assert "it matches outside that category — drop --category" in flat
+        assert "--category or --tap" not in flat
+
+    def test_past_the_cap_only_the_category_is_named(self, boost, two_taps,
+                                                     monkeypatch):
+        from boost_cli.core import rag
+        real = rag.retrieve_filtered
+
+        def capped(*a, **k):
+            hits, engine, kk, _more = real(*a, **k)
+            return hits, engine, kk, True
+        monkeypatch.setattr(rag, "retrieve_filtered", capped)
+        r = boost("search", "commit", "--tap", "extra-tap",
+                  "--category", "testing")
+        flat = self._flat(r)
+        assert "none of the top" in flat
+        assert "or drop --category" in flat
+        assert "--category or --tap" not in flat
+
+    def test_nothing_in_the_tap_names_only_the_tap(self, boost, two_taps):
+        """Nothing in the tap matched, so dropping --category returns the
+        same empty page: only the source flag widens the search."""
+        r = boost("search", "jira", "--tap", "extra-tap",
+                  "--category", "testing")
+        flat = self._flat(r)
+        assert "drop --tap to widen the search" in flat
+        assert "--category or --tap" not in flat
+
+
+class TestANarrowedSearchWidens:
+    """A narrowed search the global dense pass answered (a store that is not
+    quantized, or a scope past dense.SCOPE_EXACT_MAX) can find none of the
+    scope's rows in the store's nearest pool. The engine says a larger k
+    reaches further, and the search must ask, with or without --category."""
+
+    def test_without_a_category(self, boost, two_taps, monkeypatch):
+        from boost_cli.core import rag
+        asked = []
+
+        def far(query, k=60, entries=None, report=None, **_kw):
+            asked.append(k)
+            hits = [{"entry": e, "score": 1.0, "snippet": ""}
+                    for e in entries or () if e["name"] == "python-style"]
+            if report is not None:
+                report.update(more=True, widen=k < 960)
+            return (hits if k >= 960 else []), "hybrid RRF (BM25 + dense)"
+        monkeypatch.setattr(rag, "retrieve_any", far)
+        r = boost("search", "代码审查", "--tap", "extra-tap")
+        assert "python-style" in r.out
+        assert asked == [60, 240, 960]
+

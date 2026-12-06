@@ -2096,7 +2096,8 @@ def deduplicate() -> dict | None:
 
 
 def _expand(con: sqlite3.Connection, ranked: list[tuple[int, float, bytes]],
-            pool: int) -> list[tuple[int, float, bytes]]:
+            pool: int, taps: list[str] | None = None,
+            ) -> list[tuple[int, float, bytes]]:
     """Turn ranked *vectors* into the ranked *chunk rows* that name them.
 
     One vector now backs many chunks, so this is where the store's compression
@@ -2113,18 +2114,24 @@ def _expand(con: sqlite3.Connection, ranked: list[tuple[int, float, bytes]],
     On a store that predates the relation :func:`_vid_col` reads ``id``, each
     vector has exactly one chunk, and both bounds are no-ops — the same rows
     the previous shape returned.
+
+    ``taps`` narrows the chunks to those taps *before* the cap picks its
+    three, for :func:`_knn_scoped`: a vector behind 1,464 chunks in two taps
+    otherwise keeps its three lowest ids, and a scope holding the 4th has none.
     """
     if not ranked:
         return []
     col = _vid_col(con)
     ids = [vid for vid, _d, _k in ranked]
     holes = ",".join("?" * len(ids))
+    scope = "" if taps is None else " AND tap IN (%s)" % ",".join("?" * len(taps))
     per_vector: dict[int, list[int]] = {}
     for cid, vid in con.execute(
-            "SELECT id, vid FROM (SELECT id AS id, %s AS vid, ROW_NUMBER() "  # noqa: S608  column name from _vid_col; ids are bound
+            "SELECT id, vid FROM (SELECT id AS id, %s AS vid, ROW_NUMBER() "  # noqa: S608  column name from _vid_col; ids and taps are bound
             "OVER (PARTITION BY %s ORDER BY id) AS rn FROM chunks "
-            "WHERE %s IN (%s)) WHERE rn <= ?"
-            % (col, col, col, holes), (*ids, MAX_PER_VECTOR)):
+            "WHERE %s IN (%s)%s) WHERE rn <= ?"
+            % (col, col, col, holes, scope),
+            (*ids, *(taps or ()), MAX_PER_VECTOR)):
         per_vector.setdefault(vid, []).append(cid)
     out: list[tuple[int, float, bytes]] = []
     for vid, dist, vkey in ranked:
@@ -2228,6 +2235,118 @@ def _knn(con: sqlite3.Connection, qblob: bytes, pool: int,
     return _expand(con, ranked, pool)
 
 
+#: The most chunks :func:`retrieve` scores exactly for a caller that narrows
+#: the corpus (``entries``: ``--tap``, ``--owner``, MCP ``tap``/``owner``).
+#: Above it the scope is searched like the whole store and its rows filtered
+#: out of the answer, as before. Measured in :func:`_knn_scoped`'s docstring.
+SCOPE_EXACT_MAX = 65536
+
+
+def _scope_size(con: sqlite3.Connection, taps: list[str], cap: int) -> int:
+    """How many chunks ``taps`` hold, counted no further than ``cap``.
+
+    A bounded probe on the ``chunks_tap`` index. ``COUNT(*)`` over the scope
+    would read every row of a large tap only to learn it is too large.
+    Measured at 1.3-1.8 ms for every tap of a 487-tap store at once.
+    """
+    return int(con.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM chunks WHERE tap IN (%s) LIMIT ?)"  # noqa: S608  interpolates only `?` placeholders
+        % ",".join("?" * len(taps)), (*taps, cap)).fetchone()[0])
+
+
+def _narrows(con: sqlite3.Connection, taps: list[str]) -> bool:
+    """Whether the store holds a chunk outside ``taps``.
+
+    `boost chat` hands :func:`retrieve` every entry it knows. That scope is the
+    whole store, and scoring it exactly would trade the two-stage pass for a
+    full scan to answer the same question. Called only once the scope is
+    known to be small, so a store it covers is small too and the probe is
+    bounded by :data:`SCOPE_EXACT_MAX`.
+    """
+    return con.execute(
+        "SELECT 1 FROM chunks WHERE tap NOT IN (%s) LIMIT 1"  # noqa: S608  interpolates only `?` placeholders
+        % ",".join("?" * len(taps)), taps).fetchone() is not None
+
+
+#: Embeddings hashed per round trip while :func:`_knn_scoped` thins its ranking.
+_HASH_BATCH = 512
+
+
+def _knn_scoped(con: sqlite3.Connection, qblob: bytes, pool: int,
+                taps: list[str], reach: dict | None = None,
+                ) -> list[tuple[int, float, bytes]]:
+    """:func:`_knn` over the chunks of ``taps`` only, every vector scored exactly.
+
+    A global KNN filtered afterwards answers a narrowed search with whatever
+    of the scope sat in the store's nearest ``pool``: two of a tap's rows, or
+    none, and ``retrieve_filtered`` widened round after round to find more,
+    re-embedding the query each time. Scoring the scope's own vectors is exact
+    and finishes in one pass, so ``reach`` reports ``end`` once the scope's
+    vectors are all ranked.
+
+    It keeps :data:`VEC0_K_MAX` vectors at most, as :func:`_knn` does, and
+    reports ``clamped`` when that is less than ``pool``. Not for the same
+    reason: every vector id it keeps is bound into :func:`_expand`'s ``IN``
+    and every chunk id into ``retrieve``'s, and `retrieve_filtered` widens
+    ``k`` to 16,384, a pool of 131,072. Unclamped, a 55,997-chunk scope at a
+    pool of 40,000 raised "too many SQL variables" (SQLite's limit: 32,766).
+
+    The thinning is :func:`_knn`'s, applied inside the scope: at most
+    :data:`MAX_PER_VECTOR` per byte-identical embedding, and per vector the
+    scope's own chunks (:func:`_expand` with ``taps``).
+
+    Measured on a 2,717,866-chunk, 384-d store over 487 taps (chunks per tap:
+    median 348, p90 2,461, p99 17,773; one tap of 102,716 is past
+    :data:`SCOPE_EXACT_MAX`). This call alone: 0.2-0.7 s on a cold cache up to
+    31,417 chunks and 4.15 s at 55,997, and at most 0.06 s warm, against
+    0.33 s for a warm whole-store pass. End to end, `boost search --tap`, warm:
+    JetBrains/skills (1,184 chunks) 3.53 s -> 0.50 s, trailofbits/skills on
+    a CJK query 2.44 s -> 0.51 s with 15 rows where it found 6, the
+    55,997-chunk tap 2.10 s -> 0.61 s, `--owner trailofbits` 0.98 s -> 0.48 s.
+    An unnarrowed search does not come here, and its output is byte-identical.
+    """
+    col = _vid_col(con)
+    holes = ",".join("?" * len(taps))
+    # Distances first, without the blobs: the sort then holds 16 bytes a row,
+    # not a whole embedding. Blobs are read again below only for the rows the
+    # walk reaches, to hash them.
+    scored = con.execute(
+        "SELECT r.id, vec_distance_cosine(r.embedding, ?) AS d FROM vec_raw r "  # noqa: S608  column name from _vid_col; taps are bound
+        "WHERE r.id IN (SELECT %s FROM chunks WHERE tap IN (%s)) "
+        "ORDER BY d, r.id" % (col, holes), (qblob, *taps)).fetchall()
+    limit = min(pool, VEC0_K_MAX)
+    ranked: list[tuple[int, float, bytes]] = []
+    per: dict[bytes, int] = {}
+    walked = 0
+    while walked < len(scored) and len(ranked) < limit:
+        batch = scored[walked:walked + _HASH_BATCH]
+        blobs = dict(con.execute(
+            "SELECT id, embedding FROM vec_raw WHERE id IN (%s)"  # noqa: S608  interpolates only `?` placeholders
+            % ",".join("?" * len(batch)), [vid for vid, _d in batch]))
+        for vid, dist in batch:
+            walked += 1
+            blob = blobs.get(vid)
+            if blob is None:
+                # Deleted since the scoring read: a build or shard import
+                # committed between this search's two statements.
+                continue
+            vkey = hashlib.sha256(blob).digest()[:16]
+            if per.get(vkey, 0) >= MAX_PER_VECTOR:
+                continue
+            per[vkey] = per.get(vkey, 0) + 1
+            ranked.append((vid, dist, vkey))
+            if len(ranked) >= limit:
+                break
+    # One past the pool, so a cut is visible: a vector backs a chunk in each
+    # scoped tap holding its text, and a walk that reached the last vector
+    # has not reached the last row when `_expand` cut some.
+    rows = _expand(con, ranked, pool + 1, taps)
+    if reach is not None:
+        reach.update(end=walked >= len(scored) and len(rows) <= pool,
+                     clamped=limit < pool)
+    return rows[:pool]
+
+
 def entry_vectors(entry_keys: list[tuple[str, str]],
                   ) -> dict[tuple[str, str], bytes]:
     """Raw float32 embedding for each entry's first chunk, keyed by ``(tap, path)``.
@@ -2310,8 +2429,16 @@ def retrieve(query: str, k: int = 60, kind: str | None = None,
         return None
     try:
         pool = max(k * _POOL, 200)
+        qblob = mod.serialize_float32(qv[0])
+        scope = (sorted({str(e.get("tap") or "") for e in entries})
+                 if entries is not None else None)
         try:
-            knn = _knn(con, mod.serialize_float32(qv[0]), pool, report)
+            if (scope is not None and quantized(con)
+                    and _scope_size(con, scope, SCOPE_EXACT_MAX + 1)
+                    <= SCOPE_EXACT_MAX and _narrows(con, scope)):
+                knn = _knn_scoped(con, qblob, pool, scope, report)
+            else:
+                knn = _knn(con, qblob, pool, report)
         except sqlite3.OperationalError:
             # Some sqlite3/sqlite-vec combinations (observed on Windows)
             # reject this exact query shape ("a LIMIT or 'k = ?' constraint
