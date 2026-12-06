@@ -237,13 +237,18 @@ class TestSkillCost:
         # of them is read, and one byte later it is not, so the skill counts
         # as an unclosed fence (its directory name). A file of any size, or
         # a link to one, costs one bounded read.
-        fields = "---\nname: n\ndescription: d\npad: "
+        fields = b"---\nname: n\ndescription: d\npad: "
 
-        def text(extra):
-            pad = "p" * (listing.HEAD - len(fields) - len("\n---") + extra)
-            return fields + pad + "\n---\nbody\n"
-        assert listing.skill_cost(_skill(tmp_path, "wide", text(0))) == 1 + 1
-        assert listing.skill_cost(_skill(tmp_path, "wider", text(1))) == 5
+        def skill(dirname, extra):
+            # Bytes, not text: `write_text` writes \r\n on Windows, which
+            # would move the fence four bytes past where this puts it.
+            pad = b"p" * (listing.HEAD - len(fields) - len(b"\n---") + extra)
+            d = tmp_path / dirname
+            d.mkdir()
+            (d / "SKILL.md").write_bytes(fields + pad + b"\n---\nbody\n")
+            return d
+        assert listing.skill_cost(skill("wide", 0)) == 1 + 1
+        assert listing.skill_cost(skill("wider", 1)) == 5
 
     @pytest.mark.parametrize(("fields", "body", "want"), [
         ("name: win\ndescription: crlf desc\nwhen_to_use: later", "body",
