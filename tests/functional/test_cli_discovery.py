@@ -313,6 +313,38 @@ class TestSearch:
         assert "tapped registr" not in flat
         assert "nothing is tapped" not in self._flat(r.err)
 
+    def test_a_builtin_only_miss_is_a_setup_state(self, boost, sandbox):
+        # boost's own tap counts for the no-taps error, so a query neither
+        # built-in item shares a word with fell to the plain miss: "no
+        # matches" and a GitHub hint, with nothing tapped and no setup
+        # command named. boost_search (mcp.no_results) calls that a setup
+        # state; the CLI must say the same.
+        from boost_cli.core import builtin, config
+        builtin.ensure_tap()
+        r = boost("search", "terraform")
+        flat = self._flat(r.out)
+        assert "no matches for 'terraform'" in flat
+        assert "nothing is tapped yet" in flat
+        assert config.setup_hint() in flat
+        assert "boost discover" not in flat
+
+    def test_a_builtin_only_json_miss_says_so_on_stderr(self, boost, sandbox):
+        # stdout stays a bare list; stderr says why it is empty, because an
+        # empty list there is a setup state, not a miss.
+        from boost_cli.core import builtin, config
+        builtin.ensure_tap()
+        r = boost("search", "terraform", "--json")
+        assert json.loads(r.out) == []
+        err = self._flat(r.err)
+        assert "nothing is tapped yet" in err
+        assert config.setup_hint() in err
+
+    def test_a_tapped_json_miss_says_nothing_of_setup(self, boost, tapped):
+        r = boost("search", "zzzznothing", "--json")
+        assert json.loads(r.out) == []
+        assert "nothing is tapped" not in self._flat(r.err)
+        assert "quickstart" not in self._flat(r.err)
+
     def test_rows_carry_the_kind_column(self, boost, tapped):
         r = boost("search", "commit", "messages")
         top = next(ln for ln in r.out.splitlines() if "commit-messages" in ln)
