@@ -19,8 +19,8 @@ from boost_cli.core import listing, lockfile, paths, util
 DAY = 86_400_000
 NO_DATA = ("no skill usage data: ~/.claude.json has no readable `skillUsage`, "
            "so no skill can be called unused")
-HINT = ("`boost uninstall NAME` removes one; `disable-model-invocation: true` "
-        "in its SKILL.md keeps it and leaves its description out of the listing")
+HINT = ("`boost uninstall NAME` removes one from every agent and from the "
+        "listing")
 
 
 def _now() -> int:

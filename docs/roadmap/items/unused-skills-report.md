@@ -35,8 +35,9 @@ milliseconds would date every last use to 1970.
 entry in Claude Code&rsquo;s dir is boost&rsquo;s link and that have no recorded use in N days
 (default 30), matched by directory name or frontmatter <code>name</code>. Each row has its age
 since <code>installed_at</code>, its last use or &ldquo;never&rdquo;, and its listing cost;
-costliest first, then the total, then the two ways out: <code>boost uninstall NAME</code>, or
-<code>disable-model-invocation: true</code> to keep a skill and leave its description out. A skill
+costliest first, then the total, then the way out: <code>boost uninstall NAME</code>. It does not
+suggest <code>disable-model-invocation: true</code>, which would edit a boost-managed SKILL.md that
+<code>verify</code> then reports as modified and <code>boost update</code> may overwrite. A skill
 installed within the window is left out and counted, as too new to judge. Without usage data it
 says so in one line rather than calling every skill unused. <code>--json</code> keeps one shape
 with or without data, and the exit is 0 either way, as for <code>decay</code>.

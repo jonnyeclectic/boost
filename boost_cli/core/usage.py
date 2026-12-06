@@ -47,9 +47,11 @@ MAX_MS = 253_402_300_799_999
 #: ``{name: (usageCount, lastUsedAt)}``.
 Usage = dict[str, tuple[int, int]]
 
-#: What to do about an unused skill: two ways out of the listing.
-HINT = ("`boost uninstall NAME` removes one; `disable-model-invocation: true` "
-        "in its SKILL.md keeps it and leaves its description out of the listing")
+#: What to do about an unused skill. Not ``disable-model-invocation: true``:
+#: that edits a boost-managed SKILL.md, which ``verify`` then reports as
+#: modified and ``boost update`` may overwrite.
+HINT = ("`boost uninstall NAME` removes one from every agent and from the "
+        "listing")
 
 
 def config_path() -> Path:

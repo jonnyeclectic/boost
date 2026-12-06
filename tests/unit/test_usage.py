@@ -433,9 +433,8 @@ class TestLines:
 
     def test_hint(self):
         assert usage.HINT == (
-            "`boost uninstall NAME` removes one; `disable-model-invocation: "
-            "true` in its SKILL.md keeps it and leaves its description out of "
-            "the listing")
+            "`boost uninstall NAME` removes one from every agent and from the "
+            "listing")
 
 
 class TestCells:
