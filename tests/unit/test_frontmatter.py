@@ -3,6 +3,8 @@
 """Unit tests: boost_cli/core/frontmatter.py — the SKILL.md YAML-subset parser."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from boost_cli.core import frontmatter
@@ -703,8 +705,16 @@ class TestDumpUnescape:
         # an escaped backslash is consumed whole: the n after it stays an n
         (r"\\n", "\\n"),
         (r"\\\n", "\\\n"),
-        # not one of the three escapes: both characters kept verbatim
-        (r"tab\t", "tab\\t"),
+        # every YAML 1.2 escape, not only the three `_dump_escape` writes
+        (r"tab\t", "tab\t"),
+        (r"na\u00efve", "na\xefve"),
+        (r"end\u2014to", "end\u2014to"),
+        (r"\x41\U0001F600", "A\U0001F600"),
+        (r"a\ b\/c", "a b/c"),
+        # not an escape YAML defines: both characters kept verbatim
+        (r"\q", "\\q"),
+        # a lone surrogate cannot be written out as UTF-8: kept as text
+        (r"\uD83D", "\\uD83D"),
         # a lone trailing backslash has nothing to guard
         ("end\\", "end\\"),
     ])
@@ -780,3 +790,222 @@ class TestFoldIsLinear:
     def test_fold_join_strips_only_when_asked(self):
         assert frontmatter._fold_join(["", "a", "b"], True) == "a b"
         assert frontmatter._fold_join([" a", "b"], False) == " a b"
+
+
+def _desc(fm: str) -> str:
+    return frontmatter.parse("---\nname: x\n" + fm + "---\nbody\n")[0]["description"]
+
+
+class TestQuotedFlowScalars:
+    """Quoted values read as YAML reads them. 3,599 of 52,023 real
+    descriptions began with a literal quote: a quoted value that went on to a
+    second line was folded as plain text, so its quotes, ``''`` and escapes
+    showed as written. 366 more kept a single-line ``''``."""
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        # the shape generators write: blank lines, then a lone closing quote
+        ("description: 'Detect flaky tests.\n\n  Use when tests fail"
+         " intermittently.\n\n  '\n",
+         "Detect flaky tests. Use when tests fail intermittently."),
+        ("description: 'It''s for tests\n  that ''flake'''\n",
+         "It's for tests that 'flake'"),
+        # PyYAML's long-line style: an escaped line break, then an escaped
+        # space, so the join adds nothing and the escape adds the space
+        ('description: "Designs analytics end-to-end\\u2014events, and'
+         ' dashboards\\\n  \\ linked to GTM KPIs."\n',
+         "Designs analytics end-to-end\u2014events, and dashboards linked"
+         " to GTM KPIs."),
+        ('description: "Say \\"hi\\"\n  to all: twice"\n',
+         'Say "hi" to all: twice'),
+        # a continuation shaped like a list item is still text
+        ("description: 'Use for:\n  - flaky tests\n  - slow ones'\n",
+         "Use for: - flaky tests - slow ones"),
+        # an escaped quote at a line's end does not close the value
+        ("description: 'ends with ''\n  and goes on'\n",
+         "ends with ' and goes on"),
+        ('description: "ends with \\"\n  and goes on"\n',
+         'ends with " and goes on'),
+        # an escaped backslash at a line's end is not an escaped line break
+        ('description: "a path C:\\\\\n  then more"\n', "a path C:\\ then more"),
+    ], ids=["blank-lines", "doubled-quote", "escaped-break", "escapes-and-colon",
+            "item-shaped", "sq-escaped-quote-at-end", "dq-escaped-quote-at-end",
+            "escaped-backslash-at-end"])
+    def test_a_multi_line_quoted_value(self, fm, want):
+        assert _desc(fm) == want
+
+    def test_the_keys_after_it_still_parse(self):
+        meta = frontmatter.parse("---\nname: x\ndescription: 'a\n  b'\n"
+                                 "tags: [one]\n---\nbody\n")[0]
+        assert (meta["description"], meta["tags"]) == ("a b", ["one"])
+
+    def test_a_repeated_key_forgets_the_quote(self):
+        # Its trailing quote is text: the second value never opened one.
+        assert frontmatter.parse_block("d: 'a\n  b'\nd: plain\n  c'") == {
+            "d": "plain c'"}
+
+    def test_a_quote_never_closed_ends_at_the_next_key(self):
+        assert frontmatter.parse_block("d: 'open\nnext: plain\n  more") == {
+            "d": "'open", "next": "plain more"}
+
+    def test_a_quote_closed_on_its_line_takes_no_more(self):
+        # Closed where it opened, so the item below is a list item as before.
+        assert frontmatter.parse_block("t: 'a'\n  - b") == {"t": ["a", "b"]}
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        ("description: 'the user''s photos'\n", "the user's photos"),
+        ("description: ''''\n", "'"),
+        ('description: "na\\u00efve"\n', "na\xefve"),
+        # a closed one-line value keeps its edge spaces
+        ("description: ' padded '\n", " padded "),
+    ])
+    def test_a_single_line_quoted_value(self, fm, want):
+        assert _desc(fm) == want
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        # never closed: folded as plain text, exactly as before
+        ("description: 'tis a skill\n  for tests\n", "'tis a skill for tests"),
+        ('description: "open\n  and never shut\n', '"open and never shut'),
+        # one line, never closed, nothing to fold
+        ("description: 'tis\n", "'tis"),
+    ])
+    def test_an_unclosed_quote_is_left_as_written(self, fm, want):
+        assert _desc(fm) == want
+
+    @pytest.mark.parametrize("value", [
+        "multi\nline", "it's", 'say "hi"', "back\\slash", "\\u00e9 literal",
+    ])
+    def test_dump_still_round_trips(self, value):
+        text = frontmatter.dump({"name": "x", "description": value}) + "\nbody\n"
+        assert frontmatter.parse(text)[0]["description"] == value
+
+
+#: One backslash, so the escapes below read as the file holds them.
+B = "\\"
+
+
+class TestQuotedScalarReview:
+    """Review of the quoted-scalar reader: what it must still do, and what it
+    must never write back."""
+
+    def test_a_long_escaped_break_value_is_linear(self):
+        # PyYAML's long-line style ends every line in a backslash. Building
+        # the value a line at a time re-copied it per line: 0.28 s at 20k
+        # lines, 1.2 s at 40k, 7.3 s at 100k. Joined once, 400k lines take
+        # about 0.1 s; the per-line build would take about two minutes. The
+        # bound sits far from both, so neither a slow runner nor a fast one
+        # decides the result. (Not counted like `TestFoldIsLinear`: the cost
+        # was inside one call, not in the number of calls.)
+        lines = 400_000
+        text = ('d: "' + ("x" * 30 + B + "\n  ") * lines + '"')
+        start = time.perf_counter()
+        meta = frontmatter.parse_block(text)
+        assert time.perf_counter() - start < 5
+        assert meta["d"] == "x" * 30 * lines
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        ("description: 'See\n  #42 for details\n  today'\n",
+         "See #42 for details today"),
+        # the closing line itself starts with a hash
+        ("description: 'Tags posts\n  #seo'\n", "Tags posts #seo"),
+    ])
+    def test_a_hash_line_inside_a_quote_is_text(self, fm, want):
+        assert _desc(fm) == want
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        ("description: 'a' # c\n", "a"),
+        ('description: "a" # c\n', "a"),
+        # a hash with no space before it is part of the value, not a comment
+        ("description: 'a'#c\n", "'a'#c"),
+    ])
+    def test_a_comment_after_the_closing_quote(self, fm, want):
+        assert _desc(fm) == want
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        ("description: 'Say 'hi''\n", "Say 'hi'"),
+        ('description: "C:' + B + '"\n', "C:" + B),
+    ])
+    def test_a_malformed_one_liner_reads_as_before(self, fm, want):
+        assert _desc(fm) == want
+
+    def test_a_quote_closed_on_a_later_line_takes_no_more(self):
+        assert frontmatter.parse_block("t: 'a\n  b'\n  - c") == {
+            "t": ["a b", "c"]}
+
+    def test_an_escaped_break_after_text(self):
+        assert _desc('description: "aX' + B + '\n  b"\n') == "aXb"
+
+    @pytest.mark.parametrize(("escape", "char"), [
+        ("0", "\x00"), ("a", "\x07"), ("b", "\x08"), ("t", "\x09"),
+        ("\t", "\x09"), ("n", "\x0a"), ("v", "\x0b"), ("f", "\x0c"),
+        ("r", "\x0d"), ("e", "\x1b"), (" ", " "), ('"', '"'), ("/", "/"),
+        (B, B), ("N", "\x85"), ("_", "\xa0"), ("L", chr(0x2028)),
+        ("P", chr(0x2029)),
+    ])
+    def test_every_yaml_escape(self, escape, char):
+        # YAML 1.2, section 5.7, written out rather than read off the table.
+        assert frontmatter._dump_unescape("a" + B + escape + "z") == "a" + char + "z"
+
+    @pytest.mark.parametrize(("raw", "want"), [
+        (B + "U0010FFFF", chr(0x10FFFF)),
+        (B + "U00110000", B + "U00110000"),
+        (B + "uD7FF", chr(0xD7FF)),
+        (B + "uE000", chr(0xE000)),
+        (B + "uD800", B + "uD800"),
+        (B + "uDFFF", B + "uDFFF"),
+        # a pair, as json.dumps writes anything past U+FFFF, in either case
+        (B + "ud83d" + B + "ude80", chr(0x1F680)),
+        (B + "uD83D" + B + "uDE80", chr(0x1F680)),
+        # a high half with no low half after it stays text
+        (B + "ud83d" + B + "u0041", B + "ud83dA"),
+    ])
+    def test_code_point_bounds(self, raw, want):
+        assert frontmatter._dump_unescape(raw) == want
+
+    @pytest.mark.parametrize("value", [
+        "a\rb", "x\x85y", "u" + chr(0x2028) + "v", "e\x1b[1m", "t\tab",
+        "'lead", '"lead', "﻿bom", "del\x7f", "nul\x00", "rocket " + chr(0x1F680),
+    ])
+    def test_dump_writes_nothing_a_reader_splits_on(self, value):
+        text = frontmatter.dump({"name": "x", "description": value})
+        assert len(text.splitlines()) == 4
+        assert frontmatter.parse(text + "\nbody\n")[0]["description"] == value
+
+
+class TestQuotedValueOnTheNextLine:
+    """`description:` with its quoted value on the following line, as
+    anthropics/claude-plugins-official's math-olympiad skill writes it."""
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        ("description:\n  'Short one'\nname: x\n", "Short one"),
+        ('description:\n  "Solve it with\n  adversarial checks."\nname: x\n',
+         "Solve it with adversarial checks."),
+        # inside the quote, a colon does not open a map
+        ("description:\n  'a: b\n  c'\nname: x\n", "a: b c"),
+        ('description:\n  "say ' + B + '"hi' + B + '""\nname: x\n', 'say "hi"'),
+    ])
+    def test_it_reads_as_the_quoted_value(self, fm, want):
+        meta = frontmatter.parse_block(fm)
+        assert meta["description"] == want
+        assert meta["name"] == "x"
+
+    @pytest.mark.parametrize(("fm", "want"), [
+        # a plain value whose continuation starts with a quote
+        ('description: Use when\n  "foo" is asked\nname: x\n',
+         'Use when "foo" is asked'),
+        # the second line of a plain value that started on the next line
+        ("description:\n  Use when\n  'foo' is asked\nname: x\n",
+         "Use when 'foo' is asked"),
+    ])
+    def test_only_the_first_line_can_open_it(self, fm, want):
+        meta = frontmatter.parse_block(fm)
+        assert meta["description"] == want
+        assert meta["name"] == "x"
+
+    def test_a_quoted_key_still_opens_a_map(self):
+        assert frontmatter.parse_block(
+            'metadata:\n  "version": "2.0"\nname: x') == {
+            "metadata": {'"version"': "2.0"}, "name": "x"}
+
+    def test_quotes_inside_a_block_scalar_are_text(self):
+        assert frontmatter.parse_block('d: >\n  "literal"\nname: x') == {
+            "d": '"literal"', "name": "x"}

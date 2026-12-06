@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>80</b><span>Planned</span></div>
-      <div class="stat"><b>582</b><span>Loop finds</span></div>
+      <div class="stat"><b>583</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -3038,6 +3038,18 @@ line first. The 2026-11-06 design review ranked the pinned-consent variant
           <span class="m">Impact <b>Medium</b></span>
           <span class="m">Wow <b class="wow">★★</b></span>
           <span class="m">every vec0 KNN query is clamped to sqlite-vec's 4096-row limit, so a page past 512 hits keeps the dense half of hybrid search instead of silently dropping to BM25</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="quoted-descriptions-show-their-quotes">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">Catalog · Correctness</span></div>
+        <h3>3,599 descriptions showed their own quotes, and 366 showed '' for an apostrophe</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/quoted-descriptions-show-their-quotes.md">Write-up &middot; quoted-descriptions-show-their-quotes.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">the frontmatter parser reads a quoted value as YAML does, across lines and through its escapes, so 3,722 real descriptions stop showing their own quotes, doubled quotes and \u escapes</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->
