@@ -305,6 +305,15 @@ def cmd_search(argv):
     # rag/eval use ("BM25 full-content"), and both are load-bearing: the latter
     # is pinned in tests/eval/baseline.json. Map instead of moving either.
     ranker = _ENGINE_LABEL.get(engine, engine) if use_rag else rag.HEURISTIC_ENGINE
+    # Keyed on `engine`, not `ranker`, which --smart overwrites. `use_rag`
+    # means the BM25 index was built and consulted, so dense answering alone
+    # can only mean BM25 matched nothing: the rows are k-NN's nearest, which
+    # exist for any query. Measured: "asdfghjkl qwertyuiop" read "59 matches"
+    # and, piped, offered to install the top row. Not for a query in a script
+    # the index cannot read: BM25 keeps ASCII runs only, so `小红书笔记` always
+    # reaches dense alone, and its relevant top hit is no keyboard mash.
+    meaning_only = (use_rag and engine == rag.DENSE_ONLY_ENGINE
+                    and not mcp.has_non_ascii_letter(query.split()))
     if args.smart:
         reranked = None
         if ai.available():
@@ -358,7 +367,13 @@ def cmd_search(argv):
             str(e.get("kind") or "skill"), str(e.get("tap") or ""), frac,
             curated=bool(e.get("curated")),
             installed=e["name"] in installed, lay=lay))
-    if hit_cap:
+    if meaning_only:
+        # Ahead of the cap split: k-NN fills the pool, so "top 3 of 60+
+        # retrieved" is the usual shape of this case, not the exception.
+        footer = out.meaning_only_footer(
+            query, len(shown), searchable=bool(rag.tokenize(query)),
+            reranked_by="" if ranker == engine else ranker)
+    elif hit_cap:
         # `len(scored)` here is the retrieval cap, not a true count — retrieval
         # stopped at `k` and there may be more matches past it. Say what is
         # actually known (the cap), not a number that reads as exact but is an
@@ -385,8 +400,11 @@ def cmd_search(argv):
         # A top row its tap ships more than once also names its --path, or
         # the printed `boost cat tap:name` answers "matches N different".
         top = shown[0][0]
+        # No install half when no keyword matched: the top row is the
+        # nearest neighbour of whatever was typed, not an answer to it.
         out.info(out.role(out.search_next_step(
-            top["name"], top.get("tap") or "", catalog.same_tap_path(top)),
+            top["name"], top.get("tap") or "", catalog.same_tap_path(top),
+            install=not meaning_only),
             "muted", stream=sys.stderr), stream=sys.stderr)
     if use_rag:
         _note_stem_expansions(query)
