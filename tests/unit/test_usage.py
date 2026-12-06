@@ -285,12 +285,19 @@ def _store_skill(name: str, text: str = "---\nname: %s\ndescription: dd\n---\n")
     return d
 
 
+def _link_time(link: Path, ms: int) -> None:
+    """Set the link's own mtime; skip where the platform cannot (Windows)."""
+    if os.utime not in os.supports_follow_symlinks:
+        pytest.skip("cannot set a symlink's own mtime on this platform")
+    os.utime(link, ns=(ms * 1_000_000, ms * 1_000_000), follow_symlinks=False)
+
+
 def _link(where: Path, name: str, ms: int, text: str | None = None) -> Path:
     """A boost link ``where/name`` into the store, made at epoch ``ms``."""
     link = where / name
     link.symlink_to(_store_skill(name) if text is None
                     else _store_skill(name, text))
-    os.utime(link, ns=(ms * 1_000_000, ms * 1_000_000), follow_symlinks=False)
+    _link_time(link, ms)
     return link
 
 
@@ -340,8 +347,7 @@ class TestLinked:
     def test_every_profile_holding_the_link_is_named(self, where, other):
         _link(where, "alpha", OLD_MS)
         (other / "alpha").symlink_to(paths.store_dir() / "alpha")
-        os.utime(other / "alpha", ns=((OLD_MS + 3) * 10**6,) * 2,
-                 follow_symlinks=False)
+        _link_time(other / "alpha", OLD_MS + 3)
         got = usage.linked({"alpha": {"installed_at": OLD}}, [where, other])
         assert got == [usage.Linked("alpha", OLD, OLD_MS + 3, 7,
                                     (where, other))]

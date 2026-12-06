@@ -52,6 +52,13 @@ def _profiles() -> list:
     return [home / ".claude" / "skills", home / ".claude-personal" / "skills"]
 
 
+def _link_time(link, when: float) -> None:
+    """Set the link's own mtime; skip where the platform cannot (Windows)."""
+    if os.utime not in os.supports_follow_symlinks:
+        pytest.skip("cannot set a symlink's own mtime on this platform")
+    os.utime(link, (when, when), follow_symlinks=False)
+
+
 def _aged(name: str, days: float) -> str:
     """Backdate ``name``'s install and each of its links by ``days``."""
     stamp = _installed_days_ago(name, days)
@@ -59,7 +66,7 @@ def _aged(name: str, days: float) -> str:
     for d in _profiles():
         link = d / name
         if os.path.islink(link):
-            os.utime(link, (when, when), follow_symlinks=False)
+            _link_time(link, when)
     return stamp
 
 
@@ -241,9 +248,7 @@ class TestUnused:
         (home / "skills").mkdir(parents=True)
         boost("config", "set", "agents.claude-code.dir", home / "skills")
         boost("sync")
-        link = home / "skills" / "brainstorming"
-        when = (_now() - 60 * DAY) / 1000
-        os.utime(link, (when, when), follow_symlinks=False)
+        _link_time(home / "skills" / "brainstorming", (_now() - 60 * DAY) / 1000)
         _usage(sandbox / ".claude.json", _other())
         _usage(home / ".claude.json", {})
         data = json.loads(boost("decay", "--unused", "--json").out)
