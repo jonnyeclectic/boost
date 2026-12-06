@@ -1776,6 +1776,155 @@ class TestDiscoverLive:
         assert "trusted-repo" in r.out
 
 
+# gh 2.106's own words, and exit 4, with no login and no GH_TOKEN.
+_GH_UNAUTHENTICATED = (
+    "To get started with GitHub CLI, please run:  gh auth login\n"
+    "Alternatively, populate the GH_TOKEN environment variable with a GitHub "
+    "API authentication token.\n")
+_GH_RATE_LIMITED = "gh: API rate limit exceeded for user ID 1. (HTTP 403)"
+_AUTH_HINT = ("GitHub code search needs authentication — run `gh auth login` "
+              "or set GH_TOKEN")
+_RATE_HINT = ("GitHub rate limit hit — wait a minute or authenticate: "
+              "`gh auth login` / GH_TOKEN")
+
+
+class TestDiscoverFailedSearch:
+    """A failed live search with nothing to fall back on is a failure.
+
+    With gh installed but not logged in, `discover code review --json`
+    printed `[]` and exited 0 — the shape of "GitHub has no matches" — while
+    `index --json` exited 1 with ``{"error", "hint"}``, and the text called
+    the missing login a rate limit.
+    """
+
+    def _gh(self, monkeypatch, items=(), rc=0, stderr=""):
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr(
+            "boost_cli.commands.discovery.subprocess.run",
+            lambda cmd, **kw: types.SimpleNamespace(
+                returncode=rc, stderr=stderr,
+                stdout="" if rc else _gh_page(list(items))))
+
+    def test_unauthenticated_json_is_the_index_envelope(self, boost, sandbox,
+                                                        monkeypatch):
+        self._gh(monkeypatch, rc=4, stderr=_GH_UNAUTHENTICATED)
+        r = boost("discover", "code", "review", "--json", expect=1)
+        assert json.loads(r.out) == {"error": "GitHub code search failed",
+                                     "hint": _AUTH_HINT}
+        # The fall-back notice and "build it with `boost index`" promised a
+        # second answer that never came, and `index` fails the same way.
+        assert "falling back" not in r.err
+        assert "boost index" not in r.err
+        assert "wait a minute" not in r.err
+
+    def test_unauthenticated_text_names_the_login(self, boost, sandbox,
+                                                  monkeypatch):
+        self._gh(monkeypatch, rc=4, stderr=_GH_UNAUTHENTICATED)
+        r = boost("discover", "code", "review", expect=1)
+        err = " ".join(r.err.split())
+        assert "Error: GitHub code search failed" in err
+        assert _AUTH_HINT in err
+        assert "rate limit" not in err
+
+    def test_rate_limited_json_keeps_wait_a_minute(self, boost, sandbox,
+                                                   monkeypatch):
+        self._gh(monkeypatch, rc=1, stderr=_GH_RATE_LIMITED)
+        r = boost("discover", "code", "review", "--json", expect=1)
+        assert json.loads(r.out) == {"error": "GitHub code search failed",
+                                     "hint": _RATE_HINT}
+
+    def test_index_with_no_match_is_nothing_to_show(self, boost, sandbox,
+                                                    monkeypatch):
+        self._gh(monkeypatch, rc=4, stderr=_GH_UNAUTHENTICATED)
+        _write_index(_ITEMS)
+        r = boost("discover", "zzz", "--json", expect=1)
+        assert json.loads(r.out) == {"error": "GitHub code search failed",
+                                     "hint": _AUTH_HINT}
+        r = boost("discover", "zzz", expect=1)
+        assert "no locally indexed skills match" not in r.out
+        assert _AUTH_HINT in " ".join(r.err.split())
+
+    def test_success_with_no_results_is_an_empty_list(self, boost, sandbox,
+                                                      monkeypatch):
+        self._gh(monkeypatch, [])
+        r = boost("discover", "code", "review", "--json")
+        assert r.out.strip() == "[]"
+        assert r.err == ""
+
+    def test_success_with_rows_tags_each_github(self, boost, sandbox,
+                                                monkeypatch):
+        self._gh(monkeypatch, [_gh_item("o/r", "skills/review/SKILL.md")])
+        r = boost("discover", "code", "review", "--json")
+        rows = json.loads(r.out)
+        assert [(row["repo"], row["source"]) for row in rows] == [
+            ("o/r", "github")]
+
+    def test_failure_with_index_rows_still_falls_back(self, boost, sandbox,
+                                                      monkeypatch):
+        self._gh(monkeypatch, rc=4, stderr=_GH_UNAUTHENTICATED)
+        _write_index(_ITEMS)
+        r = boost("discover", "acme", "--json")
+        rows = json.loads(r.out)
+        assert [(row["repo"], row["source"]) for row in rows] == [
+            ("acme/pack", "local-index"), ("acme/pack", "local-index")]
+        err = " ".join(r.err.split())
+        assert "GitHub code search failed — falling back to the local index" in err
+        assert _AUTH_HINT in err
+        r = boost("discover", "acme")
+        assert "1 repo(s) across 2 of 3 indexed skill files" in r.out
+
+    def test_failure_with_a_corrupt_index_says_both(self, boost, sandbox,
+                                                    monkeypatch):
+        self._gh(monkeypatch, rc=4, stderr=_GH_UNAUTHENTICATED)
+        paths.ensure_dirs()
+        (paths.cache_dir() / "discovery.json").write_text("{nope",
+                                                          encoding="utf-8")
+        r = boost("discover", "acme", "--json", expect=1)
+        assert json.loads(r.out)["error"] == "the discovery index is corrupt"
+        err = " ".join(r.err.split())
+        assert "GitHub code search failed — falling back" in err
+        assert _AUTH_HINT in err
+
+    @pytest.mark.parametrize("argv", [["--json"], ["zzz", "--local", "--json"]])
+    def test_no_live_search_keeps_the_empty_list(self, boost, sandbox,
+                                                 monkeypatch, argv):
+        # No query, or --local: GitHub was never asked, so nothing failed.
+        def boom(cmd, **kw):
+            raise AssertionError("no live search was asked for")
+
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        r = boost("discover", *argv)
+        assert json.loads(r.out) == []
+
+    def test_index_names_the_login_too(self, boost, sandbox, monkeypatch):
+        self._gh(monkeypatch, rc=4, stderr=_GH_UNAUTHENTICATED)
+        r = boost("index", "--json", expect=1)
+        assert json.loads(r.out) == {"error": "GitHub code search failed",
+                                     "hint": _AUTH_HINT}
+
+    def test_exit_4_alone_reads_as_a_missing_login(self, boost, sandbox,
+                                                   monkeypatch):
+        # gh's auth exit, whatever words a future gh prints with it.
+        self._gh(monkeypatch, rc=4, stderr="gh: something new")
+        r = boost("discover", "x", "--json", expect=1)
+        assert json.loads(r.out)["hint"] == _AUTH_HINT
+        r = boost("index", "--json", expect=1)
+        assert json.loads(r.out)["hint"] == _AUTH_HINT
+
+    def test_mcp_tool_names_the_login(self, sandbox, monkeypatch):
+        from boost_cli.commands import configuration
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        self._gh(monkeypatch, rc=4, stderr="gh: something new")
+        text, is_err = configuration._mcp_tool("boost_discover_github",
+                                               {"query": "review"})
+        assert is_err is True
+        assert text == "GitHub code search failed — %s" % _AUTH_HINT
+
+
 # ---------------------------------------------------------------- recommend
 
 @pytest.fixture()
