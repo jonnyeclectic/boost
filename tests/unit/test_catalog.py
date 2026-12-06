@@ -1704,6 +1704,32 @@ class TestResolveOne:
         assert ei.value.hint == (
             "closest matches: 0-preflight, pr-merge-helper, pr-review")
 
+    def test_a_real_word_inside_names_is_not_read_as_a_typo(self, sandbox):
+        # `oauth` is one edit from `auth` (0.89), but it is also inside real
+        # names that `search()` ranks for it. Leading with `auth, auth0` put a
+        # sibling ahead of every `oauth-*` skill on the real catalogue.
+        _fake_taps(("t", [_entry("auth", "t", rel_dir="a"),
+                          _entry("auth0", "t", rel_dir="b"),
+                          _entry("oauth-client-setup", "t", rel_dir="c"),
+                          _entry("oauth-callback-handler", "t", rel_dir="d")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("oauth")
+        listed = ei.value.hint.replace("closest matches: ", "").split(", ")
+        assert listed[:2] == ["oauth-callback-handler", "oauth-client-setup"] \
+            or listed[:2] == ["oauth-client-setup", "oauth-callback-handler"], listed
+        assert "auth" not in listed[:2] and "auth0" not in listed[:2], listed
+
+    def test_a_truncated_name_still_leads_with_the_name_it_cuts(self, sandbox):
+        # The containment filter keeps difflib's names that contain the query,
+        # so a truncation still answers from the typo tier, closest first.
+        _fake_taps(("t", [_entry("pr-reviewer-bot", "t", rel_dir="a"),
+                          _entry("pr-review", "t", rel_dir="b"),
+                          _entry("0-preflight", "t", desc="a pr check",
+                                 rel_dir="c")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("pr-revie")
+        assert ei.value.hint == "closest matches: pr-review"
+
     def test_a_qualified_typo_only_suggests_names_in_that_tap(self, sandbox):
         # The close name lives in another tap: suggesting it under `a:` would
         # be a name that qualifier can never resolve.

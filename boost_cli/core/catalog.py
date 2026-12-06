@@ -1702,10 +1702,20 @@ def _typo_suggestions(query: str, entries: list[dict], limit: int = 3
     either. Closest name first; between copies of one name,
     :func:`rag.source_rank` (the user's own ★ first), so the tap offered is the
     one the ambiguity error below would also name.
+
+    A query that real names *contain* is a word, not a typo: `oauth` is one
+    edit from `auth` (0.89), and leading with `auth, auth0` hid every
+    `oauth-*` skill ``search`` ranks for it. So when some name contains the
+    query, only the close names that contain it too are kept; a truncation
+    such as `pr-revie` still leads with `pr-review`, and a word with no such
+    close name falls through to ``search``.
     """
     from . import rag
-    rank = {n: i for i, n in enumerate(
-        _fuzzy_suggestions(query, entries, limit, cutoff=TYPO_CUTOFF))}
+    close = _fuzzy_suggestions(query, entries, limit, cutoff=TYPO_CUTOFF)
+    q = query.lower()
+    if any(q in e["name"].lower() for e in entries):
+        close = [n for n in close if q in n.lower()]
+    rank = {n: i for i, n in enumerate(close)}
     hits = sorted((e for e in entries if e["name"] in rank),
                   key=lambda e: (rank[e["name"]], rag.source_rank(e)))
     return _suggestions([(e, 0.0) for e in hits], limit)
