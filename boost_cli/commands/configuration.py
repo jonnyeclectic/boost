@@ -2663,8 +2663,7 @@ def _tool_discover_github(args: dict):
         # What gh said, worded by gh_failure_hint and kept to one line: every
         # failure used to read "check `gh auth status`", a rate limit too.
         return ("GitHub code search failed — %s" % out.plain(
-            discovery_core.gh_failure_hint(
-                discovery.github_skill_search_error()))), True
+            discovery.github_skill_search_hint())), True
     # The same shaping as `boost discover`: real SKILL.md files only, repos
     # nobody here has tapped (as the description promises), one row per repo
     # naming its matched skills, and the cut to `limit` last.

@@ -1125,7 +1125,8 @@ def cmd_index(argv):
             if not items:
                 raise BoostError("GitHub code search failed",
                                 hint=discovery_core.gh_failure_hint(
-                                    proc.stderr or proc.stdout or ""))
+                                    proc.stderr or proc.stdout or "",
+                                    proc.returncode))
             out.warn("page %d failed — keeping the %d items fetched so far"
                      % (page, len(items)))
             break
@@ -1189,6 +1190,9 @@ def cmd_index(argv):
 # shape is what the tests (and any caller) patch, and the MCP server is long
 # running, so every call resets it before it can fail.
 _last_failure = ""
+# Its exit status, when `gh` ran and failed: 4 is "not logged in" whatever
+# words a gh release prints with it.
+_last_returncode: int | None = None
 
 
 def github_skill_search_error() -> str:
@@ -1200,6 +1204,11 @@ def github_skill_search_error() -> str:
     success, and when `gh` is not installed — callers check that themselves.
     """
     return _last_failure
+
+
+def github_skill_search_hint() -> str:
+    """:func:`github_skill_search_error`, worded as the one-line next step."""
+    return discovery_core.gh_failure_hint(_last_failure, _last_returncode)
 
 
 def github_skill_search(query="", limit=20):
@@ -1217,8 +1226,8 @@ def github_skill_search(query="", limit=20):
     non-empty one, raw, or ``""``: :func:`discovery_core.clean_fragment`
     decides what of it may be shown.
     """
-    global _last_failure
-    _last_failure = ""
+    global _last_failure, _last_returncode
+    _last_failure, _last_returncode = "", None
     if not shutil.which("gh"):
         return None
     q = "filename:SKILL.md"
@@ -1239,6 +1248,7 @@ def github_skill_search(query="", limit=20):
         return None
     if proc.returncode != 0:
         _last_failure = proc.stderr or proc.stdout or ""
+        _last_returncode = proc.returncode
         return None
     try:
         data = json.loads(proc.stdout)
@@ -1355,27 +1365,31 @@ def _note_dropped(n: int) -> None:
         out.info(out.role("%d file(s) not named SKILL.md dropped" % n, "muted"))
 
 
+_SEARCH_FAILED = "GitHub code search failed"
+
+
 def _discover_live(args, tokens):
     """Search GitHub itself — the same reach-out the MCP tool makes.
 
-    Returns ``(exit_code, fallback_reason)``. ``exit_code`` is ``None`` to fall
-    through to the cached index, in which case ``fallback_reason`` is a short
-    phrase naming *why* — fed straight into the local-index miss footer, which
-    otherwise cannot tell "gh is missing" from "the search failed" apart from
-    "no query was given at all", and used to blame all three on the same
-    ("GitHub could not be reached").
+    Returns ``(exit_code, fallback_reason, failure_hint)``. ``exit_code`` is
+    ``None`` to fall through to the cached index, in which case
+    ``fallback_reason`` is a short phrase naming *why* — fed straight into the
+    local-index miss footer, which otherwise cannot tell "gh is missing" from
+    "the search failed" apart from "no query was given at all", and used to
+    blame all three on the same ("GitHub could not be reached").
+    ``failure_hint`` is set when gh ran and the search failed: the caller
+    announces the fall-back only once the index has something to show, and
+    otherwise fails with it (:func:`_search_failed`).
     """
     if not shutil.which("gh"):
         _fall_back("GitHub search needs the `gh` CLI",
                    "install it with `brew install gh && gh auth login` "
                    "to search GitHub itself")
-        return None, "the `gh` CLI is not installed"
+        return None, "the `gh` CLI is not installed", None
     hits = github_skill_search(" ".join(tokens), _GH_PAGE)
     if hits is None:
-        # gh's own words, worded: a rate limit is not an auth problem.
-        _fall_back("GitHub code search failed",
-                   discovery_core.gh_failure_hint(github_skill_search_error()))
-        return None, "GitHub code search failed"
+        # gh's own words, worded: a missing login and a rate limit differ.
+        return None, _SEARCH_FAILED, github_skill_search_hint()
     # One shaping path with the MCP tool: SKILL.md basenames only, tapped repos
     # out, one row per repo, and the cut to --limit last.
     rows, tapped, dropped = discovery_core.shape(hits, tapped_predicate(),
@@ -1386,7 +1400,7 @@ def _discover_live(args, tokens):
         # switches corpus *and* row shape. Without it a script cannot tell
         # "GitHub has no matches" from "GitHub was never searched".
         print(json.dumps([r | {"source": "github"} for r in rows]))
-        return 0, None
+        return 0, None, None
     if not rows:
         out.info("no SKILL.md repositories on GitHub match %r"
                  % " ".join(tokens))
@@ -1394,7 +1408,7 @@ def _discover_live(args, tokens):
         _note_dropped(dropped)
         out.info(out.role("try broader terms, or `boost search` for the "
                           "registries already tapped", "muted"))
-        return 0, None
+        return 0, None, None
     # The count rides the repo column, which is short: appended to the path it
     # was the first thing a narrow terminal truncated away. out.plain because
     # every field here is a GitHub string — a repo name or path carrying a
@@ -1412,7 +1426,19 @@ def _discover_live(args, tokens):
     _note_dropped(dropped)
     out.info(out.role("add one with `boost tap <repo>`, then `boost install "
                       "<skill>`", "muted"))
-    return 0, None
+    return 0, None, None
+
+
+def _search_failed(hint: str):
+    """The live search failed and the local index has nothing to show.
+
+    `discover code review --json` printed `[]` and exited 0 here — the shape
+    of "GitHub has no matches" — while `index --json` exits 1 with
+    ``{"error", "hint"}``. Raised, it gets that envelope from the CLI's
+    `--json` error path; the "build it with `boost index`" line it replaces
+    named a command that fails the same way.
+    """
+    raise BoostError(_SEARCH_FAILED, hint=hint)
 
 
 def cmd_discover(argv):
@@ -1435,12 +1461,14 @@ def cmd_discover(argv):
     # A query is a question about GitHub, not about whatever `boost index`
     # happened to sample — so ask GitHub. The cached index stays the answer for
     # bare browsing and for --local, where being offline is the point.
-    fallback_reason = None
+    fallback_reason = failure_hint = None
     if tokens and not args.local:
-        code, fallback_reason = _discover_live(args, tokens)
+        code, fallback_reason, failure_hint = _discover_live(args, tokens)
         if code is not None:
             return code
     dpath = _discovery_path()
+    if failure_hint is not None and not dpath.exists():
+        _search_failed(failure_hint)
     if not dpath.exists():
         # These lines must reach the user under --json too — stdout has to stay
         # parseable, but "index not built" and "nothing matched" are different
@@ -1457,18 +1485,23 @@ def cmd_discover(argv):
         if args.as_json:
             print(json.dumps([]))
         return 0
+    def corrupt() -> BoostError:
+        if failure_hint is not None:
+            # Two faults, both said: the search that failed, then why the
+            # index cannot stand in for it.
+            _fall_back(_SEARCH_FAILED, failure_hint)
+        return BoostError("the discovery index is corrupt",
+                          hint="rebuild it with `boost index`")
     try:
         data = json.loads(dpath.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        raise BoostError("the discovery index is corrupt",
-                        hint="rebuild it with `boost index`") from None
+        raise corrupt() from None
     # A row that is not an object is not an index row: such a file reached
     # here through `catalog --import` and crashed every lookup at rc 70.
     all_items = (data.get("items") or []) if isinstance(data, dict) else None
     if (not isinstance(all_items, list)
             or not all(isinstance(it, dict) for it in all_items)):
-        raise BoostError("the discovery index is corrupt",
-                        hint="rebuild it with `boost index`")
+        raise corrupt()
     query_tokens = [t.lower() for t in args.query if t.strip()]
     matched = [it for it in all_items
                if all(t in ("%s %s %s" % (it.get("repo", ""), it.get("path", ""),
@@ -1479,6 +1512,12 @@ def cmd_discover(argv):
     # After the query filter, so "N already-tapped not shown" counts only
     # repos this query would otherwise have shown.
     items, tapped = registry.untapped_repos(matched)
+    if failure_hint is not None:
+        if not items:
+            _search_failed(failure_hint)
+        # Announced only now: with nothing to fall back on, the notice
+        # promised a second answer that never came.
+        _fall_back(_SEARCH_FAILED, failure_hint)
     if args.as_json:
         # Tagged like the live rows above: this is the branch a script reaches
         # after a silent fall-through, and the two row shapes differ. Rows stay
