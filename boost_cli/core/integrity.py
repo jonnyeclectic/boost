@@ -741,6 +741,23 @@ def installed_names() -> set[str]:
     return names | set(project_skills()[1])
 
 
+#: What a user types after a command to mean "show me", as `config list`,
+#: `cohort status` and six other siblings take it.
+LISTING_WORDS = frozenset({"list", "ls", "status"})
+
+
+def listing_word(name: str | None) -> bool:
+    """Whether ``name``, given where an item name goes, asks for a listing.
+
+    `tag`, `quarantine`, `pin` and `focus` take an item name where eight
+    sibling commands take an action word, so `boost tag list` answered "list
+    is not installed — see what is with `boost list`": the wrong command for
+    someone who asked for `tag --list`. An item installed under the word, in
+    either lock and of any kind, keeps the name meaning.
+    """
+    return name in LISTING_WORDS and name not in installed_names()
+
+
 def commit_status(name: str, entry: dict | None = None) -> str | None:
     """Compare the installed commit against a commit pin, if one is set.
 
