@@ -2374,7 +2374,17 @@ def search(query: str, limit: int = 10, kind: str | None = None,
     Returns ``(hits, ranker_label)``, or ``None`` when no index exists yet so
     the caller can fall back to ``catalog.search``.
     """
-    hits, engine = retrieve_any(query, max(60, limit * 4), kind, entries)
+    k = max(60, limit * 4)
+    if entries is None:
+        hits, engine = retrieve_any(query, k, kind, entries)
+    else:
+        # A scope widens as `boost search --tap` does: a dense pass over the
+        # whole store (`dense.SCOPE_EXACT_MAX`, or a store that is not
+        # quantized) can hold none of its rows in the first pool, and one
+        # call answered MCP `boost_search` with nothing.
+        hits, engine, _k, _more = retrieve_filtered(
+            query, k=k, want=limit, keep=lambda _e: True, kind=kind,
+            entries=entries)
     if hits is None:
         return None
     if smart:

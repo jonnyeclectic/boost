@@ -257,3 +257,16 @@ class TestAScopeTheGlobalPassMissed:
         assert _report(60, entries=SCOPE) == (0, {"more": False,
                                                   "widen": False})
 
+    @pytest.mark.parametrize("smart", [False, True])
+    def test_mcp_search_widens_too(self, monkeypatch, smart):
+        """MCP `boost_search` narrows through `rag.search(entries=)`, one
+        `retrieve_any` call, so a scope the global pass missed answered
+        nothing where `boost search --tap` widened and found it."""
+        self._wire(monkeypatch, {"end": False, "clamped": False},
+                   found_at=960)
+        monkeypatch.setattr(rag, "rerank",
+                            lambda _q, hits, limit, engine="": (
+                                hits[:limit], engine))
+        hits, _engine = rag.search("q", limit=10, smart=smart, entries=SCOPE)
+        assert [h["entry"]["name"] for h in hits] == ["s0001"]
+
