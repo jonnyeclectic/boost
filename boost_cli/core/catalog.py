@@ -1039,8 +1039,23 @@ def _untapped_qualifier_hint(qualifier: str, bare: str) -> str | None:
             % (qualifier, util.shell_arg("%s:%s" % (qualifier, bare))))
 
 
+#: A repository URL with ``:item`` after its path, as ``tap:name`` spells it.
+#: The path is required, so a port (``https://host:8443/…``) and an scp-style
+#: ``git@host:owner/repo`` are not split: their ``:`` is followed by a ``/``.
+_URL_THEN_ITEM = re.compile(
+    r"((?:[A-Za-z][A-Za-z0-9+.-]*://[^/\s]+|git@[^:\s]+:)/?\S*?/\S+?)"
+    r":([^/:\s]+)")
+
+
 def _url_hint(url: str) -> str:
-    """The next step for a repository URL pasted where an item name goes."""
+    """The next step for a repository URL pasted where an item name goes.
+
+    `https://…/repo:skill` taps the URL before the ``:``; tapping the whole
+    string would clone a repository named ``repo:skill``.
+    """
+    split = _URL_THEN_ITEM.fullmatch(url)
+    if split:
+        url = split.group(1)
     target = ("OWNER/REPO" if _URL_INTO_REPO.search(url)
               else util.shell_arg(url))
     return ("`boost tap %s` if that repository is not tapped yet, then name "
