@@ -1653,7 +1653,7 @@ def finder(entries: list[dict]) -> Callable[[str, str | None], list[dict]]:
     """
     index = _build_name_index(entries)
 
-    def lookup(name: str, tap: str | None = None) -> list[dict]:
+    def lookup(name: str, tap: str | None) -> list[dict]:
         qualifier, bare = split_name(name)
         if qualifier is not None:
             tap, name = qualifier, bare

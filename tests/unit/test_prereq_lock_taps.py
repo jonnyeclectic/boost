@@ -249,3 +249,11 @@ def test_a_handed_corpus_is_still_searched_through_the_memo(corpus):
     got = prereq.installed_entries({"skill": {"needy": {"tap": "zeta"}}}, pool)
     assert [e["tap"] for e in got.values()] == ["zeta"]
     assert id(pool) in catalog._NAME_INDEX
+
+
+def test_a_handed_corpus_is_the_only_one_searched(corpus, asked):
+    # Not the configured taps' caches: the rows handed in, and nothing read.
+    pool = [_entry("needy", "zeta", ["handed"])]
+    got = prereq.installed_entries({"skill": {"needy": {"tap": "zeta"}}}, pool)
+    assert [e["meta"] for e in got.values()] == [{"requires": ["handed"]}]
+    assert asked == []
