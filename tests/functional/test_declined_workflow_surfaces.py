@@ -20,6 +20,7 @@ from boost_cli.core import config
 
 DECLINED = "Context7-Expert"
 FINE = "reviewer"
+EMPTY = "empty-grant"
 # github/awesome-copilot's agents/context7.agent.md, trimmed to its shape.
 CONTEXT7 = ("---\nname: Context7-Expert\n"
             "description: Expert in latest library versions using Context7.\n"
@@ -36,12 +37,15 @@ NOTE = ("workflow Context7-Expert not written for gemini: Context7-Expert %s "
 
 @pytest.fixture()
 def wftap(boost, fixture_tap_src, tmp_path):
-    """A tap holding one subagent Gemini declines and one it loads."""
+    """A tap holding two subagents Gemini declines and one it loads."""
     tap = tmp_path / "wftap"
     shutil.copytree(fixture_tap_src, tap)
     (tap / "agents").mkdir()
     (tap / "agents" / "context7.agent.md").write_text(CONTEXT7,
                                                       encoding="utf-8")
+    (tap / "agents" / ("%s.md" % EMPTY)).write_text(
+        "---\nname: %s\ndescription: d\ncolor: red\ntools: NULL\n---\n\nB.\n"
+        % EMPTY, encoding="utf-8")
     (tap / "agents" / ("%s.md" % FINE)).write_text(
         "---\nname: %s\ndescription: reviews\ntools: Read, Grep\n---\n\n"
         "Review.\n" % FINE, encoding="utf-8")
@@ -118,6 +122,17 @@ def test_an_agent_the_install_leaves_out_is_not_named(wftap):
     assert "0 rules and 2 workflows fully materialized" in out
     assert " declined " not in _flat(wftap("info", DECLINED).out)
     assert json.loads(wftap("info", DECLINED, "--json").out)["declined"] == []
+
+
+def test_an_empty_grant_is_named_on_every_surface(wftap):
+    # `tools: NULL` read as one entry: "grants `NULL`, which Gemini has no
+    # tool for", in install, doctor and info alike.
+    empty = "has an empty `tools`, which Gemini reads as null"
+    out = _flat(wftap("install", EMPTY).out)
+    assert "not written for gemini: %s %s" % (EMPTY, empty) in out
+    assert ("workflow %s not written for gemini: %s %s"
+            % (EMPTY, EMPTY, empty)) in _doctor(wftap)[2]
+    assert "declined gemini — %s" % empty in _flat(wftap("info", EMPTY).out)
 
 
 def test_a_quarantined_workflow_gets_no_reinstall_advice(wftap):

@@ -1378,7 +1378,8 @@ class TestWhatTheRepairCannotFixIsNamed:
         raw = "\ufeff---\nname: ok\ndescription: d\n---\nBody\n"
         assert workflows.sanitize_gemini_agent("ok", raw) == raw[1:]
 
-    @pytest.mark.parametrize("value", ["", " ~", " null", " # none yet"])
+    @pytest.mark.parametrize("value", ["", " ~", " null", " NULL",
+                                       " # none yet"])
     def test_an_empty_tools_is_still_refused_and_now_named(self, value):
         # Ambiguous ("no tools" or "fill this in", see the tools tests
         # above), so the repair still declines — and the decline now has a
@@ -1656,10 +1657,12 @@ class TestTheDeclineNamesWhatStopsTheRepair:
             "has `allowedTools` in a form boost cannot read as a list")
 
     @pytest.mark.parametrize("tools", ["tools:", "tools: ~", "tools: null",
-                                       "tools: ''"])
+                                       "tools: NULL", "tools: ''"])
     def test_an_empty_tools_is_named_not_the_keys_beside_it(self, tools):
         # It said "carries `color`" (or "grants `~`"); with `color` gone the
         # next install said "has an empty `tools`", the blocker all along.
+        # `NULL` is YAML null too; only it fails if the check stops folding
+        # case, and it read "grants `NULL`".
         raw = "---\nname: x\ndescription: d\ncolor: red\n%s\n---\nB\n" % tools
         why = "has an empty `tools`, which Gemini reads as null"
         assert workflows.sanitize_gemini_agent("x", raw) == raw
