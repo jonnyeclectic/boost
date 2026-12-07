@@ -1947,7 +1947,7 @@ def cmd_lint(argv):
         path_names = [n for n in names if catalog.is_path_target(n)]
         other_names = [store.installed_name(n) for n in names
                        if n not in path_names]
-        for n in path_names:
+        for n in catalog.expand_path_globs(path_names):
             p = catalog.resolve_path_target(n)
             # Label it with the name boost installs it under, not its dir.
             targets.append((util.lint_label(p), p))

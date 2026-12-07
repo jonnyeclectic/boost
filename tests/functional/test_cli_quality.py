@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1081,6 +1082,15 @@ class TestDoctorSeesTheOtherTenant:
 
 # ── lint ─────────────────────────────────────────────────────────────────
 
+def _lint_glob(root, rest):
+    """The glob `boost lint` hints for the skills below `root`: `rest` (a
+    `/`-joined tail with no quoting needed) after the root, quoted the way
+    the platform's shell needs it — per part on POSIX, whole on Windows."""
+    if sys.platform == "win32":
+        return util.shell_arg(glob.escape(root.as_posix()) + rest)
+    return util.shell_arg(root.as_posix()) + rest
+
+
 class TestLint:
     def test_empty_state_no_skills_installed(self, boost, sandbox):
         r = boost("lint")
@@ -1311,10 +1321,12 @@ class TestLint:
         # `boost lint REGISTRY` scored the root 0/100 "missing SKILL.md" and
         # said nothing of the skills under it. The verdict and exit code
         # stay; a note names them and the invocation that lints them.
-        reg = self._registry(tmp_path / "myreg")
-        for target in (reg, reg / "skills"):
+        # A space in the root, so the hint has to quote it.
+        reg = self._registry(tmp_path / "my reg")
+        for target, rest in ((reg, "/skills/*/SKILL.md"),
+                             (reg / "skills", "/*/SKILL.md")):
             r = boost("lint", str(target), expect=1)
-            hinted = "%s/skills/*/SKILL.md" % util.shell_arg(str(reg))
+            hinted = _lint_glob(target, rest)
             assert r.out.splitlines() == [
                 "  %s  0/100" % target.name,
                 "    error: missing SKILL.md",
@@ -1325,12 +1337,25 @@ class TestLint:
             assert row["errors"] == ["missing SKILL.md"]
             assert row["notes"] == [
                 "3 skills below it — `boost lint %s` lints them" % hinted]
-        # The glob, expanded the way a shell would, lints exactly those three.
+            # The hint as printed, with nothing globbing it first, which is
+            # what cmd.exe and PowerShell hand boost: those three, all clean.
+            cmd = re.search(r"`boost lint (.+)` lints", r.out).group(1)
+            out = json.loads(boost("lint", *shlex.split(cmd), "--json").out)
+            assert [s["name"] for s in out["skills"]] == [
+                "alpha", "beta", "gamma"]
+            assert out["failed"] == 0
+        # The glob, expanded the way a POSIX shell would, lints the same three.
         expanded = sorted(glob.glob(str(reg / "skills" / "*" / "SKILL.md")))
         out = json.loads(boost("lint", *expanded, "--json").out)
         assert sorted(s["name"] for s in out["skills"]) == [
             "alpha", "beta", "gamma"]
         assert out["failed"] == 0
+
+    def test_a_glob_matching_nothing_reads_as_before(self, boost, sandbox,
+                                                     tmp_path):
+        pat = (tmp_path / "nope").as_posix() + "/*/SKILL.md"
+        r = boost("lint", pat, expect=1)
+        assert r.err.splitlines()[0] == "Error: no such directory: " + pat
 
     def test_a_dir_with_nothing_below_reads_as_before(self, boost, sandbox,
                                                       tmp_path):
