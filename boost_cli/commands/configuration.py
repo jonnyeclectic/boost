@@ -1526,7 +1526,9 @@ def cmd_schedule(argv) -> int:
             plist = _plist_path()
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_text(_plist_body(shim, seconds), encoding="utf-8")
-            facts.update(scheduled=True, loaded=False, plist=_tilde(plist))
+            # Absolute in the document, as every --json path is; `~` is for
+            # the human line below.
+            facts.update(scheduled=True, loaded=False, plist=str(plist))
             if say:
                 out.ok("wrote %s" % _tilde(plist))
             try:
