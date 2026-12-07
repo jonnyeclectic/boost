@@ -819,6 +819,22 @@ def _carry(raw: dict, keep_safe: set
     return kept, carried
 
 
+def _reuse(old: dict, keep_safe: set
+           ) -> tuple[list[dict] | None, dict[str, Carried] | None]:
+    """The docs of ``keep_safe``'s taps in ``old``, and their postings if carried.
+
+    The one place :func:`build` and :func:`import_shards` choose how to keep
+    documents. An index from before the SQLite store holds its postings
+    inline, and only :func:`_kept_docs` reads those; any other index carries
+    them out of the store (:func:`_carry`), so ``carried`` is None exactly when
+    the kept docs bring their own ``tf``. Kept docs are None when the store
+    cannot be read.
+    """
+    if "postings" in old:
+        return _kept_docs(old, keep_safe), None
+    return _carry(old, keep_safe) or (None, None)
+
+
 def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     """(Re)build the full-content index, reusing unchanged taps.
 
@@ -850,13 +866,7 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     # always was: a build that finishes in between replaces it, and its
     # postings would then be read against the docs `old` lists. Making 20
     # taps' documents takes over a second, so the order is the race window.
-    carried: dict[str, Carried] | None = None
-    if old is None:
-        kept: list[dict] | None = []
-    elif "postings" in old:
-        kept = _kept_docs(old, reused_safe)
-    else:
-        kept, carried = _carry(old, reused_safe) or (None, None)
+    kept, carried = ([], None) if old is None else _reuse(old, reused_safe)
     if kept is None:
         reused_safe = set()
         kept = []
@@ -1476,9 +1486,10 @@ def import_shards(batch: Sequence[tuple[dict, str]]
     """Merge several shards, each against its tap's commit, in ONE write.
 
     Returns ``(tap, ok, reason)`` per input, in order. One write rather than
-    one per shard because merging re-reads every posting already in the index:
-    a catalogue of 460 shards imported one at a time would decode and
-    re-encode the whole store 460 times.
+    one per shard because merging rewrites every posting already in the index:
+    a catalogue of 460 shards imported one at a time would rewrite the whole
+    store 460 times. The other taps' postings are carried, as in
+    :func:`build`, rather than decoded and re-encoded.
 
     Verify before replacing: every shard is checked by :func:`shard_problem`
     first, and only the ones that pass touch the index. A refused shard leaves
@@ -1509,6 +1520,7 @@ def import_shards(batch: Sequence[tuple[dict, str]]
     # would call every cached tap changed on every search.
     stamps: dict[str, list[int]] | None = None
     formats: dict[str, int] = {}
+    carried: dict[str, Carried] | None = None
     if old is not None:
         commits = {k: v for k, v in (old.get("commits") or {}).items()
                    if k not in new_safe}
@@ -1525,7 +1537,7 @@ def import_shards(batch: Sequence[tuple[dict, str]]
         if isinstance(old_stamps, dict):
             stamps = dict(old_stamps)
         keep = {d["t"].replace("/", "__") for d in old.get("docs", [])}
-        kept = _kept_docs(old, keep - new_safe)
+        kept, carried = _reuse(old, keep - new_safe)
         if kept is None:
             # The other taps' term frequencies are unreadable, so keeping
             # their docs would keep rows no query can reach. Drop them with
@@ -1543,10 +1555,12 @@ def import_shards(batch: Sequence[tuple[dict, str]]
     current_formats = _tap_formats()
     formats = {k: v for k, v in formats.items() if k in commits}
     formats |= {k: current_formats[k] for k in new_safe if k in current_formats}
+    # Counted before the shards' docs are appended: they bring their own tf.
+    carry = None if carried is None else (len(docs), carried)
     for tap, shard in accepted.items():
         commits[tap.replace("/", "__")] = str(shard["commit"])
         docs.extend({**d, "c": 0} for d in shard["docs"])
-    _save(docs, commits, stamps, formats)
+    _save(docs, commits, stamps, formats, carried=carry)
     return results
 
 

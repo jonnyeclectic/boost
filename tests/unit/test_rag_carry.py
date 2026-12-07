@@ -541,6 +541,70 @@ class TestLegacyInlineIndex:
                                                  "acme/b"]))
 
 
+class TestImportShards:
+    """A shard import keeps the other taps' postings the way a build does."""
+
+    def _shard(self, world, tap, commit):
+        docs = rag._make_docs(world["entries"][tap], world["roots"])
+        return {"format": rag.SHARD_FORMAT, "engine": rag.ENGINE,
+                "index_version": rag.INDEX_VERSION, "tap": tap,
+                "commit": commit, "docs": docs}
+
+    def test_an_import_equals_a_full_build_in_the_same_order(self, world):
+        res = rag.import_shards([(self._shard(world, "acme/b", "c2"), "c2")])
+        assert [ok for _t, ok, _r in res] == [True]
+        got = _index()
+        assert got == _oracle(_flat(world, ["acme/a", "acme/c", "acme/b"]))
+
+    def test_two_shards_in_one_import(self, world):
+        rag.import_shards([(self._shard(world, "acme/a", "c2"), "c2"),
+                           (self._shard(world, "acme/c", "c2"), "c2")])
+        got = _index()
+        assert got == _oracle(_flat(world, ["acme/b", "acme/a", "acme/c"]))
+
+    def test_the_kept_postings_are_carried_not_decoded(self, world,
+                                                      monkeypatch):
+        decoded: list[bytes] = []
+        real = rag._decode_plist
+
+        def spy(blob):
+            decoded.append(blob)
+            return real(blob)
+        monkeypatch.setattr(rag, "_decode_plist", spy)
+        rag.import_shards([(self._shard(world, "acme/b", "c2"), "c2")])
+        assert not decoded
+        raw = json.loads(rag.index_path().read_text(encoding="utf-8"))
+        assert [d["t"] for d in raw["docs"]][-3:] == ["acme/b"] * 3
+
+    def test_a_store_without_last_is_carried(self, world):
+        _rewrite_as_old_writer()
+        rag.import_shards([(self._shard(world, "acme/b", "c2"), "c2")])
+        assert _index() == _oracle(_flat(world, ["acme/a", "acme/c",
+                                                 "acme/b"]))
+
+    def test_a_corrupt_store_drops_the_other_taps(self, world):
+        # As before carrying: a store the import cannot read keeps no docs
+        # it could not score, and the next search re-indexes those taps.
+        _set_blob("review", _blob("review") + b"\x80")
+        rag.import_shards([(self._shard(world, "acme/b", "c2"), "c2")])
+        rag._CACHE.clear()
+        raw = rag._load_raw()
+        assert {d["t"] for d in raw["docs"]} == {"acme/b"}
+        assert set(raw["commits"]) == {"acme__b"}
+        assert _index() == _oracle(_flat(world, ["acme/b"]))
+
+    def test_an_inline_index_still_imports(self, world):
+        raw = json.loads(rag.index_path().read_text(encoding="utf-8"))
+        raw["postings"] = {term: plist for term, (_b, plist)
+                           in _index()[2].items()}
+        rag.index_path().write_text(json.dumps(raw), encoding="utf-8")
+        rag.postings_path().unlink()
+        rag._CACHE.clear()
+        rag.import_shards([(self._shard(world, "acme/b", "c2"), "c2")])
+        assert _index() == _oracle(_flat(world, ["acme/a", "acme/c",
+                                                 "acme/b"]))
+
+
 class TestSave:
     def test_carried_docs_need_no_term_frequencies(self, sandbox):
         docs = [{"n": "x", "t": "o/r", "f": "x/SKILL.md", "k": "skill",
