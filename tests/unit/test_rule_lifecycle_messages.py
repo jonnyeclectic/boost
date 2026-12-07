@@ -23,6 +23,7 @@ Six places where the output was false or silent:
 from __future__ import annotations
 
 import itertools
+import re
 import shutil
 from pathlib import Path
 
@@ -152,6 +153,27 @@ class TestUnclosedBlock:
         assert "everything in sync" not in out
         assert md.read_text(encoding="utf-8") == damaged
 
+    def test_snapshot_restore_warns_over_it(self, tap, capsys):
+        """`snapshot restore` runs the same repair, and printed every action
+        under a check mark, the refusal included."""
+        store.install(catalog.find("brainstorming")[0])
+        md, _ = self._installed_then_unclosed(tap, "sr")
+        # A real repair beside it, so the check mark is shown to survive.
+        store.install(_rule(tap, "sc"))
+        damaged = md.read_text(encoding="utf-8")
+        capsys.readouterr()
+        assert cli.main(["snapshot", "save"]) == 0
+        snap = re.search(r"saved (snap-[\w-]+)", capsys.readouterr().out)
+        assert snap
+        _cursor("sc").unlink()
+        assert cli.main(["snapshot", "restore", snap.group(1)]) == 0
+        out = _flat(capsys.readouterr())
+        assert ("! rule sr was not re-materialized: rule sr's managed block "
+                "in %s has no matching end marker" % paths.tilde(md)) in out
+        assert "✓ rule sr was not re-materialized" not in out
+        assert "✓ re-materialized rule sc from %s" % tap.name in out
+        assert md.read_text(encoding="utf-8") == damaged
+
     def test_the_mcp_doctor_reply_is_held_as_it_was(self, tap):
         """Held for the MCP parity topic: `boost_doctor` reads the plan with
         ``damaged_blocks=False`` so its reply does not change here."""
@@ -210,6 +232,34 @@ class TestEditedBlockKept:
                 % paths.tilde(cur)) in out
         assert ("left %s in place: it was edited since boost wrote it. boost"
                 % paths.tilde(cur)) not in out
+
+    def test_a_project_block_names_the_local_install(self, tap, tmp_path,
+                                                     capsys, monkeypatch):
+        """The kept block is in the repo's CLAUDE.local.md. Bare `boost
+        install` is user scope and writes ~/.claude/CLAUDE.md, so naming it
+        sent the user to a command that leaves the block alone."""
+        repo = tmp_path / ("krepo-%d" % next(_SEQ))
+        (repo / ".git").mkdir(parents=True)
+        store.install(_rule(tap, "kl"), scope="project", base=str(repo))
+        local = repo / "CLAUDE.local.md"
+        local.write_text(local.read_text(encoding="utf-8").replace(
+            "Always test first.", "Always test first, in CI."),
+            encoding="utf-8")
+        capsys.readouterr()
+        assert pkg.cmd_uninstall(["kl"]) == 0
+        out = _flat(capsys.readouterr())
+        assert ("left %s in place: it was edited since boost wrote it. boost "
+                "no longer tracks rule kl's block there, so delete it by hand "
+                "to remove it; `boost install kl --local` (from %s) would "
+                "replace the edited text"
+                % (paths.tilde(local), paths.tilde(repo))) in out
+        assert "`boost install kl` would" not in out
+        # The command named is the one that reaches that block.
+        monkeypatch.chdir(repo)
+        assert cli.main(["install", "%s:kl" % tap.name, "--local"]) == 0
+        assert "in CI" not in local.read_text(encoding="utf-8")
+        assert "Always test first." in local.read_text(encoding="utf-8")
+        assert not _claude_md().exists()
 
     def test_install_names_the_unrecorded_text_it_replaces(self, tap):
         md = _installed_then_edited(tap, "ir")

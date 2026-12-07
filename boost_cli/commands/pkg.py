@@ -1612,13 +1612,19 @@ def cmd_uninstall(argv: list[str]) -> int:
                 else "removed from"
             out.ok("%s %s" % (verb, " · ".join(info["unlinked"])))
         blocks = info.get("kept_blocks") or ()
+        # The install that reaches the kept block. A project block is in the
+        # repo's CLAUDE.local.md, and bare `install` is user scope: it writes
+        # ~/.claude/CLAUDE.md and leaves that block alone.
+        reinstall = ("`boost install %s --local` (from %s)"
+                     % (name, _tilde(info.get("base", "this repo")))
+                     if is_project else "`boost install %s`" % name)
         for path in info.get("kept") or ():
             # A kept block stays in a file the agent reads every session,
             # with no row: say what is left to do, and that the obvious
             # `install` would write over the edit (`store._install_rule`).
             follow = (". boost no longer tracks rule %s's block there, so "
-                      "delete it by hand to remove it; `boost install %s` "
-                      "would replace the edited text" % (name, name)
+                      "delete it by hand to remove it; %s would replace the "
+                      "edited text" % (name, reinstall)
                       if path in blocks else "")
             out.warn("left %s in place: it was edited since boost wrote it%s"
                      % (_tilde(path), follow), wrap=True)
@@ -4214,8 +4220,10 @@ def _snapshot_restore(snap_id: str, yes: bool = False) -> int:
     for line in declined:
         out.warn(line, wrap=True)
     actions = store.sync_apply(store.sync_plan())
+    # A repair sync_apply declined (a damaged block, a pin) is no success:
+    # warned, as `heal` and `sync` print it.
     for action in actions:
-        out.ok(action)
+        (out.warn if store.is_unrepaired(action) else out.ok)(action)
     journal.log("snapshot-restore", snap_id)
     out.ok("restored %s (%s)" % (snap_id,
                                  _plural(len(lockfile.installed()), "skill")))
