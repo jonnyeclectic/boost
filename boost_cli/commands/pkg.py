@@ -3072,11 +3072,15 @@ def cmd_reinstall(argv: list[str]) -> int:
             url = str(lk.get("source_url") or "")
             if src is None and not url:
                 # The way back for a source that moved: an import of the new
-                # path re-points the row. No -y here: that import asks before
-                # it replaces the only copy, and the question is the point.
+                # path re-points the row. `--name` because the row's name need
+                # not be the source's frontmatter name — a renamed or slugged
+                # import stamped only the store copy, so without it the import
+                # lands on another row. No -y here: that import asks before it
+                # replaces the only copy, and the question is the point.
                 out.warn("%s: local source %s is gone — skipped; moved it? "
-                         "`boost import <new path>` re-points it"
-                         % (name, _tilde(str(lk.get("source_dir") or ""))), stream=sys.stderr)
+                         "`boost import <new path> --name %s` re-points it"
+                         % (name, _tilde(str(lk.get("source_dir") or "")),
+                            util.shell_arg(name)), stream=sys.stderr)
                 failed += 1
                 continue
             if src is not None and _reinstall_held("skill", name, lk, src=src):

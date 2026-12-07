@@ -281,7 +281,8 @@ class TestMovedLocalSource:
         r = boost("reinstall", "my-tool", expect=1)
         err = _flat(r.err)
         assert "is gone — skipped" in err
-        assert "moved it? `boost import <new path>` re-points it" in err
+        assert ("moved it? `boost import <new path> --name my-tool` "
+                "re-points it") in err
         assert " -y" not in err
         assert "Reinstalled 0 skills" in r.out
 
@@ -298,10 +299,47 @@ class TestMovedLocalSource:
         assert _lock()["my-tool"]["source_dir"] != str(moved)
 
     def test_the_import_it_names_re_points_it(self, boost, moved):
-        boost("import", moved, "-y")
+        boost("import", moved, "--name", "my-tool", "-y")
         assert _lock()["my-tool"]["source_dir"] == str(moved)
         r = boost("reinstall", "my-tool")
         assert "reinstalled my-tool (local, from" in r.out
+
+    def _hint_args(self, boost, name, new):
+        """The import the reinstall hint names, with ``new`` for its path."""
+        err = _flat(boost("reinstall", name, expect=1).err)
+        cmd = err.split("moved it? `", 1)[1].split("`", 1)[0]
+        assert cmd == "boost import <new path> --name %s" % name
+        return ["import", new, *cmd.split("<new path>")[1].split(), "-y"]
+
+    def test_a_renamed_import_is_re_pointed_under_its_own_name(
+            self, boost, sandbox, tmp_path):
+        # `--name` stamped only the store copy, so the source still says
+        # `brainstorming`: an import of the new path without it installs
+        # (or replaces) that row and leaves this one on the gone path.
+        src = _skill(tmp_path, "fork", "brainstorming")
+        boost("import", src, "--name", "my-brainstorming")
+        new = tmp_path / "fork2"
+        shutil.move(str(src), str(new))
+        boost(*self._hint_args(boost, "my-brainstorming", new))
+        assert sorted(_lock()) == ["my-brainstorming"]
+        assert _lock()["my-brainstorming"]["source_dir"] == str(new)
+        r = boost("reinstall", "my-brainstorming")
+        assert "reinstalled my-brainstorming (local, from" in r.out
+
+    def test_a_slugged_import_is_re_pointed_from_its_own_dir(
+            self, boost, sandbox, tmp_path):
+        # The moved dir holds SKILL.md at its root, and that branch reads the
+        # raw frontmatter name `café-helper`, which is not a valid name.
+        root = tmp_path / "R"
+        _skill(root, "skills/alpha-tool", "alpha-tool")
+        _skill(root, "skills/unicode-skill", "café-helper")
+        boost("import", root, "--name", "cafe-helper")
+        new = tmp_path / "unicode-moved"
+        shutil.move(str(root / "skills/unicode-skill"), str(new))
+        r = boost(*self._hint_args(boost, "cafe-helper", new))
+        assert "invalid skill name" not in r.err
+        assert sorted(_lock()) == ["cafe-helper"]
+        assert _lock()["cafe-helper"]["source_dir"] == str(new)
 
     def test_at_a_tty_the_prompt_is_unchanged(self, boost, moved,
                                               monkeypatch):
