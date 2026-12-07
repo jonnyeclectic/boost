@@ -856,7 +856,9 @@ def _tools_entries(lines: list[tuple[str, str]],
 
 def _tools_verdict(lines: list[tuple[str, str]],
                    key: _Key) -> tuple[str, list[str]]:
-    """``(verdict, translated names)`` for a ``tools`` key.
+    """``(verdict, names)`` for a ``tools`` key: the translated names, or for
+    :data:`_REFUSE` the entries with no Gemini counterpart (none when the
+    value could not be read at all).
 
     Three outcomes, in order:
 
@@ -880,16 +882,27 @@ def _tools_verdict(lines: list[tuple[str, str]],
     if is_sequence and all(_valid_gemini_tool(t) for t in names):
         return _KEEP, []
     out: list[str] = []
+    missing: list[str] = []
     for name in names:
         target = GEMINI_TOOL_TRANSLATIONS.get(
             name, name if _valid_gemini_tool(name) else "")
         if not target:
-            return _REFUSE, []
-        if target not in out:
+            missing.append(name)
+        elif target not in out:
             out.append(target)
+    if missing:
+        return _REFUSE, missing
     return _REWRITE, out
 
 
+def _grants(names: list[str]) -> str:
+    """The reason for a grant naming tools Gemini has none of."""
+    return "grants %s, which Gemini has no tool for" % ", ".join(
+        "`%s`" % t for t in names)
+
+
+#: The reason for a required key that is absent or empty.
+_REQUIRED = "has no `%s`, which Gemini requires"
 _NULL_TEXTS = ("", "~", "null")
 
 
@@ -912,8 +925,15 @@ def _plain_scalar_needs_quotes(lines: list[tuple[str, str]], key: _Key) -> bool:
 
 
 def _plan(install: str, lines: list[tuple[str, str]],
-          keys: list[_Key]) -> _Plan | None:
-    """The edit to make, or None for "hand this file back untouched"."""
+          keys: list[_Key]) -> _Plan | str | None:
+    """The edit to make, or None for "hand this file back untouched".
+
+    A string is also "untouched", and says why: the refusal a user can act
+    on, when the plan knows it -- a missing ``description``, or the ``tools``
+    entries with no Gemini counterpart. It is what
+    :func:`gemini_agent_decline_reason` reports, because asking the untouched
+    file instead names the keys this plan would have deleted by itself.
+    """
     seen = {key.name: key for key in keys}
     if len(seen) != len(keys):
         return None                     # duplicate top-level key: js-yaml takes
@@ -923,10 +943,10 @@ def _plan(install: str, lines: list[tuple[str, str]],
     if "kind" in seen and _read_value(lines, seen["kind"])[:2] != (_SCALAR, "local"):
         return None
     if "description" not in seen:
-        return None
+        return _REQUIRED % "description"
     shape, text, _items = _read_value(lines, seen["description"])
     if shape == _SCALAR and not text:
-        return None
+        return _REQUIRED % "description"
 
     drop = {i for key in keys if _key_is_dropped(lines, key)
             for i in range(key.start, key.end)}
@@ -947,7 +967,7 @@ def _plan(install: str, lines: list[tuple[str, str]],
     if tools_key is not None:
         verdict, tools = _tools_verdict(lines, tools_key)
         if verdict == _REFUSE:
-            return None
+            return _grants(tools) if tools else None
         if verdict == _KEEP and (deny_key is not None
                                  or tools_key.name != "tools"):
             # A grant we would otherwise have left byte-identical still has to
@@ -1099,17 +1119,27 @@ def _value_reads_back(lines: list[tuple[str, str]], key: _Key,
     return (shape, text) == (_SCALAR, want)
 
 
-def _sanitize_once(name: str, raw: str) -> str:
-    """One repair pass: ``raw`` edited, or ``raw`` itself when we decline."""
+def _planned(name: str, raw: str) -> tuple[
+        tuple[int, int], list[tuple[str, str]], _Plan | str | None] | None:
+    """``(span, lines, plan)`` for ``raw``'s frontmatter, or None when it has
+    no block with keys in it to plan over."""
     span = _locate_frontmatter(raw)
     if span is None:
-        return raw
+        return None
     lines = _lines_of(raw[span[0]:span[1]])
     keys = _scan_keys(lines)
     if not keys:
+        return None
+    return span, lines, _plan(name, lines, keys)
+
+
+def _sanitize_once(name: str, raw: str) -> str:
+    """One repair pass: ``raw`` edited, or ``raw`` itself when we decline."""
+    planned = _planned(name, raw)
+    if planned is None:
         return raw
-    plan = _plan(name, lines, keys)
-    if plan is None:
+    span, lines, plan = planned
+    if not isinstance(plan, _Plan):
         return raw
     out = raw[:span[0]] + _rebuild(lines, plan) + raw[span[1]:]
     return out if _verify_output(raw, out, span, plan.keys, plan.values) else raw
@@ -1166,6 +1196,26 @@ def sanitize_gemini_agent(name: str, raw: str) -> str:
     return out if _sanitize_once(name, out) == out else raw
 
 
+def gemini_agent_decline_reason(name: str, raw: str) -> str | None:
+    """Why :func:`sanitize_gemini_agent` hands ``raw`` back unedited, in its
+    own plan's words, or None when the plan names no reason.
+
+    Not :func:`gemini_agent_problem` of the untouched file, which answers
+    first for keys outside Gemini's schema -- keys this repair deletes on its
+    own whenever it can proceed. For Copilot's ``context7.agent.md`` that
+    named ``argument-hint``, ``mcp-servers`` and ``handoffs``; a user who
+    removed them met a second refusal naming the ``tools`` entries, which had
+    been the blocker all along. None covers a file the repair edits, and
+    every decline it has no words for (an unreadable value, a remote agent):
+    the caller keeps the output-side reason for those.
+    """
+    planned = _planned(name, raw.removeprefix("\ufeff"))
+    if planned is None:
+        return None
+    plan = planned[2]
+    return plan if isinstance(plan, str) else None
+
+
 def gemini_agent_problem(text: str) -> str | None:
     """Why Gemini would reject the agent file ``text``, or None.
 
@@ -1203,7 +1253,7 @@ def gemini_agent_problem(text: str) -> str | None:
             ", ".join("`%s`" % k for k in unknown))
     for name in ("name", "description"):
         if name not in seen or _is_empty_value(lines, seen[name]):
-            return "has no `%s`, which Gemini requires" % name
+            return _REQUIRED % name
     for key in keys:
         if _plain_scalar_needs_quotes(lines, key):
             return "has an unquoted `: ` in `%s`, which is not valid YAML" % (
@@ -1229,8 +1279,7 @@ def _tools_problem(lines: list[tuple[str, str]], key: _Key) -> str | None:
                 "has `tools` as a string, where Gemini requires a list")
     bad = [t for t in items if not _valid_gemini_tool(t)]
     if bad:
-        return "grants %s, which Gemini has no tool for" % ", ".join(
-            "`%s`" % t for t in bad)
+        return _grants(bad)
     return None
 
 
@@ -1459,7 +1508,8 @@ def render_notes(agent: str | None, slot: str, raw: str) -> list[str]:
     return []
 
 
-def render_problem(agent: str | None, slot: str, text: str) -> str | None:
+def render_problem(agent: str | None, slot: str, text: str, *,
+                   name: str = "", raw: str | None = None) -> str | None:
     """Why ``agent`` would reject ``text`` (what :func:`render` produced for
     it in ``slot``), or None when nothing says it would.
 
@@ -1469,9 +1519,17 @@ def render_problem(agent: str | None, slot: str, text: str) -> str | None:
     Claude Code subagent that would fail at *launch* is not declined here:
     its file is written and :func:`render_notes` says what to fix
     (:func:`claude_agent_notes` says why).
+
+    ``text`` alone decides WHETHER; given the tap's ``raw`` and the install
+    ``name``, the reason is the repair's own when it declined
+    (:func:`gemini_agent_decline_reason`), so the fix the user is sent to
+    make is the one that stops it.
     """
     if agent in TOML_COMMAND_AGENTS and slot == SLOT_AGENTS:
-        return gemini_agent_problem(text)
+        problem = gemini_agent_problem(text)
+        if problem is None or raw is None:
+            return problem
+        return gemini_agent_decline_reason(name, raw) or problem
     return None
 
 

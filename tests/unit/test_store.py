@@ -7442,7 +7442,9 @@ class TestAGeminiAgentTheRepairCannotFixIsNotWritten:
 
     BODY = ("---\nname: mcp\ndescription: d\n"
             "tools: Read, mcp__github__create_issue\n---\n\nBody.\n")
-    WHY = "has `tools` as a string, where Gemini requires a list"
+    # The repair's own reason: `Read` translates, so the string's shape is
+    # not what stops it (`workflows.gemini_agent_decline_reason`).
+    WHY = "grants `mcp__github__create_issue`, which Gemini has no tool for"
 
     def _entry(self, tap, body=None):
         return _workflow_entry(tap, name="mcp", rel="agents/mcp.md",
@@ -7506,6 +7508,26 @@ class TestAGeminiAgentTheRepairCannotFixIsNotWritten:
         info = store.uninstall("mcp")
         assert set(info["unlinked"]) == {"claude-code", "cursor"}
         assert lockfile.get_workflow("mcp") is None
+
+    def test_the_recorded_reason_is_the_one_that_stops_the_repair(self, tap):
+        """github/awesome-copilot's context7.agent.md: the reason recorded was
+        "carries `argument-hint`, `mcp-servers`, `handoffs`", keys the repair
+        deletes by itself. Removed, the next install named the tools."""
+        body = ("---\nname: Context7-Expert\ndescription: Context7 docs.\n"
+                "argument-hint: Ask about a library\n"
+                "tools: ['read', 'search', 'web', 'context7/*', "
+                "'agent/runSubagent']\n"
+                "mcp-servers:\n  context7:\n    type: http\n"
+                "handoffs:\n  - label: Implement\n    agent: agent\n"
+                "---\n\nBody.\n")
+        why = ("grants `read`, `search`, `web`, `context7/*`, "
+               "`agent/runSubagent`, which Gemini has no tool for")
+        res = store.install(_workflow_entry(
+            tap, name="Context7-Expert", rel="agents/context7.agent.md",
+            body=body))
+        assert res.declined == [("gemini", why)]
+        assert lockfile.get_workflow("Context7-Expert")["declined"] == [
+            {"agent": "gemini", "slot": "agents", "reason": why}]
 
 
 class TestNamespacedCommandsInstallSideBySide:

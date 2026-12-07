@@ -6447,7 +6447,8 @@ def _install_workflow(entry: dict, force: bool = False,
             if resolved_base is not None:
                 scopes.ensure_in_base(resolved_base, path)
             rendered = workflows.render(agent, slot, name, raw)
-            problem = workflows.render_problem(agent, slot, rendered)
+            problem = workflows.render_problem(agent, slot, rendered,
+                                               name=name, raw=raw)
             if problem is not None:
                 # Written, it was a load error at every session for a file
                 # install, verify and doctor all called fine. A copy an
