@@ -1112,3 +1112,53 @@ class TestLogEntries:
         )))
         rows = gitutil.log_entries("/repo", ".", 10)
         assert [r["subject"] for r in rows] == ["first", "last"]
+
+
+class TestPathLogSkipsLinesThatAreNotCommits:
+    """`log.showSignature=true` in a user's gitconfig, over signed commits.
+
+    git then writes its gpg lines to stdout before each commit, even under
+    ``--pretty=format:``, and ``-n`` counts commits only. Taken as rows they
+    used up ``n``: with three per commit, ``boost log X -n 20`` listed about
+    five commits, some of them blank, and ``stats`` reported an empty
+    upstream commit. A line with no separator is not a commit; nor is a cut.
+    """
+
+    _GPG = ("gpg: Signature made Mon Dec  1 10:00:00 2026 UTC",
+            "gpg:                using RSA key 4AEE18F83AFDEB23",
+            "gpg: Can't check signature: No public key")
+    _CUT = "c" * 40
+
+    def _git_log(self, monkeypatch, *rows):
+        """Fake ``git log`` printing gpg lines before each ``(sha, rest)``."""
+        monkeypatch.setattr(gitutil, "_graft_points", lambda repo: {self._CUT})
+        lines = []
+        for sha, rest in rows:
+            lines += [*self._GPG, sha + "\x1f" + rest]
+        _record_run(monkeypatch, stdout="\n".join(lines))
+
+    def test_log_entries_counts_commits_not_lines(self, monkeypatch):
+        sep = "\x1f"
+        self._git_log(monkeypatch,
+                      ("a" * 40, sep.join(("aaa1111", "2026-01-03", "Ada",
+                                           "first"))),
+                      (self._CUT, sep.join(("ccc3333", "2026-01-02", "Cut",
+                                            "the cut"))),
+                      ("b" * 40, sep.join(("bbb2222", "2026-01-01", "Bee",
+                                           "last"))))
+        assert [r["subject"] for r in gitutil.log_entries("/repo", ".", 2)] \
+            == ["first", "last"]
+        assert [r["sha"] for r in gitutil.log_entries("/repo", ".", 1)] \
+            == ["aaa1111"]
+
+    def test_log_for_path_has_no_blank_rows(self, monkeypatch):
+        self._git_log(monkeypatch,
+                      ("a" * 40, "aaa1111  2026-01-03  Ada  first"),
+                      (self._CUT, "ccc3333  2026-01-02  Cut  the cut"),
+                      ("b" * 40, "bbb2222  2026-01-01  Bee  last"))
+        assert gitutil.log_for_path("/repo", ".", n=2) == [
+            "aaa1111  2026-01-03  Ada  first",
+            "bbb2222  2026-01-01  Bee  last"]
+        # `stats` asks for one: the upstream commit, never "".
+        assert gitutil.log_for_path("/repo", ".", n=1) == [
+            "aaa1111  2026-01-03  Ada  first"]

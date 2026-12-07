@@ -1449,6 +1449,10 @@ def _path_log(repo: Path, rel_path: str, n: int, pretty: str) -> list[str]:
     full ``%H`` in front, since the list holds full hashes. git is asked for
     ``n`` more rows than there are graft points: one can sort between real
     commits when a merge's side is cut, and ``n`` real rows still come back.
+
+    A line with no separator is skipped before ``n`` is applied, as a blank
+    one is: under ``log.showSignature=true`` git prints its gpg lines to
+    stdout ahead of each signed commit, and ``-n`` counts commits only.
     """
     grafts = _graft_points(repo)
     proc = run(["-C", str(repo), "log", "--date=short",
@@ -1457,9 +1461,10 @@ def _path_log(repo: Path, rel_path: str, n: int, pretty: str) -> list[str]:
                check=False)
     rows = []
     for line in proc.stdout.splitlines():
-        sha, _sep, rest = line.partition(_LOG_SEP)
-        if sha not in grafts:
-            rows.append(rest)
+        sha, sep, rest = line.partition(_LOG_SEP)
+        if not sep or sha in grafts:
+            continue
+        rows.append(rest)
     return rows[:n]
 
 
