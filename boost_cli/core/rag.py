@@ -898,7 +898,11 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     # always was: a build that finishes in between replaces it, and its
     # postings would then be read against the docs `old` lists. Making 20
     # taps' documents takes over a second, so the order is the race window.
-    kept, carried = ([], None) if old is None else _reuse(old, reused_safe)
+    # With no tap to keep, `old` is not read at all: `--force` is how a user
+    # recovers from an index nothing else heals, so it must not walk the
+    # docs of the index it is replacing.
+    kept, carried = (_reuse(old, reused_safe) if old is not None and reused_safe
+                     else ([], None))
     if kept is None:
         reused_safe = set()
         kept = []

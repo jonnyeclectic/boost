@@ -242,6 +242,19 @@ class TestIncrementalMatchesFullBuild:
         assert (stats["reindexed"], stats["reused"]) == (ORDER, ["acme__e"])
         assert _index() == _oracle(_flat(world, ORDER))
 
+    def test_reused_taps_with_no_documents_never_read_the_store(self, world):
+        # A store `_carry` would refuse (a `last` past the documents) costs
+        # nothing when no kept doc needs it: the store is replaced whole, and
+        # the empty tap is still reused rather than sent to a re-index.
+        world["commits"]["acme__e"] = "c1"
+        _build(world)
+        _sql("UPDATE terms SET last = 99 WHERE term = 'pytest'")
+        for tap in ORDER:
+            world["commits"][tap.replace("/", "__")] = "c2"
+        stats = _build(world)
+        assert (stats["reindexed"], stats["reused"]) == (ORDER, ["acme__e"])
+        assert _index() == _oracle(_flat(world, ORDER))
+
     def test_a_chain_of_builds_stays_equal_to_a_full_one(self, world):
         for tap in ("acme__b", "acme__a", "acme__b", "acme__c"):
             world["commits"][tap] += "x"
@@ -526,6 +539,45 @@ class TestCorruptionHeals:
         assert sorted(h["entry"]["name"] for h in hits) == ["beta-review",
                                                             "gamma-sql"]
         _consistent(world)
+
+
+class TestNothingToReuse:
+    """A build that keeps no tap never reads the old index's docs.
+
+    `reindex --force` is the recovery path for an index nothing else can
+    heal, so it must not depend on the index it replaces: with no tap to
+    keep, `_carry` would still walk ``old["docs"]`` and a malformed one
+    would make every forced build raise the same way.
+    """
+
+    @pytest.fixture(params=[None, [{"n": "x"}]], ids=["null", "no-tap"])
+    def malformed(self, request, world):
+        # Valid JSON at the current INDEX_VERSION, store untouched: `_load_raw`
+        # still returns it, so the build has an `old` to (not) read.
+        raw = json.loads(rag.index_path().read_text(encoding="utf-8"))
+        raw["docs"] = request.param
+        rag.index_path().write_text(json.dumps(raw), encoding="utf-8")
+        rag._CACHE.clear()
+        assert rag._load_raw()["docs"] == request.param
+        return world
+
+    def _rebuilt_then_carried(self, world, stats):
+        assert (stats["reindexed"], stats["reused"]) == (ORDER, [])
+        assert _index() == _oracle(_flat(world, ORDER))
+        world["commits"]["acme__b"] = "c3"
+        stats = _build(world)
+        assert stats["reused"] == ["acme/a", "acme/c"]
+        _consistent(world)
+
+    def test_a_forced_build_over_malformed_docs(self, malformed):
+        rag._CACHE.clear()
+        stats = rag.build(entries=_flat(malformed, ORDER), force=True)
+        self._rebuilt_then_carried(malformed, stats)
+
+    def test_every_tap_moved_over_malformed_docs(self, malformed):
+        for safe in malformed["commits"]:
+            malformed["commits"][safe] = "c2"
+        self._rebuilt_then_carried(malformed, _build(malformed))
 
 
 class TestConcurrentBuilder:
