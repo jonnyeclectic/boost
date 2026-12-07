@@ -637,6 +637,9 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
     # The installed copy's description; the tap's HEAD only as "upstream".
     desc, upstream = installedview.materialized_description(entry, cat, reason)
     stranded = scopes.stranded(entry)
+    # The agents install rendered it for and withheld it from, with the
+    # reason it recorded then; `boost doctor` names the same rows.
+    declined = store.live_declined_rows(entry)
     if as_json:
         print(json.dumps({"name": name, "kind": kind, "description": desc,
                           "tap": entry.get("tap"),
@@ -644,7 +647,8 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
                           "upstream_description": upstream or None,
                           "latest": latest or None,
                           "update_available": update,
-                          "stranded": stranded, "installed": entry}, indent=2))
+                          "stranded": stranded, "declined": declined,
+                          "installed": entry}, indent=2))
         return 0
     desc, upstream = out.plain(desc), out.plain(upstream)
     latest, entry = out.plain(latest), out.plain_fields(entry)
@@ -720,6 +724,9 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
         out.kv("materialized",
                ", ".join(integrity.written_agent_names(kind, entry))
                or "(none)")
+    for row in out.plain_fields(declined):
+        out.kv("declined", "%s — %s" % (row["agent"], row.get("reason")),
+               wrap=True)
     out.kv("pinned", "yes" if entry.get("pinned") else "no")
     out.kv("quarantined", "yes" if entry.get("quarantined") else "no")
     return 0

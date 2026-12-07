@@ -6336,6 +6336,30 @@ def declined_rows(entry: dict | None) -> list[dict]:
             if isinstance(r, dict) and r.get("agent")]
 
 
+def live_declined_rows(entry: dict) -> list[dict]:
+    """:func:`declined_rows` for the agents boost still writes workflows for.
+
+    What `boost doctor` and `boost info` name. A row for an agent disabled
+    since is left out: a reinstall never tries that agent, so the record is
+    never cleared, and a line naming it would repeat its remedy forever. So
+    is one outside a declared ``--agent`` narrowing, which every reinstall
+    replays (:func:`preserved_agent_scope`) -- the bound
+    :func:`unmaterialized_agents` keeps too.
+    """
+    declared = entry.get("only_agents")
+    return [r for r in declined_rows(entry)
+            if materialization_is_written("workflow", entry, r)
+            and (not declared or r["agent"] in declared)]
+
+
+def declined_line(name: str, row: dict) -> str:
+    """`boost doctor`'s line for one :func:`declined_rows` row: the agent,
+    the reason install recorded, and the remedy install named."""
+    return ("workflow %s not written for %s: %s %s — fix it in the tap, then "
+            "`boost reinstall %s`" % (name, row.get("agent"), name,
+                                      row.get("reason"), name))
+
+
 def foreign_rows(entry: dict | None) -> list[dict]:
     """A workflow entry's ``foreign`` record: the agents it did not write
     because the user's own file held the path, as ``{agent, slot, path}``.
@@ -6519,7 +6543,8 @@ def _install_workflow(entry: dict, force: bool = False,
             if resolved_base is not None:
                 scopes.ensure_in_base(resolved_base, path)
             rendered = workflows.render(agent, slot, name, raw)
-            problem = workflows.render_problem(agent, slot, rendered)
+            problem = workflows.render_problem(agent, slot, rendered,
+                                               name=name, raw=raw)
             if problem is not None:
                 # Written, it was a load error at every session for a file
                 # install, verify and doctor all called fine. A copy an

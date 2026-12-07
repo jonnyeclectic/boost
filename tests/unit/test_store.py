@@ -7442,7 +7442,9 @@ class TestAGeminiAgentTheRepairCannotFixIsNotWritten:
 
     BODY = ("---\nname: mcp\ndescription: d\n"
             "tools: Read, mcp__github__create_issue\n---\n\nBody.\n")
-    WHY = "has `tools` as a string, where Gemini requires a list"
+    # The repair's own reason: `Read` translates, so the string's shape is
+    # not what stops it (`workflows.gemini_agent_decline_reason`).
+    WHY = "grants `mcp__github__create_issue`, which Gemini has no tool for"
 
     def _entry(self, tap, body=None):
         return _workflow_entry(tap, name="mcp", rel="agents/mcp.md",
@@ -7506,6 +7508,65 @@ class TestAGeminiAgentTheRepairCannotFixIsNotWritten:
         info = store.uninstall("mcp")
         assert set(info["unlinked"]) == {"claude-code", "cursor"}
         assert lockfile.get_workflow("mcp") is None
+
+    def test_the_recorded_reason_is_the_one_that_stops_the_repair(self, tap):
+        """github/awesome-copilot's context7.agent.md: the reason recorded was
+        "carries `argument-hint`, `mcp-servers`, `handoffs`", keys the repair
+        deletes by itself. Removed, the next install named the tools."""
+        body = ("---\nname: Context7-Expert\ndescription: Context7 docs.\n"
+                "argument-hint: Ask about a library\n"
+                "tools: ['read', 'search', 'web', 'context7/*', "
+                "'agent/runSubagent']\n"
+                "mcp-servers:\n  context7:\n    type: http\n"
+                "handoffs:\n  - label: Implement\n    agent: agent\n"
+                "---\n\nBody.\n")
+        why = ("grants `read`, `search`, `web`, `context7/*`, "
+               "`agent/runSubagent`, which Gemini has no tool for")
+        res = store.install(_workflow_entry(
+            tap, name="Context7-Expert", rel="agents/context7.agent.md",
+            body=body))
+        assert res.declined == [("gemini", why)]
+        assert lockfile.get_workflow("Context7-Expert")["declined"] == [
+            {"agent": "gemini", "slot": "agents", "reason": why}]
+
+    def test_doctor_and_info_read_the_rows_of_agents_boost_writes(self, tap):
+        store.install(self._entry(tap))
+        rec = lockfile.get_workflow("mcp")
+        assert store.live_declined_rows(rec) == [
+            {"agent": "gemini", "slot": "agents", "reason": self.WHY}]
+        # Disabled since: reinstall would not try gemini, so a line naming it
+        # would repeat forever with a remedy that cannot clear it.
+        cfg = config.load()
+        cfg["agents"]["gemini"]["enabled"] = False
+        config.save(cfg)
+        assert store.live_declined_rows(rec) == []
+        assert store.live_declined_rows({}) == []
+        # Asked of the workflow write set: windsurf takes rules, no workflow.
+        assert agents.materialization_is_written("rule", None, "windsurf")
+        assert store.live_declined_rows({"declined": [
+            {"agent": "windsurf", "slot": "agents", "reason": "r"}]}) == []
+
+    def test_a_row_outside_a_declared_narrowing_is_not_named(self, tap):
+        """`--agent` leaving gemini out keeps its row (the narrowed install
+        never tried it), and every `boost reinstall` replays that narrowing,
+        so naming the row sent the user to a remedy that cannot clear it."""
+        row = {"agent": "gemini", "slot": "agents", "reason": self.WHY}
+        store.install(self._entry(tap))
+        store.install(self._entry(tap), force=True,
+                      only_agents=["claude-code", "cursor"])
+        rec = lockfile.get_workflow("mcp")
+        assert store.declined_rows(rec) == [row]
+        assert store.live_declined_rows(rec) == []
+        # A narrowing that takes gemini in still names it.
+        store.install(self._entry(tap), force=True, only_agents=["gemini"])
+        assert store.live_declined_rows(lockfile.get_workflow("mcp")) == [row]
+
+    def test_the_doctor_line_names_the_reason_and_the_remedy(self):
+        assert store.declined_line(
+            "mcp", {"agent": "gemini", "slot": "agents", "reason": self.WHY}) == (
+            "workflow mcp not written for gemini: mcp grants "
+            "`mcp__github__create_issue`, which Gemini has no tool for — fix "
+            "it in the tap, then `boost reinstall mcp`")
 
 
 class TestNamespacedCommandsInstallSideBySide:

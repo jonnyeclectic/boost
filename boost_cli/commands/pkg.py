@@ -746,8 +746,10 @@ def _skipped_agent_lines(res) -> tuple[list[str], list[str]]:
                 for path in getattr(res, "foreign", None) or ()]
     # Rendered and withheld: that agent rejects the file at load, so writing
     # it would report a workflow the agent never runs. The source is the fix.
+    # Plain, as a render note is: the reason quotes the tap's `tools` entries.
     refused += ["not written for %s: %s %s — fix it in the tap, then "
-                "`boost reinstall %s`" % (agent, res.name, why, res.name)
+                "`boost reinstall %s`" % (agent, res.name, out.plain(why),
+                                          res.name)
                 for agent, why in getattr(res, "declined", None) or ()]
     return conflicts, refused
 
