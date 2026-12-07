@@ -7546,6 +7546,21 @@ class TestAGeminiAgentTheRepairCannotFixIsNotWritten:
         assert store.live_declined_rows({"declined": [
             {"agent": "windsurf", "slot": "agents", "reason": "r"}]}) == []
 
+    def test_a_row_outside_a_declared_narrowing_is_not_named(self, tap):
+        """`--agent` leaving gemini out keeps its row (the narrowed install
+        never tried it), and every `boost reinstall` replays that narrowing,
+        so naming the row sent the user to a remedy that cannot clear it."""
+        row = {"agent": "gemini", "slot": "agents", "reason": self.WHY}
+        store.install(self._entry(tap))
+        store.install(self._entry(tap), force=True,
+                      only_agents=["claude-code", "cursor"])
+        rec = lockfile.get_workflow("mcp")
+        assert store.declined_rows(rec) == [row]
+        assert store.live_declined_rows(rec) == []
+        # A narrowing that takes gemini in still names it.
+        store.install(self._entry(tap), force=True, only_agents=["gemini"])
+        assert store.live_declined_rows(lockfile.get_workflow("mcp")) == [row]
+
     def test_the_doctor_line_names_the_reason_and_the_remedy(self):
         assert store.declined_line(
             "mcp", {"agent": "gemini", "slot": "agents", "reason": self.WHY}) == (

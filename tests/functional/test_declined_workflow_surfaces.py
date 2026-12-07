@@ -105,6 +105,21 @@ def test_an_agent_disabled_since_is_not_named(wftap):
     assert " declined " not in _flat(wftap("info", DECLINED).out)
 
 
+def test_an_agent_the_install_leaves_out_is_not_named(wftap):
+    wftap("install", FINE)
+    wftap("install", DECLINED)
+    wftap("install", DECLINED, "--force", "--agent", "claude-code",
+          "--agent", "cursor")
+    # `boost reinstall` replays the narrowing and never tries gemini, so the
+    # remedy the note would name cannot clear it.
+    wftap("reinstall", DECLINED)
+    _rc, _issues, out = _doctor(wftap)
+    assert "not written for gemini" not in out
+    assert "0 rules and 2 workflows fully materialized" in out
+    assert " declined " not in _flat(wftap("info", DECLINED).out)
+    assert json.loads(wftap("info", DECLINED, "--json").out)["declined"] == []
+
+
 def test_a_quarantined_workflow_gets_no_reinstall_advice(wftap):
     wftap("install", DECLINED)
     assert NOTE in _doctor(wftap)[2]

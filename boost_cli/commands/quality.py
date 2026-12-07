@@ -1410,7 +1410,7 @@ def cmd_doctor(argv):
             declined.add(name)
     # A note, not an issue: the workflow works for every agent with a workflow
     # format. Only an agent that reads skills alone (Codex) misses it.
-    unreached =store.workflows_without_skill_copy() if agents_ok else []
+    unreached = store.workflows_without_skill_copy() if agents_ok else []
     if unreached:
         rep.note("workflows-as-skills", _as_skill_note(unreached), wrap=True)
     # Said once, as a note rather than an issue: the row is there because the

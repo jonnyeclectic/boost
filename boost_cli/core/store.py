@@ -6269,10 +6269,15 @@ def live_declined_rows(entry: dict) -> list[dict]:
 
     What `boost doctor` and `boost info` name. A row for an agent disabled
     since is left out: a reinstall never tries that agent, so the record is
-    never cleared, and a line naming it would repeat its remedy forever.
+    never cleared, and a line naming it would repeat its remedy forever. So
+    is one outside a declared ``--agent`` narrowing, which every reinstall
+    replays (:func:`preserved_agent_scope`) -- the bound
+    :func:`unmaterialized_agents` keeps too.
     """
+    declared = entry.get("only_agents")
     return [r for r in declined_rows(entry)
-            if materialization_is_written("workflow", entry, r)]
+            if materialization_is_written("workflow", entry, r)
+            and (not declared or r["agent"] in declared)]
 
 
 def declined_line(name: str, row: dict) -> str:
