@@ -2783,8 +2783,9 @@ class TestChangelog:
             with skill_md.open("a", encoding="utf-8") as fh:
                 fh.write("\nrevision %d\n" % i)
             git("commit", "-qam", "revise brainstorming %d" % i)
-        # `.git/shallow` names the boundary commits. The root keeps all four
-        # in the log, the shape `fetch --deepen` leaves on a longer history.
+        # `.git/shallow` names the boundary commits, the shape `fetch
+        # --deepen` leaves on a longer history. The root is that cut, so it
+        # is not listed: git reads it as a commit that added every file.
         root = git("rev-list", "--max-parents=0", "HEAD")
         (clone / ".git" / "shallow").write_text(root, encoding="utf-8")
 
@@ -2794,9 +2795,9 @@ class TestChangelog:
                         for ln in r.out.splitlines()),
                     "fetch --unshallow" in " ".join(r.out.split()))
 
-        assert changelog() == (4, True)           # 4 < the default 20
-        assert changelog("-n", "5") == (4, True)   # one short of -n
-        assert changelog("-n", "4") == (4, False)  # everything asked for came back
+        assert changelog() == (3, True)           # 3 < the default 20
+        assert changelog("-n", "4") == (3, True)   # one short of -n
+        assert changelog("-n", "3") == (3, False)  # everything asked for came back
         assert changelog("-n", "2") == (2, False)  # 2 < 3, but not < 2
 
     def test_a_rule_is_logged_over_its_file_not_its_directory(

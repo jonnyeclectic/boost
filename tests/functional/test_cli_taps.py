@@ -111,6 +111,68 @@ class TestTap:
         assert "--at %s" % ("a" * 40) in err
         assert "boost update" not in err
 
+    def test_the_commit_it_is_already_pinned_at_is_a_no_op(
+            self, boost, fixture_tap_src, monkeypatch):
+        # A scripted re-run failed here, with a hint to untap and re-clone
+        # only to land on the same commit.
+        from boost_cli.core import gitutil
+        head = gitutil.head_commit(fixture_tap_src)
+        boost("tap", str(fixture_tap_src), "--at", head)
+        before = paths.config_path().read_bytes()
+        monkeypatch.setattr(gitutil, "clone_shallow",
+                            lambda *a, **k: pytest.fail("re-cloned"))
+        r = boost("tap", str(fixture_tap_src), "--at", head)
+        assert r.out.strip() == "fixture-tap already pinned at %s" % head[:7]
+        assert r.err == ""
+        assert paths.config_path().read_bytes() == before
+        r = boost("tap", "--dry-run", str(fixture_tap_src), "--at", head)
+        assert "fixture-tap already pinned at %s" % head[:7] in r.out
+        assert "0 registries to tap, 1 already tapped" in r.out
+        assert "would not tap" not in r.out
+
+    def test_another_commit_on_a_pinned_tap_still_errors(
+            self, boost, fixture_tap_src):
+        from boost_cli.core import gitutil
+        head = gitutil.head_commit(fixture_tap_src)
+        boost("tap", str(fixture_tap_src), "--at", head)
+        r = boost("tap", str(fixture_tap_src), "--at", "b" * 40, expect=1)
+        assert "tap fixture-tap is already configured" in r.err
+        assert "--at %s" % ("b" * 40) in " ".join(r.err.split())
+        boost("tap", "--dry-run", str(fixture_tap_src), "--at", "b" * 40,
+              expect=1)
+
+    def test_an_unpinned_tap_at_that_commit_still_errors(
+            self, boost, fixture_tap_src):
+        # Calling this "already pinned" would record no pin, and the next
+        # `boost update` would move a tap the user asked to hold still.
+        from boost_cli.core import gitutil
+        head = gitutil.head_commit(fixture_tap_src)
+        boost("tap", str(fixture_tap_src))
+        r = boost("tap", str(fixture_tap_src), "--at", head, expect=1)
+        assert "tap fixture-tap is already configured" in r.err
+        assert "pin" not in config.load()["taps"][0]
+
+    def test_two_rows_pinned_there_still_say_already_configured(
+            self, boost, fixture_tap_src):
+        # A corrupt config: the name twice. The pinned check asked `get`,
+        # which called the full name the user typed ambiguous.
+        from boost_cli.core import gitutil
+        head = gitutil.head_commit(fixture_tap_src)
+        boost("tap", str(fixture_tap_src), "--at", head)
+        cfg = config.load()
+        [row] = [t for t in cfg["taps"] if t["name"] == "fixture-tap"]
+        cfg["taps"].append(dict(row))
+        config.save(cfg)
+        r = boost("tap", str(fixture_tap_src), "--at", head, expect=1)
+        assert "tap fixture-tap is already configured" in r.err
+        assert "ambiguous" not in r.err
+        r = boost("tap", "--dry-run", str(fixture_tap_src), "--at", head,
+                  expect=1)
+        assert "would not tap fixture-tap: already tapped, and --at does " \
+               "not move it" in " ".join(r.out.split())
+        assert "1 refused" in r.out
+        assert "ambiguous" not in r.err
+
     def test_untap_survives_a_nameless_config_row(self, boost, tapped):
         cfg = config.load()
         cfg["taps"].append({"url": "https://github.com/x/y"})

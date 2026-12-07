@@ -99,12 +99,16 @@ def _print_dry_run(specs: list[str], at: str | None = None) -> int:
     """
     plan = registry.plan_specs(specs)
     if at:
-        # `--at` never skips: a tap already configured is an error there
-        # (see cmd_tap), so the preview says so instead of "already tapped".
-        # Worded by `_held_line` after the name `would not tap` already says,
-        # so a tap held under another name is named, as the real run names it.
+        # `--at` skips only a tap already pinned at that commit; any other
+        # configured tap is an error there (see cmd_tap), so the preview says
+        # so instead of "already tapped". Worded by `_held_line` after the
+        # name `would not tap` already says, so a tap held under another name
+        # is named, as the real run names it.
         for row in plan:
-            if row.get("skipped"):
+            if row.get("skipped") and registry.already_pinned(
+                    row["spec"], at) is not None:
+                row["pinned_at"] = at
+            elif row.get("skipped"):
                 row.pop("skipped")
                 row["error"] = "%s, and --at does not move it" % (
                     _held_line(row).removeprefix(row["name"] + " "))
@@ -147,8 +151,16 @@ def _dry_run_counts(plan: list[dict]) -> str:
     return ", ".join(parts)
 
 
+def _pinned_line(name: str, at: str) -> str:
+    """The muted line for `tap --at SHA` on a tap already pinned at SHA."""
+    return "%s already pinned at %s" % (name, at[:7])
+
+
 def _held_line(row: dict) -> str:
     """The muted line for a planned spec :func:`registry.plan_specs` skipped."""
+    if row.get("pinned_at"):
+        return _pinned_line(row.get("tapped_as", row["name"]),
+                            row["pinned_at"])
     return registry.already_tapped(row["name"],
                                    row.get("tapped_as", row["name"]),
                                    renamed=bool(row.get("renamed")))
@@ -309,6 +321,12 @@ def cmd_tap(argv) -> int:
                            tapped=tapped)
     if args.spec and args.dry_run:
         rc |= _print_dry_run(list(args.spec), at=args.at)
+    elif args.spec and args.at and (held := registry.already_pinned(
+            args.spec[0], args.at)) is not None:
+        # The commit it is already pinned at, with its clone there: nothing
+        # to move, so a scripted re-run succeeds rather than sending the user
+        # to untap and re-clone the same commit.
+        out.info(out.role(_pinned_line(held.name, args.at), "muted"))
     elif args.spec and args.at:
         # --at pins one commit, which cannot describe "skip, already tapped"
         # — a tap already sitting on a different commit must fail loudly, not

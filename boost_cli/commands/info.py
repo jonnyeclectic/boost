@@ -1525,18 +1525,26 @@ def cmd_log(argv):
             # `log_entries`, not a re-split of the display format: the columns
             # there are two-space separated and an author or subject may
             # contain that run.
-            print(json.dumps(
-                {"kind": "history", "name": bare, "tap": tap.name,
-                 "commits": gitutil.log_entries(tap.path, rel, args.limit)},
-                indent=2))
+            history: dict[str, object] = {
+                "kind": "history", "name": bare, "tap": tap.name,
+                "commits": gitutil.log_entries(tap.path, rel, args.limit)}
+            # Only when true: a complete clone's payload stays as it was.
+            if gitutil.is_shallow(tap.path):
+                history["shallow"] = True
+            print(json.dumps(history, indent=2))
             return 0
         lines = gitutil.log_for_path(tap.path, rel, args.limit)
-        if not lines:
+        if lines:
+            out.heading("%s — history in %s" % (bare, tap.name))
+            for line in lines:
+                out.info(line)
+        else:
             out.info("no commits touch %s in %s" % (bare, tap.name))
-            return 0
-        out.heading("%s — history in %s" % (bare, tap.name))
-        for line in lines:
-            out.info(line)
+        # As `changelog` ends: the cut a shallow clone's log stops at is not
+        # listed, so a short log there may be missing everything before it.
+        note = gitutil.unshallow_note(tap.path, len(lines), args.limit)
+        for line in out.wrap(note, max(out.term_width() - 2, 20)):
+            print(out.role("  " + line, "muted"))
         return 0
     events = journal.events(args.limit)
     if args.as_json:

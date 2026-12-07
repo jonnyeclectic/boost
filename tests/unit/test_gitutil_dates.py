@@ -16,7 +16,7 @@ import subprocess
 
 import pytest
 
-from boost_cli.core import gitutil
+from boost_cli.core import gitutil, paths
 
 #: Committer times for the fixture's two commits: 2020-01-01 and 2021-01-01.
 OLD, NEW = 1577836800, 1609459200
@@ -247,3 +247,102 @@ class TestHeadTime:
 
     def test_not_a_repo(self, tmp_path):
         assert gitutil.head_time(tmp_path) is None
+
+
+def _sha(repo, rev="HEAD"):
+    return subprocess.run(["git", "rev-parse", rev], cwd=repo,
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def _subjects(repo, rel=".", n=20):
+    return [row["subject"] for row in gitutil.log_entries(repo, rel, n)]
+
+
+class TestLogSkipsGraftPoints:
+    """`boost log` and `stats` list a path's history; a cut is not history.
+
+    git reads a graft point as a root commit that added every file, so in a
+    ``--depth 1`` clone every path's log was the one commit the clone holds:
+    `boost log using-git-worktrees` named a release commit that never touched
+    the skill. :func:`gitutil.path_updated_at` already drops that row for a
+    date; the two log readers drop it the same way.
+    """
+
+    def test_a_depth_one_clone_has_no_history_for_any_path(self, tap,
+                                                           tmp_path):
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        assert gitutil.is_shallow(clone)
+        # Before: both listed "touch skills/b", which never touched skills/a.
+        assert gitutil.log_for_path(clone, "skills/a") == []
+        assert gitutil.log_entries(clone, "skills/a", 20) == []
+        assert gitutil.log_for_path(clone, ".") == []
+
+    def test_a_deepened_clone_keeps_the_commits_past_the_cut(self, tap,
+                                                             tmp_path):
+        _commit(tap, "skills/a", NEW + 100)
+        clone = tmp_path / "clone"
+        _git("clone", "-q", "--depth", "2", tap.as_uri(), str(clone),
+             cwd=tmp_path)
+        assert gitutil.is_shallow(clone)
+        assert _subjects(clone) == ["touch skills/a"]
+        (line,) = gitutil.log_for_path(clone, ".")
+        assert line.endswith("  T  touch skills/a")
+        assert line.split()[0] == _sha(clone)[:len(line.split()[0])]
+
+    def test_a_complete_repository_is_unchanged(self, tap):
+        lines = gitutil.log_for_path(tap, ".")
+        assert [ln.split("  ", 3)[3] for ln in lines] == [
+            "touch skills/b", "touch skills/a"]
+        assert lines[0] == "%s  2021-01-01  T  touch skills/b" % (
+            _sha(tap)[:len(lines[0].split()[0])])
+        assert _subjects(tap) == ["touch skills/b", "touch skills/a"]
+
+    def test_n_counts_real_commits_when_the_cut_is_not_last(self, tap):
+        # A merge whose one side is cut: the graft point sorts between real
+        # commits by date, so dropping it after `-n 2` left one row where
+        # two exist.
+        base = _sha(tap, "HEAD~1")
+        _git("checkout", "-qb", "side", base, cwd=tap)
+        _commit(tap, "skills/s", NEW + 50)
+        cut = _sha(tap)
+        _git("checkout", "-q", "-", cwd=tap)
+        _git("merge", "-q", "--no-ff", "-m", "merge side", "side", cwd=tap,
+             when=NEW + 100)
+        (tap / ".git" / "shallow").write_text(cut + "\n", encoding="utf-8")
+        assert _subjects(tap, ".", 2) == ["merge side", "touch skills/b"]
+        lines = gitutil.log_for_path(tap, ".", n=2)
+        assert [ln.rsplit("  ", 1)[1] for ln in lines] == [
+            "merge side", "touch skills/b"]
+
+    def test_n_still_caps_the_rows(self, tap):
+        _commit(tap, "skills/c", NEW + 100)
+        _commit(tap, "skills/d", NEW + 200)
+        root = _sha(tap, "HEAD~3")
+        (tap / ".git" / "shallow").write_text(root + "\n", encoding="utf-8")
+        assert _subjects(tap, ".", 2) == ["touch skills/d", "touch skills/c"]
+        assert len(gitutil.log_for_path(tap, ".", n=2)) == 2
+        assert _subjects(tap, ".", 20) == [
+            "touch skills/d", "touch skills/c", "touch skills/b"]
+
+
+class TestUnshallowNote:
+    """The line `log` and `changelog` end on when the history may be cut."""
+
+    def test_a_shallow_clone_short_of_n_gets_the_remedy(self, tap, tmp_path,
+                                                        monkeypatch):
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert paths.tilde(clone) == "~/clone"
+        want = ("(shallow clone: run `git -C ~/clone fetch --unshallow` for "
+                "full history)")
+        assert gitutil.unshallow_note(clone, 0, 20) == want
+        assert gitutil.unshallow_note(clone, 19, 20) == want
+
+    def test_every_row_asked_for_came_back(self, tap, tmp_path):
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        assert gitutil.unshallow_note(clone, 20, 20) == ""
+
+    def test_a_complete_clone_never_gets_it(self, tap):
+        # `fetch --unshallow` fails on a complete repository.
+        assert gitutil.unshallow_note(tap, 0, 20) == ""
