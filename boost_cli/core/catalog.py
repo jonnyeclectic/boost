@@ -1303,6 +1303,51 @@ def resolve_path_target(name: str) -> Path:
     return p
 
 
+#: How far :func:`skill_globs` looks: skill dirs at most this many levels
+#: below the root (`plugins/<p>/.claude/skills/<s>` is five), and at most this
+#: many directories visited in all. Past the budget it gives no answer rather
+#: than a short count, so `boost lint ~` stays quick and never undercounts.
+GLOB_DEPTH = 5
+GLOB_BUDGET = 5000
+
+
+def skill_globs(root: Path) -> tuple[int, list[str]]:
+    """How many skill dirs sit below `root`, and shell globs naming their SKILL.md.
+
+    For `boost lint DIR` on a directory that is not a skill itself — usually
+    a registry root — so the note under its "missing SKILL.md" can say what
+    would lint the skills under it: `DIR/skills/*/SKILL.md`. The globs end in
+    `SKILL.md` because a `skills/*` would also hand lint a README or an empty
+    dir, each another "missing SKILL.md" row.
+
+    One glob per depth, with `*` where the dirs at that depth differ
+    (`plugins/*/skills/*/SKILL.md`). A component starting with "." is never
+    a `*`, which a shell does not match against it, so `.claude/...` and
+    `.cursor/...` get a glob each. Everything else is quoted, so expanding
+    the globs gives back exactly the dirs counted. ``(0, [])`` when there are
+    none, or when the walk runs past :data:`GLOB_BUDGET`.
+    """
+    root = Path(root)
+    groups: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for visited, (dirpath, dirnames, filenames) in enumerate(os.walk(root), 1):
+        if visited > GLOB_BUDGET:
+            return 0, []
+        rel = Path(dirpath).relative_to(root).parts
+        if rel and "SKILL.md" in filenames:
+            key = tuple(c if c.startswith(".") else "" for c in rel)
+            groups.setdefault(key, []).append(rel)
+        dirnames[:] = ([] if len(rel) >= GLOB_DEPTH
+                       else [d for d in dirnames if d not in util.IGNORED])
+    globs = []
+    for rels in groups.values():
+        parts = [util.shell_arg(str(root))]
+        for i, first in enumerate(rels[0]):
+            same = all(r[i] == first for r in rels)
+            parts.append(util.shell_arg(first) if same else "*")
+        globs.append("/".join([*parts, "SKILL.md"]))
+    return sum(len(rels) for rels in groups.values()), sorted(globs)
+
+
 #: The last :func:`all_entries` answer and the per-tap lists it was built
 #: from. Holding the parts (not their ids) keeps a freed list's id from being
 #: reused by a different one and mistaken for it.

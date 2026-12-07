@@ -1305,6 +1305,27 @@ def lint_errors(skill_dir: Path) -> list[str]:
     return errors
 
 
+def parse_check(skill_dir: Path) -> str | None:
+    """The `boost test` check a skill dir fails before it is scored, if any.
+
+    "parses" when there is no readable SKILL.md or its frontmatter fence never
+    closes; "name" when the file parses but has no `name`. Both used to read
+    "parses", which sent the author of a SKILL.md that parsed fine looking
+    for a syntax error. A name that is present but invalid is lint's
+    question, not this one's, so it passes here.
+    """
+    from . import frontmatter
+
+    try:
+        text = (Path(skill_dir) / "SKILL.md").read_text(encoding="utf-8",
+                                                        errors="replace")
+    except OSError:
+        return "parses"
+    if frontmatter.unclosed(text):
+        return "parses"
+    return None if frontmatter.parse(text)[0].get("name") else "name"
+
+
 def lint_label(skill_dir: Path) -> str:
     """The name to show for a skill dir in `boost lint`: the one boost installs
     it under (its frontmatter `name`), falling back to the directory."""
