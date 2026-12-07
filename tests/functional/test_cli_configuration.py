@@ -355,6 +355,38 @@ class TestClean:
         assert "nothing to clean" not in r.out
         assert old_snap.is_dir()
 
+    @pytest.mark.parametrize("with_pycache", [False, True])
+    def test_deep_clean_json_declined_says_why(self, boost, installed,
+                                               monkeypatch, with_pycache):
+        # Both --json documents a declined clean can reach carry `declined`
+        # (nothing else to clean / the rest cleaned); a decline made for want
+        # of a TTY must also say so and name the bypass, or an agent, which
+        # never has a TTY, cannot tell how to retry.
+        import os
+        old_snap = paths.snapshots_dir() / "ancient"
+        old_snap.mkdir(parents=True)
+        (old_snap / "f").write_text("x", encoding="utf-8")
+        old = time.time() - 91 * 86400
+        os.utime(old_snap, (old, old))
+        pyc = paths.store_dir() / "brainstorming" / "__pycache__"
+        if with_pycache:
+            pyc.mkdir()
+        monkeypatch.delenv("BOOST_ASSUME_YES")
+        r = boost("clean", "--deep", "--json", expect=0 if with_pycache else 1)
+        d = json.loads(r.out)
+        assert d["declined"] is True
+        assert d["reason"] == ("stdin is not a terminal — pass -y or set "
+                               "BOOST_ASSUME_YES=1 to skip this prompt")
+        assert "pass -y" in r.err
+        assert old_snap.is_dir()
+        assert d["removed"] == (1 if with_pycache else 0)
+        assert not pyc.exists()
+
+    def test_deep_clean_json_without_a_decline_has_no_reason(
+            self, boost, installed):
+        d = json.loads(boost("clean", "--deep", "--json").out)
+        assert d["declined"] is False and "reason" not in d
+
     def test_deep_yes_flag_is_accepted_by_the_parser(self, boost, installed):
         # Bug: `boost clean --deep --yes` errored with "unrecognized
         # arguments: --yes" before out.confirm() was ever reached.
@@ -1558,6 +1590,132 @@ class TestScheduleCron:
         r = boost("schedule", "disable")
         assert "automatic sync disabled" in r.out
         assert writes == [keep + "\n"]
+
+
+class TestScheduleEnableDisableJson:
+    """`schedule enable|disable --json` printed the human lines, rc 0.
+
+    ``subprocess.run`` is replaced for every test in this class: HOME does not
+    sandbox ``launchctl load`` or ``crontab -``, so a test that reached the
+    real one would rewrite this machine's schedule. A test that needs another
+    answer patches it again over this one.
+    """
+
+    PLIST = "~/Library/LaunchAgents/com.boost.sync.plist"
+
+    @pytest.fixture(autouse=True)
+    def calls(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(
+            "boost_cli.commands.configuration.subprocess.run",
+            lambda cmd, **kw: seen.append(list(cmd)) or _proc(cmd, 0))
+        return seen
+
+    @staticmethod
+    def _run(monkeypatch, fake):
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake)
+
+    def test_darwin_enable_then_disable(self, boost, sandbox, monkeypatch,
+                                        calls):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        r = boost("schedule", "enable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "interval": "6h",
+            "scheduled": True, "loaded": True, "plist": self.PLIST}
+        assert calls[1][:3] == ["launchctl", "load", "-w"]
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {"platform": "darwin",
+                                     "backend": "launchd", "removed": True}
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {"platform": "darwin",
+                                     "backend": "launchd", "removed": False}
+
+    def test_darwin_enable_load_failure(self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        self._run(monkeypatch, lambda cmd, **kw: _proc(
+            cmd, 1 if cmd[:2] == ["launchctl", "load"] else 0,
+            err="Load failed: 5"))
+        r = boost("schedule", "enable", "--interval", "daily", "--json")
+        # The plist is written, so `schedule status` reads it as scheduled;
+        # launchd did not take it now, and the document says why.
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "interval": "daily",
+            "scheduled": True, "loaded": False, "plist": self.PLIST,
+            "warning": "launchctl load failed: Load failed: 5"}
+
+    def test_darwin_without_launchctl(self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+
+        def no_launchctl(cmd, **kw):
+            raise OSError("no launchctl")
+        self._run(monkeypatch, no_launchctl)
+        r = boost("schedule", "enable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "interval": "6h",
+            "scheduled": True, "loaded": False, "plist": self.PLIST,
+            "warning": "launchctl unavailable — the agent loads at next login"}
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "removed": True,
+            "warning": "launchctl unavailable — removed the plist only"}
+
+    def test_cron_enable_then_disable(self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        crontab = []
+
+        def fake_run(cmd, **kw):
+            if cmd == ["crontab", "-l"]:
+                return _proc(cmd, 0, out="".join(crontab))
+            crontab[:] = [kw["input"]]
+            return _proc(cmd, 0)
+        self._run(monkeypatch, fake_run)
+        d = json.loads(boost("schedule", "enable", "--interval", "12h",
+                             "--json").out)
+        assert d.pop("entry").startswith("0 */12 * * * BOOST_HOME=")
+        assert d == {"platform": "linux", "backend": "cron",
+                     "interval": "12h", "scheduled": True}
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {"platform": "linux", "backend": "cron",
+                                     "removed": True}
+        assert crontab == [""]
+
+    @pytest.mark.parametrize(("failure", "warning"), [
+        (OSError("no crontab binary"),
+         "crontab is not available — add this line yourself"),
+        (1, "could not write crontab — add this line yourself"),
+    ])
+    def test_cron_enable_that_could_not_write(self, boost, sandbox,
+                                              monkeypatch, failure, warning):
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        def fake_run(cmd, **kw):
+            if isinstance(failure, OSError):
+                raise failure
+            if cmd == ["crontab", "-l"]:
+                return _proc(cmd, 0)
+            return _proc(cmd, failure, err="crontab: permission denied")
+        self._run(monkeypatch, fake_run)
+        d = json.loads(boost("schedule", "enable", "--json").out)
+        assert d.pop("entry").rstrip().endswith("# boost-sync")
+        assert d == {"platform": "linux", "backend": "cron", "interval": "6h",
+                     "scheduled": False, "warning": warning}
+
+    def test_cron_disable_that_could_not_rewrite(self, boost, sandbox,
+                                                 monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        mine = "0 */6 * * * /x/boost update # boost-sync"
+
+        def fake_run(cmd, **kw):
+            if cmd == ["crontab", "-l"]:
+                return _proc(cmd, 0, out=mine + "\n")
+            return _proc(cmd, 1)
+        self._run(monkeypatch, fake_run)
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "linux", "backend": "cron", "removed": False,
+            "warning": "could not rewrite crontab — remove the # boost-sync "
+                       "line yourself"}
 
 
 # ---------------------------------------------------------------- serve

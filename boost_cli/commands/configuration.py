@@ -271,6 +271,7 @@ def cmd_clean(argv) -> int:
             items.append((pth, ".DS_Store", pth.stat().st_size))
 
     declined = False
+    why: dict[str, str] = {}    # the decline's reason, in each --json document
     old_snaps: list[snapshot.Unit] = []
     if args.deep and paths.snapshots_dir().is_dir():
         # Counted and aged per snapshot — a tarball and its sidecar are one,
@@ -278,8 +279,8 @@ def cmd_clean(argv) -> int:
         old_snaps = snapshot.older_than(paths.snapshots_dir(),
                                         time.time() - 90 * 86400)
         # `quiet` under --json for the reason out.confirm documents: on a
-        # non-TTY decline it prints a bypass hint, which would land as a stray
-        # prose line ahead of the payload and stop it parsing.
+        # non-TTY decline its bypass hint goes to stderr, not as a stray prose
+        # line ahead of the payload that would stop it parsing.
         if old_snaps and not args.dry_run and not (args.yes or out.confirm(
                 "remove %d snapshot%s older than 90 days?"
                 % (len(old_snaps), _s(len(old_snaps))),
@@ -287,6 +288,7 @@ def cmd_clean(argv) -> int:
             if not args.json:
                 out.info("keeping old snapshots")
             declined = True
+            why = {"reason": out.decline_reason()}
             old_snaps = []
         for unit in old_snaps:
             items.extend((f, "old snapshot", size)
@@ -302,7 +304,7 @@ def cmd_clean(argv) -> int:
             print(json.dumps({"items": [], "count": 0, "bytes": 0,
                               "snapshots": 0,
                               "dry_run": args.dry_run, "removed": 0,
-                              "failed": [], "declined": declined,
+                              "failed": [], "declined": declined, **why,
                               "ok": not declined}, indent=2))
             return 1 if declined else 0
         if declined:
@@ -336,7 +338,7 @@ def cmd_clean(argv) -> int:
              "dry_run": False, "removed": removed,
              "failed": [{"path": str(pth), "error": err}
                         for pth, err in failures],
-             "declined": declined, "ok": not failures}, indent=2))
+             "declined": declined, **why, "ok": not failures}, indent=2))
         return 1 if failures else 0
     for pth, kind, _size in items:
         if pth in failed_errors:
@@ -1443,7 +1445,7 @@ def cmd_schedule(argv) -> int:
     p.add_argument("--interval", choices=tuple(_INTERVALS), default=None,
                    help="how often to run `boost update` (default: 6h; enable only)")
     p.add_argument("--json", action="store_true",
-                   help="machine-readable output (status only)")
+                   help="machine-readable output")
     args = p.parse_args(argv)
     if args.interval is not None and args.action != "enable":
         p.error("--interval only applies to `schedule enable`")
@@ -1507,15 +1509,26 @@ def cmd_schedule(argv) -> int:
             out.dim("  enable with `boost schedule enable --interval 6h|12h|daily`", wrap=True)
         return 0
 
+    # enable/disable --json printed the lines below and no document. `facts`
+    # is what each branch did, beside the words: `scheduled` means what
+    # `schedule status` will then report; `warning` is the warn line's text.
+    facts: dict[str, object] = {"platform": sys.platform,
+                                "backend": "launchd" if darwin else "cron"}
+    warning: str | None = None
+    say = not args.json
+
     if args.action == "enable":
         args.interval = args.interval or "6h"
         seconds = _INTERVALS[args.interval]
         paths.ensure_dirs()
+        facts["interval"] = args.interval
         if darwin:
             plist = _plist_path()
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_text(_plist_body(shim, seconds), encoding="utf-8")
-            out.ok("wrote %s" % _tilde(plist))
+            facts.update(scheduled=True, loaded=False, plist=_tilde(plist))
+            if say:
+                out.ok("wrote %s" % _tilde(plist))
             try:
                 subprocess.run(["launchctl", "unload", str(plist)],
                                capture_output=True, text=True,
@@ -1525,19 +1538,26 @@ def cmd_schedule(argv) -> int:
                                       encoding="utf-8", errors="replace", timeout=30)
                 if proc.returncode != 0:
                     tail = (proc.stderr or "").strip().splitlines()
-                    out.warn("launchctl load failed: %s"
-                             % (tail[-1] if tail else "unknown error"))
-                    out.dim("  load it manually: launchctl load -w %s" % _tilde(plist))
+                    warning = ("launchctl load failed: %s"
+                               % (tail[-1] if tail else "unknown error"))
+                    if say:
+                        out.warn(warning)
+                        out.dim("  load it manually: launchctl load -w %s"
+                                % _tilde(plist))
                 else:
-                    out.ok("`boost update` scheduled every %s" % args.interval)
+                    facts["loaded"] = True
+                    if say:
+                        out.ok("`boost update` scheduled every %s" % args.interval)
             except (OSError, subprocess.TimeoutExpired):
-                out.warn("launchctl unavailable — the agent loads at next login")
+                warning = "launchctl unavailable — the agent loads at next login"
+                if say:
+                    out.warn(warning)
         else:
             lines = _crontab_lines()
             entry = _cron_entry(_CRON_SPECS[args.interval], shim)
+            facts.update(scheduled=False, entry=entry)
             if lines is None:
-                out.warn("crontab is not available — add this line yourself:")
-                out.info(entry)
+                warning = "crontab is not available — add this line yourself"
             else:
                 kept = [ln for ln in lines if not ln.rstrip().endswith(_CRON_MARK)]
                 try:
@@ -1548,11 +1568,19 @@ def cmd_schedule(argv) -> int:
                 except (OSError, subprocess.TimeoutExpired):
                     proc = None
                 if proc is None or proc.returncode != 0:
-                    out.warn("could not write crontab — add this line yourself:")
-                    out.info(entry)
+                    warning = "could not write crontab — add this line yourself"
                 else:
-                    out.ok("`boost update` scheduled every %s via cron" % args.interval)
+                    facts["scheduled"] = True
+                    if say:
+                        out.ok("`boost update` scheduled every %s via cron"
+                               % args.interval)
+            if say and warning:
+                out.warn(warning + ":")
+                out.info(entry)
         journal.log("schedule", "enable", interval=args.interval)
+        if args.json:
+            print(json.dumps(facts | ({"warning": warning} if warning else {}),
+                             indent=2))
         return 0
 
     # disable
@@ -1565,7 +1593,7 @@ def cmd_schedule(argv) -> int:
                                capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=30)
             except (OSError, subprocess.TimeoutExpired):
-                out.warn("launchctl unavailable — removed the plist only")
+                warning = "launchctl unavailable — removed the plist only"
             plist.unlink()
             removed = True
     else:
@@ -1582,10 +1610,17 @@ def cmd_schedule(argv) -> int:
                 except (OSError, subprocess.TimeoutExpired):
                     pass
                 if not removed:
-                    out.warn("could not rewrite crontab — remove the %s line yourself"
-                             % _CRON_MARK)
+                    warning = ("could not rewrite crontab — remove the %s line "
+                               "yourself" % _CRON_MARK)
     if removed:
         journal.log("schedule", "disable")
+    if args.json:
+        print(json.dumps(facts | {"removed": removed}
+                         | ({"warning": warning} if warning else {}), indent=2))
+        return 0
+    if warning:
+        out.warn(warning)
+    if removed:
         out.ok("automatic sync disabled")
     else:
         out.info("no schedule was configured")

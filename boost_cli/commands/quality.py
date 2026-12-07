@@ -3124,6 +3124,11 @@ def cmd_trust(argv) -> int:
         # `trust add` offers. Restored, suppressed with the reason, and pinned
         # by tests/functional/test_tap_signing.py so it cannot be quietly
         # dropped a second time.
+        if args.json:
+            print(json.dumps(  # codeql[py/clear-text-logging-sensitive-data]
+                {"name": rec["name"], "fingerprint": rec["fingerprint"]},
+                indent=2))
+            return 0
         out.ok("trusted key %s (%s)"  # codeql[py/clear-text-logging-sensitive-data]
                % (rec["name"], rec["fingerprint"]))
         return 0
@@ -3135,6 +3140,9 @@ def cmd_trust(argv) -> int:
         if not provenance.remove_trusted_key(args.name):
             raise BoostError("no trusted key named %r" % args.name)
         journal.log("trust", args.name, op="remove-key")
+        if args.json:
+            print(json.dumps({"removed": args.name}, indent=2))
+            return 0
         out.ok("removed trusted key %s" % args.name)
         return 0
 
@@ -3192,8 +3200,11 @@ def cmd_trust(argv) -> int:
 
 
 def _result_json(tap_name: str, r: provenance.Result) -> dict:
+    # `detail` is the table's KEY / DETAIL text: the only explanation an
+    # invalid status gets, so a row without it leaves a script guessing.
     return {"tap": tap_name, "status": r.status, "key_name": r.key_name,
-            "fingerprint": r.fingerprint, "trusted_comment": r.trusted_comment}
+            "fingerprint": r.fingerprint, "trusted_comment": r.trusted_comment,
+            "detail": r.detail}
 
 
 def _print_provenance(results) -> None:
