@@ -2910,7 +2910,7 @@ def _reinstall_held(kind: str, name: str, lk: dict, **source) -> bool:
 
 def _reinstall_project_skill(name: str, lk: dict, pbase: Path) -> bool:
     """Reinstall one project-scope skill from its tap; True on success."""
-    matches = [e for e in catalog.find(name)
+    matches = [e for e in catalog.find_installed(name, lk)
                if e["tap"] == lk.get("tap") and e.get("kind", "skill") == "skill"]
     if not matches:
         out.warn(store.source_missing_message(name, name, lk), wrap=True, stream=sys.stderr)
@@ -3016,7 +3016,7 @@ def cmd_reinstall(argv: list[str]) -> int:
             # skill-only), so resolve the catalog entry the way
             # _update_materialized does and re-materialize where it was
             # installed (user config vs a specific repo).
-            matches = [e for e in catalog.find(name)
+            matches = [e for e in catalog.find_installed(name, lk)
                        if e["tap"] == lk.get("tap")
                        and e.get("kind", "skill") == kind]
             if not matches:
@@ -3104,7 +3104,8 @@ def cmd_reinstall(argv: list[str]) -> int:
             done += 1
             done_kinds.add("skill")
             continue
-        in_tap = [e for e in catalog.find(name) if e["tap"] == lk.get("tap")]
+        in_tap = [e for e in catalog.find_installed(name, lk)
+                  if e["tap"] == lk.get("tap")]
         matches = [e for e in in_tap if e.get("kind", "skill") == "skill"]
         if in_tap and not matches:
             out.warn(staleness.kind_changed_message(
