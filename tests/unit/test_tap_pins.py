@@ -413,6 +413,87 @@ class TestOffPin:
         assert registry.off_pin(tap, head="b" * 40) is None
 
 
+class TestAlreadyPinned:
+    """`boost tap X --at SHA` run again on a tap already sitting at SHA.
+
+    It failed with an untap-and-re-tap hint that re-cloned only to land on the
+    same commit, so a scripted re-run could not be idempotent. Both halves are
+    needed for a yes: the recorded pin (an unpinned tap whose HEAD happens to
+    be SHA records no pin, and the next `boost update` would move it) and the
+    clone's HEAD (a clone moved off its pin is not already there).
+    """
+
+    def _tap(self, monkeypatch, pin=SHA, head=SHA):
+        registry.add("o/a", at=pin or None)
+        monkeypatch.setattr(gitutil, "head_commit", lambda repo: head)
+        return registry.list_taps()[0]
+
+    def test_pinned_there_with_its_clone_there(self, sandbox, fake_clone,
+                                               monkeypatch):
+        self._tap(monkeypatch)
+        tap = registry.already_pinned("o/a", SHA)
+        assert tap is not None and tap.name == "o/a" and tap.pin == SHA
+
+    def test_the_case_of_any_of_the_three_hashes_does_not_matter(
+            self, sandbox, fake_clone, monkeypatch):
+        self._tap(monkeypatch, head=SHA.upper())
+        assert registry.already_pinned("o/a", SHA.upper()) is not None
+        cfg = config.load()
+        cfg["taps"][0]["pin"] = SHA.upper()
+        config.save(cfg)
+        assert registry.already_pinned("o/a", SHA) is not None
+
+    def test_another_commit_is_not(self, sandbox, fake_clone, monkeypatch):
+        self._tap(monkeypatch)
+        assert registry.already_pinned("o/a", "b" * 40) is None
+
+    def test_an_unpinned_tap_whose_head_is_that_commit_is_not(
+            self, sandbox, fake_clone, monkeypatch):
+        self._tap(monkeypatch, pin="")
+        assert registry.already_pinned("o/a", SHA) is None
+
+    def test_a_clone_moved_off_its_pin_is_not(self, sandbox, fake_clone,
+                                              monkeypatch):
+        self._tap(monkeypatch, head="b" * 40)
+        assert registry.already_pinned("o/a", SHA) is None
+
+    def test_an_unreadable_head_is_not(self, sandbox, fake_clone,
+                                       monkeypatch):
+        self._tap(monkeypatch, head="")
+        assert registry.already_pinned("o/a", SHA) is None
+
+    def test_a_missing_clone_is_not(self, sandbox, fake_clone, monkeypatch):
+        real = gitutil.head_commit
+        tap = self._tap(monkeypatch)
+        monkeypatch.setattr(gitutil, "head_commit", real)
+        util.rmtree(tap.path)
+        assert registry.already_pinned("o/a", SHA) is None
+
+    def test_a_tap_not_configured_is_not(self, sandbox, fake_clone,
+                                         monkeypatch):
+        self._tap(monkeypatch)
+        assert registry.already_pinned("o/b", SHA) is None
+        assert registry.already_pinned("", SHA) is None
+
+    def test_a_tap_held_under_its_former_name_is_found_by_the_new_one(
+            self, sandbox, fake_clone, monkeypatch):
+        # The catalogue moved o/a to n/a; the machine tapped it as o/a.
+        self._tap(monkeypatch)
+        monkeypatch.setattr(config, "load_registry_catalog", lambda: [
+            {"name": "n/a", "url": "https://github.com/n/a",
+             "formerly": ["o/a"]}])
+        tap = registry.already_pinned("n/a", SHA)
+        assert tap is not None and tap.name == "o/a"
+
+    def test_another_repository_under_that_name_is_not(self, sandbox,
+                                                       fake_clone,
+                                                       monkeypatch):
+        self._tap(monkeypatch)
+        assert registry.already_pinned("https://gitlab.com/o/a", SHA) is None
+        with pytest.raises(BoostError, match="already used by"):
+            registry.add("https://gitlab.com/o/a", at=SHA)
+
+
 class TestUpdateReturnsAnOffPinClone:
     def test_checks_the_pin_back_out_and_reports_a_move(self, sandbox,
                                                         fake_clone,
