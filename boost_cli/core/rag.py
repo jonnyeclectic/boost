@@ -363,6 +363,37 @@ def _tap_formats() -> dict[str, int]:
     return formats
 
 
+def _content_commits(commits: dict[str, str], entries: list[dict],
+                     tap_paths: dict[str, Path]) -> None:
+    """Give each tap with no commit one made from the text it indexes, in place.
+
+    `_reusable` keys reuse on the commit, and ``boost/builtin`` never has one:
+    it is package data copied out of the wheel, not a clone. So every build
+    dropped its documents and made them again — on a 471-tap install, every
+    incremental build spliced the postings of each word those two documents
+    use, and a build with nothing else to do could never leave the others
+    alone. The digest covers every input :func:`_make_docs` reads for such a
+    tap: each catalog entry whole, and the body exactly as
+    :func:`read_body_full` returns it (the wheel's copy included). Any change
+    to either is a new identity and a re-index; nothing else is.
+
+    Recorded in the index only, never in the catalog cache, so nothing that
+    reads :func:`_tap_commits` as a git commit — shard export and sync,
+    quickstart — ever sees it. The ``content:`` prefix keeps it from reading
+    as one where it is stored.
+    """
+    digests = {safe: hashlib.sha256() for safe, commit in commits.items()
+               if not commit}
+    for e in entries:
+        h = digests.get(e["tap"].replace("/", "__"))
+        if h is not None:
+            body, has_body = read_body_full(e, tap_paths)
+            h.update(json.dumps([e, body, has_body], sort_keys=True,
+                                default=str).encode("utf-8", "replace"))
+    for safe, h in digests.items():
+        commits[safe] = "content:" + h.hexdigest()
+
+
 def _reusable(safe: str, commit: str, old: dict,
               formats: dict[str, int]) -> bool:
     """Whether ``safe``'s documents in index ``old`` still describe its cache.
@@ -843,6 +874,7 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     entries = catalog.all_entries() if entries is None else entries
     tap_paths = _tap_paths()
     commits = _tap_commits()
+    _content_commits(commits, entries, tap_paths)
     # After the caches were loaded, not before: `load_tap` may rewrite a stale
     # cache while loading it, and a stamp taken earlier would then call this
     # index stale on the very next search.

@@ -307,6 +307,83 @@ class TestRandomChains:
             assert got == _oracle([e for t in now for e in entries[t]])
 
 
+class TestCommitlessTap:
+    """A tap with no commit (``boost/builtin``) is reused while its text holds."""
+
+    @pytest.fixture()
+    def local(self, world):
+        world["entries"]["acme/local"] = _write(
+            world["tmp"], "acme/local", {"local-one": "local notes on tests",
+                                         "local-two": "more local review"})
+        world["roots"]["acme/local"] = world["tmp"] / "acme__local"
+        world["commits"]["acme__local"] = ""
+        first = _build(world, [*ORDER, "acme/local"])
+        assert first["reindexed"] == ["acme/local"]
+        return world
+
+    def test_an_unchanged_one_is_reused(self, local):
+        stats = _build(local, [*ORDER, "acme/local"])
+        assert (stats["reindexed"], stats["reused"]) == (
+            [], [*ORDER, "acme/local"])
+        raw = json.loads(rag.index_path().read_text(encoding="utf-8"))
+        assert raw["commits"]["acme__local"].startswith("content:")
+        assert raw["commits"]["acme__a"] == "c1"
+        assert _index() == _oracle(_flat(local, [*ORDER, "acme/local"]))
+
+    def test_a_changed_body_is_re_indexed(self, local):
+        md = local["tmp"] / "acme__local" / "local-two" / "SKILL.md"
+        md.write_text("---\nname: local-two\n---\n\nzanzibar\n",
+                      encoding="utf-8")
+        stats = _build(local, [*ORDER, "acme/local"])
+        assert stats["reindexed"] == ["acme/local"]
+        rag._CACHE.clear()
+        hits = rag.retrieve("zanzibar",
+                            entries=_flat(local, [*ORDER, "acme/local"]))
+        assert [h["entry"]["name"] for h in hits] == ["local-two"]
+
+    def test_a_changed_entry_is_re_indexed(self, local):
+        local["entries"]["acme/local"][0]["description"] = "quokka"
+        stats = _build(local, [*ORDER, "acme/local"])
+        assert stats["reindexed"] == ["acme/local"]
+
+    def test_a_changed_field_outside_the_text_is_re_indexed(self, local):
+        # `kind` reaches the document (its "k") but not the text read for it.
+        local["entries"]["acme/local"][0]["kind"] = "rule"
+        stats = _build(local, [*ORDER, "acme/local"])
+        assert stats["reindexed"] == ["acme/local"]
+        assert _index()[0][-2]["k"] == "rule"
+
+    def test_a_body_file_that_goes_missing_is_re_indexed(self, local):
+        # An empty body reads as the same text as no file at all; only
+        # `has_body` (the document's "m") tells them apart.
+        local["entries"]["acme/local"] += _write(
+            local["tmp"], "acme/local", {"local-three": ""})
+        order = [*ORDER, "acme/local"]
+        _build(local, order)
+        (local["tmp"] / "acme__local" / "local-three" / "SKILL.md").unlink()
+        stats = _build(local, order)
+        assert stats["reindexed"] == ["acme/local"]
+        assert _index()[0][-1].get("m") == 1
+
+    def test_a_tap_that_gains_an_entry_is_re_indexed(self, local):
+        local["entries"]["acme/local"] += _write(
+            local["tmp"], "acme/local", {"local-three": "wombat"})
+        stats = _build(local, [*ORDER, "acme/local"])
+        assert stats["reindexed"] == ["acme/local"]
+
+    def test_two_commitless_taps_are_told_apart(self, local):
+        local["entries"]["acme/other"] = _write(
+            local["tmp"], "acme/other", {"other-one": "local notes on tests"})
+        local["roots"]["acme/other"] = local["tmp"] / "acme__other"
+        local["commits"]["acme__other"] = ""
+        order = [*ORDER, "acme/local", "acme/other"]
+        assert _build(local, order)["reindexed"] == ["acme/other"]
+        stats = _build(local, order)
+        assert stats["reindexed"] == []
+        raw = json.loads(rag.index_path().read_text(encoding="utf-8"))
+        assert raw["commits"]["acme__local"] != raw["commits"]["acme__other"]
+
+
 class TestMixedWriters:
     """Stores another boost wrote, read by this one's incremental build."""
 
