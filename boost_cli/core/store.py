@@ -9563,7 +9563,7 @@ def _declined(label: str, where: str, name: str) -> str:
 
 
 def _not_restored(name: str, why: str, hint: str | None = None) -> str:
-    """A missing skill sync leaves missing, with its lock row kept."""
+    """A missing item sync leaves missing, with its lock row kept."""
     return "%s%s%s%s (its lock row is kept)" % (
         name, _NOT_RESTORED_MARK, why, " — %s" % hint if hint else "")
 
@@ -9605,6 +9605,33 @@ def _repair_source_present(repair: StoreRepair) -> bool:
     except BoostError:
         return False
     return (tap.path / repair.cat_entry.get("skill_md", "")).is_file()
+
+
+#: The remedy for an item whose tap is configured with no clone: `update`
+#: clones it, and the next `heal` restores from it.
+_RECLONE_HINT = "run `boost update`, then `boost heal`"
+
+
+def _tap_uncloned(tap_name: str) -> bool:
+    """Whether ``tap_name`` is a configured tap with no clone on disk.
+
+    A source in a clone boost has not got is not a source that has gone: a
+    clone deleted by hand, or one an install could not make again (offline),
+    dropped the row as "source gone", and the skill with it for good.
+    boost's own tap is never uncloned: an install writes its dir again from
+    the wheel (:func:`_register_builtin_tap`).
+    """
+    try:
+        tap = registry.get(tap_name)
+    except BoostError:
+        return False
+    return not tap.is_wheel and not tap.is_cloned
+
+
+def _uncloned_decline(item: str, tap_name: str) -> StoreRepair:
+    """The repair declined for ``item`` while ``tap_name`` has no clone."""
+    msg = _not_restored(item, "tap %s is not cloned" % tap_name, _RECLONE_HINT)
+    return StoreRepair("declined", msg, msg)
 
 
 def _lock_source(name: str, tap_name: str, entry: dict,
@@ -9651,6 +9678,14 @@ def plan_missing_store(name: str) -> StoreRepair:
                 applied="reinstalled missing %s from local source %s" % (name, src))
     elif tap_name:
         cat_entry, warning = _lock_source(name, tap_name, entry)
+        # With no clone there is no catalogue entry to plan from, or no
+        # commit and content to check a pin against: that check failed
+        # closed and said the source "has moved", and hashing for it cloned
+        # the tap from a dry run. An unpinned row with an entry goes on to
+        # the install, which clones.
+        if _tap_uncloned(tap_name) and (
+                not cat_entry or entry.get("pinned") or entry.get("commit_pin")):
+            return _uncloned_decline(name, tap_name)
         if cat_entry:
             if _pin_blocks_repair(entry, lambda: _skill_source_sha(cat_entry)):
                 msg = _declined(name, "tap", name)
@@ -9674,6 +9709,12 @@ def plan_missing_materialization(kind: str, name: str) -> StoreRepair:
     entry = getter(name) or {}
     tap_name = entry.get("tap")
     if tap_name and tap_name != "local":
+        if _tap_uncloned(tap_name):
+            # The rule and workflow installers read the clone and never make
+            # one, so the run could only fail: the preview promised it, the
+            # run said the source "vanished", or with no catalogue either,
+            # "is gone" under a check mark.
+            return _uncloned_decline("%s %s" % (kind, name), tap_name)
         cat_entry, warning = _lock_source(name, tap_name, entry, kind=kind)
         if cat_entry:
             if _pin_blocks_repair(
@@ -10407,7 +10448,14 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
             # does the run fall through to the drop. Any other refusal (a
             # capability policy, a store refusing the write) keeps the row:
             # dropping it reported "source gone" over a source in place and
-            # threw away the version, scope and tags the row recorded.
+            # threw away the version, scope and tags the row recorded. So
+            # does a tap clone the install could not make again (offline),
+            # asked after the attempt: a clone that lands without the file
+            # is the evidence the source has gone, and still drops.
+            if (repair.cat_entry is not None
+                    and _tap_uncloned(repair.cat_entry["tap"])):
+                actions.append(_not_restored(name, err.message, _RECLONE_HINT))
+                continue
             if _repair_source_present(repair):
                 actions.append(_not_restored(name, err.message, err.hint))
                 continue
