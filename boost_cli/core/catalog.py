@@ -22,6 +22,7 @@ that ship in the same GitHub registries:
 from __future__ import annotations
 
 import difflib
+import glob
 import hashlib
 import json
 import operator
@@ -31,7 +32,7 @@ import sys
 import threading
 import unicodedata
 from collections.abc import Callable, Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from ..errors import BoostError
 from . import (
@@ -1301,6 +1302,88 @@ def resolve_path_target(name: str) -> Path:
         raise BoostError("no such directory: %s" % name,
                          hint="pass a skill directory, or the path to its SKILL.md")
     return p
+
+
+#: How far :func:`skill_globs` looks: skill dirs at most this many levels
+#: below the root (`plugins/<p>/.claude/skills/<s>` is five), and at most this
+#: many directories visited in all. Past the budget it gives no answer rather
+#: than a short count, so `boost lint ~` stays quick and never undercounts.
+GLOB_DEPTH = 5
+GLOB_BUDGET = 5000
+
+
+def skill_globs(root: Path) -> tuple[int, list[str]]:
+    """How many skill dirs sit below `root`, and shell globs naming their SKILL.md.
+
+    For `boost lint DIR` on a directory that is not a skill itself — usually
+    a registry root — so the note under its "missing SKILL.md" can say what
+    would lint the skills under it: `DIR/skills/*/SKILL.md`. The globs end in
+    `SKILL.md` because a `skills/*` would also hand lint a README or an empty
+    dir, each another "missing SKILL.md" row.
+
+    One glob per depth, with `*` where the dirs at that depth differ
+    (`plugins/*/skills/*/SKILL.md`). A component starting with "." is never
+    a `*`, which neither a shell nor :mod:`glob` matches against it, so
+    `.claude/...` and `.cursor/...` get a glob each. :func:`glob_hint`
+    spells each one. ``(0, [])`` when there are none, or when the walk runs
+    past :data:`GLOB_BUDGET`.
+    """
+    root = Path(root)
+    groups: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for visited, (dirpath, dirnames, filenames) in enumerate(os.walk(root), 1):
+        if visited > GLOB_BUDGET:
+            return 0, []
+        rel = Path(dirpath).relative_to(root).parts
+        if rel and "SKILL.md" in filenames:
+            key = tuple(c if c.startswith(".") else "" for c in rel)
+            groups.setdefault(key, []).append(rel)
+        dirnames[:] = ([] if len(rel) >= GLOB_DEPTH
+                       else [d for d in dirnames if d not in util.IGNORED])
+    globs = [glob_hint(root, rels) for rels in groups.values()]
+    return sum(len(rels) for rels in groups.values()), sorted(globs)
+
+
+def glob_hint(root: PurePath, rels: list[tuple[str, ...]]) -> str:
+    """One `boost lint` argument naming the SKILL.md of each dir in `rels`.
+
+    `rels` are paths below `root`, all the same depth; a component they share
+    is spelled out and one where they differ is a `*`. The parts are joined
+    with `/` on every platform, so a Windows root does not end up
+    `C:\\reg\\skills/*/SKILL.md`.
+
+    A POSIX shell expands the `*`, so there each literal part is quoted for
+    the shell and the `*` is left bare. cmd.exe and PowerShell expand
+    nothing, so on Windows boost does (:func:`expand_path_globs`): the
+    literal parts are glob-escaped and the whole pattern is quoted as one
+    token, which does not depend on how a shell joins a quoted part to an
+    unquoted one. Either way, expanding it gives back exactly the dirs in
+    `rels`.
+    """
+    win = sys.platform == "win32"
+    literal = glob.escape if win else util.shell_arg
+    parts = [literal(root.as_posix())]
+    for i, first in enumerate(rels[0]):
+        same = all(r[i] == first for r in rels)
+        parts.append(literal(first) if same else "*")
+    pattern = "/".join([*parts, "SKILL.md"])
+    return util.shell_arg(pattern) if win else pattern
+
+
+def expand_path_globs(names: Iterable[str]) -> list[str]:
+    """`boost lint` path arguments with any unexpanded glob expanded, in order.
+
+    A name that exists is kept as it is, even with a `[` in it. One that does
+    not is expanded with :mod:`glob` (after `~`), sorted; one that matches
+    nothing is kept too, so it fails as "no such directory" as before. This
+    is what makes the :func:`glob_hint` that `boost lint DIR` prints work
+    where no shell expanded it: on Windows, or quoted.
+    """
+    expanded: list[str] = []
+    for name in names:
+        path = os.path.expanduser(name)
+        hits = [] if Path(path).exists() else sorted(glob.glob(path))
+        expanded += hits or [name]
+    return expanded
 
 
 #: The last :func:`all_entries` answer and the per-tap lists it was built

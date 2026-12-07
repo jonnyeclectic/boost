@@ -1965,6 +1965,10 @@ def cmd_lint(argv):
 
     targets: list[tuple[str, Path]] = []
     skipped: list[dict] = []
+    # A path that is not a skill itself (a registry root, its `skills/`) ->
+    # a note naming the skills below it. Only computed for such a path, so
+    # linting a skill dir never walks anything.
+    below: dict[Path, str] = {}
     if args.tap:
         tap = registry.get(args.tap)
         if not tap.is_cloned:
@@ -1977,10 +1981,16 @@ def cmd_lint(argv):
         path_names = [n for n in names if catalog.is_path_target(n)]
         other_names = [store.installed_name(n) for n in names
                        if n not in path_names]
-        for n in path_names:
+        for n in catalog.expand_path_globs(path_names):
             p = catalog.resolve_path_target(n)
             # Label it with the name boost installs it under, not its dir.
             targets.append((util.lint_label(p), p))
+            if not (p / "SKILL.md").exists():
+                found, globs = catalog.skill_globs(p)
+                if found:
+                    below[p] = "%d skill%s below it — `boost lint %s` lints %s" % (
+                        found, _s(found), " ".join(globs),
+                        "them" if found > 1 else "it")
         if not names or other_names:
             # Only this branch reads the lock: a tap or a directory lints
             # the same over a broken one.
@@ -2013,6 +2023,8 @@ def cmd_lint(argv):
         mismatch = util.name_dir_note(sdir)
         if mismatch and not errors:
             notes.append(mismatch)
+        if sdir in below:
+            notes.append(below[sdir])
         results.append({"name": name, "score": score, "notes": notes,
                         "errors": errors, "path": str(sdir)})
 
@@ -2163,10 +2175,11 @@ def cmd_test(argv):
     for row in _iter_installed_rows(names or None):
         name, entry, sdir = row.name, row.entry, row_dir(row)
         md = sdir / "SKILL.md"
-        meta, body = _read_skill(sdir)
+        _meta, body = _read_skill(sdir)
         failed = []
-        if not (md.exists() and meta.get("name")):
-            failed.append("parses")
+        parse = util.parse_check(sdir)
+        if parse:
+            failed.append(parse)
         score, _notes = util.score_skill(sdir)
         if util.lint_failed(sdir, score, min_score=40):
             failed.append("lint")
@@ -2179,7 +2192,16 @@ def cmd_test(argv):
             failed.append("layout")
         if failed:
             failed_count += 1
-        results.append({"name": name, "ok": not failed, "failed": failed})
+        # `reasons`: why lint failed it, as `boost lint NAME` would say — a
+        # script reading `"failed": ["lint"]` had no way to find out.
+        # `lint_errors` reads SKILL.md unguarded; one that exists and cannot
+        # be read is still a FAIL row here, not a crash.
+        try:
+            reasons = util.lint_errors(sdir)
+        except OSError as e:
+            reasons = ["unreadable SKILL.md: %s" % e]
+        results.append({"name": name, "ok": not failed, "failed": failed,
+                        "reasons": reasons})
         rows.append((name,
                      out.role("FAIL", "danger") if failed else out.role("PASS", "success"),
                      out.role(", ".join(failed), "muted")))

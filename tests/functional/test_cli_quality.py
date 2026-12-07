@@ -6,9 +6,11 @@ attest, health."""
 from __future__ import annotations
 
 import getpass
+import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,7 +18,7 @@ from datetime import datetime
 
 import pytest
 
-from boost_cli.core import agents, config, lockfile, paths, registry
+from boost_cli.core import agents, config, lockfile, paths, registry, util
 from boost_cli.core import logs as boost_logs
 
 
@@ -1080,6 +1082,15 @@ class TestDoctorSeesTheOtherTenant:
 
 # ── lint ─────────────────────────────────────────────────────────────────
 
+def _lint_glob(root, rest):
+    """The glob `boost lint` hints for the skills below `root`: `rest` (a
+    `/`-joined tail with no quoting needed) after the root, quoted the way
+    the platform's shell needs it — per part on POSIX, whole on Windows."""
+    if sys.platform == "win32":
+        return util.shell_arg(glob.escape(root.as_posix()) + rest)
+    return util.shell_arg(root.as_posix()) + rest
+
+
 class TestLint:
     def test_empty_state_no_skills_installed(self, boost, sandbox):
         r = boost("lint")
@@ -1295,6 +1306,77 @@ class TestLint:
     def test_path_target_missing_directory_errors(self, boost, sandbox, tmp_path):
         r = boost("lint", str(tmp_path / "nope"), expect=1)
         assert "no such directory" in r.err
+
+    def _registry(self, root):
+        (root / "skills").mkdir(parents=True)
+        for n in ("alpha", "beta", "gamma"):
+            self._authored(root / "skills", n, "name: " + n)
+        # Neither of these is a skill, and the hinted glob must not lint them.
+        (root / "skills" / "README.md").write_text("# index\n", encoding="utf-8")
+        (root / "skills" / "drafts").mkdir()
+        return root
+
+    def test_a_dir_with_skills_below_names_the_glob_that_lints_them(
+            self, boost, sandbox, tmp_path):
+        # `boost lint REGISTRY` scored the root 0/100 "missing SKILL.md" and
+        # said nothing of the skills under it. The verdict and exit code
+        # stay; a note names them and the invocation that lints them.
+        # A space in the root, so the hint has to quote it.
+        reg = self._registry(tmp_path / "my reg")
+        for target, rest in ((reg, "/skills/*/SKILL.md"),
+                             (reg / "skills", "/*/SKILL.md")):
+            r = boost("lint", str(target), expect=1)
+            hinted = _lint_glob(target, rest)
+            assert r.out.splitlines() == [
+                "  %s  0/100" % target.name,
+                "    error: missing SKILL.md",
+                "    3 skills below it — `boost lint %s` lints them" % hinted,
+                "  ! 1 of 1 skill below 40 or with errors"]
+            row = json.loads(boost("lint", str(target), "--json",
+                                   expect=1).out)["skills"][0]
+            assert row["errors"] == ["missing SKILL.md"]
+            assert row["notes"] == [
+                "3 skills below it — `boost lint %s` lints them" % hinted]
+            # The hint as printed, with nothing globbing it first, which is
+            # what cmd.exe and PowerShell hand boost: those three, all clean.
+            cmd = re.search(r"`boost lint (.+)` lints", r.out).group(1)
+            out = json.loads(boost("lint", *shlex.split(cmd), "--json").out)
+            assert [s["name"] for s in out["skills"]] == [
+                "alpha", "beta", "gamma"]
+            assert out["failed"] == 0
+        # The glob, expanded the way a POSIX shell would, lints the same three.
+        expanded = sorted(glob.glob(str(reg / "skills" / "*" / "SKILL.md")))
+        out = json.loads(boost("lint", *expanded, "--json").out)
+        assert sorted(s["name"] for s in out["skills"]) == [
+            "alpha", "beta", "gamma"]
+        assert out["failed"] == 0
+
+    def test_a_glob_matching_nothing_reads_as_before(self, boost, sandbox,
+                                                     tmp_path):
+        pat = (tmp_path / "nope").as_posix() + "/*/SKILL.md"
+        r = boost("lint", pat, expect=1)
+        assert r.err.splitlines()[0] == "Error: no such directory: " + pat
+
+    def test_a_dir_with_nothing_below_reads_as_before(self, boost, sandbox,
+                                                      tmp_path):
+        d = tmp_path / "empty"
+        (d / "docs").mkdir(parents=True)
+        r = boost("lint", str(d), expect=1)
+        assert r.out.splitlines() == [
+            "  empty  0/100",
+            "    error: missing SKILL.md",
+            "  ! 1 of 1 skill below 40 or with errors"]
+
+    def test_a_skill_dir_is_never_walked(self, boost, sandbox, tmp_path,
+                                         monkeypatch):
+        from boost_cli.core import catalog
+
+        def boom(_root):
+            raise AssertionError("walked a dir that is itself a skill")
+        monkeypatch.setattr(catalog, "skill_globs", boom)
+        d = self._authored(tmp_path, "solo", "name: solo")
+        boost("lint", str(d))
+        boost("lint", str(d / "SKILL.md"))
 
     def test_unclosed_frontmatter_is_one_error_not_three(
             self, boost, sandbox, tmp_path):
@@ -1673,6 +1755,80 @@ class TestTestCmd:
         r = boost("test", "brainstorming", "brainstorming")
         assert r.out.count("PASS") == 1
         assert "1 passed, 0 failed" in r.out
+
+    def _odd_names_tap(self, boost, root):
+        """Tap a registry whose SKILL.md names a tap install has to rename:
+        one slugged (`café-helper`), one with a colon (`gsd:add-backlog`), one
+        with no `name` at all — and install all three plus a clean one."""
+        reg = root / "oddreg"
+        body = ("description: %s\nversion: 1.0.0\n---\n\n%s"
+                % ("d" * 45, _GOOD_BODY))
+        for rel, fm in (("alpha-tool", "---\nname: alpha-tool\n"),
+                        ("unicode-skill", "---\nname: café-helper\n"),
+                        ("gsd", "---\nname: gsd:add-backlog\n"),
+                        ("no-name", "---\n")):
+            d = reg / "skills" / rel
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(fm + body, encoding="utf-8")
+        git = ["git", "-C", str(reg), "-c", "user.name=t",
+               "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "init"], check=True)
+        boost("tap", reg)
+        boost("install", "oddreg:alpha-tool", "oddreg:cafe-helper",
+              "oddreg:gsd-add-backlog", "oddreg:no-name")
+
+    def test_a_missing_name_is_not_filed_under_parses(self, boost, sandbox,
+                                                      tmp_path):
+        # `no-name` FAILED "parses, lint" for a SKILL.md that parsed fine and
+        # only lacks `name`. The verdict and the other rows stay as they were.
+        self._odd_names_tap(boost, tmp_path)
+        r = boost("test", expect=1)
+        rows = {ln.split()[0]: ln.split(None, 2)[1:]
+                for ln in r.out.splitlines()[1:-1]}
+        assert rows == {"alpha-tool": ["PASS"],
+                        "cafe-helper": ["FAIL", "lint"],
+                        "gsd-add-backlog": ["FAIL", "lint"],
+                        "no-name": ["FAIL", "name, lint"]}
+        assert "parses" not in r.out
+        assert "1 passed, 3 failed" in r.out
+
+    def test_json_rows_carry_the_reasons(self, boost, sandbox, tmp_path):
+        # `--json` said `"failed": ["lint"]` and nothing about why.
+        self._odd_names_tap(boost, tmp_path)
+        data = json.loads(boost("test", "--json", expect=1).out)
+        got = {s["name"]: (s["failed"], s["reasons"]) for s in data["skills"]}
+        assert got == {
+            "alpha-tool": ([], []),
+            "cafe-helper": (["lint"], ["invalid skill name 'café-helper'"]),
+            "gsd-add-backlog": (["lint"],
+                                ["invalid skill name 'gsd:add-backlog'"]),
+            "no-name": (["name", "lint"], ["missing required field: name"])}
+        assert (data["passed"], data["failed"], data["ok"]) == (1, 3, False)
+
+    def test_a_missing_skill_md_still_fails_parses(self, boost, installed):
+        from boost_cli.core import store
+        (store.skill_store_dir(installed) / "SKILL.md").unlink()
+        data = json.loads(boost("test", "--json", expect=1).out)
+        row = data["skills"][0]
+        assert row["failed"][0] == "parses"
+        assert "layout" in row["failed"]
+        assert row["reasons"] == ["missing SKILL.md"]
+
+    def test_an_unreadable_skill_md_is_a_fail_row_not_a_crash(self, boost,
+                                                              installed):
+        from boost_cli.core import store
+        md = store.skill_store_dir(installed) / "SKILL.md"
+        md.unlink()
+        md.mkdir()  # there, and reading it raises
+        r = boost("test", expect=1)
+        assert r.out.splitlines()[1].split(None, 2) == [
+            "brainstorming", "FAIL", "parses, lint, verify"]
+        row = json.loads(boost("test", "--json", expect=1).out)["skills"][0]
+        assert row["failed"] == ["parses", "lint", "verify"]
+        assert len(row["reasons"]) == 1
+        assert row["reasons"][0].startswith("unreadable SKILL.md: ")
 
 
 # ── fingerprint ──────────────────────────────────────────────────────────
