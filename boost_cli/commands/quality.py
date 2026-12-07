@@ -1281,6 +1281,9 @@ def cmd_doctor(argv):
                 mat_issues += 1
     for name, entry in sorted(rules.items()):
         before = mat_issues
+        # The pin question, asked once and only if a row is missing.
+        pin_reason: str | None = None
+        asked = False
         for m in entry.get("materializations") or []:
             p = Path(m.get("path", ""))
             if m.get("unwritable"):
@@ -1341,8 +1344,18 @@ def cmd_doctor(argv):
                 # search bit on Python 3.12 and 3.13.
                 present = os.path.isfile(p)  # noqa: FURB146
             if not present:
-                bad("rule", "rule %s missing its %s materialization — run "
-                    "`boost reinstall %s`" % (name, m.get("agent", "?"), name))
+                # A pin that refuses the repair refuses `boost reinstall` too,
+                # so the line names heal's decline rather than that command.
+                if not asked:
+                    pin_reason, asked = store.pin_declined("rule", name), True
+                if pin_reason is not None:
+                    bad("rule", "rule %s missing its %s materialization, and "
+                        "%s" % (name, m.get("agent", "?"), pin_reason),
+                        wrap=True)
+                else:
+                    bad("rule", "rule %s missing its %s materialization — run "
+                        "`boost reinstall %s`"
+                        % (name, m.get("agent", "?"), name))
                 mat_issues += 1
         # As for a workflow below: the user's own rules-dir file held the path.
         for r in store.foreign_rows(entry):
@@ -1398,11 +1411,28 @@ def cmd_doctor(argv):
                 % (name, agent, store.stale_copy_reason(entry, agent)),
                 wrap=True)
             mat_issues += 1
+    # A note, not an issue: the agent rejects the tap's own file at load, and
+    # no boost command can change that, so counting it would hold doctor at an
+    # issue only the tap's author can clear. Install said it once; this is
+    # every run after. Its items are left out of "fully materialized" below.
+    declined: set[str] = set()
+    for name, entry in sorted(workflows.items()):
+        for decline in store.live_declined_rows(entry):
+            rep.note("declined-agents", store.declined_line(name, decline),
+                     wrap=True)
+            declined.add(name)
     # A note, not an issue: the workflow works for every agent with a workflow
     # format. Only an agent that reads skills alone (Codex) misses it.
     unreached = store.workflows_without_skill_copy() if agents_ok else []
     if unreached:
         rep.note("workflows-as-skills", _as_skill_note(unreached), wrap=True)
+    # A note, not an issue: the CLAUDE.local.md boost made is working as
+    # written, and which file Claude Code reads is a setting of the user's.
+    # The same line `boost install --local` printed when it made the file.
+    for local, agents_md in store.hidden_agents_md_rows():
+        rep.note("agents-md", rule_blocks.agents_md_line(Path(local),
+                                                         Path(agents_md)),
+                 wrap=True)
     # Said once, as a note rather than an issue: the row is there because the
     # user changed that agent's config after installing, which is their
     # decision, and the two ways out are theirs to pick. Reporting it as a
@@ -1489,8 +1519,11 @@ def cmd_doctor(argv):
         # materialized for every agent boost writes" is trivially true of an
         # item whose write set is empty, so counting it there is what made
         # the count true as worded and false as read.
+        # A workflow an agent declined is short of that agent, by the
+        # agent's own load-time rule, so it is not counted either.
         n_rules = len(rules) - sum(1 for k, _n in nowhere if k == "rule")
-        n_flows = len(workflows) - sum(1 for k, _n in nowhere if k == "workflow")
+        n_flows = len(set(workflows) - declined
+                      - {n for k, n in nowhere if k == "workflow"})
         rep.ok("rules-workflows", "%d rule%s and %d workflow%s fully materialized%s"
                % (n_rules, _s(n_rules), n_flows, _s(n_flows), note))
 
@@ -1543,7 +1576,8 @@ def cmd_doctor(argv):
             bad("workflow-copies", line, wrap=True)
         # The same for a rule's block in a context file: the agent reads it
         # every session and `boost uninstall` answers "not installed".
-        for line in store.rule_block_lines(unrec["rule_blocks"]):
+        for line in store.rule_block_lines(unrec["rule_blocks"],
+                                           compare_tap=True):
             bad("rule-blocks", line, wrap=True)
     dups = store.plugin_duplicates(skills, coverage) if agents_ok else []
     same = [r[0] for r in dups if r[3] == foreign.IDENTICAL]
@@ -1931,6 +1965,10 @@ def cmd_lint(argv):
 
     targets: list[tuple[str, Path]] = []
     skipped: list[dict] = []
+    # A path that is not a skill itself (a registry root, its `skills/`) ->
+    # a note naming the skills below it. Only computed for such a path, so
+    # linting a skill dir never walks anything.
+    below: dict[Path, str] = {}
     if args.tap:
         tap = registry.get(args.tap)
         if not tap.is_cloned:
@@ -1943,10 +1981,16 @@ def cmd_lint(argv):
         path_names = [n for n in names if catalog.is_path_target(n)]
         other_names = [store.installed_name(n) for n in names
                        if n not in path_names]
-        for n in path_names:
+        for n in catalog.expand_path_globs(path_names):
             p = catalog.resolve_path_target(n)
             # Label it with the name boost installs it under, not its dir.
             targets.append((util.lint_label(p), p))
+            if not (p / "SKILL.md").exists():
+                found, globs = catalog.skill_globs(p)
+                if found:
+                    below[p] = "%d skill%s below it — `boost lint %s` lints %s" % (
+                        found, _s(found), " ".join(globs),
+                        "them" if found > 1 else "it")
         if not names or other_names:
             # Only this branch reads the lock: a tap or a directory lints
             # the same over a broken one.
@@ -1979,6 +2023,8 @@ def cmd_lint(argv):
         mismatch = util.name_dir_note(sdir)
         if mismatch and not errors:
             notes.append(mismatch)
+        if sdir in below:
+            notes.append(below[sdir])
         results.append({"name": name, "score": score, "notes": notes,
                         "errors": errors, "path": str(sdir)})
 
@@ -2129,10 +2175,11 @@ def cmd_test(argv):
     for row in _iter_installed_rows(names or None):
         name, entry, sdir = row.name, row.entry, row_dir(row)
         md = sdir / "SKILL.md"
-        meta, body = _read_skill(sdir)
+        _meta, body = _read_skill(sdir)
         failed = []
-        if not (md.exists() and meta.get("name")):
-            failed.append("parses")
+        parse = util.parse_check(sdir)
+        if parse:
+            failed.append(parse)
         score, _notes = util.score_skill(sdir)
         if util.lint_failed(sdir, score, min_score=40):
             failed.append("lint")
@@ -2145,7 +2192,16 @@ def cmd_test(argv):
             failed.append("layout")
         if failed:
             failed_count += 1
-        results.append({"name": name, "ok": not failed, "failed": failed})
+        # `reasons`: why lint failed it, as `boost lint NAME` would say — a
+        # script reading `"failed": ["lint"]` had no way to find out.
+        # `lint_errors` reads SKILL.md unguarded; one that exists and cannot
+        # be read is still a FAIL row here, not a crash.
+        try:
+            reasons = util.lint_errors(sdir)
+        except OSError as e:
+            reasons = ["unreadable SKILL.md: %s" % e]
+        results.append({"name": name, "ok": not failed, "failed": failed,
+                        "reasons": reasons})
         rows.append((name,
                      out.role("FAIL", "danger") if failed else out.role("PASS", "success"),
                      out.role(", ".join(failed), "muted")))
@@ -2231,7 +2287,7 @@ def _print_unused(rep: usage.Report, days: int) -> None:
     if rep.rows:
         now = usage.now_ms()
         out.table([(r.name, usage.age_cell(r.since, now),
-                    usage.last_cell(r.last_used), format(r.chars, ","))
+                    usage.last_cell(r.last_used, now), format(r.chars, ","))
                    for r in rep.rows],
                   headers=("SKILL", "INSTALLED", "LAST USED", "LISTING"),
                   whole=("SKILL",))  # `boost uninstall <name>`
@@ -2677,7 +2733,8 @@ def cmd_heal(argv):
     # A rule's block the lock lost: the same, in the file it sits in.
     if plan["rule_blocks"]:
         stuck.extend(Path(p) for _n, p in plan["rule_blocks"])
-        for line in store.rule_block_lines(plan["rule_blocks"]):
+        for line in store.rule_block_lines(plan["rule_blocks"],
+                                           compare_tap=True):
             out.warn(line, wrap=True)
     # A lock that cannot be read is `boost replay`'s to restore. heal answered
     # "nothing to heal" over it, with every store dir it could not record.
@@ -2884,15 +2941,10 @@ def cmd_changelog(argv):
         out.info(line)
     if not lines:
         out.warn("no history found for %s in %s" % (rel, tap.name))
-    # Fewer entries than -n asked for means git ran out of history. On a
-    # shallow clone that end may be the cut, not the first commit, however
-    # far the clone was deepened. A short log alone proves nothing: a
-    # local-path tap is complete, and there `fetch --unshallow` fails.
-    if len(lines) < args.n and gitutil.is_shallow(tap.path):
-        note = ("(shallow clone: run `git -C %s fetch --unshallow` "
-                "for full history)" % _tilde(tap.path))
-        for line in out.wrap(note, max(out.term_width() - 2, 20)):
-            print(out.role("  " + line, "muted"))
+    # Fewer entries than -n on a shallow clone: `gitutil.unshallow_note`.
+    note = gitutil.unshallow_note(tap.path, len(lines), args.n)
+    for line in out.wrap(note, max(out.term_width() - 2, 20)):
+        print(out.role("  " + line, "muted"))
     return 0
 
 

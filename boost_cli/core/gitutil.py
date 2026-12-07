@@ -1432,18 +1432,62 @@ def head_time(repo: Path) -> int | None:
     return int(when) if proc.returncode == 0 and when.isdigit() else None
 
 
-def log_for_path(repo: Path, rel_path: str = ".", n: int = 20) -> list[str]:
-    """Formatted one-line log entries for a path inside a repo."""
-    proc = run(["-C", str(repo), "log", "--date=short", "-n", str(n),
-                "--pretty=format:%h  %ad  %an  %s", "--", rel_path], check=False)
-    return [ln for ln in proc.stdout.splitlines() if ln.strip()]
-
-
 #: Field separator for the machine-readable log format. ASCII US (unit
 #: separator) rather than a printable delimiter: git will not insert it, and a
 #: commit subject may legitimately contain a pipe, a tab, or the two-space run
 #: `log_for_path`'s display format uses between its columns.
 _LOG_SEP = "\x1f"
+
+
+def _path_log(repo: Path, rel_path: str, n: int, pretty: str) -> list[str]:
+    """Up to ``n`` ``git log`` lines in format ``pretty`` for ``rel_path``,
+    newest first, without the commits the history is cut at.
+
+    A graft point is dropped for the reason :func:`path_updated_at` drops it:
+    git reads it as a root that added every file, so in a ``--depth 1`` clone
+    every path's log was that one commit. Each line is asked for with its
+    full ``%H`` in front, since the list holds full hashes. git is asked for
+    ``n`` more rows than there are graft points: one can sort between real
+    commits when a merge's side is cut, and ``n`` real rows still come back.
+
+    A line with no separator is skipped before ``n`` is applied, as a blank
+    one is: under ``log.showSignature=true`` git prints its gpg lines to
+    stdout ahead of each signed commit, and ``-n`` counts commits only.
+    """
+    grafts = _graft_points(repo)
+    proc = run(["-C", str(repo), "log", "--date=short",
+                "-n", str(n + len(grafts)),
+                "--pretty=format:%H" + _LOG_SEP + pretty, "--", rel_path],
+               check=False)
+    rows = []
+    for line in proc.stdout.splitlines():
+        sha, sep, rest = line.partition(_LOG_SEP)
+        if not sep or sha in grafts:
+            continue
+        rows.append(rest)
+    return rows[:n]
+
+
+def log_for_path(repo: Path, rel_path: str = ".", n: int = 20) -> list[str]:
+    """Formatted one-line log entries for a path inside a repo.
+
+    A shallow clone's graft points are left out (:func:`_path_log`).
+    """
+    return _path_log(repo, rel_path, n, "%h  %ad  %an  %s")
+
+
+def unshallow_note(repo: Path, shown: int, n: int) -> str:
+    """The note a history listing of ``repo`` ends on, or "" for none.
+
+    Fewer rows than the ``n`` asked for means git ran out of history. On a
+    shallow clone that end may be the cut, not the first commit, however far
+    the clone was deepened. A short log alone proves nothing: a local-path
+    tap is complete, and there ``fetch --unshallow`` fails.
+    """
+    if shown >= n or not is_shallow(repo):
+        return ""
+    return ("(shallow clone: run `git -C %s fetch --unshallow` for full "
+            "history)" % paths.tilde(repo))
 
 
 def log_entries(repo: Path, rel_path: str = ".", n: int = 20) -> list[dict]:
@@ -1457,15 +1501,12 @@ def log_entries(repo: Path, rel_path: str = ".", n: int = 20) -> list[dict]:
 
     ``maxsplit`` is pinned to three so a subject containing the separator
     cannot shift the other fields, and a blank subject still yields all four
-    keys rather than a short row the caller would have to pad.
+    keys rather than a short row the caller would have to pad. A shallow
+    clone's graft points are left out (:func:`_path_log`).
     """
-    proc = run(["-C", str(repo), "log", "--date=short", "-n", str(n),
-                "--pretty=format:" + _LOG_SEP.join(("%h", "%ad", "%an", "%s")),
-                "--", rel_path], check=False)
     rows = []
-    for line in proc.stdout.splitlines():
-        if not line.strip():
-            continue
+    for line in _path_log(repo, rel_path, n,
+                          _LOG_SEP.join(("%h", "%ad", "%an", "%s"))):
         parts = line.split(_LOG_SEP, 3)
         if len(parts) < 4:
             continue

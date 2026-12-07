@@ -234,9 +234,12 @@ class TestTheTableAnswersWhyAsWellAsWhether:
                     (event in hh.unmappable(host))
 
     def test_each_host_explains_its_own_gap(self):
-        assert "sub-agents" in hh.no_counterpart_note(hh.GEMINI)
+        # Gemini CLI has sub-agents (`~/.gemini/agents/*.md`, which boost
+        # itself installs into); what it lacks is a hook event for them.
+        assert hh.no_counterpart_note(hh.GEMINI) == \
+            "Gemini CLI has no sub-agent hook events"
         assert "notification" in hh.no_counterpart_note(hh.CODEX).lower()
-        assert "sub-agents" not in hh.no_counterpart_note(hh.CODEX)
+        assert "sub-agent" not in hh.no_counterpart_note(hh.CODEX)
 
     def test_a_host_with_no_gap_has_nothing_to_explain(self):
         assert hh.no_counterpart_note(hh.CLAUDE) == ""

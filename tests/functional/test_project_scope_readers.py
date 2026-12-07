@@ -133,13 +133,14 @@ class TestReaders:
             "cowboy-coding"]
         r = boost("test", "cowboy-coding", "--json")
         assert json.loads(r.out)["skills"] == [
-            {"name": "cowboy-coding", "ok": True, "failed": []}]
+            {"name": "cowboy-coding", "ok": True, "failed": [], "reasons": []}]
         md = _project_md(repo, "cowboy-coding")
         md.write_text(md.read_text(encoding="utf-8") + "\nedit\n",
                       encoding="utf-8")
         r = boost("test", "--json", expect=1)
         assert json.loads(r.out)["skills"] == [
-            {"name": "cowboy-coding", "ok": False, "failed": ["verify"]}]
+            {"name": "cowboy-coding", "ok": False, "failed": ["verify"],
+             "reasons": []}]
 
     def test_lint_unknown_name_still_not_installed(self, boost, tapped, repo):
         r = boost("lint", "nope", expect=1)

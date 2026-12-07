@@ -1132,6 +1132,14 @@ class TestExplainOutlineCap:
 
 # ── log ──────────────────────────────────────────────────────────────────
 
+def _clone_git(clone, *args):
+    """Run git in a tap clone, as a committer the sandbox may not configure."""
+    return subprocess.run(
+        ["git", "-C", str(clone), "-c", "user.name=Deepen",
+         "-c", "user.email=deepen@boost.test", *args],
+        check=True, capture_output=True, text=True).stdout
+
+
 class TestLog:
     def test_journal_feed_shows_install(self, boost, installed):
         r = boost("log")
@@ -1154,6 +1162,57 @@ class TestLog:
         r = boost("log", "brainstorming")
         assert "brainstorming — history in fixture-tap" in r.out
         assert "fixture skills" in r.out            # the fixture commit subject
+
+    def test_a_complete_clone_has_no_shallow_key_or_note(self, boost,
+                                                         installed):
+        r = boost("log", "brainstorming")
+        assert "fetch --unshallow" not in r.out
+        d = json.loads(boost("log", "brainstorming", "--json").out)
+        assert set(d) == {"kind", "name", "tap", "commits"}
+
+    def test_a_shallow_clones_cut_is_not_the_skills_history(self, boost,
+                                                            installed):
+        # A depth-1 clone lists its tip in .git/shallow; `boost tap` of a
+        # local path is complete, so the file is written by hand. git reads
+        # the tip as a root that added every file, and `log` printed it as
+        # the last change of every item in the tap.
+        clone = paths.repos_dir() / "fixture-tap"
+        (clone / ".git" / "shallow").write_text(
+            _clone_git(clone, "rev-parse", "HEAD"), encoding="utf-8")
+        r = boost("log", "brainstorming")
+        assert "fixture skills" not in r.out
+        assert "no commits touch brainstorming in fixture-tap" in r.out
+        assert ("(shallow clone: run `git -C ~/.boost/repos/fixture-tap "
+                "fetch --unshallow` for full history)") in " ".join(r.out.split())
+        d = json.loads(boost("log", "brainstorming", "--json").out)
+        assert d["commits"] == []
+        assert d["shallow"] is True
+
+    def test_a_deepened_clone_lists_real_commits_and_gates_the_note_on_n(
+            self, boost, installed):
+        clone = paths.repos_dir() / "fixture-tap"
+        skill_md = next(p for p in clone.rglob("SKILL.md")
+                        if p.parent.name == "brainstorming")
+        for i in range(2):
+            with skill_md.open("a", encoding="utf-8") as fh:
+                fh.write("\nrevision %d\n" % i)
+            _clone_git(clone, "commit", "-qam", "revise brainstorming %d" % i)
+        (clone / ".git" / "shallow").write_text(
+            _clone_git(clone, "rev-list", "--max-parents=0", "HEAD"),
+            encoding="utf-8")
+
+        def log(*extra):
+            r = boost("log", "brainstorming", *extra)
+            rows = [ln for ln in r.out.splitlines() if "brainstorming " in ln
+                    and "history in" not in ln]
+            return rows, "fetch --unshallow" in " ".join(r.out.split())
+
+        rows, noted = log()
+        assert [ln.rsplit("  ", 1)[1] for ln in rows] == [
+            "revise brainstorming 1", "revise brainstorming 0"]
+        assert noted                              # 2 < the default 20
+        assert log("-n", "2") == (rows, False)    # everything asked for
+        assert "fixture skills" not in boost("log", "brainstorming").out
 
     def test_qualified_name_shows_bare_name_once_not_twice(self, boost, rival_tap):
         r = boost("log", "rival-tap:brainstorming")

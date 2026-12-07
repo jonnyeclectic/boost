@@ -53,6 +53,26 @@ class TestLoadSave:
         captured = capsys.readouterr()
         assert captured.err == ""
 
+    def test_a_quiet_read_of_a_corrupt_file_is_empty_and_silent(self, sandbox,
+                                                               capsys):
+        # For a reader that only looks — `hooks remove`'s search for where a
+        # missed hook is — and will never write the file it warns about.
+        p = cs.settings_path("global")
+        p.parent.mkdir(parents=True)
+        p.write_text("{not json", encoding="utf-8")
+        assert cs.load("global", quiet=True) == {}
+        assert capsys.readouterr().err == ""
+        assert cs.load("global", quiet=False) == {}
+        assert str(p) in capsys.readouterr().err
+
+    def test_a_quiet_read_of_a_good_file_still_reads_it(self, sandbox,
+                                                        capsys):
+        cs.save("global", {"model": "opus"})
+        capsys.readouterr()
+        assert cs.load("global", quiet=True) == {"model": "opus"}
+        assert cs.load("global") == {"model": "opus"}
+        assert capsys.readouterr().err == ""
+
     def test_save_round_trips(self, sandbox):
         cs.save("global", {"model": "opus"})
         assert cs.load("global") == {"model": "opus"}

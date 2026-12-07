@@ -64,6 +64,15 @@ class TestEventTranslation:
         assert "no Gemini CLI counterpart" in r.err
         assert not (sandbox / ".gemini").exists()
 
+    def test_the_refusal_names_the_gap_rather_than_denying_sub_agents(
+            self, boost, sandbox):
+        # Gemini CLI has sub-agents (boost installs them into
+        # ~/.gemini/agents/); it has no hook event for one stopping.
+        r = boost("hooks", "add", "SubagentStop", "--host", "gemini",
+                  "-c", "echo x", "-n", "n", "-s", "global", expect=1)
+        assert "Gemini CLI has no sub-agent hook events" in r.err
+        assert "has no sub-agents" not in r.err
+
     def test_unknown_event_warns_but_adds(self, boost, sandbox):
         r = boost("hooks", "add", "Frobnicate", "--host", "gemini",
                   "-c", "x", "-n", "z", "-s", "global")

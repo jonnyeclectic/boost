@@ -97,6 +97,9 @@ class Registry:
         if handler is None:
             return None, False
         refuse_undeclared(name, self._specs[name]["inputSchema"], args)
+        # One tool call is one command to lock history; the server is not.
+        from . import lockfile
+        lockfile.begin_invocation()
         return handler(args)
 
 

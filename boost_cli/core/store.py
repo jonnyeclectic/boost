@@ -93,6 +93,12 @@ class InstallResult:
     # What a written workflow file could not carry over for one agent
     # (:func:`workflows.render_notes`), worded by core, printed by the command.
     render_notes: list[str] = field(default_factory=list)
+    # What a rule install wrote that the user should hear about once, worded
+    # by core: an unrecorded block whose different text it replaced, a file
+    # Cursor applies only on @-mention, a CLAUDE.local.md that stops Claude
+    # Code reading the repo's AGENTS.md. Printed by the install report only:
+    # update and reinstall rewrite the same files and would repeat it.
+    rule_notes: list[str] = field(default_factory=list)
     # ``(agent, reason)`` for a rule or workflow: the agents a skill would
     # reach that this kind's write set leaves out by their own config
     # (:func:`skipped_agents`). No row is recorded for them, so this is the
@@ -5440,6 +5446,7 @@ def _install_rule(entry: dict, force: bool = False,
     # A damaged block in any context file stops the install before the first
     # write. merge_block refuses it too, but mid-loop, after earlier agents'
     # files had landed with no lock row to undo them.
+    hides: dict[Path, Path] = {}
     for agent, skills_dir in targets.items():
         mode, path = rules.rule_target(
             agent, skills_dir, name, base=resolved_base,
@@ -5451,6 +5458,12 @@ def _install_rule(entry: dict, force: bool = False,
         if mode != rules.MODE_CLAUDE:
             _refuse_shared_rule_file(name, path)
             continue
+        # Asked before any write, so the AGENTS.md is the one the repo had.
+        # This rule's own codex block costs Claude nothing: the new file
+        # holds the rule too. Any other rule's block there is a loss.
+        hidden = _agents_md_hidden_by(name, agent, path, resolved_base)
+        if hidden is not None:
+            hides[path] = hidden
         try:
             text = util.read_user_text(path)
         except OSError:
@@ -5462,6 +5475,7 @@ def _install_rule(entry: dict, force: bool = False,
     # `uninstall` could act on.
     undo: list[tuple[Path, str | None, bool]] = []
     record: dict | None = None
+    notes: list[str] = []
     try:
         for agent, skills_dir in targets.items():
             mode, path = rules.rule_target(
@@ -5481,11 +5495,17 @@ def _install_rule(entry: dict, force: bool = False,
                                        "path": str(path)})
                 continue
             created = None
+            replaced = False
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if mode == rules.MODE_CLAUDE:
                     created = _context_file_created(name, path, prior)
                     current = util.read_user_text(path) if path.exists() else ""
+                    # A block no row of this rule records, holding text other
+                    # than the tap's: an edit `uninstall` kept, say. It is
+                    # replaced as before, and now said.
+                    replaced = (str(path) not in prior and rules.replaces_text(
+                        current, name, claude_body))
                     _note_prior(undo, path, user_file=True)
                     # A context file is the user's: write through a symlink to
                     # it and keep its mode (see util.write_user_file).
@@ -5506,6 +5526,8 @@ def _install_rule(entry: dict, force: bool = False,
                 refused.append({"agent": agent, "mode": mode, "path": str(path),
                                 "unwritable": True})
                 continue
+            notes.extend(_written_rule_notes(
+                agent, path, src.name, meta, hides.get(path), replaced))
             row = {"agent": agent, "mode": mode, "path": str(path),
                    "sha256": hashlib.sha256(written.encode("utf-8")).hexdigest()}
             if created is not None:
@@ -5586,7 +5608,48 @@ def _install_rule(entry: dict, force: bool = False,
     res.upgraded = existing is not None
     res.scope = scope
     res.skipped_agents = skipped_agents("rule", record)
+    res.rule_notes = notes
     return res
+
+
+#: The install note for an unrecorded block whose text differed (``%s`` is
+#: the context file).
+_REPLACED_BLOCK = ("%s held a block of this rule that boost had no record "
+                   "of, with different text — replaced it with the tap's")
+
+
+def _agents_md_hidden_by(name: str, agent: str, path: Path,
+                         base) -> Path | None:
+    """The repo's ``AGENTS.md`` that writing rule ``name``'s block to
+    ``path`` for ``agent`` would stop Claude Code reading
+    (:func:`rules.hidden_agents_md`), or None.
+
+    Only a ``CLAUDE.local.md`` this install creates, at project scope: one
+    already there has hidden it already, and a user-scope file is not in
+    the repo's chain.
+    """
+    from . import rules
+    if (agent != "claude-code" or base is None
+            or path.name != rules.CONTEXT_FILES["claude-code"][1]
+            or os.path.lexists(path)):
+        return None
+    return rules.hidden_agents_md(base, path, adding=name)
+
+
+def _written_rule_notes(agent: str, path: Path, source: str, meta: dict,
+                        hidden: Path | None, replaced: bool) -> list[str]:
+    """The notes one written row of a rule install adds (see
+    ``InstallResult.rule_notes``). ``replaced``: the row's write replaced an
+    unrecorded block's different text. Each is about this row's own file,
+    so none repeats within one install."""
+    from . import rules
+    found = [_REPLACED_BLOCK % paths.tilde(path)] if replaced else []
+    if agent == "cursor" and rules.cursor_manual_only(source, meta):
+        found.append("Cursor applies %s only when @-mentioned: the file has "
+                     "no alwaysApply or globs frontmatter" % paths.tilde(path))
+    if hidden is not None:
+        found.append(rules.agents_md_line(path, hidden))
+    return found
 
 
 def _note_prior(undo: list[tuple[Path, str | None, bool]], path: Path,
@@ -5739,8 +5802,10 @@ def _uninstall_rule(name: str, rule: dict) -> dict:
     removed: list[str] = []
     plan: list[tuple[Path, str | None]] = []
     kept: list[str] = []
+    kept_blocks: list[str] = []
     for m in rule.get("materializations", []):
         path = Path(m.get("path", ""))
+        planned = len(plan)
         with _refused_removal(name, path):
             if m.get("mode") == rules.MODE_CLAUDE:
                 if _present(path) and path.exists():
@@ -5758,6 +5823,7 @@ def _uninstall_rule(name: str, rule: dict) -> dict:
                             _text_sha(body) != m["sha256"]
                             for body in rules.block_bodies(text, name)):
                         kept.append(str(path))
+                        kept_blocks.append(str(path))
                         continue
                     stripped = rules.strip_block(text, name)
                     # No block of ours (a refused write): no rewrite. An
@@ -5775,7 +5841,9 @@ def _uninstall_rule(name: str, rule: dict) -> dict:
                     kept.append(str(path))
                     continue
                 plan.append((path, None))
-        if m.get("agent"):
+        # Named only when this row put something in the plan: a file already
+        # gone, or a repo moved away, is no removal "from" that agent.
+        if m.get("agent") and len(plan) > planned:
             removed.append(m["agent"])
     gone = _remove_all_or_nothing(name, plan, base=rule.get("base"))
     lockfile.remove_rule(name)
@@ -5783,6 +5851,10 @@ def _uninstall_rule(name: str, rule: dict) -> dict:
     res = _materialized_result(name, removed, rule, "rule", gone)
     if kept:
         res["kept"] = kept
+    # A kept block, unlike a kept rules-dir file, is one an install would
+    # write over (`merge_block`), so the report names that follow-up.
+    if kept_blocks:
+        res["kept_blocks"] = kept_blocks
     return res
 
 
@@ -6264,6 +6336,30 @@ def declined_rows(entry: dict | None) -> list[dict]:
             if isinstance(r, dict) and r.get("agent")]
 
 
+def live_declined_rows(entry: dict) -> list[dict]:
+    """:func:`declined_rows` for the agents boost still writes workflows for.
+
+    What `boost doctor` and `boost info` name. A row for an agent disabled
+    since is left out: a reinstall never tries that agent, so the record is
+    never cleared, and a line naming it would repeat its remedy forever. So
+    is one outside a declared ``--agent`` narrowing, which every reinstall
+    replays (:func:`preserved_agent_scope`) -- the bound
+    :func:`unmaterialized_agents` keeps too.
+    """
+    declared = entry.get("only_agents")
+    return [r for r in declined_rows(entry)
+            if materialization_is_written("workflow", entry, r)
+            and (not declared or r["agent"] in declared)]
+
+
+def declined_line(name: str, row: dict) -> str:
+    """`boost doctor`'s line for one :func:`declined_rows` row: the agent,
+    the reason install recorded, and the remedy install named."""
+    return ("workflow %s not written for %s: %s %s — fix it in the tap, then "
+            "`boost reinstall %s`" % (name, row.get("agent"), name,
+                                      row.get("reason"), name))
+
+
 def foreign_rows(entry: dict | None) -> list[dict]:
     """A workflow entry's ``foreign`` record: the agents it did not write
     because the user's own file held the path, as ``{agent, slot, path}``.
@@ -6447,7 +6543,8 @@ def _install_workflow(entry: dict, force: bool = False,
             if resolved_base is not None:
                 scopes.ensure_in_base(resolved_base, path)
             rendered = workflows.render(agent, slot, name, raw)
-            problem = workflows.render_problem(agent, slot, rendered)
+            problem = workflows.render_problem(agent, slot, rendered,
+                                               name=name, raw=raw)
             if problem is not None:
                 # Written, it was a load error at every session for a file
                 # install, verify and doctor all called fine. A copy an
@@ -6749,12 +6846,94 @@ def orphaned_rule_blocks(recorded: dict | None = None
     return found
 
 
-def rule_block_lines(rows: list[tuple[str, str]]) -> list[str]:
-    """One line per :func:`orphaned_rule_blocks` row, with its remedy."""
-    return ["%s carries the block of rule %s, which the lock does not record "
-            "— no boost command removes it until `boost install %s` "
-            "re-records it, or delete the block by hand"
-            % (paths.tilde(Path(p)), n, n) for n, p in rows]
+def rule_block_lines(rows: list[tuple[str, str]],
+                     compare_tap: bool = False) -> list[str]:
+    """One line per :func:`orphaned_rule_blocks` row, with its remedy.
+
+    ``compare_tap`` checks each block against the tap's text first
+    (:func:`_block_differs_from_tap`): `boost install` replaces the block,
+    so for one whose text is not the tap's -- an edit `uninstall` kept --
+    the remedy says it replaces that text rather than reading as harmless.
+    The MCP doctor does not pass it; its reply is held as it was.
+    """
+    lines = []
+    for n, p in rows:
+        if compare_tap and _block_differs_from_tap(n, Path(p)):
+            lines.append(
+                "%s carries the block of rule %s, which the lock does not "
+                "record and whose text differs from the tap's — no boost "
+                "command removes it until `boost install %s` re-records it, "
+                "replacing the block's current text with the tap's, or "
+                "delete the block by hand" % (paths.tilde(Path(p)), n, n))
+        else:
+            lines.append(
+                "%s carries the block of rule %s, which the lock does not "
+                "record — no boost command removes it until `boost install "
+                "%s` re-records it, or delete the block by hand"
+                % (paths.tilde(Path(p)), n, n))
+    return lines
+
+
+def _block_differs_from_tap(name: str, path: Path) -> bool:
+    """True when rule ``name``'s block in ``path`` holds text no tap's copy
+    of the rule would write (:func:`rules.replaces_text`).
+
+    False when no tap has the rule, or the file cannot be read: the line
+    then says what it always said, and claims no replacement it cannot
+    show. With several taps' copies, only a block every copy would replace.
+    """
+    from . import catalog, rules
+    try:
+        text = util.read_user_text(path)
+    except (OSError, NotUTF8Error):
+        return False
+    bodies = [b for e in catalog.find(name) if e.get("kind") == "rule"
+              and (b := _tap_claude_body(e)) is not None]
+    return bool(bodies) and all(rules.replaces_text(text, name, b)
+                                for b in bodies)
+
+
+def _tap_claude_body(entry: dict) -> str | None:
+    """The block body `_install_rule` writes for catalog ``entry``, or None
+    when its tap source cannot be read."""
+    from . import frontmatter, rules
+    try:
+        raw = (registry.get(entry["tap"]).path / entry.get("skill_md", "")
+               ).read_text(encoding="utf-8", errors="replace")
+    except (OSError, BoostError, KeyError):
+        return None
+    meta, body = frontmatter.parse(raw)
+    return rules.render_claude_body(str(meta.get("name") or entry["name"]),
+                                    body)
+
+
+def hidden_agents_md_rows() -> list[tuple[str, str]]:
+    """``(CLAUDE.local.md, AGENTS.md)`` for each project ``CLAUDE.local.md``
+    boost created that stops Claude Code reading the repo's ``AGENTS.md``
+    (:func:`rules.hidden_agents_md`). Each file once.
+
+    Only a row recording that boost made the file (``created``): one the
+    user made was their choice before boost wrote a block into it. The file
+    is what hides ``AGENTS.md``, so a row whose file is gone (a repo moved)
+    names nothing, and one whose block quarantine took out still does.
+    Several rules' rows name one file; it is keyed once.
+    """
+    from . import rules
+    local = rules.CONTEXT_FILES["claude-code"][1]
+    found: dict[str, str] = {}
+    for entry in lockfile.installed_rules().values():
+        if not scopes.names_a_directory(entry.get("base")):
+            continue   # user scope: its file is no repo's
+        for m in entry.get("materializations") or ():
+            p = Path(m.get("path", ""))
+            if (m.get("agent") != "claude-code" or p.name != local
+                    or m.get("created") is not True
+                    or not os.path.isfile(p)):  # noqa: FURB146
+                continue
+            hidden = rules.hidden_agents_md(entry["base"], p)
+            if hidden is not None:
+                found[str(p)] = str(hidden)
+    return list(found.items())
 
 
 def duplicate_rule_blocks() -> list[tuple[str, str, int]]:
@@ -7662,8 +7841,9 @@ def _uninstall_workflow(name: str, workflow: dict) -> dict:
                     kept.append(str(path))
                     continue
                 plan.append((path, None))
-        if m.get("agent"):
-            removed.append(m["agent"])
+                # As for a rule: only a file this run removes names its agent.
+                if m.get("agent"):
+                    removed.append(m["agent"])
     for m in copies:
         path = Path(m.get("path", ""))
         with _refused_removal(name, path):
@@ -7736,6 +7916,11 @@ def _materialized_result(name: str, removed: list[str], entry: dict,
             and scopes.names_a_directory(entry.get("base"))):
         res["scope"] = scopes.SCOPE_PROJECT
         res["base"] = entry["base"]
+    # Nothing came off disk because the recorded repo is not there: a repo
+    # moved or renamed still holds every file, and the report says so rather
+    # than nothing under the summary's "Uninstalled".
+    if not gone and scopes.stranded(entry):
+        res["base_gone"] = True
     return res
 
 
@@ -7761,6 +7946,22 @@ def _import_meta(src_dir: Path) -> dict:
 def import_name(src_dir: Path, name: str | None = None) -> str:
     """The name :func:`install_from_path` installs ``src_dir`` under."""
     return name or util.frontmatter_name(_import_meta(src_dir), Path(src_dir).name)
+
+
+def slugged_rename(entry: dict) -> str | None:
+    """The rename `boost import` passes for a skill ``catalog.scan_dir`` found.
+
+    The scan slugs a frontmatter name that is not a safe path component
+    (``café-helper`` -> ``cafe-helper``), and the multi-skill listing prints
+    that slug — so it is the name a user picks. :func:`install_from_path`
+    reads the raw name again and refused it as invalid, under ``--name`` and
+    ``--all`` alike, though a tap installs the same skill as its slug. An
+    entry carrying ``original_name`` therefore passes its slug through, as
+    ``boost import DIR --name`` does for one dir. None otherwise: the
+    frontmatter decides, and an unnamed skill's copy is not stamped with a
+    ``name:`` it never had.
+    """
+    return entry["name"] if entry.get("original_name") else None
 
 
 def replaces_only_copy(name: str, src_dir: Path) -> bool:
@@ -9037,7 +9238,7 @@ def plan_issues(plan: dict[str, list]) -> int:
         1 for d in plan.get("plugin_duplicates", ()) if plugin_serves(d[3]))
 
 
-def sync_plan() -> dict[str, list]:
+def sync_plan(*, damaged_blocks: bool = True) -> dict[str, list]:
     """Compare lock file <-> store <-> agent symlinks.
 
     Returns {missing_store, missing_links, blocked_links, stale_links, ...}
@@ -9087,6 +9288,11 @@ def sync_plan() -> dict[str, list]:
     reporting the same skill unlinked and prescribing ``boost sync``. Seen for
     real where another installer had written ``~/.claude/skills/hyperframes``
     as a directory: a closed loop with no exit.
+
+    ``damaged_blocks`` lists a rule whose context-file block is half there
+    (:func:`_rule_materialization_ok`) as a missing materialization, so the
+    repair refuses it by name. Only `boost_doctor` passes False: its reply is
+    held as it was until the MCP surfaces are brought into line together.
     """
     lock = lockfile.installed()
     integ = lockfile.check()
@@ -9204,7 +9410,7 @@ def sync_plan() -> dict[str, list]:
     plan.update(sort_unrecorded(lock, integ))
     plan["plugin_duplicates"] = plugin_duplicates(lock, coverage)
     plan["stale_links"] = stale_links(lock, vouches)
-    return _plan_copy_links(_plan_materializations(plan))
+    return _plan_copy_links(_plan_materializations(plan, damaged_blocks))
 
 
 def _plan_copy_links(plan: dict[str, list]) -> dict[str, list]:
@@ -9274,8 +9480,10 @@ def stale_links(lock: dict, vouches: bool) -> list[str]:
     return found
 
 
-def _plan_materializations(plan: dict[str, list]) -> dict[str, list]:
-    """Fill ``plan["missing_materializations"]`` and return ``plan``."""
+def _plan_materializations(plan: dict[str, list],
+                           damaged_blocks: bool = True) -> dict[str, list]:
+    """Fill ``plan["missing_materializations"]`` and return ``plan``
+    (``damaged_blocks``: see :func:`sync_plan`)."""
     # Rules/workflows don't live in the store — they materialize into agent dirs.
     # A materialization whose file (or CLAUDE.md block) is gone can be repaired
     # by re-materializing from the tap, same as a missing skill store dir.
@@ -9291,7 +9499,7 @@ def _plan_materializations(plan: dict[str, list]) -> dict[str, list]:
         if entry.get("quarantined") or scopes.stranded(entry):
             continue
         if any(m.get("unwritable") or m.get("stale")
-               or not _rule_materialization_ok(name, m)
+               or not _rule_materialization_ok(name, m, damaged_blocks)
                or agents.relocated_to("rule", name, entry, m) is not None
                for m in entry.get("materializations") or []
                if materialization_is_written("rule", entry, m)) \
@@ -9342,17 +9550,28 @@ def _store_entry(link: Path) -> str | None:
     return None if head in (os.curdir, os.pardir) else head
 
 
-def _rule_materialization_ok(name: str, m: dict) -> bool:
+def _rule_materialization_ok(name: str, m: dict, damaged: bool = True) -> bool:
     """True if a rule materialization is still present: a file drop must exist,
-    and a Claude rule's CLAUDE.md must still carry its managed block."""
+    and a Claude rule's CLAUDE.md must still carry its managed block.
+
+    A block with its start marker and no end after it, or with an end marker
+    no start opens, is not present (``damaged``): the start marker alone
+    read as healthy, so `sync` and `heal` exited 0 over a block `doctor` and
+    `verify` called broken. Listed as missing, its repair is the install
+    that refuses it by name (`rules.require_well_formed`), as the mirror
+    case's always was.
+    """
     from . import rules
     p = Path(m.get("path", ""))
     if m.get("mode") == rules.MODE_CLAUDE:
         try:
-            return p.exists() and ("boost:rule:%s start" % name) in \
-                p.read_text(encoding="utf-8")
+            text = p.read_text(encoding="utf-8") if p.exists() else ""
         except OSError:
             return False
+        if damaged and (rules.unclosed_block(text, name)
+                        or rules.orphan_end(text, name)):
+            return False
+        return ("boost:rule:%s start" % name) in text
     # ``os.path``: ``Path.is_file`` raises under a dotdir with no search bit on
     # Python 3.12 and 3.13, and `boost sync` exited 70 on a rule there.
     return os.path.isfile(p)  # noqa: FURB146
@@ -9593,6 +9812,20 @@ def _declined(label: str, where: str, name: str) -> str:
     return ("%s is pinned and its %s source has moved%s"
             "(`boost unpin %s`, then `boost reinstall %s` to accept the new "
             "content)" % (label, where, _DECLINED_MARK, name, name))
+
+
+def pin_declined(kind: str, name: str) -> str | None:
+    """Why `heal` will not restore a rule or workflow's missing files, when
+    the reason is its pin; None otherwise. Read-only.
+
+    `boost doctor` names this in place of `boost reinstall`, which the same
+    pin refuses: every remedy it offered for a pinned rule whose source had
+    moved ended in a refusal. The words are heal's (:func:`_declined`).
+    """
+    mat = plan_missing_materialization(kind, name)
+    if mat.action != "declined" or _DECLINED_MARK not in mat.applied:
+        return None
+    return _declined("it", "tap", name)
 
 
 def _not_restored(name: str, why: str, hint: str | None = None) -> str:

@@ -103,6 +103,25 @@ hook does not run, but it is not silent: Codex prompts at startup ("Hooks need
 review", "Trust all and continue"), and a project-scope hook additionally needs
 the repo marked ``trust_level = "trusted"`` or ``hooks/list`` returns an empty
 list with no warning at all.
+
+Claude Code's own event list, :data:`CLAUDE_DOCUMENTED_EVENTS`, is held to the
+same standard, from two sources:
+
+* **The Claude Code hooks reference**, https://code.claude.com/docs/en/hooks
+  (the page carries no date; fetched as Markdown on 2026-12-07). Its
+  hook-lifecycle table lists 34 events, and the tuple is that table, in its
+  order.
+* **The Claude Code changelog**, for when the newest arrived: 2.1.251 (npm
+  2026-08-28) "Added ``PreModelSwitch`` and ``PostModelSwitch`` hook events",
+  and 2.1.332 (npm 2026-11-24) "Added a ``PreSkillShellCommand`` hook event".
+  These versions come from the finding that prompted the list and were not
+  re-read when it was written; the table above was.
+
+That Gemini CLI *has* sub-agents, and lacks only a hook event for them, is
+from **Gemini CLI 0.72.0** (npm 2026-12-02), ``bundle/docs/core/subagents.md``:
+"Custom agents are defined as Markdown files (``.md``) with YAML frontmatter",
+user-level at ``~/.gemini/agents/*.md``. Also supplied by that finding and not
+re-read; :data:`GEMINI_EVENTS` (0.57.0, above) has no sub-agent event.
 """
 from __future__ import annotations
 
@@ -123,6 +142,29 @@ CLAUDE_EVENTS = (
     "Stop", "SubagentStop", "SubagentStart", "PreCompact", "Notification",
 )
 
+#: Every hook event the Claude Code hooks reference documents, in the order of
+#: its hook-lifecycle table (sources in the module docstring).
+#:
+#: Read by :func:`known_event` for the Claude host's add-time warning and by
+#: nothing else. It is deliberately **not** :data:`CLAUDE_EVENTS`: that tuple
+#: is what :data:`CLAUDE_TO_GEMINI` and :data:`CLAUDE_TO_CODEX` are keyed by,
+#: and a Claude event with no counterpart there is *refused* on that host
+#: rather than warned about. Widening it would turn ``hooks add
+#: PermissionRequest --host gemini`` from a warn-and-add into a refusal whose
+#: note is about sub-agents — so this list only stops Claude Code users being
+#: told an event Claude Code fires is unknown.
+CLAUDE_DOCUMENTED_EVENTS = (
+    "SessionStart", "Setup", "UserPromptSubmit", "UserPromptExpansion",
+    "PreSkillShellCommand", "PreToolUse", "PermissionRequest",
+    "PermissionDenied", "PostToolUse", "PostToolUseFailure", "PostToolBatch",
+    "Notification", "MessageDisplay", "SubagentStart", "SubagentStop",
+    "TaskCreated", "TaskCompleted", "Stop", "StopFailure", "TeammateIdle",
+    "InstructionsLoaded", "ConfigChange", "CwdChanged", "DirectoryAdded",
+    "FileChanged", "WorktreeCreate", "WorktreeRemove", "PreCompact",
+    "PostCompact", "PreModelSwitch", "PostModelSwitch", "Elicitation",
+    "ElicitationResult", "SessionEnd",
+)
+
 # Gemini CLI's hook events — `var HookEventName` in the bundle, verbatim.
 GEMINI_EVENTS = (
     "BeforeTool", "AfterTool", "BeforeAgent", "Notification", "AfterAgent",
@@ -136,8 +178,8 @@ GEMINI_EVENTS = (
 #: event that fell through unnoticed is the failure this table exists to
 #: prevent, and ``tests/unit/test_hookhost.py`` fails the build if one does.
 #:
-#: The ``None``s are Claude's sub-agent lifecycle, which Gemini has no concept
-#: of. Upstream's own ``EVENT_MAPPING`` tries to fold it into ``AfterAgent``,
+#: The ``None``s are Claude's sub-agent lifecycle. Gemini CLI has sub-agents
+#: (``~/.gemini/agents/*.md``) but no hook event for one. Upstream's own ``EVENT_MAPPING`` tries to fold it into ``AfterAgent``,
 #: but keys it ``"SubAgentStop"`` — a spelling Claude Code never emits — so
 #: ``gemini hooks migrate`` copies the real ``SubagentStop`` through unmapped
 #: and writes an event the CLI can never fire. Observed, not inferred. boost
@@ -156,9 +198,11 @@ CLAUDE_TO_GEMINI: dict[str, str | None] = {
 }
 
 # Codex CLI's hook events — the `HookEventName` enum in the generated protocol
-# schema, verbatim. Nine are spelled exactly as Claude spells them; the three
-# that are not (`PermissionRequest`, `PostCompact`, `Interrupt`) have no Claude
-# counterpart and are reachable only by their own name.
+# schema, verbatim. Eleven are Claude Code event names too: the nine
+# `CLAUDE_TO_CODEX` maps to themselves, plus `PermissionRequest` and
+# `PostCompact`, which Claude Code documents (`CLAUDE_DOCUMENTED_EVENTS`) but
+# which are not in `CLAUDE_EVENTS` — they reach Codex as native names, passed
+# through by `translate`. `Interrupt` is the one Codex alone has.
 #
 # `ManagedHooksRequirements` lists all twelve but marks only ten `required`
 # (`Interrupt` and `SessionEnd` carry `default: []`). That asymmetry describes
@@ -175,7 +219,7 @@ CODEX_EVENTS = (
 #: Explicit like :data:`CLAUDE_TO_GEMINI`, and for the same reason: a Claude
 #: event that fell through unnoticed is what this table prevents. Nine are the
 #: identity — Codex borrowed Claude's vocabulary, including the sub-agent
-#: lifecycle Gemini has no concept of — and ``Notification`` is the one Claude
+#: lifecycle Gemini has no hook event for — and ``Notification`` is the one Claude
 #: event Codex does not have.
 CLAUDE_TO_CODEX: dict[str, str | None] = {
     "SessionStart": "SessionStart",
@@ -238,7 +282,7 @@ HOSTS: dict[str, dict] = {
         "file": "settings.json",
         "events": GEMINI_EVENTS,
         "claude_map": CLAUDE_TO_GEMINI,
-        "no_counterpart_note": "Gemini CLI has no sub-agents",
+        "no_counterpart_note": "Gemini CLI has no sub-agent hook events",
         "strict_events": False,
         "movable_user_root": False,
         "timeout_scale": 1000,
@@ -366,6 +410,20 @@ def history_prefix(host: str) -> str:
 def events(host: str) -> tuple[str, ...]:
     """``host``'s known hook events."""
     return tuple(_spec(host)["events"])
+
+
+def known_event(host: str, event: str) -> bool:
+    """Whether ``host`` documents ``event`` — what ``hooks add`` warns about.
+
+    For Claude this reads :data:`CLAUDE_DOCUMENTED_EVENTS`, the 34 events of
+    the Claude Code hooks reference, rather than :func:`events`: the ten in
+    :data:`CLAUDE_EVENTS` are the ones boost translates for the other hosts,
+    and a documented event outside them is still one Claude Code fires. Every
+    other host answers from its own :func:`events`, unchanged.
+    """
+    if host == CLAUDE:
+        return event in CLAUDE_DOCUMENTED_EVENTS
+    return event in events(host)
 
 
 def timeout_unit(host: str) -> str:

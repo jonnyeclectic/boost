@@ -3066,6 +3066,21 @@ class TestStats:
             assert len(ln) <= 60, ln
         assert "fixture" in r.out and "skills" in r.out
 
+    def test_a_shallow_clones_cut_is_not_the_upstream_commit(self, boost,
+                                                             installed):
+        # In a depth-1 clone git reads the tip as a root that added every
+        # file, so `upstream` named it for every item of the tap. The tip is
+        # written into .git/shallow by hand: a local-path tap is complete.
+        clone = paths.repos_dir() / "fixture-tap"
+        head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True)
+        (clone / ".git" / "shallow").write_text(head.stdout, encoding="utf-8")
+        r = boost("stats", "brainstorming")
+        assert "upstream" not in r.out
+        assert "fixture skills" not in r.out
+        data = json.loads(boost("stats", "brainstorming", "--json").out)
+        assert data["catalog"]["upstream"] is None
+
     def test_update_available(self, boost, installed):
         p = paths.lockfile_path()
         lock = json.loads(p.read_text(encoding="utf-8"))

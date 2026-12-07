@@ -8,10 +8,17 @@ logic `boost export` depends on.
 """
 from __future__ import annotations
 
+import io
 import stat
 import tarfile
 import zipfile
 from pathlib import Path
+from typing import IO
+
+from . import util
+
+#: The manifest `boost export` writes first into every archive.
+BOOSTFILE = "Boostfile"
 
 
 def resolve_export_format(out_path: str | None, zip_flag: bool) -> tuple[bool, str | None]:
@@ -73,7 +80,74 @@ def boostfile_zipinfo(date_time: tuple[int, int, int, int, int, int]) -> zipfile
     0o644 skill files `ZipFile.write` adds alongside it from their real disk
     permissions in the same archive.
     """
-    zi = zipfile.ZipInfo("Boostfile", date_time)
+    zi = zipfile.ZipInfo(BOOSTFILE, date_time)
     zi.compress_type = zipfile.ZIP_DEFLATED
     zi.external_attr = (0o644 | stat.S_IFREG) << 16
     return zi
+
+
+def export_path(out: Path | None, stamp: str, use_zip: bool) -> Path:
+    """Where `boost export` writes: ``out``, or the dated default name.
+
+    The default, ``boost-skills-<stamp>.tar.gz`` (``.zip`` with ``use_zip``),
+    lands in the working directory when there is no ``-o``, and *inside*
+    ``out`` when ``out`` is an existing directory, as ``cp f dir/`` does.
+    That case used to be opened as the archive itself: "d already exists —
+    pass --force to overwrite", then with --force "cannot write d: Is a
+    directory". ``--force`` now applies to the file inside it.
+    """
+    name = Path("boost-skills-%s%s" % (stamp, ".zip" if use_zip else ".tar.gz"))
+    if out is None:
+        return name
+    return out / name if out.is_dir() else out
+
+
+def export_archive_format(src: Path | bytes) -> str | None:
+    """``"tar"`` or ``"zip"`` when ``src`` is an archive `boost export` wrote.
+
+    ``src`` is a path, or bytes already read from one that cannot be read
+    twice (standard input). Recognised by its top-level Boostfile, which
+    export writes first. A tarball is read only as far as its first member:
+    a gzip stream has no index, so looking further means inflating the whole
+    archive, and export puts nothing else first. A zip lists its members in a
+    central directory, so the whole list is read. Anything else — another
+    archive, a text file, a damaged or missing path — is None and never an
+    exception: this only picks which error `boost import` and `boost bundle
+    install` print.
+
+    A path that is not a regular file is None without being opened. The
+    caller has read it already, and a named pipe it drained has no writer
+    left, so a second open waits for one forever.
+    """
+    try:
+        if isinstance(src, bytes):
+            return _archive_format(io.BytesIO(src))
+        if not src.is_file():
+            return None
+        with src.open("rb") as f:
+            return _archive_format(f)
+    except (OSError, EOFError, ValueError, tarfile.TarError, zipfile.BadZipFile):
+        return None
+
+
+def _archive_format(f: IO[bytes]) -> str | None:
+    """:func:`export_archive_format` over an open, seekable binary file."""
+    if zipfile.is_zipfile(f):
+        with zipfile.ZipFile(f) as zf:
+            return "zip" if BOOSTFILE in zf.namelist() else None
+    f.seek(0)   # is_zipfile reads from the end, and leaves the position there
+    with tarfile.open(fileobj=f, mode="r:*") as tf:
+        first = tf.next()
+    return "tar" if first is not None and first.name == BOOSTFILE else None
+
+
+def extract_command(path: str, fmt: str) -> str:
+    """The shell line that unpacks the export archive at ``path`` into ``DIR``.
+
+    ``fmt`` is what :func:`export_archive_format` said. ``DIR`` is the user's
+    to name: tar needs it made first, unzip makes it.
+    """
+    arg = util.shell_arg(path)
+    if fmt == "zip":
+        return "unzip %s -d DIR" % arg
+    return "mkdir DIR && tar -xzf %s -C DIR" % arg

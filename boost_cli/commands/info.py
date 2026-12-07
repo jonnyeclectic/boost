@@ -637,6 +637,9 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
     # The installed copy's description; the tap's HEAD only as "upstream".
     desc, upstream = installedview.materialized_description(entry, cat, reason)
     stranded = scopes.stranded(entry)
+    # The agents install rendered it for and withheld it from, with the
+    # reason it recorded then; `boost doctor` names the same rows.
+    declined = store.live_declined_rows(entry)
     if as_json:
         print(json.dumps({"name": name, "kind": kind, "description": desc,
                           "tap": entry.get("tap"),
@@ -644,7 +647,8 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
                           "upstream_description": upstream or None,
                           "latest": latest or None,
                           "update_available": update,
-                          "stranded": stranded, "installed": entry}, indent=2))
+                          "stranded": stranded, "declined": declined,
+                          "installed": entry}, indent=2))
         return 0
     desc, upstream = out.plain(desc), out.plain(upstream)
     latest, entry = out.plain(latest), out.plain_fields(entry)
@@ -720,6 +724,9 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
         out.kv("materialized",
                ", ".join(integrity.written_agent_names(kind, entry))
                or "(none)")
+    for row in out.plain_fields(declined):
+        out.kv("declined", "%s — %s" % (row["agent"], row.get("reason")),
+               wrap=True)
     out.kv("pinned", "yes" if entry.get("pinned") else "no")
     out.kv("quarantined", "yes" if entry.get("quarantined") else "no")
     return 0
@@ -1518,18 +1525,26 @@ def cmd_log(argv):
             # `log_entries`, not a re-split of the display format: the columns
             # there are two-space separated and an author or subject may
             # contain that run.
-            print(json.dumps(
-                {"kind": "history", "name": bare, "tap": tap.name,
-                 "commits": gitutil.log_entries(tap.path, rel, args.limit)},
-                indent=2))
+            history: dict[str, object] = {
+                "kind": "history", "name": bare, "tap": tap.name,
+                "commits": gitutil.log_entries(tap.path, rel, args.limit)}
+            # Only when true: a complete clone's payload stays as it was.
+            if gitutil.is_shallow(tap.path):
+                history["shallow"] = True
+            print(json.dumps(history, indent=2))
             return 0
         lines = gitutil.log_for_path(tap.path, rel, args.limit)
-        if not lines:
+        if lines:
+            out.heading("%s — history in %s" % (bare, tap.name))
+            for line in lines:
+                out.info(line)
+        else:
             out.info("no commits touch %s in %s" % (bare, tap.name))
-            return 0
-        out.heading("%s — history in %s" % (bare, tap.name))
-        for line in lines:
-            out.info(line)
+        # As `changelog` ends: the cut a shallow clone's log stops at is not
+        # listed, so a short log there may be missing everything before it.
+        note = gitutil.unshallow_note(tap.path, len(lines), args.limit)
+        for line in out.wrap(note, max(out.term_width() - 2, 20)):
+            print(out.role("  " + line, "muted"))
         return 0
     events = journal.events(args.limit)
     if args.as_json:

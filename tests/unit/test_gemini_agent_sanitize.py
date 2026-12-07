@@ -1378,7 +1378,8 @@ class TestWhatTheRepairCannotFixIsNamed:
         raw = "\ufeff---\nname: ok\ndescription: d\n---\nBody\n"
         assert workflows.sanitize_gemini_agent("ok", raw) == raw[1:]
 
-    @pytest.mark.parametrize("value", ["", " ~", " null", " # none yet"])
+    @pytest.mark.parametrize("value", ["", " ~", " null", " NULL",
+                                       " # none yet"])
     def test_an_empty_tools_is_still_refused_and_now_named(self, value):
         # Ambiguous ("no tools" or "fill this in", see the tools tests
         # above), so the repair still declines — and the decline now has a
@@ -1478,3 +1479,222 @@ class TestWhatTheRepairCannotFixIsNamed:
                                         foreign) is None
         assert workflows.render_notes("claude-code", workflows.SLOT_AGENTS,
                                       foreign)
+
+
+# The two shapes the decline reason was reproduced with, end to end. The first
+# is github/awesome-copilot's agents/context7.agent.md (Copilot's tool
+# vocabulary, which has no Gemini counterpart), the second the frontmatter of
+# davepoon/buildwithclaude's infra-monitor (Claude's vocabulary, which mostly
+# does). Both carry keys the repair deletes on its own, and the reason used to
+# name those keys: following it reached a second, different refusal.
+CONTEXT7 = ("---\nname: Context7-Expert\n"
+            "description: Expert in latest library versions using Context7.\n"
+            "argument-hint: Ask about a library\n"
+            "tools: ['read', 'search', 'web', 'context7/*', "
+            "'agent/runSubagent']\n"
+            "mcp-servers:\n  context7:\n    type: http\n"
+            "handoffs:\n  - label: Implement\n    agent: agent\n"
+            "---\nBody.\n")
+CONTEXT7_WHY = ("grants `read`, `search`, `web`, `context7/*`, "
+                "`agent/runSubagent`, which Gemini has no tool for")
+INFRA = ("---\nname: infra-monitor\ndescription: Watches infra.\n"
+         "tools: Bash, Read, mcp__claude_ai_Vercel__list_projects, "
+         "mcp__claude_ai_Vercel__get_deployment\n"
+         "effort: high\nmaxTurns: 5\ndisallowedTools: Write\n"
+         "memory: project\ninitialPrompt: Check the deploys.\n"
+         "---\nBody.\n")
+INFRA_WHY = ("grants `mcp__claude_ai_Vercel__list_projects`, "
+             "`mcp__claude_ai_Vercel__get_deployment`, which Gemini has no "
+             "tool for")
+
+
+def _declined(name: str, raw: str) -> str | None:
+    """What `store.install` asks for Gemini: the reason, or None to write."""
+    rendered = workflows.render("gemini", workflows.SLOT_AGENTS, name, raw)
+    return workflows.render_problem("gemini", workflows.SLOT_AGENTS, rendered,
+                                    name=name, raw=raw)
+
+
+class TestTheDeclineNamesWhatStopsTheRepair:
+    """The reason recorded for a declined Gemini subagent is the repair's own.
+
+    It was ``gemini_agent_problem`` of the sanitizer's output, and when the
+    sanitizer declines its output is the tap's file, so the strict-key check
+    answered first: "carries `argument-hint`, `mcp-servers`, `handoffs`" --
+    keys the repair deletes whenever it can proceed. A user who removed them
+    met "grants `read`, `search`, ...", the thing that had stopped it all
+    along. Whether a file is declined does not change; only which reason.
+    """
+
+    @pytest.mark.parametrize("name, raw, why", [
+        ("Context7-Expert", CONTEXT7, CONTEXT7_WHY),
+        ("infra-monitor", INFRA, INFRA_WHY),
+    ])
+    def test_the_reason_names_the_tools_with_no_counterpart(self, name, raw,
+                                                            why):
+        assert workflows.sanitize_gemini_agent(name, raw) == raw
+        assert workflows.gemini_agent_problem(raw).startswith("carries ")
+        assert workflows.gemini_agent_decline_reason(name, raw) == why
+        assert _declined(name, raw) == why
+
+    @pytest.mark.parametrize("name, raw, bad, good", [
+        ("Context7-Expert", CONTEXT7,
+         "['read', 'search', 'web', 'context7/*', 'agent/runSubagent']",
+         "['Read', 'Bash']"),
+        ("infra-monitor", INFRA,
+         "mcp__claude_ai_Vercel__list_projects, "
+         "mcp__claude_ai_Vercel__get_deployment",
+         "mcp_vercel_list_projects"),
+    ])
+    def test_with_only_those_tools_changed_the_file_is_written(
+            self, name, raw, bad, good):
+        """The control: every key the old reason named is still there."""
+        fixed = raw.replace(bad, good)
+        assert fixed != raw
+        out = workflows.sanitize_gemini_agent(name, fixed)
+        assert out != fixed
+        assert workflows.gemini_agent_problem(out) is None
+        assert workflows.gemini_agent_decline_reason(name, fixed) is None
+        assert _declined(name, fixed) is None
+
+    def test_removing_the_keys_it_used_to_name_does_not_change_it(self):
+        # Exactly what the old hint said to do, display-style name kept: the
+        # output-side check now says "is named 'Context7-Expert'", a third
+        # thing the repair would have fixed by itself.
+        stripped = ("---\nname: Context7-Expert\n"
+                    "description: Expert in latest library versions.\n"
+                    "tools: ['read', 'search', 'web', 'context7/*', "
+                    "'agent/runSubagent']\n---\nBody.\n")
+        assert workflows.gemini_agent_problem(stripped) == (
+            "is named 'Context7-Expert', which is not a Gemini agent name")
+        assert _declined("Context7-Expert", stripped) == CONTEXT7_WHY
+
+    def test_a_string_tools_names_its_entries_not_its_shape(self):
+        raw = ("---\nname: mcp\ndescription: d\ncolor: red\n"
+               "tools: Read, mcp__github__create_issue\n---\nBody\n")
+        assert _declined("mcp", raw) == (
+            "grants `mcp__github__create_issue`, which Gemini has no tool for")
+        no_color = raw.replace("color: red\n", "")
+        assert workflows.gemini_agent_problem(no_color) == (
+            "has `tools` as a string, where Gemini requires a list")
+        assert _declined("mcp", no_color) == (
+            "grants `mcp__github__create_issue`, which Gemini has no tool for")
+
+    def test_a_claude_allow_spelling_names_its_entries(self):
+        raw = "---\nname: a\ndescription: d\nallowed-tools: Read, frob\n---\nB\n"
+        assert workflows.gemini_agent_problem(raw) == (
+            "carries `allowed-tools`, which Gemini's agent schema does not "
+            "allow")
+        assert _declined("a", raw) == "grants `frob`, which Gemini has no tool for"
+
+    @pytest.mark.parametrize("raw", [
+        "---\nname: x\ncolor: red\n---\nB\n",
+        "---\nname: x\ndescription:\ncolor: red\n---\nB\n",
+        "---\nname: x\ncolor: red\ntools: [frob]\n---\nB\n",
+    ])
+    def test_a_missing_description_is_named_first(self, raw):
+        assert workflows.gemini_agent_problem(raw) == (
+            "carries `color`, which Gemini's agent schema does not allow")
+        assert _declined("x", raw) == (
+            "has no `description`, which Gemini requires")
+
+    def test_a_file_the_repair_did_edit_keeps_the_output_side_reason(self):
+        # `color` goes, so the repair proceeds; a `model` it keeps is still
+        # not valid YAML, and that is what the output-side check says.
+        raw = ("---\nname: x\ndescription: d\ncolor: red\n"
+               "model: gemini-x: y\n---\nB\n")
+        assert workflows.sanitize_gemini_agent("x", raw) != raw
+        assert workflows.gemini_agent_decline_reason("x", raw) is None
+        assert _declined("x", raw) == (
+            "has an unquoted `: ` in `model`, which is not valid YAML")
+
+    @pytest.mark.parametrize("raw, why", [
+        # A deny with nothing to subtract it from: the key IS the blocker.
+        ("---\nname: x\ndescription: d\ndisallowedTools: [Bash]\n---\nB\n",
+         "carries `disallowedTools`, which Gemini's agent schema does not "
+         "allow"),
+        ("Just a body\n", "has no YAML frontmatter, which Gemini requires"),
+        ("---\n---\nB\n", "has no `name`, which Gemini requires"),
+    ])
+    def test_any_other_decline_keeps_the_output_side_reason(self, raw, why):
+        assert workflows.gemini_agent_decline_reason("x", raw) is None
+        assert _declined("x", raw) == why
+
+    def test_where_it_still_names_keys_removing_them_clears_it(self):
+        """The output-side reason stays only where it is the whole fix."""
+        raw = ("---\nname: x\ndescription: d\ncolor: red\n"
+               "disallowedTools: [Bash]\n---\nB\n")
+        assert _declined("x", raw) == (
+            "carries `color`, `disallowedTools`, which Gemini's agent schema "
+            "does not allow")
+        stripped = raw.replace("color: red\ndisallowedTools: [Bash]\n", "")
+        assert _declined("x", stripped) is None
+
+    @pytest.mark.parametrize("tools", [
+        "tools: &a [frob]",
+        # github/awesome-copilot's elasticsearch-observability.agent.md.
+        "tools:\n  # Standard tools\n  - read\n  - shell",
+        # ... and react19-commander.agent.md.
+        "tools: [\n  'agent',\n  'vscode/memory'\n]",
+        # opencode's spelling.
+        "tools:\n  read: true\n  write: false",
+    ])
+    def test_a_grant_it_cannot_read_is_named_not_the_keys_beside_it(
+            self, tools):
+        # It said "carries `color`"; removed, the file was written as the tap
+        # had it, with a grant no one had checked against Gemini's tools.
+        raw = "---\nname: x\ndescription: d\ncolor: red\n%s\n---\nB\n" % tools
+        why = "has `tools` in a form boost cannot read as a list"
+        assert workflows.sanitize_gemini_agent("x", raw) == raw
+        assert workflows.gemini_agent_decline_reason("x", raw) == why
+        assert _declined("x", raw) == why
+        # Unreadable alone is still not a refusal: text decides WHETHER.
+        assert _declined("x", raw.replace("color: red\n", "")) is None
+
+    def test_an_unreadable_allow_spelling_is_named_by_its_own_key(self):
+        raw = "---\nname: x\ndescription: d\nallowedTools: &a [Read]\n---\nB\n"
+        assert _declined("x", raw) == (
+            "has `allowedTools` in a form boost cannot read as a list")
+
+    @pytest.mark.parametrize("tools", ["tools:", "tools: ~", "tools: null",
+                                       "tools: NULL", "tools: ''"])
+    def test_an_empty_tools_is_named_not_the_keys_beside_it(self, tools):
+        # It said "carries `color`" (or "grants `~`"); with `color` gone the
+        # next install said "has an empty `tools`", the blocker all along.
+        # `NULL` is YAML null too; only it fails if the check stops folding
+        # case, and it read "grants `NULL`".
+        raw = "---\nname: x\ndescription: d\ncolor: red\n%s\n---\nB\n" % tools
+        why = "has an empty `tools`, which Gemini reads as null"
+        assert workflows.sanitize_gemini_agent("x", raw) == raw
+        assert workflows.gemini_agent_decline_reason("x", raw) == why
+        assert _declined("x", raw) == why
+        assert _declined("x", raw.replace("color: red\n", "")) == why
+
+    def test_an_empty_allow_spelling_is_named_by_its_own_key(self):
+        raw = "---\nname: x\ndescription: d\nallowedTools:\n---\nB\n"
+        assert _declined("x", raw) == (
+            "has an empty `allowedTools`, which Gemini reads as null")
+
+    @pytest.mark.parametrize("raw", [
+        '---\nname: "2024"\ndescription: d\n---\nB\n',
+        "---\nname: x\ndescription: >\n  folded\n---\nB\n",
+        "---\nname: x\ndescription: d\ntools: [read_file, mcp_gh_issue]\n---\nB\n",
+        "---\nname: x\ndescription: d\ntools: &a [read_file]\n---\nB\n",
+        "---\nname: x\ndescription: d\ntools: &a [frob]\n---\nB\n",
+        "---\nname: x\nkind: remote\nagent_card_url: u\n---\nB\n",
+        "---\n  indented: x\n---\nB\n",
+    ])
+    def test_it_never_declines_a_file_that_was_written(self, raw):
+        assert _declined("x", raw) is None
+
+    def test_a_leading_bom_does_not_hide_the_reason(self):
+        assert _declined("Context7-Expert", "\ufeff" + CONTEXT7) == CONTEXT7_WHY
+
+    def test_without_the_source_it_answers_for_the_text(self):
+        assert workflows.render_problem(
+            "gemini", workflows.SLOT_AGENTS, CONTEXT7) == (
+            "carries `argument-hint`, `mcp-servers`, `handoffs`, which "
+            "Gemini's agent schema does not allow")
+        assert workflows.render_problem(
+            "claude-code", workflows.SLOT_AGENTS, CONTEXT7,
+            name="Context7-Expert", raw=CONTEXT7) is None

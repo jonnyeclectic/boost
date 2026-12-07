@@ -676,6 +676,15 @@ class TestCells:
         assert usage.last_cell(NOW - 40 * DAY) == "5w ago"
         assert seen == ["2026-10-27T00:00:00Z"]
 
+    def test_last_use_counts_from_the_age_cells_clock(self):
+        # The AGE cell beside it reads usage.now_ms(); this one counted from
+        # datetime.now(), so a clock read twice could put the two cells on
+        # different instants (the clock canary moves only datetime).
+        assert usage.last_cell(NOW - 40 * DAY, NOW) == "5w ago"
+        assert usage.last_cell(NOW - 40 * DAY, NOW + 14 * DAY) == "7w ago"
+        assert usage.last_cell(NOW - DAY, NOW) == "1d ago"
+        assert usage.last_cell(None, NOW) == "none recorded"
+
 
 class TestDoctorNote:
     @pytest.fixture

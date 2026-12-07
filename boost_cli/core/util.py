@@ -671,13 +671,14 @@ def epoch_from_iso(iso) -> float | None:
         return None
 
 
-def rel_time(iso: str) -> str:
-    """'2026-07-16T01:00:00Z' -> '3h ago' (best effort)."""
+def rel_time(iso: str, now: datetime | None = None) -> str:
+    """'2026-07-16T01:00:00Z' -> '3h ago' (best effort), counted back from
+    ``now`` (default: the current time)."""
     try:
         then = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except (ValueError, TypeError):
         return iso or "?"
-    secs = (datetime.now(UTC) - then).total_seconds()
+    secs = ((now or datetime.now(UTC)) - then).total_seconds()
     if secs < 0:
         # A stamp from a machine whose clock runs ahead (the feed is shared
         # via `boost onboard`). Floored, it read "1s ago" however far ahead
@@ -1303,6 +1304,27 @@ def lint_errors(skill_dir: Path) -> list[str]:
         if bad:
             errors.append(bad)
     return errors
+
+
+def parse_check(skill_dir: Path) -> str | None:
+    """The `boost test` check a skill dir fails before it is scored, if any.
+
+    "parses" when there is no readable SKILL.md or its frontmatter fence never
+    closes; "name" when the file parses but has no `name`. Both used to read
+    "parses", which sent the author of a SKILL.md that parsed fine looking
+    for a syntax error. A name that is present but invalid is lint's
+    question, not this one's, so it passes here.
+    """
+    from . import frontmatter
+
+    try:
+        text = (Path(skill_dir) / "SKILL.md").read_text(encoding="utf-8",
+                                                        errors="replace")
+    except OSError:
+        return "parses"
+    if frontmatter.unclosed(text):
+        return "parses"
+    return None if frontmatter.parse(text)[0].get("name") else "name"
 
 
 def lint_label(skill_dir: Path) -> str:
