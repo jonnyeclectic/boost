@@ -570,6 +570,10 @@ def _report_result(res: store.InstallResult, no_mcp: bool = False,
         # frontmatter `name`, a tap's text, so it is printed plain.
         for line in getattr(res, "invocation", None) or ():
             out.dim("  %s" % out.plain(line), wrap=True)
+        # Said here, not in `_warn_unwritable`: update and reinstall rewrite
+        # the same files, and would say it again every time.
+        for line in getattr(res, "rule_notes", None) or ():
+            out.warn("%s: %s" % (res.name, out.plain(line)), wrap=True)
         _report_skill_copy(res)
         _warn_unwritable(res)
         out.ok("lock updated (.skill-lock.json)")
@@ -1607,9 +1611,17 @@ def cmd_uninstall(argv: list[str]) -> int:
             verb = "unlinked ←" if kind == "skill" and not is_project \
                 else "removed from"
             out.ok("%s %s" % (verb, " · ".join(info["unlinked"])))
+        blocks = info.get("kept_blocks") or ()
         for path in info.get("kept") or ():
-            out.warn("left %s in place: it was edited since boost wrote it"
-                     % _tilde(path), wrap=True)
+            # A kept block stays in a file the agent reads every session,
+            # with no row: say what is left to do, and that the obvious
+            # `install` would write over the edit (`store._install_rule`).
+            follow = (". boost no longer tracks rule %s's block there, so "
+                      "delete it by hand to remove it; `boost install %s` "
+                      "would replace the edited text" % (name, name)
+                      if path in blocks else "")
+            out.warn("left %s in place: it was edited since boost wrote it%s"
+                     % (_tilde(path), follow), wrap=True)
         if is_project:
             refused = info.get("refused") or []
             escaped = info.get("escaped") or []
@@ -1632,6 +1644,11 @@ def cmd_uninstall(argv: list[str]) -> int:
             elif refused or escaped or redirected:
                 out.warn("nothing removed from %s — every path the lock named "
                          "was left alone" % at, wrap=True)
+            elif info.get("base_gone"):
+                # The record is gone either way; the files may well not be.
+                out.warn("nothing removed: %s no longer exists — dropped the "
+                         "record; if you moved the repo, its files are still "
+                         "there" % at, wrap=True)
             # A lock row boost will not act on, named rather than swallowed:
             # the row is in a committed file, so a user who sees nothing has
             # no way to learn their lock was edited. Through `out.plain`
@@ -2024,7 +2041,7 @@ def cmd_sync(argv: list[str]) -> int:
                  wrap=True)
     for line in store.workflow_copy_lines(plan["workflow_copies"]):
         out.warn(line, wrap=True)
-    for line in store.rule_block_lines(plan["rule_blocks"]):
+    for line in store.rule_block_lines(plan["rule_blocks"], compare_tap=True):
         out.warn(line, wrap=True)
     if declined_dups:
         out.warn("%s still linked into Claude Code beside a plugin's copy "

@@ -1281,6 +1281,9 @@ def cmd_doctor(argv):
                 mat_issues += 1
     for name, entry in sorted(rules.items()):
         before = mat_issues
+        # The pin question, asked once and only if a row is missing.
+        declined: str | None = None
+        asked = False
         for m in entry.get("materializations") or []:
             p = Path(m.get("path", ""))
             if m.get("unwritable"):
@@ -1341,8 +1344,18 @@ def cmd_doctor(argv):
                 # search bit on Python 3.12 and 3.13.
                 present = os.path.isfile(p)  # noqa: FURB146
             if not present:
-                bad("rule", "rule %s missing its %s materialization — run "
-                    "`boost reinstall %s`" % (name, m.get("agent", "?"), name))
+                # A pin that refuses the repair refuses `boost reinstall` too,
+                # so the line names heal's decline rather than that command.
+                if not asked:
+                    declined, asked = store.pin_declined("rule", name), True
+                if declined is not None:
+                    bad("rule", "rule %s missing its %s materialization, and "
+                        "%s" % (name, m.get("agent", "?"), declined),
+                        wrap=True)
+                else:
+                    bad("rule", "rule %s missing its %s materialization — run "
+                        "`boost reinstall %s`"
+                        % (name, m.get("agent", "?"), name))
                 mat_issues += 1
         # As for a workflow below: the user's own rules-dir file held the path.
         for r in store.foreign_rows(entry):
@@ -1403,6 +1416,13 @@ def cmd_doctor(argv):
     unreached = store.workflows_without_skill_copy() if agents_ok else []
     if unreached:
         rep.note("workflows-as-skills", _as_skill_note(unreached), wrap=True)
+    # A note, not an issue: the CLAUDE.local.md boost made is working as
+    # written, and which file Claude Code reads is a setting of the user's.
+    # The same line `boost install --local` printed when it made the file.
+    for local, agents_md in store.hidden_agents_md_rows():
+        rep.note("agents-md", rule_blocks.agents_md_line(Path(local),
+                                                         Path(agents_md)),
+                 wrap=True)
     # Said once, as a note rather than an issue: the row is there because the
     # user changed that agent's config after installing, which is their
     # decision, and the two ways out are theirs to pick. Reporting it as a
@@ -1543,7 +1563,8 @@ def cmd_doctor(argv):
             bad("workflow-copies", line, wrap=True)
         # The same for a rule's block in a context file: the agent reads it
         # every session and `boost uninstall` answers "not installed".
-        for line in store.rule_block_lines(unrec["rule_blocks"]):
+        for line in store.rule_block_lines(unrec["rule_blocks"],
+                                           compare_tap=True):
             bad("rule-blocks", line, wrap=True)
     dups = store.plugin_duplicates(skills, coverage) if agents_ok else []
     same = [r[0] for r in dups if r[3] == foreign.IDENTICAL]
@@ -2677,7 +2698,8 @@ def cmd_heal(argv):
     # A rule's block the lock lost: the same, in the file it sits in.
     if plan["rule_blocks"]:
         stuck.extend(Path(p) for _n, p in plan["rule_blocks"])
-        for line in store.rule_block_lines(plan["rule_blocks"]):
+        for line in store.rule_block_lines(plan["rule_blocks"],
+                                           compare_tap=True):
             out.warn(line, wrap=True)
     # A lock that cannot be read is `boost replay`'s to restore. heal answered
     # "nothing to heal" over it, with every store dir it could not record.
