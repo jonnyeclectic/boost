@@ -1282,7 +1282,7 @@ def cmd_doctor(argv):
     for name, entry in sorted(rules.items()):
         before = mat_issues
         # The pin question, asked once and only if a row is missing.
-        declined: str | None = None
+        pin_reason: str | None = None
         asked = False
         for m in entry.get("materializations") or []:
             p = Path(m.get("path", ""))
@@ -1347,10 +1347,10 @@ def cmd_doctor(argv):
                 # A pin that refuses the repair refuses `boost reinstall` too,
                 # so the line names heal's decline rather than that command.
                 if not asked:
-                    declined, asked = store.pin_declined("rule", name), True
-                if declined is not None:
+                    pin_reason, asked = store.pin_declined("rule", name), True
+                if pin_reason is not None:
                     bad("rule", "rule %s missing its %s materialization, and "
-                        "%s" % (name, m.get("agent", "?"), declined),
+                        "%s" % (name, m.get("agent", "?"), pin_reason),
                         wrap=True)
                 else:
                     bad("rule", "rule %s missing its %s materialization — run "
