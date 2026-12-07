@@ -13,6 +13,7 @@ user's own repository.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,11 @@ from boost_cli.errors import BoostError
 _ID = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "maintenance.auto=false"]
 #: The upstream's `.gitignore`: tracked, unmodified and outside the cone.
 _IGNORE = b"*.log\n"
+_SYMLINKS = pytest.mark.skipif(sys.platform == "win32",
+                               reason="symlinks need privilege on Windows")
+_MODE_BITS = pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="mode bits do not hide a directory on Windows or from root")
 
 
 def _git(repo, *argv):
@@ -177,6 +183,180 @@ class TestStaleLocks:
 
     def test_a_healthy_clone_has_none(self, owned):
         assert gitutil.stale_locks(owned[1]) == []
+
+    # The walk is os.scandir where it was three Path.glob calls (doctor asks
+    # it of every tap). Each test below is an answer the globs gave.
+    @staticmethod
+    def _git(tmp_path: Path) -> Path:
+        git = tmp_path / "r" / ".git"
+        for sub in ("info", "refs/heads", "refs/tags"):
+            (git / sub).mkdir(parents=True)
+        return git
+
+    @staticmethod
+    def _touch(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        return path
+
+    def test_only_refs_is_walked_below_its_top(self, tmp_path):
+        git = self._git(tmp_path)
+        deep = self._touch(git / "refs" / "remotes" / "o" / "x" / "deep.lock")
+        for rel in ("logs/HEAD.lock", "info/sub/i.lock", "objects/p/x.lock",
+                    "modules/m/index.lock"):
+            self._touch(git / rel)
+        assert gitutil.stale_locks(tmp_path / "r") == [deep]
+
+    def test_any_name_ending_in_lock_counts(self, tmp_path):
+        git = self._git(tmp_path)
+        want = [self._touch(git / ".lock"),
+                self._touch(git / "info" / ".x.lock"),
+                self._touch(git / "refs" / ".h" / ".y.lock")]
+        for rel in ("lock", "x.locked", "refs/heads/x.lock.bak", "info/xlock"):
+            self._touch(git / rel)
+        assert gitutil.stale_locks(tmp_path / "r") == sorted(want)
+
+    def test_boost_s_own_sidecars_are_skipped_at_every_level(self, tmp_path):
+        git = self._git(tmp_path)
+        for rel in ("boost-a.lock", "info/boost-b.lock",
+                    "refs/heads/boost-c.lock"):
+            self._touch(git / rel)
+        # The prefix is matched as written, as `str.startswith` always did.
+        loud = self._touch(git / "BOOST-d.lock")
+        assert gitutil.stale_locks(tmp_path / "r") == [loud]
+
+    def test_a_directory_named_lock_is_walked_not_reported(self, tmp_path):
+        git = self._git(tmp_path)
+        (git / "top.lock").mkdir()
+        (git / "info" / "info.lock").mkdir()
+        inner = self._touch(git / "refs" / "z.lock" / "in.lock")
+        assert gitutil.stale_locks(tmp_path / "r") == [inner]
+
+    def test_case_folds_where_path_glob_folded_it(self, tmp_path, monkeypatch):
+        git = self._git(tmp_path)
+        upper = self._touch(git / "refs" / "heads" / "UPPER.LOCK")
+        mixed = self._touch(git / "Mixed.Lock")
+        lower = self._touch(git / "info" / "lower.lock")
+        monkeypatch.setattr(gitutil, "_GLOB_FOLDS_CASE", False)
+        assert gitutil.stale_locks(tmp_path / "r") == [lower]
+        monkeypatch.setattr(gitutil, "_GLOB_FOLDS_CASE", True)
+        assert gitutil.stale_locks(tmp_path / "r") == sorted([upper, mixed,
+                                                              lower])
+
+    def test_case_folds_on_windows_only(self):
+        """Path.glob's default: case-insensitive on Windows, sensitive on
+        POSIX (macOS included, case-insensitive disk or not)."""
+        assert gitutil._GLOB_FOLDS_CASE is (sys.platform == "win32")
+
+    def test_answers_what_the_globs_did(self, tmp_path):
+        git = self._git(tmp_path)
+        for rel in ("index.lock", "HEAD.lock", "boost-x.lock", "UP.LOCK",
+                    "info/sparse-checkout.lock", "info/a/b.lock",
+                    "refs/heads/main.lock", "refs/tags/v1.lock",
+                    "refs/remotes/origin/HEAD.lock", "refs/z.lock/in.lock",
+                    "refs/heads/BOOST-y.lock", "logs/refs/heads/m.lock",
+                    "objects/ab/c.lock", "refs/heads/Q.LOCK"):
+            self._touch(git / rel)
+        (git / "d.lock").mkdir()
+        if sys.platform != "win32":
+            other = self._touch(tmp_path / "f")
+            (git / "refs" / "heads" / "f.lock").symlink_to(other)
+            (git / "refs" / "heads" / "gone.lock").symlink_to(tmp_path / "x")
+            (git / "refs" / "heads" / "loop.lock").symlink_to("loop.lock")
+            self._touch(tmp_path / "far" / "far.lock")
+            (git / "refs" / "far").symlink_to(tmp_path / "far")
+        found = []
+        for where, pattern in ((git, "*.lock"), (git / "info", "*.lock"),
+                               (git / "refs", "**/*.lock")):
+            found.extend(p for p in where.glob(pattern)
+                         if p.is_file() and not p.name.startswith("boost-"))
+        assert gitutil.stale_locks(tmp_path / "r") == sorted(found)
+
+    @_SYMLINKS
+    def test_a_lock_symlink_loop_is_not_a_crash(self, tmp_path):
+        """`DirEntry.is_file` raises ELOOP where `Path.is_file` answered
+        False: a self-loop named *.lock ended `boost doctor` with exit 70."""
+        git = self._git(tmp_path)
+        for where in (git, git / "info", git / "refs" / "heads"):
+            (where / "loop.lock").symlink_to("loop.lock")
+        assert gitutil.stale_locks(tmp_path / "r") == []
+
+    @_SYMLINKS
+    def test_a_lock_symlink_counts_by_what_it_reaches(self, tmp_path):
+        git = self._git(tmp_path)
+        live = git / "refs" / "heads" / "live.lock"
+        live.symlink_to(self._touch(tmp_path / "target"))
+        (git / "refs" / "heads" / "dead.lock").symlink_to(tmp_path / "gone")
+        (git / "dir.lock").symlink_to(tmp_path)
+        assert gitutil.stale_locks(tmp_path / "r") == [live]
+
+    @_SYMLINKS
+    def test_a_symlinked_dir_inside_refs_is_not_descended(self, tmp_path):
+        git = self._git(tmp_path)
+        self._touch(tmp_path / "elsewhere" / "far.lock")
+        (git / "refs" / "linked").symlink_to(tmp_path / "elsewhere")
+        assert gitutil.stale_locks(tmp_path / "r") == []
+
+    @_SYMLINKS
+    def test_a_symlinked_refs_or_info_is_walked(self, tmp_path):
+        git = self._git(tmp_path)
+        shutil.rmtree(git / "refs")
+        shutil.rmtree(git / "info")
+        self._touch(tmp_path / "real-refs" / "heads" / "r.lock")
+        self._touch(tmp_path / "real-info" / "i.lock")
+        (git / "refs").symlink_to(tmp_path / "real-refs")
+        (git / "info").symlink_to(tmp_path / "real-info")
+        assert gitutil.stale_locks(tmp_path / "r") == sorted([
+            git / "refs" / "heads" / "r.lock", git / "info" / "i.lock"])
+
+    @_MODE_BITS
+    def test_a_dir_it_cannot_list_is_skipped(self, tmp_path):
+        git = self._git(tmp_path)
+        shut = git / "refs" / "sub"
+        self._touch(shut / "a.lock")
+        seen = self._touch(git / "refs" / "heads" / "seen.lock")
+        shut.chmod(0)
+        try:
+            assert gitutil.stale_locks(tmp_path / "r") == [seen]
+        finally:
+            shut.chmod(0o700)
+
+    @_MODE_BITS
+    def test_a_lock_it_cannot_stat_is_not_reported(self, tmp_path):
+        """A dir it may list but not search (0o400). `Path.is_file` raised
+        EACCES there on 3.12 and 3.13 and answers False on 3.15 (all three
+        measured): the walk answers as 3.15 does, and never raises out of
+        doctor."""
+        git = self._git(tmp_path)
+        self._touch(git / "info" / "b.lock")
+        self._touch(git / "refs" / "heads" / "c.lock")
+        for d in (git / "info", git / "refs" / "heads"):
+            d.chmod(0o400)
+        try:
+            assert gitutil.stale_locks(tmp_path / "r") == []
+        finally:
+            for d in (git / "info", git / "refs" / "heads"):
+                d.chmod(0o700)
+
+    def test_an_entry_it_cannot_type_is_not_descended(self):
+        """A filesystem without d_type answers `is_dir` with an lstat, which
+        can fail; the glob's walk treated that as not a directory."""
+        asked = []
+
+        class Entry:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def is_dir(self, *, follow_symlinks=True):
+                asked.append(follow_symlinks)
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                return self.answer
+
+        assert gitutil._walkable(Entry(PermissionError(13, "no"))) is False
+        assert gitutil._walkable(Entry(True)) is True
+        assert gitutil._walkable(Entry(False)) is False
+        assert asked == [False, False, False]
 
 
 #: WindowsPath equality folds case, so a toplevel that differs by case alone
@@ -431,6 +611,20 @@ class TestCommandsNameTheLock:
         lock.unlink()
         r = boost("doctor", "--json", expect=None)
         assert "git lock file" not in r.out
+
+    @_SYMLINKS
+    def test_doctor_reports_past_a_lock_symlink_loop(self, boost, locked):
+        """Exit 70 ("Too many levels of symbolic links") was the scandir
+        walk's answer; the glob's was the report it always printed."""
+        clone, lock = locked
+        lock.unlink()
+        before = boost("doctor", "--json", expect=None)
+        (clone / ".git" / "refs" / "heads" / "loop.lock").symlink_to(
+            "loop.lock")
+        after = boost("doctor", "--json", expect=None)
+        assert (after.rc, after.err) == (before.rc, before.err)
+        assert json.loads(after.out)["checks"] == json.loads(
+            before.out)["checks"]
 
     def test_compact_prints_the_hint(self, boost, locked):
         _clone, _lock = locked

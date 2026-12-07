@@ -863,12 +863,57 @@ def stale_locks(repo: Path) -> list[Path]:
     if not git_dir.is_dir():
         return []
     found: list[Path] = []
-    for where, pattern in ((git_dir, "*.lock"), (git_dir / "info", "*.lock"),
-                           (git_dir / "refs", "**/*.lock")):
-        if where.is_dir():
-            found.extend(p for p in where.glob(pattern)
-                         if p.is_file() and not p.name.startswith("boost-"))
+    root = str(git_dir)
+    _scan_locks(root, False, found)
+    _scan_locks(os.path.join(root, "info"), False, found)
+    _scan_locks(os.path.join(root, "refs"), True, found)
     return sorted(found)
+
+
+#: Whether ``*.lock`` matches ``X.LOCK``, as :meth:`Path.glob` answered it
+#: before :func:`stale_locks` walked with ``os.scandir``: case-insensitively on
+#: Windows, case-sensitively on every POSIX system, macOS included.
+_GLOB_FOLDS_CASE = sys.platform == "win32"
+
+
+def _scan_locks(where: str, deep: bool, found: list[Path]) -> None:
+    """Append ``where``'s ``*.lock`` files to ``found``, and its
+    subdirectories' when ``deep``.
+
+    The three ``Path.glob`` calls this replaced cost a fifth of `boost doctor`
+    over 471 clones (``refs/**`` lists each directory twice), and every answer
+    they gave is kept: a directory that cannot be listed is skipped, a
+    symlinked subdirectory is not descended (``where`` itself is followed),
+    and a ``*.lock`` counts when what it reaches is a regular file. That last
+    test is ``os.path.isfile``, which answers False on any stat error, as
+    ``Path.is_file`` does on 3.15 (3.12 and 3.13 raised EACCES from a dir
+    that can be listed but not searched). ``DirEntry.is_file`` raises ELOOP
+    on a symlink loop, and one self-looping ``refs/heads/x.lock`` ended
+    doctor with exit 70.
+    """
+    try:
+        it = os.scandir(where)
+    except OSError:
+        return
+    with it:
+        for entry in it:
+            if deep and _walkable(entry):
+                _scan_locks(entry.path, True, found)
+            name = entry.name
+            if ((name.lower() if _GLOB_FOLDS_CASE else name).endswith(".lock")
+                    and not name.startswith("boost-")
+                    and os.path.isfile(entry.path)):
+                found.append(Path(entry.path))
+
+
+def _walkable(entry: os.DirEntry) -> bool:
+    """Whether ``entry`` is a real directory to descend, never a symlink to
+    one. A filesystem with no ``d_type`` answers with an ``lstat`` that can
+    fail, and the glob's walk read that as not a directory."""
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
 
 
 def _git_lock_busy(err: BoostError) -> bool:
