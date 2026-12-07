@@ -185,7 +185,19 @@ class TestExportArchiveFormat:
         whole[start:start + 4] = b"\0\0\0\0"
         p = tmp_path / "bad.zip"
         p.write_bytes(bytes(whole))
-        assert zipfile.is_zipfile(p)
+        assert archive.export_archive_format(p) is None
+
+    def test_a_zip_that_fails_to_open_is_not_and_does_not_raise(
+            self, tmp_path, monkeypatch):
+        # Up to Python 3.13 is_zipfile reads only the end record and says yes
+        # to the file above; 3.14 also checks the central directory and says
+        # no. Forcing the yes reaches the open that raises, on every version.
+        whole = bytearray(_zip(tmp_path / "w.zip", ["Boostfile"]).read_bytes())
+        start = int.from_bytes(whole[-22:][16:20], "little")
+        whole[start:start + 4] = b"\0\0\0\0"
+        p = tmp_path / "bad.zip"
+        p.write_bytes(bytes(whole))
+        monkeypatch.setattr(archive.zipfile, "is_zipfile", lambda _f: True)
         assert archive.export_archive_format(p) is None
 
     def test_a_missing_path_and_a_directory_are_not(self, tmp_path):

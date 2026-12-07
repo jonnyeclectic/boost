@@ -2063,6 +2063,10 @@ class TestReplay:
                                                  "cowboy-coding"]
 
 
+# A CI runner has no git identity, so a bare `git commit` exits 128 there.
+_GIT_ID = ["-c", "user.name=boost-test", "-c", "user.email=test@boost.test"]
+
+
 def _big_tap(root, n=60):
     """A local tap of ``n`` skills, big-1..big-n, in one commit."""
     for i in range(1, n + 1):
@@ -2072,7 +2076,7 @@ def _big_tap(root, n=60):
             "---\nname: big-%d\ndescription: big skill %d\nversion: 1.0.0\n"
             "---\n\n# Big %d\n" % (i, i, i), encoding="utf-8")
     for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
-        subprocess.run(["git", "-C", str(root), *argv], check=True,
+        subprocess.run(["git", "-C", str(root), *_GIT_ID, *argv], check=True,
                        capture_output=True)
     return root
 
@@ -2121,7 +2125,7 @@ class TestHistoryOutlivesABigCommand:
             md = src / "skills" / ("big-%d" % i) / "SKILL.md"
             md.write_text(md.read_text(encoding="utf-8") + "\nMore.\n",
                           encoding="utf-8")
-        subprocess.run(["git", "-C", str(src), "commit", "-qam", "v2"],
+        subprocess.run(["git", "-C", str(src), *_GIT_ID, "commit", "-qam", "v2"],
                        check=True, capture_output=True)
         before = paths.lockfile_path().read_bytes()
         assert "refreshed" in boost("update", "-y").out

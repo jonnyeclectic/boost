@@ -160,7 +160,9 @@ class TestExportIntoDirectory:
             self, boost, installed, out_dir, trailing):
         r = boost("export", "brainstorming", "-o", str(out_dir) + trailing)
         (made,) = out_dir.glob("boost-skills-*.tar.gz")
-        assert "exported 1 skill → %s" % made.resolve() in _flat(r.out)
+        # boost prints the path with forward slashes on Windows too.
+        assert ("exported 1 skill → %s" % made.resolve().as_posix()
+                in _flat(r.out))
         with tarfile.open(str(made)) as tf:
             assert tf.getnames()[0] == "Boostfile"
             assert "brainstorming/SKILL.md" in tf.getnames()
