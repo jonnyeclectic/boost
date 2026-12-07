@@ -928,16 +928,18 @@ class TestLogForPath:
     def test_log_for_path_argv_forwards_path_and_limit(self, tmp_path, monkeypatch):
         calls = _record_run(monkeypatch, stdout="")
         gitutil.log_for_path(tmp_path / "r", "sub/dir", n=5)
-        (args, kw), = calls
+        # The first call asks where the graft list lives (no shallow file
+        # here, so no graft points and no extra rows asked for).
+        (args, kw), = [c for c in calls if "log" in c[0]]
         assert args == ["-C", str(tmp_path / "r"), "log", "--date=short",
-                        "-n", "5", "--pretty=format:%h  %ad  %an  %s",
+                        "-n", "5", "--pretty=format:%H\x1f%h  %ad  %an  %s",
                         "--", "sub/dir"]
         assert kw.get("check") is False
 
     def test_log_for_path_defaults_to_twenty_entries(self, tmp_path, monkeypatch):
         calls = _record_run(monkeypatch, stdout="")
         gitutil.log_for_path(tmp_path / "r")           # no n= -> default cap
-        (args, _), = calls
+        (args, _), = [c for c in calls if "log" in c[0]]
         assert args[args.index("-n") + 1] == "20"      # default limit, not 21
         assert args[-1] == "."                         # default rel_path
 
@@ -1100,12 +1102,13 @@ class TestLogEntries:
         looks like a complete one.
         """
         sep = "\x1f"
+        # Each row leads with the full %H the graft filter reads.
         _record_run(monkeypatch, stdout="\n".join((
-            sep.join(("aaa1111", "2026-01-01", "Ada", "first")),
+            sep.join(("a" * 40, "aaa1111", "2026-01-01", "Ada", "first")),
             "",                                    # blank line
             "   ",                                 # whitespace-only line
-            sep.join(("short", "row")),            # too few fields
-            sep.join(("bbb2222", "2026-01-02", "Bee", "last")),
+            sep.join(("c" * 40, "short", "row")),  # too few fields
+            sep.join(("b" * 40, "bbb2222", "2026-01-02", "Bee", "last")),
         )))
         rows = gitutil.log_entries("/repo", ".", 10)
         assert [r["subject"] for r in rows] == ["first", "last"]

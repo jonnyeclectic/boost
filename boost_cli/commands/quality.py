@@ -2884,15 +2884,10 @@ def cmd_changelog(argv):
         out.info(line)
     if not lines:
         out.warn("no history found for %s in %s" % (rel, tap.name))
-    # Fewer entries than -n asked for means git ran out of history. On a
-    # shallow clone that end may be the cut, not the first commit, however
-    # far the clone was deepened. A short log alone proves nothing: a
-    # local-path tap is complete, and there `fetch --unshallow` fails.
-    if len(lines) < args.n and gitutil.is_shallow(tap.path):
-        note = ("(shallow clone: run `git -C %s fetch --unshallow` "
-                "for full history)" % _tilde(tap.path))
-        for line in out.wrap(note, max(out.term_width() - 2, 20)):
-            print(out.role("  " + line, "muted"))
+    # Fewer entries than -n on a shallow clone: `gitutil.unshallow_note`.
+    note = gitutil.unshallow_note(tap.path, len(lines), args.n)
+    for line in out.wrap(note, max(out.term_width() - 2, 20)):
+        print(out.role("  " + line, "muted"))
     return 0
 
 
