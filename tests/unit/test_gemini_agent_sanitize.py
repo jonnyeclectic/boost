@@ -1622,6 +1622,35 @@ class TestTheDeclineNamesWhatStopsTheRepair:
         assert workflows.gemini_agent_decline_reason("x", raw) is None
         assert _declined("x", raw) == why
 
+    @pytest.mark.parametrize("raw, named", [
+        ("---\nname: x\ndescription: d\ncolor: red\ntools: &a [frob]\n---\nB\n",
+         "color: red\n"),
+        ("---\nname: x\ndescription: d\ndisallowedTools: [Bash]\n---\nB\n",
+         "disallowedTools: [Bash]\n"),
+    ])
+    def test_where_it_still_names_keys_removing_them_clears_it(self, raw,
+                                                               named):
+        """The output-side reason stays only where it is the whole fix."""
+        assert _declined("x", raw).startswith("carries ")
+        assert _declined("x", raw.replace(named, "")) is None
+
+    @pytest.mark.parametrize("tools", ["tools:", "tools: ~", "tools: null",
+                                       "tools: ''"])
+    def test_an_empty_tools_is_named_not_the_keys_beside_it(self, tools):
+        # It said "carries `color`" (or "grants `~`"); with `color` gone the
+        # next install said "has an empty `tools`", the blocker all along.
+        raw = "---\nname: x\ndescription: d\ncolor: red\n%s\n---\nB\n" % tools
+        why = "has an empty `tools`, which Gemini reads as null"
+        assert workflows.sanitize_gemini_agent("x", raw) == raw
+        assert workflows.gemini_agent_decline_reason("x", raw) == why
+        assert _declined("x", raw) == why
+        assert _declined("x", raw.replace("color: red\n", "")) == why
+
+    def test_an_empty_allow_spelling_is_named_by_its_own_key(self):
+        raw = "---\nname: x\ndescription: d\nallowedTools:\n---\nB\n"
+        assert _declined("x", raw) == (
+            "has an empty `allowedTools`, which Gemini reads as null")
+
     @pytest.mark.parametrize("raw", [
         '---\nname: "2024"\ndescription: d\n---\nB\n',
         "---\nname: x\ndescription: >\n  folded\n---\nB\n",

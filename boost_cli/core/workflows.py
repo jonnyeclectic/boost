@@ -903,6 +903,8 @@ def _grants(names: list[str]) -> str:
 
 #: The reason for a required key that is absent or empty.
 _REQUIRED = "has no `%s`, which Gemini requires"
+#: The reason for a grant key with no value.
+_EMPTY_GRANT = "has an empty `%s`, which Gemini reads as null"
 _NULL_TEXTS = ("", "~", "null")
 
 
@@ -929,8 +931,8 @@ def _plan(install: str, lines: list[tuple[str, str]],
     """The edit to make, or None for "hand this file back untouched".
 
     A string is also "untouched", and says why: the refusal a user can act
-    on, when the plan knows it -- a missing ``description``, or the ``tools``
-    entries with no Gemini counterpart. It is what
+    on, when the plan knows it -- a missing ``description``, an empty grant,
+    or the ``tools`` entries with no Gemini counterpart. It is what
     :func:`gemini_agent_decline_reason` reports, because asking the untouched
     file instead names the keys this plan would have deleted by itself.
     """
@@ -967,6 +969,9 @@ def _plan(install: str, lines: list[tuple[str, str]],
     if tools_key is not None:
         verdict, tools = _tools_verdict(lines, tools_key)
         if verdict == _REFUSE:
+            # Before the entries: `tools: ~` reads as the one entry `~`.
+            if _is_empty_value(lines, tools_key):
+                return _EMPTY_GRANT % tools_key.name
             return _grants(tools) if tools else None
         if verdict == _KEEP and (deny_key is not None
                                  or tools_key.name != "tools"):
@@ -1274,8 +1279,7 @@ def _tools_problem(lines: list[tuple[str, str]], key: _Key) -> str | None:
     if shape == _OTHER:
         return None
     if shape == _SCALAR:
-        return ("has an empty `tools`, which Gemini reads as null"
-                if text.lower() in _NULL_TEXTS else
+        return (_EMPTY_GRANT % key.name if text.lower() in _NULL_TEXTS else
                 "has `tools` as a string, where Gemini requires a list")
     bad = [t for t in items if not _valid_gemini_tool(t)]
     if bad:
