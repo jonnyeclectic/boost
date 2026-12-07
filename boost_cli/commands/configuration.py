@@ -1888,7 +1888,7 @@ def _tool_info(args: dict):
     name = mcp.str_arg(args, "name") or ""
     if not name.strip():
         return mcp.needs_name("boost_info"), True
-    name = catalog.addressable_qualified(name)
+    name = catalog.addressable_qualified(installplan.normalize_spec(name))
     path = mcp.str_arg(args, "path")
     # The resolver `boost info` uses: split a `tap:name`, hold the qualifier
     # against the installed record, and ask the project lock too. The unsplit
@@ -2003,7 +2003,7 @@ def _tool_read(args: dict):
     path = mcp.str_arg(args, "path")
     if not name.strip():
         return mcp.needs_name("boost_read"), True
-    name = catalog.addressable_qualified(name)
+    name = catalog.addressable_qualified(installplan.normalize_spec(name))
     if path:
         # A `path` names one tap copy, so that copy is what is served — even
         # when the other one is installed, or there would be no way to read

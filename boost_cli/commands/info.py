@@ -733,6 +733,8 @@ def cmd_info(argv):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     _add_path_flag(ap, "describe")
     args = ap.parse_args(argv)
+    # `owner/repo@skill` is how skills.sh spells it, and install takes it.
+    args.name = installplan.normalize_spec(args.name)
     # The name may arrive tap-qualified (`owner/repo:skill`) — exactly what the
     # ambiguity error hints at when one name lives in several taps. Split once
     # here: the qualified form is a *catalog* lookup key, while the lock file
@@ -1066,7 +1068,8 @@ def cmd_cat(argv):
     # stored as `c--helper`) is read from its installed copy, as boost_read
     # reads it, not from the tap's current file.
     text, _kind, _lock, _cat = _resolve_text(
-        catalog.addressable_qualified(args.name), args.path)
+        catalog.addressable_qualified(installplan.normalize_spec(args.name)),
+        args.path)
     if args.raw or not sys.stdout.isatty():
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
         return 0
@@ -1220,6 +1223,7 @@ def cmd_preview(argv):
                                  "else the tap's (raw text when piped)")
     _add_path_flag(ap, "render")
     args = ap.parse_args(argv)
+    args.name = installplan.normalize_spec(args.name)
     text, _kind, lock, cat = _resolve_text(args.name, args.path)
     meta, body = frontmatter.parse(text)
     if not sys.stdout.isatty():
@@ -1659,6 +1663,8 @@ def cmd_deps(argv):
     args = ap.parse_args(argv)
     if args.path and not args.name:
         ap.error("--path picks a copy of NAME; pass the name too")
+    if args.name:
+        args.name = installplan.normalize_spec(args.name)
     # `requires:`/`conflicts:` name an installed item, not a kind — a
     # requirement met by an installed rule or workflow is met, and denying it
     # ("✗ not installed" while `boost list` shows it) was the section-blind lie.
