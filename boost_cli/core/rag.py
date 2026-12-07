@@ -30,7 +30,7 @@ import tempfile
 import time
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import cast
@@ -640,6 +640,185 @@ def _kept_docs(raw: dict, keep_safe: set) -> list[dict] | None:
             if meta["t"].replace("/", "__") in keep_safe]
 
 
+#: One term carried over from the previous store: ``(blob, df, last_doc)``.
+Carried = tuple[bytes, int, int]
+
+#: Every byte value with the varint continuation bit clear, for
+#: ``bytes.translate`` to count the varints in a blob without decoding it.
+_VARINT_ENDS = bytes(range(0x80))
+
+
+def _varints(blob: bytes) -> int:
+    """How many varints ``blob`` holds, counted in C rather than decoded."""
+    return len(blob) - len(blob.translate(None, _VARINT_ENDS))
+
+
+def _intact(blob: bytes, df: int) -> bool:
+    """Whether ``blob`` is ``df`` whole postings, checked without decoding it.
+
+    What :func:`_decode_plist` would refuse, at C speed: a final byte that
+    leaves a varint open, or varints that do not pair into the ``df`` the
+    terms table records. Every carried blob passes this before it is written,
+    the spliced ones too: `_splice` copies the bytes past the last dropped run
+    without reading them, so unchecked, a damaged tail would reach the new
+    store and an appended posting would fuse with its dangling byte into a
+    doc id past the end — `_bm25` then raises IndexError on every search for
+    that term, and every later build carries it again.
+    """
+    return bool(blob) and not blob[-1] & 0x80 and _varints(blob) == 2 * df
+
+
+def _dropped_ranges(keep: Sequence[int], n: int) -> list[tuple[int, int]]:
+    """The old doc ids in ``range(n)`` missing from ascending ``keep``, as runs."""
+    out: list[tuple[int, int]] = []
+    nxt = 0
+    for i in (*keep, n):
+        if i > nxt:
+            out.append((nxt, i))
+        nxt = i + 1
+    return out
+
+
+def _splice(blob: bytes, df: int, last: int,
+            drops: Sequence[tuple[int, int]]) -> Carried | None:
+    """One term's postings without the ``drops`` runs, later ids shifted down.
+
+    A doc below the first run keeps its id, so those bytes are copied; past
+    the last run every id shifts by the same amount, so the gaps between
+    them do not change and those bytes are copied too. Only the stretch
+    between is decoded and re-encoded. None when no posting survives.
+    Raises ValueError on a blob that ends inside a varint or a pair.
+    """
+    if last < drops[0][0]:
+        return blob, df, last
+    rel = [r for r in drops if r[0] <= last]
+    lo = rel[0][0]
+    total = sum(e - s for s, e in rel)
+    # `last` itself dropped: nothing from the final run onward survives.
+    ends_dropped = last < rel[-1][1]
+    pairs: list[list[int]] = []
+    doc = prefix_last = prefix_n = dropped = ri = cum = new_id = 0
+    v = shift = pair_start = 0
+    prefix_end = -1
+    suffix_start: int | None = None
+    keep = gap = True
+    for pos, byte in enumerate(blob):
+        v |= (byte & 0x7F) << shift
+        if byte & 0x80:
+            shift += 7
+            continue
+        if gap:
+            doc += v
+            if doc < lo:
+                prefix_last = doc
+            else:
+                if prefix_end < 0:
+                    prefix_end = pair_start
+                while ri < len(rel) and doc >= rel[ri][1]:
+                    cum += rel[ri][1] - rel[ri][0]
+                    ri += 1
+                keep = not (ri < len(rel) and doc >= rel[ri][0])
+                if not keep and ends_dropped and ri == len(rel) - 1:
+                    break       # every posting from here on is dropped
+                new_id = doc - cum
+        elif prefix_end < 0:
+            prefix_n += 1
+        elif keep:
+            pairs.append([new_id, v])
+            if ri == len(rel):
+                suffix_start = pos + 1
+                break
+        else:
+            dropped += 1
+        pair_start = pos + 1
+        gap = not gap
+        v = shift = 0
+    else:
+        if shift or not gap:
+            raise ValueError("posting blob ends inside a varint or a pair")
+    if prefix_end < 0:
+        # `last` >= lo promised a posting at or past the first run.
+        raise ValueError("posting blob ends before its recorded last doc")
+    if not (prefix_n or pairs):
+        # Decided by what was read, not by `df`: a `df` one short would make
+        # the arithmetic below say zero, and a surviving posting would
+        # vanish where `_intact` never sees it.
+        return None
+    # Stopping in the final run left it uncounted, so count what is kept.
+    # Past the cut, `df` says how many postings the copied tail holds; the
+    # caller checks the result against it (`_intact`).
+    kept_n = prefix_n + len(pairs) if ends_dropped else df - dropped
+    base = prefix_last if prefix_n else 0
+    head = blob[:prefix_end] + _encode_plist(pairs, base)
+    if suffix_start is not None:
+        return head + blob[suffix_start:], kept_n, last - total
+    return head, kept_n, pairs[-1][0] if pairs else prefix_last
+
+
+def _carry(raw: dict, keep_safe: set
+           ) -> tuple[list[dict], dict[str, Carried]] | None:
+    """The kept taps' documents and their postings, without re-deriving them.
+
+    :func:`_kept_docs` inverted every posting in the store back into per-doc
+    term frequencies so :func:`_save` could invert them straight back:
+    measured 19 s of a 20.7 s search on a 471-tap, 52k-document index whose
+    only news was one cache's mtime. Kept documents keep their order, so
+    their postings only need their doc ids renumbered past the dropped ones
+    (:func:`_splice`), and a term whose stored ``last`` doc is below every
+    dropped one is copied as it is.
+
+    Returns ``(kept_docs, carried)``, or None when the store cannot be read
+    or holds a blob a decode would refuse, so :func:`build` re-indexes
+    everything as :func:`_kept_docs` returning None makes it do.
+
+    ``last`` is read from the terms table, never derived from the blob, and
+    a store without that column is the one an older boost wrote: it never
+    alters a store, it swaps in a fresh file with its own schema, so an
+    MCP server still running it after an upgrade leaves the column absent,
+    never stale. Absent and NULL both mean decode the blob to find it.
+    """
+    docs = raw.get("docs", [])
+    keep = [i for i, meta in enumerate(docs)
+            if meta["t"].replace("/", "__") in keep_safe]
+    kept = [docs[i] for i in keep]
+    if not kept:
+        return kept, {}
+    drops = _dropped_ranges(keep, len(docs))
+    try:
+        con = sqlite3.connect(_postings_ro_uri(), uri=True)
+    except sqlite3.Error:
+        return None
+    carried: dict[str, Carried] = {}
+    try:
+        has_last = any(col[1] == "last" for col in
+                       con.execute("PRAGMA table_info(terms)"))
+        for term, df, blob, last in con.execute(
+                "SELECT t.term, t.df, p.plist, %s FROM postings p "  # noqa: S608  a fixed column name, no input
+                "JOIN terms t ON p.term_id = t.id ORDER BY t.id"
+                % ("t.last" if has_last else "NULL")):
+            if last is None:
+                last = _decode_plist(blob)[-1][0]
+            if not 0 <= last < len(docs):
+                # A store ahead of its JSON half names documents this index
+                # does not hold; `_kept_docs` dropped those ids silently,
+                # and carrying them would score a doc id past the end.
+                return None
+            if drops and last >= drops[0][0]:
+                # Past the first doc that moves; below it, copied whole.
+                spliced = _splice(blob, df, last, drops)
+                if spliced is None:
+                    continue
+                blob, df, last = spliced
+            if not _intact(blob, df):
+                return None
+            carried[term] = (blob, df, last)
+    except (sqlite3.Error, ValueError, IndexError):
+        return None
+    finally:
+        con.close()
+    return kept, carried
+
+
 def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     """(Re)build the full-content index, reusing unchanged taps.
 
@@ -667,7 +846,17 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
         reused_safe = {safe for safe, commit in commits.items()
                        if _reusable(safe, commit, old, formats)}
 
-    kept = _kept_docs(old, reused_safe) if old is not None and reused_safe else []
+    # The store is read before any new document is made, as `_kept_docs`
+    # always was: a build that finishes in between replaces it, and its
+    # postings would then be read against the docs `old` lists. Making 20
+    # taps' documents takes over a second, so the order is the race window.
+    carried: dict[str, Carried] | None = None
+    if old is None:
+        kept: list[dict] | None = []
+    elif "postings" in old:
+        kept = _kept_docs(old, reused_safe)
+    else:
+        kept, carried = _carry(old, reused_safe) or (None, None)
     if kept is None:
         reused_safe = set()
         kept = []
@@ -675,7 +864,8 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
              if e["tap"].replace("/", "__") not in reused_safe]
     docs = kept + _make_docs(fresh, tap_paths)
 
-    saved = _save(docs, commits, stamps, formats)
+    saved = _save(docs, commits, stamps, formats,
+                  carried=None if carried is None else (len(kept), carried))
     reindexed = sorted({e["tap"] for e in fresh})
     # `reindexed` names taps by their real name ("owner/repo"); `reused_safe`
     # is keyed by the safe name ("owner__repo") that `_tap_commits` uses to
@@ -717,8 +907,12 @@ def _postings_ro_uri() -> str:
     return postings_path().absolute().as_uri() + "?mode=ro"
 
 
-def _encode_plist(plist: Sequence[Sequence[int]]) -> bytes:
+def _encode_plist(plist: Sequence[Sequence[int]], prev: int = 0) -> bytes:
     """One term's ``[[doc, tf], ...]`` as delta+varint bytes.
+
+    ``prev`` is the last doc id already encoded ahead of these bytes, so the
+    result can be appended to an existing blob: decoding sums gaps from the
+    start, and a continuation's first gap is taken from that blob's last doc.
 
     Doc ids within a term ascend (`_save` appends them in doc order), so each
     is stored as its gap from the previous one — the first as itself — and
@@ -730,7 +924,6 @@ def _encode_plist(plist: Sequence[Sequence[int]]) -> bytes:
     so it is refused rather than silently corrupting every later doc id.
     """
     out = bytearray()
-    prev = 0
     for doc, tf in plist:
         if doc < prev:
             raise ValueError("posting doc ids must ascend: %d after %d"
@@ -768,7 +961,8 @@ def _decode_plist(blob: bytes) -> list[list[int]]:
     return out
 
 
-def _write_postings(postings: dict[str, list[list[int]]]) -> None:
+def _write_postings(postings: dict[str, list[list[int]]],
+                    carried: dict[str, Carried] | None = None) -> None:
     """Persist the term -> [(doc, tf)] map to SQLite, replacing any existing one.
 
     Postings were the largest part of the JSON index — measured 64% of it after
@@ -818,7 +1012,7 @@ def _write_postings(postings: dict[str, list[list[int]]]) -> None:
     tmp = Path(tmp_name)
     con = sqlite3.connect(str(tmp))
     try:
-        _fill_postings(con, postings)
+        _fill_postings(con, postings, carried)
     except BaseException:
         # Never leave a temp behind, and never mask the original error —
         # `util.atomic_write_text`'s rule, for the same reason.
@@ -831,32 +1025,57 @@ def _write_postings(postings: dict[str, list[list[int]]]) -> None:
     tmp.replace(final)          # atomic swap, same as the JSON half
 
 
+def _merged_rows(postings: dict[str, list[list[int]]],
+                 carried: dict[str, Carried]
+                 ) -> Iterator[tuple[str, int, bytes, int]]:
+    """``(term, df, blob, last_doc)`` for every term, carried ones first.
+
+    A carried term the new documents also use gets their postings appended
+    to its blob; their doc ids all follow the carried ones, so the gaps
+    continue from the carried blob's last doc.
+    """
+    for term, (blob, df, last) in carried.items():
+        fresh = postings.get(term)
+        if fresh:
+            blob += _encode_plist(fresh, last)
+            df += len(fresh)
+            last = fresh[-1][0]
+        yield term, df, blob, last
+    for term, plist in postings.items():
+        if term not in carried:
+            yield term, len(plist), _encode_plist(plist), plist[-1][0]
+
+
 def _fill_postings(con: sqlite3.Connection,
-                   postings: dict[str, list[list[int]]]) -> None:
+                   postings: dict[str, list[list[int]]],
+                   carried: dict[str, Carried] | None = None) -> None:
     """Create and fill the postings schema on an empty connection.
 
     Split from :func:`_write_postings` so `scripts/measure_keyword_index.py`
     measures the layout boost ships rather than a re-typed copy of it.
+    ``carried`` holds terms already encoded by :func:`_carry`.
     """
     # No durability needed: this file is a derived cache, and a crash
     # mid-build leaves the .tmp behind rather than a torn index.
     con.execute("PRAGMA journal_mode=OFF")
     con.execute("PRAGMA synchronous=OFF")
+    # `last` is the term's highest doc id, so an incremental build can append
+    # to a blob, or tell it holds nothing past a cut, without decoding it.
     con.execute("CREATE TABLE terms (id INTEGER PRIMARY KEY, "
-                "term TEXT NOT NULL, df INTEGER NOT NULL)")
+                "term TEXT NOT NULL, df INTEGER NOT NULL, last INTEGER)")
     # `term_id` IS the rowid, so a term's blob is one B-tree lookup and there
     # is no secondary index on postings at all.
     con.execute("CREATE TABLE postings (term_id INTEGER PRIMARY KEY, "
                 "plist BLOB NOT NULL)")
-    items = list(postings.items())
+    rows = list(_merged_rows(postings, carried or {}))
     con.executemany(
-        "INSERT INTO terms (id, term, df) VALUES (?, ?, ?)",
-        ((term_id, term, len(plist))
-         for term_id, (term, plist) in enumerate(items)))
+        "INSERT INTO terms (id, term, df, last) VALUES (?, ?, ?, ?)",
+        ((term_id, term, df, last)
+         for term_id, (term, df, _blob, last) in enumerate(rows)))
     con.executemany(
         "INSERT INTO postings (term_id, plist) VALUES (?, ?)",
-        ((term_id, _encode_plist(plist))
-         for term_id, (_term, plist) in enumerate(items)))
+        ((term_id, blob)
+         for term_id, (_term, _df, blob, _last) in enumerate(rows)))
     # Built after the insert: maintaining it per-row is far slower.
     con.execute("CREATE UNIQUE INDEX terms_term ON terms(term)")
     con.commit()
@@ -1019,21 +1238,33 @@ def postings_fault() -> str | None:
 
 def _save(docs: list[dict], commits: dict[str, str],
           stamps: dict[str, list[int]] | None = None,
-          formats: dict[str, int] | None = None) -> dict:
+          formats: dict[str, int] | None = None,
+          carried: tuple[int, dict[str, Carried]] | None = None
+          ) -> dict:
     """Persist the index and return the ``stats`` block it wrote.
 
     Returning the stats rather than recomputing them in :func:`build` keeps one
     definition of "how much of this index is real body text": the totals are
     summed here, over the same documents that are being written.
+
+    ``carried`` is ``(n, plists)`` from :func:`_carry`: the first ``n`` docs
+    carry no ``tf`` and their postings are ``plists``, already encoded.
+
+    The store is rewritten even when nothing was dropped or appended. Leaving
+    it alone would save one write, but a build that finished in between may
+    have replaced it, and this build's JSON half would then describe another
+    build's postings.
     """
     postings: dict[str, list[list[int]]] = defaultdict(list)
     meta_docs: list[dict] = []
     total_len = 0
     metadata_only = 0
     metadata_only_len = 0
+    first_new = carried[0] if carried is not None else 0
     for doc_id, d in enumerate(docs):
-        for term, tf in d["tf"].items():
-            postings[term].append([doc_id, tf])
+        if doc_id >= first_new:
+            for term, tf in d["tf"].items():
+                postings[term].append([doc_id, tf])
         total_len += d["l"]
         # `.get`, because a document reused from the previous index carries
         # whatever it was written with, and a hand-built one (several tests)
@@ -1078,7 +1309,7 @@ def _save(docs: list[dict], commits: dict[str, str],
     # on disk if the process dies mid-write or a query reads concurrently.
     try:
         paths.ensure_dirs()
-        _write_postings(postings)
+        _write_postings(postings, None if carried is None else carried[1])
         util.atomic_write_text(p, json.dumps(payload))
     except OSError as e:
         raise _unsaved(e) from e
