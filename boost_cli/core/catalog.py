@@ -996,13 +996,71 @@ def stale_commit(tap: registry.Tap, head: str | None = None
     skill on disk while ``doctor`` said healthy. ``boost heal`` rescans it.
     Both sides must be known: an unrecorded or unresolvable commit is not
     evidence of a mismatch.
+
+    The cache's header (:func:`_cache_commit`) can clear a tap, never convict
+    one: a file whose rows do not parse records no commit, whatever its first
+    lines say, so a header naming another commit is confirmed by the full
+    read. Doctor asks this of every tap, and parsing 471 whole catalogues
+    for one field each was a fifth of the command.
     """
+    said = _cache_commit(tap)
+    if said == "":
+        return None
+    if said is not None:
+        if head is None:
+            head = gitutil.head_commit(tap.path) if tap.is_cloned else ""
+        if not head or head == said:
+            return None
     rec = _cache_record(tap)
     if rec is None or not rec[2]:
         return None
     if head is None:
         head = gitutil.head_commit(tap.path) if tap.is_cloned else ""
     return (rec[2], head) if head and head != rec[2] else None
+
+
+#: Where :func:`rebuild_tap`'s payload ends its header and starts its rows.
+_ROWS_KEY = b',\n "skills": '
+
+#: How much of a cache :func:`_cache_commit` reads for its header: 306 bytes
+#: at most over 471 real caches, so a header this misses is not one
+#: :func:`rebuild_tap` wrote.
+_HEADER_BYTES = 8192
+
+
+def _cache_commit(tap: registry.Tap) -> str | None:
+    """The commit a tap's cache records, read from its header alone, or
+    ``None`` when the header cannot say.
+
+    :func:`_cache_record`'s ``commit`` without parsing the rows:
+    :func:`rebuild_tap` writes ``commit`` ahead of ``skills`` (``indent=1``),
+    so the first bytes hold it. The memo answers first, exactly. Any other
+    shape -- compact, CRLF from the non-atomic fallback write on Windows, a
+    header past the first 8 KB, no ``commit`` key ahead of ``skills`` -- is
+    ``None``, and :func:`stale_commit` reads the whole file as before. A
+    header says nothing about the rows after it; that is the caller's to
+    weigh.
+    """
+    if not tap.owns_cache_file:
+        return None
+    p = tap.cache_file
+    try:
+        st = p.stat()
+        cached = _ENTRY_CACHE.get(str(p))
+        if cached is not None and cached[0] == (st.st_mtime_ns, st.st_size):
+            return cached[3]
+        with p.open("rb") as f:
+            first = f.read(_HEADER_BYTES)
+        # Only an object parses with the brace put back. Bytes are cut before
+        # decoding: the read may end inside a character, past the header.
+        data = json.loads(
+            first[:first.index(_ROWS_KEY)].decode("utf-8-sig") + "}")
+    except (OSError, ValueError):
+        return None
+    if "commit" not in data:
+        return None
+    commit = data["commit"]
+    return commit if isinstance(commit, str) else ""
 
 
 def join_hints(*hints: str | None) -> str | None:

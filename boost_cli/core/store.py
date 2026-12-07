@@ -2083,12 +2083,16 @@ def unwritten_materializations() -> list[tuple[str, str, str, str]]:
                 or entry.get("sidelined_by"))]
     skills += [(name, entry, scopes.SCOPE_PROJECT)
                for name, entry in sorted(project.items())]
+    # One agent-table read for every row (agents._table): asked per skill per
+    # agent, it re-resolved every agent dir 80 times for 16 skills.
+    known = agents.known_agents() if skills else None
     unlinked = [("skill", name, agent,
                  agents.materialization_skip_reason("skill", base, agent)
                  or agents.REASON_UNKNOWN)
                 for name, entry, base in skills
                 for agent in lockfile.agent_names("skill", entry)
-                if not agents.materialization_is_written("skill", base, agent)]
+                if not agents.materialization_is_written("skill", base, agent,
+                                                         known=known)]
     return unlinked + [(kind, name, m["agent"],
              agents.materialization_skip_reason(kind, entry.get("base"),
                                                 m["agent"])
