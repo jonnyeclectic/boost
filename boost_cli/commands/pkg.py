@@ -812,10 +812,14 @@ def _others_installed() -> str:
     """"N rule(s) and N workflow(s)" across the non-skill lock sections — what
     a skills-only artifact (Boostfile, export archive, snapshot) leaves out —
     or "" when there is nothing to leave out."""
-    parts = [_plural(len(section), kind)
-             for kind, section in (("rule", lockfile.installed_rules()),
-                                   ("workflow", lockfile.installed_workflows()))
-             if section]
+    return _kinds_phrase(len(lockfile.installed_rules()),
+                         len(lockfile.installed_workflows()))
+
+
+def _kinds_phrase(rules: int, workflows: int) -> str:
+    """"N rule(s) and N workflow(s)", leaving out a zero count, or "" for none."""
+    parts = [_plural(n, kind)
+             for kind, n in (("rule", rules), ("workflow", workflows)) if n]
     return " and ".join(parts)
 
 
@@ -4202,11 +4206,20 @@ def _snapshot_restore(snap_id: str, yes: bool = False) -> int:
     journal.log("snapshot-restore", snap_id)
     out.ok("restored %s (%s)" % (snap_id,
                                  _plural(len(lockfile.installed()), "skill")))
-    rematerialized = sum(1 for a in actions if a.startswith("re-materialized "))
+    # The sync above re-materialized a rule or workflow whose file was gone:
+    # that one was restored, from its tap, so it is not counted untouched.
+    done = {a.split(" from ", 1)[0] for a in actions
+            if a.startswith("re-materialized ")}
+    rules, workflows = lockfile.installed_rules(), lockfile.installed_workflows()
+    rules_back = sum(1 for n in rules if "re-materialized rule %s" % n in done)
+    workflows_back = sum(1 for n in workflows
+                         if "re-materialized workflow %s" % n in done)
     kept_n = len(kept["rules"]) + len(kept["workflows"])
-    others = _others_installed()
-    if others:
-        msg = "%s untouched — snapshots cover the skill store only" % others
+    untouched = _kinds_phrase(len(rules) - rules_back,
+                              len(workflows) - workflows_back)
+    parts = []
+    if untouched:
+        msg = "%s untouched — snapshots cover the skill store only" % untouched
         extra = []
         if kept_n:
             extra.append("%s installed after this snapshot kept as-is"
@@ -4214,12 +4227,16 @@ def _snapshot_restore(snap_id: str, yes: bool = False) -> int:
         if kept["live"]:
             extra.append("%s kept at the installed version, not the "
                          "snapshot's" % _plural(len(kept["live"]), "entry"))
-        if rematerialized:
-            extra.append("%s re-materialized from its tap"
-                         % _plural(rematerialized, "entry"))
         if extra:
             msg += " (%s)" % "; ".join(extra)
-        out.warn(msg)
+        parts.append(msg)
+    if rules_back or workflows_back:
+        parts.append("%s restored from %s (snapshots hold the lock row, not "
+                     "the file)" % (_kinds_phrase(rules_back, workflows_back),
+                                    "its tap" if rules_back + workflows_back == 1
+                                    else "their taps"))
+    if parts:
+        out.warn("; ".join(parts))
     # Partial on purpose, and said so in the exit code: a declined skill is
     # what `replay rollback` and `install` fail on too.
     return 1 if declined else 0

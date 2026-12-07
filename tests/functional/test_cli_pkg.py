@@ -3203,9 +3203,32 @@ class TestKindAwarePkgSurface:
 
         r = boost("snapshot", "restore", m.group(1))
         assert "re-materialized rule house-style" in r.out
-        assert "1 entry re-materialized from its tap" in r.out
+        assert ("1 rule restored from its tap (snapshots hold the lock row, "
+                "not the file)") in r.out
+        assert "untouched" not in r.out
         assert "boost:rule:house-style start" in claude.read_text(encoding="utf-8")
         assert "house-style" in lockfile.installed_rules()
+
+    def test_restore_counts_only_what_it_left_untouched(
+            self, boost, fixture_tap_src, tmp_path):
+        # The summary called every installed rule and workflow untouched,
+        # in the same run that re-materialized one of them.
+        tap_dir = self._tap_with_rule(fixture_tap_src, tmp_path, "mix-tap")
+        _add_and_commit(tap_dir, "commands/hello.md",
+                        "---\ndescription: Say hello\nversion: 1.0.0\n---\n"
+                        "Say hello.\n", "add workflow")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming", "house-style", "hello")
+        snap_id = re.search(r"saved (snap-[\w-]+)",
+                            boost("snapshot", "save").out).group(1)
+        boost("uninstall", "hello")
+
+        r = boost("snapshot", "restore", snap_id, "-y")
+        assert "re-materialized workflow hello from mix-tap" in r.out
+        assert ("1 rule untouched — snapshots cover the skill store only; "
+                "1 workflow restored from its tap (snapshots hold the lock "
+                "row, not the file)") in " ".join(r.out.split())
+        assert "hello" in lockfile.installed_workflows()
 
 
 # ── edge coverage: install ───────────────────────────────────────────────
