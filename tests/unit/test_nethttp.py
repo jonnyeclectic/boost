@@ -120,3 +120,44 @@ class TestHardenForkSafety:
         assert nethttp.harden_fork_safety() is True
         assert nethttp.harden_fork_safety() is True
         assert os.environ["no_proxy"] == "*"
+
+
+class TestMainHardensBeforeServing:
+    """`boost mcp --stdio` reaches the guard through `cli.main` alone.
+
+    `boost mcp register` no longer writes `no_proxy=*` into a host's config
+    (it disabled a user's HTTPS_PROXY), so this call is the only thing that
+    keeps the no-proxy case off the macOS `_scproxy` path. Asserted on the
+    environment `_route` (and so the server) actually starts with.
+    """
+
+    def _serve(self, monkeypatch, **proxies):
+        from boost_cli import cli
+        # Every *_proxy var, so an ambient proxy (a sandbox, a CI runner)
+        # cannot decide the case. setenv first so teardown restores or
+        # removes the no_proxy the guard is about to seed.
+        monkeypatch.setenv("no_proxy", "")
+        for key in [k for k in os.environ if k.lower().endswith("_proxy")]:
+            monkeypatch.delenv(key)
+        for key, value in proxies.items():
+            monkeypatch.setenv(key, value)
+        seen = {}
+
+        def route(argv):
+            seen["argv"] = argv
+            seen["no_proxy"] = os.environ.get("no_proxy")
+            return 0
+
+        monkeypatch.setattr(cli, "_route", route)
+        assert cli.main(["mcp", "--stdio"]) == 0
+        assert seen["argv"] == ["mcp", "--stdio"]
+        return seen["no_proxy"]
+
+    def test_no_proxy_configured_is_seeded_before_the_server_runs(
+            self, sandbox, monkeypatch):
+        assert self._serve(monkeypatch) == "*"
+
+    def test_a_configured_proxy_reaches_the_server_untouched(
+            self, sandbox, monkeypatch):
+        assert self._serve(monkeypatch,
+                           HTTPS_PROXY="http://proxy.example:3128") is None

@@ -3114,6 +3114,34 @@ def _mcp_config(host: str) -> str:
                                                 str(paths.home())))
 
 
+def _replace_stale_registration(host: str, cmd, *,
+                                force: bool) -> tuple[str, str]:
+    """Turn an "already registered" into a fresh one when the entry is stale.
+
+    An older boost registered with ``no_proxy=*``, which switches off a user's
+    HTTPS_PROXY in the server. Claude Code keeps the old entry on a second
+    ``mcp add``, so upgrading and re-registering printed "nothing to do" and
+    left it there. Remove and add again, once, both through
+    :func:`_run_mcp_host` so the ``$HOME`` guard still applies. An entry
+    boost cannot read, or one without the retired pair, stays "already".
+    """
+    stale = mcphost.stale_registration(host, os.environ, paths.home())
+    if not stale:
+        return "already", ""
+    pairs = ", ".join("%s=%s" % (k, mcphost.RETIRED_LAUNCH_ENV[k])
+                      for k in stale)
+    out.info("%s's boost entry carries %s from an older boost, which turns "
+             "off HTTP(S)_PROXY for the server — replacing it"
+             % (mcphost.label(host), pairs), wrap=True)
+    rm = mcphost.argv(host, "unregister")
+    status, detail = _run_mcp_host(host, "unregister", rm, force=force)
+    if status != "ran":
+        return "failed", ("could not remove the entry carrying %s (%s); "
+                          "run `%s`, then the add below"
+                          % (pairs, detail or status, mcphost.shell_line(rm)))
+    return _run_mcp_host(host, "register", cmd, force=force)
+
+
 def _seed_catalog_for_mcp(force: bool) -> None:
     """Tap the recommended registries so the surface just registered can answer.
 
@@ -3494,6 +3522,9 @@ def cmd_mcp(argv) -> int:
         cmd = mcphost.argv(host, args.action, shim)
         status, detail = _run_mcp_host(host, args.action, cmd,
                                        force=args.force)
+        if status == "already":   # register only (classify_result)
+            status, detail = _replace_stale_registration(host, cmd,
+                                                         force=args.force)
         if status == "refused":
             # Collected like a failure, for the same reason: the next host is
             # a different config file and may well be inside this HOME.

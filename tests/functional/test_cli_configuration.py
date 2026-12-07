@@ -2637,7 +2637,6 @@ class TestMcp:
     def _claude_add(self):
         return ["claude", "mcp", "add", "boost", "--scope", "user",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "--", self._shim(), "mcp", "--stdio"]
 
     def _gemini_add(self):
@@ -2649,7 +2648,6 @@ class TestMcp:
         # command, not before it.
         return ["gemini", "mcp", "add", "--scope", "user",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "boost", self._shim(), "--", "mcp", "--stdio"]
 
     def _agy_add(self):
@@ -2660,7 +2658,6 @@ class TestMcp:
         # file.
         return ["agy", "mcp", "add",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "boost", "--", self._shim(), "mcp", "--stdio"]
 
     def _codex_add(self):
@@ -2670,7 +2667,6 @@ class TestMcp:
         # all — `-e` exits 2 with "unexpected argument '-e' found".
         return ["codex", "mcp", "add",
                 "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "--env", "no_proxy=*",
                 "boost", "--", self._shim(), "mcp", "--stdio"]
 
     def test_register_seeds_the_catalog_on_an_empty_machine(
@@ -2792,6 +2788,88 @@ class TestMcp:
         assert ("already registered with Claude Code (~/.claude.json) — "
                 "nothing to do") in r.out
         assert "registered boost as an MCP server for Gemini CLI" in r.out
+
+    # An older boost registered with `no_proxy=*` in the env. Claude Code
+    # keeps the old entry on a second `mcp add` ("already exists"), so the
+    # upgrade never reached it and the proxy stayed off; the other three
+    # hosts replace the entry on add. These answer each claude call in turn.
+
+    def _claude_answers(self, monkeypatch, *answers):
+        monkeypatch.setattr(
+            "boost_cli.commands.configuration.shutil.which",
+            lambda c: "/usr/local/bin/" + c if c == "claude" else None)
+        calls, queue = [], list(answers)
+
+        def fake_run(cmd, **kw):
+            calls.append([pathlib.PurePosixPath(cmd[0]).name, *cmd[1:]])
+            rc, err = queue.pop(0)
+            return _proc(cmd, rc, err=err)
+
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake_run)
+        return calls
+
+    def _claude_json(self, env):
+        from boost_cli.core import mcphost
+        cfg = pathlib.Path(mcphost.user_config_path(
+            mcphost.CLAUDE, os.environ, str(paths.home())))
+        cfg.write_text(json.dumps({"mcpServers": {"boost": {
+            "type": "stdio", "command": self._shim(),
+            "args": ["mcp", "--stdio"], "env": env}}}), encoding="utf-8")
+
+    _EXISTS = (1, "MCP server boost already exists in user config")
+    _REMOVE = ("claude", "mcp", "remove", "--scope", "user", "boost")
+
+    def test_a_registration_carrying_no_proxy_is_replaced(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+                           "no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS, (0, ""),
+                                     (0, ""))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed")
+        assert calls == [self._claude_add(), list(self._REMOVE),
+                         self._claude_add()], calls
+        out = _flat(r.out)
+        assert "nothing to do" not in out
+        assert "no_proxy=*" in out
+        assert ("registered boost as an MCP server for Claude Code "
+                "(scope: user)") in out
+
+    def test_a_users_own_no_proxy_is_left_alone(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "corp.internal"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS)
+        r = boost("mcp", "register", "--host", "claude", "--no-seed")
+        assert calls == [self._claude_add()], calls
+        assert ("already registered with Claude Code (~/.claude.json) — "
+                "nothing to do") in r.out
+
+    def test_a_failed_remove_keeps_the_entry_and_names_the_command(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS,
+                                     (1, "permission denied"))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed",
+                  expect=1)
+        assert calls == [self._claude_add(), list(self._REMOVE)], calls
+        both = _flat(r.out + r.err)
+        assert "nothing to do" not in both
+        assert "permission denied" in both
+        assert "claude mcp remove --scope user boost" in both
+
+    def test_a_failed_re_add_is_reported_with_the_add_to_run(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS, (0, ""),
+                                     (1, "disk full"))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed",
+                  expect=1)
+        assert calls == [self._claude_add(), list(self._REMOVE),
+                         self._claude_add()], calls
+        both = _flat(r.out + r.err)
+        assert "disk full" in both
+        assert "run it yourself: " + shlex.join(
+            ["claude", *self._claude_add()[1:]]) in both
 
     def test_a_real_failure_on_one_host_still_reaches_the_next(
             self, boost, sandbox, monkeypatch):
@@ -3114,14 +3192,34 @@ class TestMcp:
                 % shlex.join(self._gemini_add())) in r.out
         assert "dry run — nothing was registered, nothing tapped" in r.out
         assert "registered boost as an MCP server" not in r.out
-        # The printed line is for pasting: `no_proxy=*` bare is a zsh
-        # "no matches found" error, so it must arrive quoted and split back
-        # into exactly the argv boost would have run.
+        # The printed line is for pasting, so it must split back into
+        # exactly the argv boost would have run.
         line = next(ln for ln in r.out.splitlines()
                     if "Claude Code (installed): " in ln)
-        assert "'no_proxy=*'" in line
         assert shlex.split(line.split("(installed): ", 1)[1]) \
             == self._claude_add()
+        # A registered `no_proxy=*` switched off the user's HTTPS_PROXY in
+        # the server; no host's line may carry one.
+        assert "no_proxy" not in r.out
+
+    def test_dry_run_quotes_a_launch_env_value_for_the_shell(
+            self, boost, sandbox, monkeypatch):
+        # A relocated BOOST_HOME rides in the launch env; with a space in it,
+        # an unquoted line would hand the shell two words, and the paste
+        # would register a different path than boost would have.
+        home = sandbox / "boost home"
+        monkeypatch.setenv("BOOST_HOME", str(home))
+        calls = self._fake_clis(monkeypatch, "claude")
+        r = boost("mcp", "register", "--host", "claude", "--dry-run",
+                  "--no-seed")
+        assert calls == []
+        line = next(ln for ln in r.out.splitlines()
+                    if "Claude Code (installed): " in ln)
+        assert shlex.quote("BOOST_HOME=%s" % home) in line
+        expected = self._claude_add()
+        expected[expected.index("-e"):expected.index("-e")] = [
+            "-e", "BOOST_HOME=%s" % home]
+        assert shlex.split(line.split("(installed): ", 1)[1]) == expected
 
     def test_dry_run_scopes_to_the_named_host(self, boost, sandbox,
                                               monkeypatch):

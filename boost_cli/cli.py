@@ -480,9 +480,10 @@ def _route(argv: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     out.harden_console_encoding()
-    # Belt-and-suspenders fork safety: a host may fork() into `boost mcp
-    # --stdio` without the no_proxy env boost injects at registration, leaving
-    # the process one default getproxies() away from a macOS _scproxy SIGABRT.
+    # Fork safety: a host fork()s into `boost mcp --stdio` with whatever
+    # environment it has, and registration deliberately writes no no_proxy
+    # (it would override a user's HTTPS_PROXY), so with no proxy set the
+    # process is one default getproxies() away from a macOS _scproxy SIGABRT.
     # Seed the guard for every invocation before any code path can trip it.
     nethttp.harden_fork_safety()
     opts, argv = _extract_globals(argv)

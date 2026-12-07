@@ -28,11 +28,12 @@ def harden_fork_safety() -> bool:
 
     :func:`build_opener` keeps boost's own requests off the fork-unsafe
     ``getproxies()`` sysconf path, but that only covers calls that go through
-    this module. A host that ``fork()``s into ``boost mcp --stdio`` from a
-    stale or hand-written config (one that lacks the ``no_proxy=*`` launch env
-    boost injects at registration), or any stray *default*-opener call inside
-    the process, can still reach ``getproxies_macosx_sysconf()`` → ``_scproxy``
-    and ``SIGABRT`` on the child side of a fork.
+    this module. A host that ``fork()``s into ``boost mcp --stdio`` (its
+    registration carries no ``no_proxy``: written there, it would override a
+    user's ``HTTPS_PROXY`` long after registering), or any stray
+    *default*-opener call inside the process, can still reach
+    ``getproxies_macosx_sysconf()`` → ``_scproxy`` and ``SIGABRT`` on the
+    child side of a fork. This guard is what covers that case.
 
     Seed ``no_proxy`` so the stdlib default ``getproxies()`` short-circuits on
     ``getproxies_environment()`` and never consults SystemConfiguration — but

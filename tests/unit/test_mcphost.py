@@ -88,7 +88,6 @@ class TestRegisterArgvClaude:
         assert mcphost.register_argv(mcphost.CLAUDE, SHIM) == [
             "claude", "mcp", "add", "boost", "--scope", "user",
             "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "-e", "no_proxy=*",
             "--", SHIM, "mcp", "--stdio",
         ]
 
@@ -108,7 +107,6 @@ class TestRegisterArgvGemini:
         assert mcphost.register_argv(mcphost.GEMINI, SHIM) == [
             "gemini", "mcp", "add", "--scope", "user",
             "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "-e", "no_proxy=*",
             "boost", SHIM, "--", "mcp", "--stdio",
         ]
 
@@ -203,7 +201,6 @@ class TestRegisterArgvCodex:
         assert mcphost.register_argv(mcphost.CODEX, SHIM) == [
             "codex", "mcp", "add",
             "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "--env", "no_proxy=*",
             "boost", "--", SHIM, "mcp", "--stdio",
         ]
 
@@ -212,6 +209,10 @@ class TestRegisterArgvCodex:
         # found". Codex's own tip ("to pass '-e' as a value, use '-- -e'") is
         # about the command, not the option — there is no short form to find.
         argv = mcphost.register_argv(mcphost.CODEX, SHIM)
+        assert "-e" not in argv
+        assert argv.count("--env") == len(mcphost.LAUNCH_ENV)
+        argv = mcphost.register_argv(mcphost.CODEX, SHIM,
+                                     env={"A": "1", "B": "2"})
         assert "-e" not in argv
         assert argv.count("--env") == 2
 
@@ -364,11 +365,36 @@ class TestRegisterArgvOptions:
         assert [argv[i + 1] for i, tok in enumerate(argv) if tok == "-e"] == \
             ["A=1", "B=2", "C=3"]
 
-    def test_default_env_is_the_fork_safety_pair(self):
+    def test_default_env_is_the_objc_fork_safety_flag_alone(self):
+        # `no_proxy` used to ride along, and a registered `no_proxy=*` turns
+        # off a user's HTTPS_PROXY for every request the server makes, git's
+        # included. `cli.main` seeds it at launch, and only when no proxy is set.
         assert mcphost.LAUNCH_ENV == {
             "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
-            "no_proxy": "*",
         }
+
+    @pytest.mark.parametrize("host", mcphost.hosts())
+    def test_registering_under_a_proxy_leaves_the_proxy_in_force(
+            self, host, monkeypatch):
+        # The reported failure: behind a mandatory HTTPS_PROXY, the registered
+        # `no_proxy=*` made boost_install tap:true fail with "Could not
+        # resolve host: github.com" while the same CLI command worked.
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+        argv = mcphost.register_argv(host, SHIM)
+        assert not [t for t in argv if "no_proxy" in t.lower()]
+        assert "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES" in argv
+
+    @pytest.mark.parametrize("host", mcphost.hosts())
+    def test_registering_with_no_proxy_set_adds_no_no_proxy_either(
+            self, host, monkeypatch):
+        # Deciding at registration would read the shell that ran `register`,
+        # not the environment the host later launches the server with, so
+        # the decision belongs to the server process itself.
+        for key in [k for k in os.environ if k.lower().endswith("_proxy")]:
+            monkeypatch.delenv(key)
+        argv = mcphost.register_argv(host, SHIM)
+        assert not [t for t in argv if "no_proxy" in t.lower()]
+        assert mcphost.launch_env() == mcphost.LAUNCH_ENV
 
     def test_default_env_carries_relocated_state(self, sandbox, monkeypatch):
         # The host starts the server with its own environment: without these
@@ -384,7 +410,7 @@ class TestRegisterArgvOptions:
             "--env", "BOOST_AGENTS_STORE=%s" % (sandbox / "st"),
             "--env", "BOOST_HOME=%s" % (sandbox / "alt"),
             "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-            "--env", "no_proxy=*", "boost", "--", SHIM, "mcp", "--stdio"]
+            "boost", "--", SHIM, "mcp", "--stdio"]
         assert mcphost.argv(mcphost.CODEX, "register", SHIM) == \
             mcphost.register_argv(mcphost.CODEX, SHIM)
 
@@ -954,8 +980,10 @@ class TestShellLine:
 
     def test_a_glob_in_the_launch_env_is_quoted(self):
         # The reported failure: zsh rejected the bare `no_proxy=*` with
-        # "no matches found" before codex ever ran.
-        argv = mcphost.register_argv(mcphost.CODEX, "/bin/boost")
+        # "no matches found" before codex ever ran. The default env no
+        # longer carries that pair, so it is passed explicitly.
+        argv = mcphost.register_argv(mcphost.CODEX, "/bin/boost",
+                                     env={"no_proxy": "*"})
         line = mcphost.shell_line(argv)
         assert "'no_proxy=*'" in line
         assert " no_proxy=* " not in line
@@ -969,3 +997,98 @@ class TestShellLine:
     def test_a_plain_argv_is_printed_unchanged(self):
         assert mcphost.shell_line(["claude", "mcp", "remove", "boost"]) \
             == "claude mcp remove boost"
+
+
+class TestStaleLaunchEnv:
+    """A registration an older boost wrote with ``no_proxy=*``.
+
+    Claude Code answers a second ``mcp add`` with "already exists" and keeps
+    the old entry, so re-running ``boost mcp register`` after upgrading left
+    the proxy switched off. These pin what counts as boost's own leftover:
+    the exact pair, at top-level ``mcpServers.boost.env``, and nothing when
+    the file cannot say.
+    """
+
+    @staticmethod
+    def _doc(env, *, name="boost"):
+        import json
+        return json.dumps({"mcpServers": {name: {
+            "type": "stdio", "command": SHIM, "args": ["mcp", "--stdio"],
+            "env": env}}})
+
+    def test_the_pair_boost_used_to_write_is_stale(self):
+        text = self._doc({"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+                          "no_proxy": "*"})
+        assert mcphost.stale_launch_env(text) == ["no_proxy"]
+
+    def test_the_retired_pair_is_exactly_no_proxy_star(self):
+        # The pair this release stopped writing, and never back in LAUNCH_ENV.
+        assert mcphost.RETIRED_LAUNCH_ENV == {"no_proxy": "*"}
+        assert not set(mcphost.RETIRED_LAUNCH_ENV) & set(mcphost.LAUNCH_ENV)
+
+    def test_a_users_own_no_proxy_value_is_not_boosts(self):
+        # Replacing the entry would wipe a value boost never wrote.
+        text = self._doc({"no_proxy": "corp.internal"})
+        assert mcphost.stale_launch_env(text) == []
+
+    def test_a_current_registration_is_not_stale(self):
+        text = self._doc(dict(mcphost.LAUNCH_ENV))
+        assert mcphost.stale_launch_env(text) == []
+
+    def test_an_entry_without_env_is_not_stale(self):
+        import json
+        text = json.dumps({"mcpServers": {"boost": {"command": SHIM}}})
+        assert mcphost.stale_launch_env(text) == []
+
+    def test_only_the_named_server_is_read(self):
+        # Another server carrying the pair is not boost's to replace.
+        text = self._doc({"no_proxy": "*"}, name="other")
+        assert mcphost.stale_launch_env(text) == []
+        assert mcphost.stale_launch_env(text, name="other") == ["no_proxy"]
+
+    def test_a_project_scoped_entry_is_not_read(self):
+        # `.claude.json` also keeps `projects.<path>.mcpServers`, which a
+        # `--scope user` add never touches and a `--scope user` remove
+        # cannot reach.
+        import json
+        text = json.dumps({"projects": {"/repo": {"mcpServers": {"boost": {
+            "env": {"no_proxy": "*"}}}}}})
+        assert mcphost.stale_launch_env(text) == []
+
+    @pytest.mark.parametrize("text", [
+        None, "", "{not json", "[]", '"x"',
+        '{"mcpServers": []}', '{"mcpServers": {"boost": "x"}}',
+        '{"mcpServers": {"boost": {"env": ["no_proxy=*"]}}}',
+    ])
+    def test_anything_it_cannot_read_is_not_stale(self, text):
+        assert mcphost.stale_launch_env(text) == []
+
+
+class TestStaleRegistration:
+    """Reads the host's user config through :func:`user_config_path`."""
+
+    def test_reads_the_file_the_host_writes(self, tmp_path):
+        import json
+        (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "boost": {"env": {"no_proxy": "*"}}}}), encoding="utf-8")
+        assert mcphost.stale_registration(
+            mcphost.CLAUDE, {}, tmp_path) == ["no_proxy"]
+
+    def test_follows_the_hosts_config_home(self, tmp_path):
+        import json
+        home, cfg = tmp_path / "home", tmp_path / "cfg"
+        home.mkdir()
+        cfg.mkdir()
+        (cfg / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "boost": {"env": {"no_proxy": "*"}}}}), encoding="utf-8")
+        env = {"CLAUDE_CONFIG_DIR": str(cfg)}
+        assert mcphost.stale_registration(
+            mcphost.CLAUDE, env, home) == ["no_proxy"]
+        assert mcphost.stale_registration(mcphost.CLAUDE, {}, home) == []
+
+    def test_a_missing_file_is_not_stale(self, tmp_path):
+        assert mcphost.stale_registration(mcphost.CLAUDE, {}, tmp_path) == []
+
+    def test_an_undecodable_file_is_not_stale(self, tmp_path):
+        (tmp_path / ".claude.json").write_bytes(b"\xff\xfe{")
+        assert mcphost.stale_registration(mcphost.CLAUDE, {}, tmp_path) == []
