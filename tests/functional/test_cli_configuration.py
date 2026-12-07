@@ -1601,7 +1601,10 @@ class TestScheduleEnableDisableJson:
     answer patches it again over this one.
     """
 
-    PLIST = "~/Library/LaunchAgents/com.boost.sync.plist"
+    @staticmethod
+    def _plist(home):
+        # Absolute, as every other --json path is: a program cannot open `~`.
+        return str(home / "Library" / "LaunchAgents" / "com.boost.sync.plist")
 
     @pytest.fixture(autouse=True)
     def calls(self, monkeypatch):
@@ -1622,7 +1625,7 @@ class TestScheduleEnableDisableJson:
         r = boost("schedule", "enable", "--json")
         assert json.loads(r.out) == {
             "platform": "darwin", "backend": "launchd", "interval": "6h",
-            "scheduled": True, "loaded": True, "plist": self.PLIST}
+            "scheduled": True, "loaded": True, "plist": self._plist(sandbox)}
         assert calls[1][:3] == ["launchctl", "load", "-w"]
         r = boost("schedule", "disable", "--json")
         assert json.loads(r.out) == {"platform": "darwin",
@@ -1641,7 +1644,7 @@ class TestScheduleEnableDisableJson:
         # launchd did not take it now, and the document says why.
         assert json.loads(r.out) == {
             "platform": "darwin", "backend": "launchd", "interval": "daily",
-            "scheduled": True, "loaded": False, "plist": self.PLIST,
+            "scheduled": True, "loaded": False, "plist": self._plist(sandbox),
             "warning": "launchctl load failed: Load failed: 5"}
 
     def test_darwin_without_launchctl(self, boost, sandbox, monkeypatch):
@@ -1653,7 +1656,7 @@ class TestScheduleEnableDisableJson:
         r = boost("schedule", "enable", "--json")
         assert json.loads(r.out) == {
             "platform": "darwin", "backend": "launchd", "interval": "6h",
-            "scheduled": True, "loaded": False, "plist": self.PLIST,
+            "scheduled": True, "loaded": False, "plist": self._plist(sandbox),
             "warning": "launchctl unavailable — the agent loads at next login"}
         r = boost("schedule", "disable", "--json")
         assert json.loads(r.out) == {
