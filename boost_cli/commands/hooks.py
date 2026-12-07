@@ -30,6 +30,7 @@ are left untouched. See core/claude_settings.py.
 from __future__ import annotations
 
 import json
+import shlex
 
 from .. import cliparse
 from ..core import claude_settings as cs
@@ -195,7 +196,7 @@ def _add(args) -> int:
     scope = args.scope or "project"
     host = _write_host(args.host)
     event = _native_event(host, args.event)
-    if event not in hookhost.events(host):
+    if not hookhost.known_event(host, event):
         out.warn("'%s' is not a known %s hook event — adding anyway"
                  % (event, hookhost.event_label(host)))
     snapshot = cs.add_hook(scope, event, args.name, args.command,
@@ -243,6 +244,52 @@ def _remove(args) -> int:
         out.ok("removed %d hook(s) named '%s' (%s)"
                % (removed, args.name, _where(host, scope)))
         return 0
-    out.warn("no boost hook named '%s' in %s scope"
-             % (args.name, _where(host, scope)))
+    return _remove_miss(args.name, host, scope, args.event, event)
+
+
+def _remove_miss(name: str, host: str, scope: str, typed: str | None,
+                 searched: str | None) -> int:
+    """Say where a remove looked and, if the hook is elsewhere, where that is.
+
+    The host is always named here, Claude included, unlike :func:`_where`:
+    with Claude the default, "in global scope" read as "nowhere" to someone
+    whose hook `hooks list` shows under codex/global. So is the event, when
+    one was given (``searched``, as this host spells it): without it the miss
+    denied a hook `hooks list` shows in that very place, under another event.
+    ``typed`` is the EVENT as the user wrote it, which the search re-spells
+    for each other host.
+    """
+    if scope == "project":
+        # With no project here the remove read nothing — there is no file —
+        # so say what `add` says, from the same place `add` gets it.
+        cs.settings_path(scope, host=host)
+    miss = "no boost hook named '%s' in %s/%s scope" % (name, host, scope)
+    if searched is not None:
+        miss += " for event '%s'" % searched
+    out.warn(miss, wrap=True)
+    for place in cs.elsewhere(name, host, scope, typed):
+        out.info(_elsewhere_hint(name, place), wrap=True)
     return 1
+
+
+def _elsewhere_hint(name: str, place: cs.Place) -> str:
+    """The hint line for one place a missed remove should have looked.
+
+    Where the same EVENT finds the hook, the flags are all that changes;
+    where it sits under another event, the whole command, since the EVENT
+    changes too. ``--force`` is in either when the file is outside $HOME,
+    or following the hint is refused.
+    """
+    where = "%s/%s" % (place.host, place.scope)
+    if place.event is not None:
+        where += " under %s" % place.event
+    flags = ["--host", place.host, "--scope", place.scope]
+    if place.force:
+        where += ", outside this $HOME"
+        flags.append("--force")
+    if place.event is None:
+        return "hint: '%s' is in %s — re-run with `%s`" % (
+            name, where, shlex.join(flags))
+    argv = ["boost", "hooks", "remove", place.event, "-n", name, *flags]
+    return "hint: '%s' is in %s — re-run as `%s`" % (
+        name, where, shlex.join(argv))

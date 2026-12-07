@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 
 import pytest
@@ -353,3 +354,230 @@ class TestSettingsFileOddities:
              "timeout": 500}]}]}}), encoding="utf-8")
         r = boost("hooks", "list", "--host", "gemini", "--json")
         assert [h["timeout"] for h in json.loads(r.out)["hooks"]] == [0.5]
+
+
+def _hinted(out: str) -> list[list[str]]:
+    """The backtick span of each hint line, split as a shell would split it.
+
+    A full `boost hooks remove ...` command loses its leading `boost`, so the
+    result can go straight back to the runner; a flags-only hint is returned
+    as its flags. Running what was printed, rather than retyping it, is what
+    makes a test fail when the hint is not exact.
+    """
+    spans = re.findall(r"hint: .*?`([^`]*)`", " ".join(out.split()))
+    argvs = [shlex.split(s) for s in spans]
+    return [a[1:] if a[:1] == ["boost"] else a for a in argvs]
+
+
+class TestRemoveMissSaysWhereToLook:
+    """`hooks remove -n NAME` searches one host and one scope.
+
+    Both default (claude, project), and the miss used to name neither the host
+    it searched nor the place `hooks list` shows the hook: a codex/global hook
+    read `! no boost hook named 'c2' in global scope`. Only the failure path
+    changes; the success lines keep their `(global)` wording.
+    """
+
+    def test_the_miss_names_the_host_and_scope_it_searched(self, boost,
+                                                           sandbox):
+        r = boost("hooks", "remove", "-n", "nope", "-s", "global", expect=1)
+        assert "no boost hook named 'nope' in claude/global scope" in r.out
+        assert "hint:" not in r.out
+
+    def test_a_hook_on_another_host_gets_the_flags_that_find_it(self, boost,
+                                                                sandbox):
+        boost("hooks", "add", "PermissionRequest", "--host", "codex",
+              "-c", "echo p", "-n", "c2", "-s", "global")
+        r = boost("hooks", "remove", "-n", "c2", "-s", "global", expect=1)
+        assert "no boost hook named 'c2' in claude/global scope" in r.out
+        assert ("hint: 'c2' is in codex/global — re-run with "
+                "`--host codex --scope global`") in " ".join(r.out.split())
+        # Following the hint works.
+        r = boost("hooks", "remove", "-n", "c2", "--host", "codex",
+                  "--scope", "global")
+        assert "removed 1 hook(s) named 'c2' (codex/global)" in r.out
+
+    def test_a_hook_in_another_scope_gets_the_flags_too(self, boost, sandbox):
+        boost("hooks", "add", "SessionStart", "-c", "echo t", "-n", "t2",
+              "-s", "global")
+        r = boost("hooks", "remove", "-n", "t2", expect=1)
+        assert "in claude/project scope" in r.out
+        assert "`--host claude --scope global`" in r.out
+        r = boost("hooks", "remove", "-n", "t2", "--host", "claude",
+                  "--scope", "global")
+        assert "removed 1 hook(s) named 't2' (global)" in r.out
+
+    def test_with_an_event_the_hint_is_where_that_event_matches(self, boost,
+                                                                sandbox):
+        boost("hooks", "add", "BeforeTool", "--host", "gemini", "-c", "x",
+              "-n", "g", "-s", "global")
+        boost("hooks", "add", "Stop", "--host", "codex", "-c", "x",
+              "-n", "g", "-s", "global")
+        r = boost("hooks", "remove", "PreToolUse", "-n", "g", "-s", "global",
+                  expect=1)
+        flat = " ".join(r.out.split())
+        assert ("no boost hook named 'g' in claude/global scope for event "
+                "'PreToolUse'") in flat
+        assert ("hint: 'g' is in gemini/global — re-run with "
+                "`--host gemini --scope global`") in flat
+        # A Stop hook, which PreToolUse misses: named with its own event.
+        assert ("hint: 'g' is in codex/global under Stop — re-run as "
+                "`boost hooks remove Stop -n g --host codex --scope global`"
+                ) in flat
+        r = boost("hooks", "remove", "PreToolUse", "-n", "g",
+                  "--host", "gemini", "--scope", "global")
+        assert "removed 1 hook(s) named 'g' (gemini/global)" in r.out
+
+    def test_the_same_place_under_another_event_gets_the_command(
+            self, boost, sandbox):
+        # `hooks list` shows `t claude global SessionStart`; the miss used to
+        # say flatly that claude/global held no hook named 't'.
+        boost("hooks", "add", "SessionStart", "-c", "x", "-n", "t",
+              "-s", "global")
+        r = boost("hooks", "remove", "SessionEnd", "-n", "t", "-s", "global",
+                  expect=1)
+        flat = " ".join(r.out.split())
+        assert ("no boost hook named 't' in claude/global scope for event "
+                "'SessionEnd'") in flat
+        assert ("hint: 't' is in claude/global under SessionStart — re-run "
+                "as `boost hooks remove SessionStart -n t --host claude "
+                "--scope global`") in flat
+        r = boost(*_hinted(r.out)[0])
+        assert "removed 1 hook(s) named 't' (global)" in r.out
+
+    def test_the_miss_line_names_the_event_as_the_host_spells_it(
+            self, boost, sandbox):
+        r = boost("hooks", "remove", "PreToolUse", "--host", "gemini",
+                  "-n", "g", "-s", "global", expect=1)
+        assert ("no boost hook named 'g' in gemini/global scope for event "
+                "'BeforeTool'") in " ".join(r.out.split())
+
+    def test_other_hosts_are_searched_with_the_event_as_typed(self, boost,
+                                                              sandbox):
+        # `--host gemini PreToolUse` searched Gemini's BeforeTool, but the
+        # Claude hook is under PreToolUse: the re-run keeps the EVENT as
+        # typed, so only the flags change.
+        boost("hooks", "add", "PreToolUse", "-c", "x", "-n", "g",
+              "-s", "global")
+        r = boost("hooks", "remove", "PreToolUse", "--host", "gemini",
+                  "-n", "g", "-s", "global", expect=1)
+        assert ("hint: 'g' is in claude/global — re-run with "
+                "`--host claude --scope global`") in " ".join(r.out.split())
+        r = boost("hooks", "remove", "PreToolUse", "-n", "g",
+                  *_hinted(r.out)[0])
+        assert "removed 1 hook(s) named 'g' (global)" in r.out
+
+    def test_an_event_that_matches_nowhere_gets_no_hint(self, boost, sandbox):
+        boost("hooks", "add", "SessionStart", "-c", "x", "-n", "other",
+              "-s", "global")
+        r = boost("hooks", "remove", "SessionEnd", "-n", "t", "-s", "global",
+                  expect=1)
+        assert "no boost hook named 't' in claude/global scope for event " \
+            "'SessionEnd'" in " ".join(r.out.split())
+        assert "hint:" not in r.out
+
+    def test_a_name_with_a_space_is_quoted_in_the_command(self, boost,
+                                                          sandbox):
+        boost("hooks", "add", "SessionStart", "-c", "x", "-n", "my hook",
+              "-s", "global")
+        r = boost("hooks", "remove", "Stop", "-n", "my hook", "-s", "global",
+                  expect=1)
+        assert ("`boost hooks remove SessionStart -n 'my hook' --host claude "
+                "--scope global`") in " ".join(r.out.split())
+        r = boost(*_hinted(r.out)[0])
+        assert "removed 1 hook(s) named 'my hook' (global)" in r.out
+
+    def test_a_hook_outside_home_gets_force_in_its_flags(
+            self, boost, sandbox, monkeypatch, tmp_path):
+        # `$CODEX_HOME` is ambient: it can point outside boost's $HOME, where
+        # a re-run without --force is refused before it reads anything.
+        codex_home = tmp_path / "real-codex"
+        assert not str(codex_home).startswith(str(sandbox))
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        boost("hooks", "add", "Stop", "--host", "codex", "--force",
+              "-c", "x", "-n", "c2", "-s", "global")
+        argv = ("hooks", "remove", "-n", "c2", "-s", "global")
+        r = boost(*argv, expect=1)
+        flat = " ".join(r.out.split())
+        assert ("hint: 'c2' is in codex/global, outside this $HOME — re-run "
+                "with `--host codex --scope global --force`") in flat
+        r = boost(*argv, *_hinted(r.out)[0])
+        assert "removed 1 hook(s) named 'c2' (codex/global)" in r.out
+
+    def test_a_full_command_outside_home_gets_force_too(
+            self, boost, sandbox, monkeypatch, tmp_path):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "real-codex"))
+        boost("hooks", "add", "Stop", "--host", "codex", "--force",
+              "-c", "x", "-n", "c2", "-s", "global")
+        r = boost("hooks", "remove", "SessionStart", "-n", "c2",
+                  "-s", "global", expect=1)
+        assert ("`boost hooks remove Stop -n c2 --host codex --scope global "
+                "--force`") in " ".join(r.out.split())
+        r = boost(*_hinted(r.out)[0])
+        assert "removed 1 hook(s) named 'c2' (codex/global)" in r.out
+
+    def test_a_corrupt_searched_file_is_warned_about_once(self, boost,
+                                                          sandbox):
+        # The remove reads it and warns; the search for elsewhere must not
+        # read it again and print the same warning a second time.
+        p = sandbox / ".claude" / "settings.json"
+        p.parent.mkdir()
+        p.write_text('{"permissions": {"allow": ["Bash"]},', encoding="utf-8")
+        r = boost("hooks", "remove", "-n", "x", "-s", "global", expect=1)
+        assert r.err.count("reading as empty") == 1
+        r = boost("hooks", "remove", "Stop", "-n", "x", "-s", "global",
+                  expect=1)
+        assert r.err.count("reading as empty") == 1
+
+    def test_another_hosts_corrupt_file_is_not_warned_about(self, boost,
+                                                            sandbox):
+        # "the next write here replaces its contents" is about a file this
+        # command never writes — the search only reads it, for a hint.
+        p = sandbox / ".gemini" / "settings.json"
+        p.parent.mkdir()
+        p.write_text('{"model": "x",', encoding="utf-8")
+        r = boost("hooks", "remove", "-n", "x", "-s", "global", expect=1)
+        assert "reading as empty" not in r.err
+        assert "gemini" not in r.out
+
+    def test_project_scope_with_no_project_says_what_add_says(
+            self, boost, sandbox, monkeypatch):
+        boost("hooks", "add", "SessionStart", "-c", "x", "-n", "t2",
+              "-s", "global")
+        monkeypatch.chdir(sandbox)          # $HOME: there is no project here
+        added = boost("hooks", "add", "SessionStart", "-c", "x", "-n", "y",
+                      expect=1)
+        removed = boost("hooks", "remove", "-n", "t2", expect=1)
+        assert "there is no project here for a project-scope hook" in \
+            removed.err
+        assert removed.err == added.err
+        assert "no boost hook named" not in removed.out
+        assert cs.has_hook("global", "SessionStart", "t2")
+
+
+class TestDocumentedClaudeEvents:
+    """Claude Code documents 34 hook events; `hooks add` knew 10 of them and
+    warned "not a known Claude hook event" about the other 24."""
+
+    @pytest.mark.parametrize("event", ["PermissionRequest", "TaskCompleted",
+                                       "PostToolUseFailure",
+                                       "PreSkillShellCommand"])
+    def test_a_documented_event_adds_without_a_warning(self, boost, sandbox,
+                                                       event):
+        r = boost("hooks", "add", event, "-c", "echo hi", "-n", "p",
+                  "-s", "global")
+        assert "not a known" not in r.out
+        assert "added %s hook 'p' (global)" % event in r.out
+
+    def test_gemini_still_warns_for_a_claude_only_event(self, boost, sandbox):
+        # The widening is the Claude host's warning alone: Gemini has no
+        # PermissionRequest, and translation is unchanged.
+        r = boost("hooks", "add", "PermissionRequest", "--host", "gemini",
+                  "-c", "echo hi", "-n", "p", "-s", "global")
+        assert "'PermissionRequest' is not a known Gemini hook event" in r.out
+        assert cs.has_hook("global", "PermissionRequest", "p", host="gemini")
+
+    def test_codex_still_refuses_a_claude_event_it_lacks(self, boost, sandbox):
+        r = boost("hooks", "add", "TaskCompleted", "--host", "codex",
+                  "-c", "echo hi", "-n", "p", "-s", "global", expect=1)
+        assert "'TaskCompleted' is not a known Codex hook event" in r.err
