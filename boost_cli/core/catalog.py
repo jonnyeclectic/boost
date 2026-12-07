@@ -1016,9 +1016,10 @@ NO_TAPS_HINT = config.setup_hint("no taps configured — start with")
 def search_hint(name: str) -> str:
     """The next step after a failed lookup of ``name``: ``boost search`` it,
     unless nothing is tapped — then search fails too ("no taps configured"),
-    so the step is to tap something first."""
+    so the step is to tap something first — or, with config.json unusable,
+    to repair it (:func:`registry.empty_state_hint`)."""
     if not builtin.configured_tap_count():
-        return NO_TAPS_HINT
+        return registry.empty_state_hint(NO_TAPS_HINT)
     return "try `boost search %s`" % name
 
 
@@ -2075,8 +2076,9 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                 # Not `registry.list_taps()`: boost's own tap ships with the
                 # wheel and is appended on a machine the user has tapped
                 # nothing on, which silenced this hint exactly where a new
-                # user needs it.
-                hint = NO_TAPS_HINT
+                # user needs it. A config.json boost cannot use reads as no
+                # taps too, and its remedy is not `boost quickstart`.
+                hint = registry.empty_state_hint(NO_TAPS_HINT)
             else:
                 hint = "try `boost search %s`" % util.shell_arg(query)
         raise BoostError("no skill named %r %s" % (query, where),

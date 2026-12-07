@@ -470,10 +470,14 @@ def _warn_corrupt(err: str) -> None:
             % (err, jsonstate.read_remedy(err, paths.tilde)),
             stream=sys.stderr)
         return
+    # Every write goes through `save`, so "the next `config set`" undersold
+    # it: `boost tap` and `boost quickstart` move the file aside too, and
+    # leave a config holding only what they just added.
     output.warn(
         "%s — reading as empty for this command; the file on disk is left "
-        "untouched, but the next `config set`/`config unset` will move it "
-        "aside to '<name>.corrupt' before writing a fresh one" % err,
+        "untouched, but the next write (`boost tap`, `boost quickstart`, "
+        "`boost config set`) will move it aside to '<name>.corrupt' before "
+        "writing a fresh one" % err,
         stream=sys.stderr)
 
 

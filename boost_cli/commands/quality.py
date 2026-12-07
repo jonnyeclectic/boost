@@ -10,7 +10,6 @@ quarantine) live in commands/safety.py; shared helpers in commands/_common.py.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -639,30 +638,13 @@ def cmd_doctor(argv):
     # back empty and the verdict used to be "ready to set up", exit 0, on a
     # machine whose clones were all still on disk. Say what was lost instead.
     cfg_err = config.check()
-    if isinstance(cfg_err, jsonstate.Unreadable):
-        # Not corrupt: the bytes may be intact, so the fix is the permission,
-        # and re-adding taps is refused until it is made (config.save).
-        bad("config", "%s — boost is running on defaults, so no taps or "
-            "settings are read; %s. boost will not write config.json until "
-            "it can read it" % (cfg_err, jsonstate.read_remedy(
-                cfg_err, paths.tilde)), wrap=True)
-    elif cfg_err:
+    if cfg_err:
         # Each clone named with the command that re-adds it: "re-add your
         # taps" named none, though every clone's origin says where it came
-        # from.
-        clones = registry.unlisted_clones()
-        if clones:
-            unread = "the %d tap clone%s on disk %s not listed" % (
-                len(clones), _s(len(clones)),
-                "is" if len(clones) == 1 else "are")
-            re_add = "re-add %s with %s" % (
-                "it" if len(clones) == 1 else "them",
-                ", ".join(itertools.starmap(registry.readd_hint, clones)))
-        else:
-            unread, re_add = "no taps or settings are read", "re-add your taps"
-        bad("config", "%s — boost is running on defaults, so %s. Repair the "
-            "file, or %s; the next write moves the bad file to "
-            "config.json.corrupt" % (cfg_err, unread, re_add), wrap=True)
+        # from. An unreadable file names the permission instead: re-adding
+        # taps is refused until it is fixed (config.save). The sentence is
+        # shared with every "no taps configured" surface.
+        bad("config", registry.config_problem(cfg_err), wrap=True)
     # Parsed, but a tap row or agent the read leaves out: every other check
     # runs on the rest, and nothing else would name the one that is gone.
     for issue in config.shape_issues():

@@ -350,6 +350,25 @@ def refuse_corrupt() -> None:
                      wrap=True)
 
 
+def require_readable() -> None:
+    """Raise while the lock is one boost cannot say what is installed from.
+
+    For the commands whose answer *is* the installed set, `outdated` and
+    `update`: :func:`read` hands them an empty skeleton for a corrupt or
+    unreadable lock, so `boost outdated --exit-code` printed "everything up
+    to date" at exit 0 over a stale skill, and `boost update -y` did too and
+    upgraded nothing. A missing lock is a fresh install and an older schema
+    is still read, so both pass; a newer one is refused, as
+    :func:`refuse_corrupt` refuses it. Unlike that guard this one writes no
+    backup — it stands in front of a read.
+    """
+    integ = check()
+    if integ.ok or integ.problem == "missing":
+        return
+    raise BoostError("lock file %s — boost cannot tell what is installed"
+                     % fault(integ), hint=remedy(integ), wrap=True)
+
+
 def _backup_refused(p, e: OSError) -> str:
     """The hint when the bytes of a damaged lock `p` cannot be copied aside."""
     return ("boost could not back it up (%s), and the newest record is only "
