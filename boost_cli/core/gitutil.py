@@ -1051,8 +1051,8 @@ def _at_remote_head(repo: Path, before: str, branch: str, remote: str) -> bool:
     the commit the remote's HEAD names. Two empty strings are not a match:
     an empty clone facing a remote that named no commit still fetches.
     """
-    return (bool(remote) and remote == before
-            and _rev(repo, "refs/remotes/origin/" + branch) == remote)
+    return (bool(remote)
+            and remote == before == _rev(repo, "refs/remotes/origin/" + branch))
 
 
 def _fetched_target(repo: Path, before: str) -> str:
