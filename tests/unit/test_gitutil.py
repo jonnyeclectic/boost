@@ -733,29 +733,30 @@ class TestPullFollowsTheDefaultBranch:
         calls = _record_run(
             monkeypatch,
             stdout="ref: refs/heads/dev/x\tHEAD\n%s\tHEAD\n" % ("a" * 40))
-        assert gitutil.remote_default_branch(tmp_path) == "dev/x"
+        assert gitutil.remote_default_branch(tmp_path) == ("dev/x", "a" * 40)
         (args, kw), = calls
         assert args == ["-C", str(tmp_path), "ls-remote", "--symref",
                         "origin", "HEAD"]
         assert kw.get("check") is False
 
-    @pytest.mark.parametrize("stdout", [
-        "%s\tHEAD\n" % ("a" * 40),                  # no symref (old server)
-        "ref: refs/heads/main\trefs/heads/x\n",       # not HEAD's symref
-        "ref: refs/tags/v1\tHEAD\n",                  # not a branch
-        "",
+    @pytest.mark.parametrize(("stdout", "sha"), [
+        ("%s\tHEAD\n" % ("a" * 40), "a" * 40),         # no symref (old server)
+        ("ref: refs/heads/main\trefs/heads/x\n", ""),  # not HEAD's symref
+        ("ref: refs/tags/v1\tHEAD\n", ""),             # not a branch
+        ("%s\trefs/heads/x\n" % ("b" * 40), ""),       # not HEAD's commit
+        ("", ""),
     ])
     def test_no_branch_when_the_remote_names_none(self, tmp_path, monkeypatch,
-                                                  stdout):
+                                                  stdout, sha):
         _record_run(monkeypatch, stdout=stdout)
-        assert gitutil.remote_default_branch(tmp_path) == ""
+        assert gitutil.remote_default_branch(tmp_path) == ("", sha)
 
     def test_no_branch_when_ls_remote_fails(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             "boost_cli.core.gitutil.run",
-            lambda args, **kw: FakeProc(rc=128,
-                                        stdout="ref: refs/heads/m\tHEAD\n"))
-        assert gitutil.remote_default_branch(tmp_path) == ""
+            lambda args, **kw: FakeProc(
+                rc=128, stdout="ref: refs/heads/m\tHEAD\n%s\tHEAD\n" % ("a" * 40)))
+        assert gitutil.remote_default_branch(tmp_path) == ("", "")
 
     @pytest.mark.parametrize("have", [
         "+refs/heads/main:refs/remotes/origin/main\n",
@@ -767,16 +768,35 @@ class TestPullFollowsTheDefaultBranch:
         def rec(args, **kw):
             calls.append(args)
             if "ls-remote" in args:
-                return FakeProc(stdout="ref: refs/heads/main\tHEAD\n")
+                return FakeProc(stdout="ref: refs/heads/main\tHEAD\n"
+                                       "%s\tHEAD\n" % ("c" * 40))
             return FakeProc(stdout=have)
         monkeypatch.setattr("boost_cli.core.gitutil.run", rec)
-        assert gitutil.follow_default_branch(tmp_path) == "main"
+        assert gitutil.follow_default_branch(tmp_path) == ("main", "c" * 40,
+                                                           True)
         assert not any("--replace-all" in a for a in calls)
 
+    def test_rewrites_a_refspec_that_names_another_branch(self, tmp_path,
+                                                          monkeypatch):
+        calls = []
+
+        def rec(args, **kw):
+            calls.append(args)
+            if "ls-remote" in args:
+                return FakeProc(stdout="ref: refs/heads/main\tHEAD\n")
+            return FakeProc(stdout="+refs/heads/master:refs/remotes/origin/master\n")
+        monkeypatch.setattr("boost_cli.core.gitutil.run", rec)
+        assert gitutil.follow_default_branch(tmp_path) == ("main", "", False)
+        assert calls[-1] == ["-C", str(tmp_path), "config", "--replace-all",
+                             "remote.origin.fetch",
+                             "+refs/heads/main:refs/remotes/origin/main"]
+
+    @pytest.mark.parametrize("stdout", ["", "%s\tHEAD\n" % ("a" * 40)])
     def test_no_refspec_change_when_the_remote_names_no_branch(
-            self, tmp_path, monkeypatch):
-        calls = _record_run(monkeypatch, stdout="")
-        assert gitutil.follow_default_branch(tmp_path) == ""
+            self, tmp_path, monkeypatch, stdout):
+        calls = _record_run(monkeypatch, stdout=stdout)
+        assert gitutil.follow_default_branch(tmp_path) == (
+            "", stdout[:40], False)
         assert [a[2] for a, _ in calls] == ["ls-remote"]
 
     def test_pull_without_a_named_branch_leaves_origin_head(self, tmp_path,
