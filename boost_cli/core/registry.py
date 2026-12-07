@@ -263,6 +263,19 @@ def is_url(spec: str) -> bool:
     return spec.startswith("git@") or bool(_SCHEME.match(spec))
 
 
+def local_path(spec: str) -> Path:
+    """The local path a `boost import` spec names.
+
+    A `file://` URL of this machine is its path, as :func:`parse_spec` reads
+    it for `boost tap`: `boost import file:///x` said "no such directory"
+    for a directory the same spelling taps. Anything else is the spec
+    expanded (``~``, ``$HOME``); a `file://` URL of another host stays as
+    typed, and is no directory here.
+    """
+    local = _file_url_path(spec)
+    return local if local is not None else paths.expand(spec)
+
+
 def _file_url_path(spec: str) -> Path | None:
     """The local path a `file://` spec names, or None if it names none.
 

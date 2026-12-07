@@ -3071,7 +3071,11 @@ def cmd_reinstall(argv: list[str]) -> int:
             src = store.local_source_dir(lk)
             url = str(lk.get("source_url") or "")
             if src is None and not url:
-                out.warn("%s: local source %s is gone — skipped"
+                # The way back for a source that moved: an import of the new
+                # path re-points the row. No -y here: that import asks before
+                # it replaces the only copy, and the question is the point.
+                out.warn("%s: local source %s is gone — skipped; moved it? "
+                         "`boost import <new path>` re-points it"
                          % (name, _tilde(str(lk.get("source_dir") or ""))), stream=sys.stderr)
                 failed += 1
                 continue
@@ -3349,6 +3353,15 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
         except OSError as e:
             raise BoostError("cannot read %s: %s" % (shown, e.strerror or e)) from e
         except UnicodeDecodeError as e:
+            # Asked only once the bytes are known not to be text: a pipe
+            # (`<(…)`) is read once, and a sniff first would empty it.
+            fmt = archive.export_archive_format(path)
+            if fmt is not None:
+                raise BoostError(
+                    "%s is a boost export archive, not a Boostfile" % shown,
+                    hint="extract it first (`%s`), then `boost bundle install "
+                         "DIR/Boostfile`"
+                         % archive.extract_command(str(path), fmt)) from None
             raise BoostError("%s is not UTF-8 text (byte %d)" % (shown, e.start),
                              hint="save the Boostfile as UTF-8") from None
     # A Boostfile saved by a Windows editor opens with a BOM, which glued itself
@@ -3697,12 +3710,34 @@ def cmd_import(argv: list[str]) -> int:
         with store.cloned_source(args.source) as remote:
             return _import_root(remote.root, args.name, args.all, only,
                                 args.source, remote=remote, yes=args.yes)
-    root = paths.expand(args.source)
+    # A `file://` URL of this machine is its directory, as `boost tap` reads it.
+    root = registry.local_path(args.source)
+    if root.is_file():
+        raise _import_file_error(root, args.source)
     if not root.is_dir():
         raise BoostError("no such directory: %s" % args.source,
                         hint="pass a local path or a git URL")
     return _import_root(root, args.name, args.all, only, args.source,
                         yes=args.yes)
+
+
+def _import_file_error(path: Path, shown: str) -> BoostError:
+    """Why `boost import` will not read the file at ``path``, and what will.
+
+    It said "no such directory" for a file that exists. An archive `boost
+    export` wrote is named as one, with both ways back in: its Boostfile
+    reinstalls each skill from its tap, an import records them as local.
+    """
+    fmt = archive.export_archive_format(path)
+    if fmt is None:
+        return BoostError("%s is a file, not a directory" % shown,
+                          hint="pass the skill's directory or a git URL")
+    return BoostError(
+        "%s is a boost export archive — boost import takes a directory or a "
+        "git URL" % shown,
+        hint="extract it (`%s`), then `boost bundle install DIR/Boostfile` "
+             "(keeps each skill's tap) or `boost import DIR --all` (records "
+             "them as local)" % archive.extract_command(str(path), fmt))
 
 
 def _warn_import(res: store.InstallResult, narrowed: bool) -> None:
@@ -3736,11 +3771,15 @@ def _import_root(root: Path, name: str | None, do_all: bool,
         """Ask before an import overwrites a skill that has no other copy."""
         only_copies = [n for d, r in dirs
                        if store.replaces_only_copy(n := store.import_name(d, r), d)]
-        if not only_copies:
+        if not only_copies or yes:
             return True
-        if yes or out.confirm("the store holds the only copy of %s, and importing "
-                       "replaces it for good — continue?"
-                       % ", ".join(only_copies)):
+        what = ("the store holds the only copy of %s, and importing replaces "
+                "it for good" % ", ".join(only_copies))
+        if not (out.stdin_is_tty() or typedvalue.env_flag("BOOST_ASSUME_YES")):
+            # Off a TTY confirm declines without showing its question, and
+            # names only the -y that answers it: say what is being declined.
+            out.warn(what, stream=sys.stderr, wrap=True)
+        if out.confirm(what + " — continue?"):
             return True
         out.info("cancelled")
         return False
@@ -3781,24 +3820,29 @@ def _import_root(root: Path, name: str | None, do_all: bool,
     def dir_of(e: dict) -> Path:
         return root if e["rel_dir"] == "." else root / e["rel_dir"]
 
+    # A slugged name (`café-helper` listed as `cafe-helper`) installs as the
+    # slug the listing printed, at each of the three ways in below.
     if len(entries) == 1:
-        return one(dir_of(entries[0]), rename=name)
+        return one(dir_of(entries[0]),
+                   rename=name or store.slugged_rename(entries[0]))
     if name and not do_all:
         picks = [e for e in entries if e["name"] == name]
         if not picks:
             raise BoostError("no skill named %r in %s" % (name, display),
                             hint="available: %s" % ", ".join(e["name"] for e in entries))
-        return one(dir_of(picks[0]))
+        return one(dir_of(picks[0]), rename=store.slugged_rename(picks[0]))
     if do_all:
         # One refused skill must not abandon the rest: same contract as a
         # multi-skill `boost install`, which warns per item and still reports a
         # summary (test_multi_policy_block_rc1_others_install).
-        if not replacing([(dir_of(e), None) for e in entries]):
+        if not replacing([(dir_of(e), store.slugged_rename(e)) for e in entries]):
             return 1
         imported, refused = 0, 0
         for e in entries:
             try:
-                res = store.install_from_path(dir_of(e), only_agents=only,
+                res = store.install_from_path(dir_of(e),
+                                              name=store.slugged_rename(e),
+                                              only_agents=only,
                                               remote=remote)
             except BoostError as err:
                 out.warn("%s: %s" % (e["name"], err.message))
@@ -4298,13 +4342,18 @@ def cmd_export(argv: list[str]) -> int:
         chosen[name] = entry
         sources[name] = store.skill_store_dir(name)
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    use_zip, format_warning = archive.resolve_export_format(args.out, args.zip)
+    # Length first: the is_dir() below is the first stat of a path the user
+    # typed, and an over-long one raised ENAMETOOLONG out of it.
+    target = (util.check_path_length(paths.expand(args.out), what="-o path")
+              if args.out else None)
+    # A directory is where the archive goes (`cp f dir/`), and its name is no
+    # file suffix to read the format from.
+    into_dir = target is not None and target.is_dir()
+    use_zip, format_warning = archive.resolve_export_format(
+        None if into_dir else args.out, args.zip)
     if format_warning:
         out.warn(format_warning)
-    ext = ".zip" if use_zip else ".tar.gz"
-    dest = util.check_path_length(
-        paths.expand(args.out) if args.out else Path(
-            "boost-skills-%s%s" % (stamp, ext)), what="-o path")
+    dest = archive.export_path(target, stamp, use_zip)
     if dest.exists() and not args.force:
         raise BoostError("%s already exists" % _tilde(dest),
                         hint="pass --force to overwrite, or choose a "

@@ -7763,6 +7763,22 @@ def import_name(src_dir: Path, name: str | None = None) -> str:
     return name or util.frontmatter_name(_import_meta(src_dir), Path(src_dir).name)
 
 
+def slugged_rename(entry: dict) -> str | None:
+    """The rename `boost import` passes for a skill ``catalog.scan_dir`` found.
+
+    The scan slugs a frontmatter name that is not a safe path component
+    (``café-helper`` -> ``cafe-helper``), and the multi-skill listing prints
+    that slug — so it is the name a user picks. :func:`install_from_path`
+    reads the raw name again and refused it as invalid, under ``--name`` and
+    ``--all`` alike, though a tap installs the same skill as its slug. An
+    entry carrying ``original_name`` therefore passes its slug through, as
+    ``boost import DIR --name`` does for one dir. None otherwise: the
+    frontmatter decides, and an unnamed skill's copy is not stamped with a
+    ``name:`` it never had.
+    """
+    return entry["name"] if entry.get("original_name") else None
+
+
 def replaces_only_copy(name: str, src_dir: Path) -> bool:
     """Whether installing ``src_dir`` as ``name`` overwrites the only copy of it.
 

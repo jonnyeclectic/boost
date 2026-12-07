@@ -3,11 +3,13 @@
 """Unit tests: boost_cli/core/archive.py — export archive-format helpers."""
 from __future__ import annotations
 
+import io
 import stat
 import tarfile
 import zipfile
+from pathlib import Path
 
-from boost_cli.core import archive
+from boost_cli.core import archive, util
 
 
 class TestResolveExportFormat:
@@ -85,3 +87,121 @@ class TestBoostfileZipinfo:
         mode = (zi.external_attr >> 16) & 0o777
         assert mode == 0o644
         assert stat.S_ISREG(zi.external_attr >> 16)
+
+
+class TestExportPath:
+    """Where `boost export` writes: OUT, the default name, or that name in OUT."""
+
+    def test_no_out_is_the_dated_tarball_in_the_cwd(self):
+        assert archive.export_path(None, "20261207", False) == Path(
+            "boost-skills-20261207.tar.gz")
+
+    def test_no_out_with_zip_is_the_dated_zip(self):
+        assert archive.export_path(None, "20261207", True) == Path(
+            "boost-skills-20261207.zip")
+
+    def test_an_out_that_is_not_a_directory_is_used_as_given(self, tmp_path):
+        out = tmp_path / "mine.bin"
+        assert archive.export_path(out, "20261207", True) == out
+        out.write_bytes(b"old")     # an existing file is overwritten, not entered
+        assert archive.export_path(out, "20261207", True) == out
+
+    def test_a_directory_out_holds_the_default_name(self, tmp_path):
+        # `-o d` of an existing dir was opened as the archive itself: "d
+        # already exists", then with --force "cannot write d: Is a directory".
+        assert archive.export_path(tmp_path, "20261207", False) == (
+            tmp_path / "boost-skills-20261207.tar.gz")
+        assert archive.export_path(tmp_path, "20261207", True) == (
+            tmp_path / "boost-skills-20261207.zip")
+
+
+def _tar(path, members):
+    with tarfile.open(str(path), "w:gz") as tf:
+        for name in members:
+            data = b"x\n"
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return path
+
+
+def _zip(path, members):
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in members:
+            zf.writestr(name, "x\n")
+    return path
+
+
+class TestExportArchiveFormat:
+    """Whether a file is an archive `boost export` wrote, and which kind."""
+
+    def test_a_tarball_led_by_a_boostfile_is_tar(self, tmp_path):
+        p = _tar(tmp_path / "exp.tar.gz", ["Boostfile", "alpha/SKILL.md"])
+        assert archive.export_archive_format(p) == "tar"
+
+    def test_a_tarball_whose_first_member_is_not_the_boostfile_is_not(
+            self, tmp_path):
+        p = _tar(tmp_path / "x.tar.gz", ["alpha/SKILL.md", "Boostfile"])
+        assert archive.export_archive_format(p) is None
+
+    def test_a_nested_boostfile_does_not_count(self, tmp_path):
+        p = _tar(tmp_path / "x.tar.gz", ["sub/Boostfile"])
+        assert archive.export_archive_format(p) is None
+
+    def test_an_empty_tarball_is_not(self, tmp_path):
+        p = _tar(tmp_path / "x.tar.gz", [])
+        assert archive.export_archive_format(p) is None
+
+    def test_a_zip_holding_a_boostfile_is_zip(self, tmp_path):
+        p = _zip(tmp_path / "exp.zip", ["Boostfile", "alpha/SKILL.md"])
+        assert archive.export_archive_format(p) == "zip"
+
+    def test_a_zip_without_a_boostfile_is_not(self, tmp_path):
+        p = _zip(tmp_path / "x.zip", ["alpha/SKILL.md"])
+        assert archive.export_archive_format(p) is None
+
+    def test_a_text_file_is_not(self, tmp_path):
+        p = tmp_path / "Boostfile"
+        p.write_text("skill fx:alpha\n" * 100, encoding="utf-8")
+        assert archive.export_archive_format(p) is None
+
+    def test_a_truncated_tarball_is_not_and_does_not_raise(self, tmp_path):
+        whole = _tar(tmp_path / "w.tar.gz", ["Boostfile"]).read_bytes()
+        p = tmp_path / "cut.tar.gz"
+        p.write_bytes(whole[:20])
+        assert archive.export_archive_format(p) is None
+
+    def test_a_corrupt_zip_is_not_and_does_not_raise(self, tmp_path):
+        whole = bytearray(_zip(tmp_path / "w.zip", ["Boostfile"]).read_bytes())
+        # The end record survives, so is_zipfile says yes; the central
+        # directory it points at does not, so opening it raises BadZipFile.
+        start = int.from_bytes(whole[-22:][16:20], "little")
+        whole[start:start + 4] = b"\0\0\0\0"
+        p = tmp_path / "bad.zip"
+        p.write_bytes(bytes(whole))
+        assert zipfile.is_zipfile(p)
+        assert archive.export_archive_format(p) is None
+
+    def test_a_missing_path_and_a_directory_are_not(self, tmp_path):
+        assert archive.export_archive_format(tmp_path / "gone.tar.gz") is None
+        assert archive.export_archive_format(tmp_path) is None
+
+
+class TestExtractCommand:
+    """The shell line that unpacks an export archive into DIR."""
+
+    def test_tar(self):
+        assert archive.extract_command("exp.tar.gz", "tar") == (
+            "mkdir DIR && tar -xzf exp.tar.gz -C DIR")
+
+    def test_zip(self):
+        assert archive.extract_command("exp.zip", "zip") == (
+            "unzip exp.zip -d DIR")
+
+    def test_the_path_is_quoted_for_the_shell(self):
+        quoted = util.shell_arg("my exp.zip")
+        assert quoted != "my exp.zip"
+        assert archive.extract_command("my exp.zip", "zip") == (
+            "unzip %s -d DIR" % quoted)
+        assert archive.extract_command("my exp.zip", "tar") == (
+            "mkdir DIR && tar -xzf %s -C DIR" % quoted)
