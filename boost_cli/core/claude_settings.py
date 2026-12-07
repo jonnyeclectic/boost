@@ -58,6 +58,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from ..errors import BoostError
 from . import hookhost, jsonstate, mcphost, output, paths, scopes, util
@@ -191,7 +192,7 @@ def _history_dir() -> Path:
 
 
 def load(scope: str, project_dir: Path | None = None,
-         host: str = hookhost.CLAUDE) -> dict:
+         host: str = hookhost.CLAUDE, quiet: bool = False) -> dict:
     """Parse a scope's settings.json ({} if missing or corrupt).
 
     A file that exists but fails to parse is warned about by name: it stays
@@ -199,6 +200,11 @@ def load(scope: str, project_dir: Path | None = None,
     scope's *whole* settings from here on, so silently swallowing the error
     is how a hooks-only settings.json used to eat the user's `permissions`
     and `model` keys on the next `hooks add`.
+
+    ``quiet`` drops that warning, for a reader that only looks and is not
+    about to write: :func:`elsewhere` reads every host's files to point a
+    missed remove at the right one, and "the next write here replaces its
+    contents" said of a file that command never writes is false.
 
     Project scope with no project (standing in ``$HOME``) reads as ``{}``
     rather than raising from :func:`settings_path`: the only file there is the
@@ -210,7 +216,7 @@ def load(scope: str, project_dir: Path | None = None,
         return {}
     p = settings_path(scope, project_dir, host)
     data, err = jsonstate.read_object(p, jsonc=hookhost.jsonc(host))
-    if err:
+    if err and not quiet:
         output.warn(
             "%s — reading as empty; the file is left on disk but the next "
             "write here replaces its contents (a snapshot lands in %s "
@@ -725,30 +731,65 @@ def list_all_hooks(scope: str | None = None,
             for row in list_hooks(scope, project_dir, hs)]
 
 
+class Place(NamedTuple):
+    """One place :func:`elsewhere` points a missed by-name remove at."""
+
+    host: str
+    scope: str
+    #: ``None`` when re-running with the same EVENT (or none) and this
+    #: place's ``--host``/``--scope`` finds the hook; otherwise the event it
+    #: is under, which the re-run has to name instead.
+    event: str | None
+    #: The file is outside boost's ``$HOME`` (:func:`escaping_path`), where a
+    #: remove is refused unless it passes ``--force``.
+    force: bool
+
+
 def elsewhere(name: str, host: str, scope: str, event: str | None = None,
-              project_dir: Path | None = None) -> list[tuple[str, str]]:
+              project_dir: Path | None = None) -> list[Place]:
     """Where a by-name remove that missed in ``host``/``scope`` should look.
 
     ``hooks remove -n NAME`` searches one host and one scope, and a miss used
     to say only "no boost hook named …" while ``hooks list`` showed the hook
-    under another host. This is every ``(host, scope)`` pair, in
-    :func:`list_all_hooks` order and once each, holding a boost hook named
-    ``name`` — except the pair just searched, since offering back the flags
-    that missed is no help.
+    under another host. This is every place holding a boost hook named
+    ``name``, in :func:`list_all_hooks` order.
 
     ``event`` is the EVENT the user typed, if any. The re-run sends it again,
-    and each host spells it its own way, so a pair counts only when
-    ``translate`` turns it into that hook's event: a ``Stop`` hook is not
-    where ``hooks remove PreToolUse`` would find anything.
+    and each host spells it its own way, so a place where ``translate`` turns
+    it into an event holding the hook is one :class:`Place` with ``event``
+    ``None``. A place holding the name only under *other* events gets one
+    :class:`Place` per such event, naming it — the same place just searched
+    included, since a remove given an EVENT looked under nothing else there.
+    Such an event counts only if its host spells it back as itself (a
+    hand-written Codex ``Notification`` hook is reachable by no ``hooks
+    remove EVENT``), because the hint built from it must be a command that
+    works.
+
+    With no ``event`` the searched place is not read at all: the remove that
+    missed just read it and found the name under no event, and reading it
+    again repeated any warning that read printed. Every read here is quiet
+    (:func:`load`): it only looks, and a file another host owns is not one
+    this command is about to replace.
     """
     name = name.strip()
-    found: list[tuple[str, str]] = []
-    for row in list_all_hooks(None, project_dir):
-        where = (row["host"], row["scope"])
-        if row["name"] != name or where == (host, scope) or where in found:
-            continue
-        if event is not None and \
-                hookhost.translate(row["host"], event) != row["event"]:
-            continue
-        found.append(where)
+    found: list[Place] = []
+    readable = _readable_scopes(None, project_dir)
+    for hs in hookhost.hosts():
+        for sc in readable:
+            searched = (hs, sc) == (host, scope)
+            if searched and event is None:
+                continue
+            held = list(dict.fromkeys(
+                ev for ev, block in _blocks(load(sc, project_dir, hs,
+                                                 quiet=True))
+                if any(_owned(h, name) for h in _entries(block))))
+            if not held:
+                continue
+            force = escaping_path(sc, hs, project_dir) is not None
+            want = None if event is None else hookhost.translate(hs, event)
+            if not searched and (event is None or want in held):
+                found.append(Place(hs, sc, None, force))
+                continue
+            found.extend(Place(hs, sc, ev, force) for ev in held
+                         if ev != want and hookhost.translate(hs, ev) == ev)
     return found
