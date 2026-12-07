@@ -1,6 +1,6 @@
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""One command's lock writes never evict the lock as it was before it.
+"""One command's own lock writes do not crowd out the lock as it was before it.
 
 `lockfile.write` snapshots the lock before every write and prunes history to
 the newest ``HISTORY_KEEP``. A command writes the lock once per item, so
@@ -134,6 +134,17 @@ class TestOneInvocation:
         hist = _history()
         assert [len(h["skills"]) for h in hist] == [3, 4, 5, 11, 12]
         assert [h["id"] for h in hist[:3]] == ids[2:]
+
+    def test_a_deep_first_snapshot_pruned_early_stays_pruned(
+            self, sandbox, clock, keep):
+        # The first snapshot went at the second write, as in base; once the
+        # command's own snapshots fill history there is nothing to protect,
+        # and the newest KEEP stay.
+        _seed(KEEP)
+        ids = [h["id"] for h in lockfile.history_list()]
+        lockfile.restore(ids[0])
+        _run(10, KEEP + 2)
+        assert [len(h["skills"]) for h in _history()] == [12, 13, 14, 15, 16]
 
     def test_one_foreign_entry_among_the_kept_prunes_as_before(
             self, sandbox, clock, keep):

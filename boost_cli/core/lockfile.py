@@ -813,7 +813,11 @@ def same_content(a: dict, b: dict) -> bool | None:
     """Whether two rows record the same installed bytes, by ``sha256``.
 
     None when either row records no digest (an older lock or profile): that
-    is no evidence either way, and two absences are never a match.
+    is no evidence either way, and two absences are never a match. False
+    means only that the strings differ: a row from before hashing ignored
+    line endings holds the raw-byte digest and a newer one the normalized
+    digest of the same bytes, so a caller may let True clear a difference
+    but never let False make one.
     """
     x, y = a.get("sha256"), b.get("sha256")
     if not (x and y):
