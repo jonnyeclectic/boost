@@ -788,16 +788,38 @@ def row_differences(recorded: dict, current: dict) -> dict[str, tuple]:
     bumping its version, is a different state, and `replay show` called it
     "matches" while comparing versions alone. A ``commit`` or ``sha256`` one
     side does not record (an older lock) is no evidence either way.
+
+    Equal ``sha256`` on both rows settles ``commit``: it is the tap's HEAD at
+    install, so a reinstall after an upstream commit that touched other files
+    records a new one over the same bytes. A ``commit_pin`` on either row
+    keeps the commit a difference, since the pin holds the commit itself.
     """
+    same_bytes = (same_content(recorded, current)
+                  and not (recorded.get("commit_pin")
+                           or current.get("commit_pin")))
     diffs: dict[str, tuple] = {}
     for field in CONTENT_FIELDS + HOLD_FIELDS:
         want = _row_value(field, recorded.get(field))
         have = _row_value(field, current.get(field))
         if field in ("commit", "sha256") and not (want and have):
             continue
+        if field == "commit" and same_bytes:
+            continue
         if want != have:
             diffs[field] = (want, have)
     return diffs
+
+
+def same_content(a: dict, b: dict) -> bool | None:
+    """Whether two rows record the same installed bytes, by ``sha256``.
+
+    None when either row records no digest (an older lock or profile): that
+    is no evidence either way, and two absences are never a match.
+    """
+    x, y = a.get("sha256"), b.get("sha256")
+    if not (x and y):
+        return None
+    return x == y
 
 
 def _history_files() -> list:

@@ -784,9 +784,10 @@ class TestProfile:
         assert data[0]["name"] == "daily" and data[0]["skills"] == 1
         r = boost("profile", "show", "daily", "--json")
         prof = json.loads(r.out)
+        row = lockfile.get_skill("brainstorming")
         assert prof["skills"]["brainstorming"] == {
             "tap": "fixture-tap", "version": "1.4.0",
-            "commit": lockfile.get_skill("brainstorming")["commit"]}
+            "commit": row["commit"], "sha256": row["sha256"]}
         assert prof["user"] == USER
 
     def test_save_json(self, boost, installed):
@@ -1140,11 +1141,63 @@ class TestProfileRestoresWhatItSaved:
 
         def move(row):
             row["commit"] = "f" * 40
+            row["sha256"] = "e" * 64
         lockfile.update_skill("brainstorming", move)
         r = boost("profile", "diff", "p1")
         assert "~ brainstorming  (commit differs)" in r.out
         assert json.loads(boost("profile", "diff", "p1", "--json").out)[
             "changed"] == ["brainstorming"]
+
+    def test_new_bytes_at_the_same_commit_are_a_difference(
+            self, boost, installed):
+        boost("profile", "save", "p1")
+        lockfile.update_skill("brainstorming",
+                              lambda row: row.update(sha256="e" * 64))
+        assert "~ brainstorming  (content differs)" in boost(
+            "profile", "diff", "p1").out
+
+    def test_a_profile_without_digests_still_compares_commits(
+            self, boost, installed):
+        # Saved before profiles recorded sha256: the commit is all it has.
+        boost("profile", "save", "p1")
+        path = paths.profiles_dir() / "p1.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["skills"]["brainstorming"]["sha256"] == (
+            lockfile.get_skill("brainstorming")["sha256"])
+        del data["skills"]["brainstorming"]["sha256"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        lockfile.update_skill("brainstorming",
+                              lambda row: row.update(commit="f" * 40))
+        assert "~ brainstorming  (commit differs)" in boost(
+            "profile", "diff", "p1").out
+
+    def test_a_tap_that_moved_for_other_skills_is_no_difference(
+            self, boost, fixture_tap_src, tmp_path):
+        # `commit` is the tap's HEAD at install: a reinstall after a commit
+        # that touched only another skill records a new one over the same
+        # bytes, and `use` and `diff` called that drift forever.
+        src = tmp_path / "moving-tap"
+        shutil.copytree(fixture_tap_src, src)
+        boost("tap", src)
+        boost("install", "tdd-workflow", "commit-messages")
+        saved = lockfile.get_skill("tdd-workflow")
+        boost("profile", "save", "p1")
+        boost("uninstall", "tdd-workflow")
+        md = src / "skills" / "brainstorming" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nMore.\n",
+                      encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "commit", "-aqm", "other"],
+                       check=True, capture_output=True)
+        boost("update")
+
+        r = boost("profile", "use", "p1")
+        now = lockfile.get_skill("tdd-workflow")
+        assert now["commit"] != saved["commit"]
+        assert now["sha256"] == saved["sha256"]
+        assert "differs" not in r.out
+        assert "switched to profile p1" in r.out
+        assert "current setup matches profile p1" in boost(
+            "profile", "diff", "p1").out
 
     def test_an_older_profile_without_the_new_fields_still_switches(
             self, boost, installed):
@@ -1860,6 +1913,36 @@ class TestReplay:
             "replay", "show", snap_id).out
         assert "already at this snapshot — nothing to do" in boost(
             "replay", "rollback", snap_id).out
+
+    def test_a_tap_that_moved_for_other_files_is_no_difference(
+            self, boost, tick_clock, fixture_tap_src, tmp_path):
+        # Restored from a tap whose HEAD moved for a README: same bytes, new
+        # commit. Rollback said "still differing", exited 1, and never
+        # converged.
+        src = tmp_path / "moving-tap"
+        shutil.copytree(fixture_tap_src, src)
+        boost("tap", src)
+        boost("install", "tdd-workflow", "commit-messages")
+        boost("uninstall", "commit-messages")
+        snap_id = lockfile.history_list()[-1]["id"]   # before the uninstall
+        recorded = lockfile.history_read(snap_id)["skills"]["commit-messages"]
+        readme = src / "README.md"
+        readme.write_text(readme.read_text(encoding="utf-8") + "# v4\n",
+                          encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "commit", "-aqm", "v4 readme"],
+                       check=True, capture_output=True)
+        boost("update")
+
+        r = boost("replay", "rollback", snap_id, "-y")
+        row = lockfile.get_skill("commit-messages")
+        assert row["commit"] != recorded["commit"]
+        assert row["sha256"] == recorded["sha256"]
+        assert "differs" not in r.out
+        assert "rollback to %s complete" % snap_id in r.out
+        assert "already at this snapshot — nothing to do" in boost(
+            "replay", "rollback", snap_id).out
+        assert "current state matches this snapshot" in boost(
+            "replay", "show", snap_id).out
 
     def test_rollback_reapplies_a_released_pin_json(self, boost, tapped,
                                                     tick_clock):

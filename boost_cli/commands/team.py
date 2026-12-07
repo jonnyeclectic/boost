@@ -363,14 +363,17 @@ def _profile_row(entry: dict) -> dict:
     """What a profile records about one installed skill.
 
     Tap and version, plus what ``profile use`` needs to put it back as it was
-    rather than merely present: the source ``commit`` it was installed at,
-    its agent scope (``only_agents``) and its version pin. Optional keys are
-    written only when set, so a profile without them reads as before.
+    rather than merely present: the source ``commit`` it was installed at and
+    the ``sha256`` of what that installed, its agent scope (``only_agents``)
+    and its version pin. Optional keys are written only when set, so a
+    profile without them reads as before.
     """
     row = {"tap": entry.get("tap", "local"),
            "version": entry.get("version", "0.0.0")}
     if entry.get("commit"):
         row["commit"] = entry["commit"]
+    if entry.get("sha256"):
+        row["sha256"] = entry["sha256"]
     if entry.get("only_agents") is not None:
         row["only_agents"] = list(entry["only_agents"])
     if entry.get("pinned"):
@@ -381,15 +384,23 @@ def _profile_row(entry: dict) -> dict:
 def _row_differs(saved: dict, entry: dict) -> str:
     """Why an installed ``entry`` is not the profile's ``saved`` row, or "".
 
-    A version first; failing that a recorded commit, since a tap that moved
-    can change a skill without bumping its version. A side that records no
-    commit (an older profile, a local import) is no evidence either way.
+    A version first; failing that the installed bytes when both sides record
+    a ``sha256``, and otherwise a recorded commit, since a tap that moved can
+    change a skill without bumping its version. The digest comes before the
+    commit because the commit is the tap's HEAD, which moves for other skills'
+    files too. A side that records neither (an older profile, a local
+    import) is no evidence either way.
     """
     if str(saved.get("version")) != str(entry.get("version")):
         return "version differs"
+    same = lockfile.same_content(saved, entry)
+    if same:
+        return ""
     have, want = entry.get("commit"), saved.get("commit")
     if have and want and have != want:
         return "commit differs"
+    if same is False:
+        return "content differs"
     return ""
 
 

@@ -887,3 +887,50 @@ class TestRowDifferences:
     def test_an_empty_commit_pin_is_no_pin(self):
         assert lockfile.row_differences(
             {**_ROW, "commit_pin": ""}, _ROW) == {}
+
+    def test_a_commit_moved_under_identical_bytes_is_no_difference(self):
+        # `commit` is the tap's HEAD at install, so a reinstall after an
+        # unrelated upstream commit records a new one over the same bytes:
+        # rollback called that "still differing" and exited 1 on every run.
+        assert lockfile.row_differences(_ROW, {**_ROW, "commit": "c2"}) == {}
+
+    def test_a_commit_move_with_new_bytes_still_differs(self):
+        assert lockfile.row_differences(
+            _ROW, {**_ROW, "commit": "c2", "sha256": "s2"}) == {
+            "commit": ("c1", "c2"), "sha256": ("s1", "s2")}
+
+    def test_without_a_digest_on_both_sides_the_commit_decides(self):
+        moved = {"version": "1.0.0", "commit": "c2", "sha256": "s1"}
+        assert lockfile.row_differences(
+            {"version": "1.0.0", "commit": "c1"}, moved) == {
+            "commit": ("c1", "c2")}
+        assert lockfile.row_differences(
+            _ROW, {"version": "1.0.0", "commit": "c2"}) == {
+            "commit": ("c1", "c2")}
+
+    @pytest.mark.parametrize("side", ["recorded", "current"])
+    def test_a_commit_pin_keeps_the_commit_a_difference(self, side):
+        # A commit pin is a hold on the commit itself: `boost verify` flags a
+        # row that moved off it, whatever its bytes.
+        pinned = {**_ROW, "commit_pin": "c1"}
+        moved = {**_ROW, "commit": "c2"}
+        if side == "recorded":
+            d = lockfile.row_differences(pinned, moved)
+        else:
+            d = lockfile.row_differences(moved, pinned)
+        assert d["commit"] in (("c1", "c2"), ("c2", "c1"))
+
+
+class TestSameContent:
+    def test_equal_digests_are_the_same_content(self):
+        assert lockfile.same_content({"sha256": "s1"}, {"sha256": "s1"}) is True
+
+    def test_different_digests_are_not(self):
+        assert lockfile.same_content({"sha256": "s1"}, {"sha256": "s2"}) is False
+
+    @pytest.mark.parametrize("a, b", [
+        ({}, {"sha256": "s1"}), ({"sha256": "s1"}, {}),
+        ({"sha256": ""}, {"sha256": ""}), ({}, {})])
+    def test_a_side_without_one_is_no_evidence(self, a, b):
+        # Two absences are never a match.
+        assert lockfile.same_content(a, b) is None
