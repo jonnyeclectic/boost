@@ -16,7 +16,7 @@ from datetime import datetime
 
 import pytest
 
-from boost_cli.core import agents, lockfile, paths, registry
+from boost_cli.core import agents, config, lockfile, paths, registry
 from boost_cli.core import logs as boost_logs
 
 
@@ -2799,6 +2799,24 @@ class TestHealth:
         sync_line = next(ln for ln in r.out.splitlines() if "last tap sync" in ln)
         assert "never" not in sync_line
         assert "ago" in sync_line
+
+    @pytest.mark.parametrize("name", ["claude-persona", "claude-personal"])
+    def test_a_long_agent_name_keeps_a_space_before_its_value(
+            self, boost, installed, name):
+        """`out.kv` pads a key to 14 columns and adds no separator, so a
+        14- or 15-character agent name (a second Claude profile is a common
+        one) ran into its count: `claude-personal16/16 ✓`. Only that row
+        widens; every other row keeps its column."""
+        assert len(name) in (14, 15)
+        cfg = config.load()
+        cfg["agents"][name] = {"dir": "~/.%s/skills" % name, "enabled": True}
+        config.save(cfg)
+        r = boost("health")
+        assert re.search(r"^  %s \d+/\d+ [✓!]$" % re.escape(name), r.out,
+                         re.MULTILINE), r.out
+        assert re.search(r"^  claude-code {3}\d+/\d+ ✓$", r.out, re.MULTILINE)
+        assert re.search(r"^  last tap sync \S", r.out, re.MULTILINE)
+        assert name in json.loads(boost("health", "--json").out)   # unchanged
 
     def test_last_tap_sync_is_never_before_anything_is_tapped(self, boost,
                                                               sandbox):
