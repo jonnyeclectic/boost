@@ -7529,6 +7529,30 @@ class TestAGeminiAgentTheRepairCannotFixIsNotWritten:
         assert lockfile.get_workflow("Context7-Expert")["declined"] == [
             {"agent": "gemini", "slot": "agents", "reason": why}]
 
+    def test_doctor_and_info_read_the_rows_of_agents_boost_writes(self, tap):
+        store.install(self._entry(tap))
+        rec = lockfile.get_workflow("mcp")
+        assert store.live_declined_rows(rec) == [
+            {"agent": "gemini", "slot": "agents", "reason": self.WHY}]
+        # Disabled since: reinstall would not try gemini, so a line naming it
+        # would repeat forever with a remedy that cannot clear it.
+        cfg = config.load()
+        cfg["agents"]["gemini"]["enabled"] = False
+        config.save(cfg)
+        assert store.live_declined_rows(rec) == []
+        assert store.live_declined_rows({}) == []
+        # Asked of the workflow write set: windsurf takes rules, no workflow.
+        assert agents.materialization_is_written("rule", None, "windsurf")
+        assert store.live_declined_rows({"declined": [
+            {"agent": "windsurf", "slot": "agents", "reason": "r"}]}) == []
+
+    def test_the_doctor_line_names_the_reason_and_the_remedy(self):
+        assert store.declined_line(
+            "mcp", {"agent": "gemini", "slot": "agents", "reason": self.WHY}) == (
+            "workflow mcp not written for gemini: mcp grants "
+            "`mcp__github__create_issue`, which Gemini has no tool for — fix "
+            "it in the tap, then `boost reinstall mcp`")
+
 
 class TestNamespacedCommandsInstallSideBySide:
     """``commands/frontend/test.md`` and ``commands/backend/test.md`` used to

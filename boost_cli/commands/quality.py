@@ -1398,9 +1398,19 @@ def cmd_doctor(argv):
                 % (name, agent, store.stale_copy_reason(entry, agent)),
                 wrap=True)
             mat_issues += 1
+    # A note, not an issue: the agent rejects the tap's own file at load, and
+    # no boost command can change that, so counting it would hold doctor at an
+    # issue only the tap's author can clear. Install said it once; this is
+    # every run after. Its items are left out of "fully materialized" below.
+    declined: set[str] = set()
+    for name, entry in sorted(workflows.items()):
+        for decline in store.live_declined_rows(entry):
+            rep.note("declined-agents", store.declined_line(name, decline),
+                     wrap=True)
+            declined.add(name)
     # A note, not an issue: the workflow works for every agent with a workflow
     # format. Only an agent that reads skills alone (Codex) misses it.
-    unreached = store.workflows_without_skill_copy() if agents_ok else []
+    unreached =store.workflows_without_skill_copy() if agents_ok else []
     if unreached:
         rep.note("workflows-as-skills", _as_skill_note(unreached), wrap=True)
     # Said once, as a note rather than an issue: the row is there because the
@@ -1489,8 +1499,11 @@ def cmd_doctor(argv):
         # materialized for every agent boost writes" is trivially true of an
         # item whose write set is empty, so counting it there is what made
         # the count true as worded and false as read.
+        # A workflow an agent declined is short of that agent, by the
+        # agent's own load-time rule, so it is not counted either.
         n_rules = len(rules) - sum(1 for k, _n in nowhere if k == "rule")
-        n_flows = len(workflows) - sum(1 for k, _n in nowhere if k == "workflow")
+        n_flows = len(set(workflows) - declined
+                      - {n for k, n in nowhere if k == "workflow"})
         rep.ok("rules-workflows", "%d rule%s and %d workflow%s fully materialized%s"
                % (n_rules, _s(n_rules), n_flows, _s(n_flows), note))
 

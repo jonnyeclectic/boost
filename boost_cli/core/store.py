@@ -6264,6 +6264,25 @@ def declined_rows(entry: dict | None) -> list[dict]:
             if isinstance(r, dict) and r.get("agent")]
 
 
+def live_declined_rows(entry: dict) -> list[dict]:
+    """:func:`declined_rows` for the agents boost still writes workflows for.
+
+    What `boost doctor` and `boost info` name. A row for an agent disabled
+    since is left out: a reinstall never tries that agent, so the record is
+    never cleared, and a line naming it would repeat its remedy forever.
+    """
+    return [r for r in declined_rows(entry)
+            if materialization_is_written("workflow", entry, r)]
+
+
+def declined_line(name: str, row: dict) -> str:
+    """`boost doctor`'s line for one :func:`declined_rows` row: the agent,
+    the reason install recorded, and the remedy install named."""
+    return ("workflow %s not written for %s: %s %s — fix it in the tap, then "
+            "`boost reinstall %s`" % (name, row.get("agent"), name,
+                                      row.get("reason"), name))
+
+
 def foreign_rows(entry: dict | None) -> list[dict]:
     """A workflow entry's ``foreign`` record: the agents it did not write
     because the user's own file held the path, as ``{agent, slot, path}``.
