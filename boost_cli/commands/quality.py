@@ -10,7 +10,6 @@ quarantine) live in commands/safety.py; shared helpers in commands/_common.py.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -639,30 +638,13 @@ def cmd_doctor(argv):
     # back empty and the verdict used to be "ready to set up", exit 0, on a
     # machine whose clones were all still on disk. Say what was lost instead.
     cfg_err = config.check()
-    if isinstance(cfg_err, jsonstate.Unreadable):
-        # Not corrupt: the bytes may be intact, so the fix is the permission,
-        # and re-adding taps is refused until it is made (config.save).
-        bad("config", "%s — boost is running on defaults, so no taps or "
-            "settings are read; %s. boost will not write config.json until "
-            "it can read it" % (cfg_err, jsonstate.read_remedy(
-                cfg_err, paths.tilde)), wrap=True)
-    elif cfg_err:
+    if cfg_err:
         # Each clone named with the command that re-adds it: "re-add your
         # taps" named none, though every clone's origin says where it came
-        # from.
-        clones = registry.unlisted_clones()
-        if clones:
-            unread = "the %d tap clone%s on disk %s not listed" % (
-                len(clones), _s(len(clones)),
-                "is" if len(clones) == 1 else "are")
-            re_add = "re-add %s with %s" % (
-                "it" if len(clones) == 1 else "them",
-                ", ".join(itertools.starmap(registry.readd_hint, clones)))
-        else:
-            unread, re_add = "no taps or settings are read", "re-add your taps"
-        bad("config", "%s — boost is running on defaults, so %s. Repair the "
-            "file, or %s; the next write moves the bad file to "
-            "config.json.corrupt" % (cfg_err, unread, re_add), wrap=True)
+        # from. An unreadable file names the permission instead: re-adding
+        # taps is refused until it is fixed (config.save). The sentence is
+        # shared with every "no taps configured" surface.
+        bad("config", registry.config_problem(cfg_err), wrap=True)
     # Parsed, but a tap row or agent the read leaves out: every other check
     # runs on the rest, and nothing else would name the one that is gone.
     for issue in config.shape_issues():
@@ -1966,6 +1948,9 @@ def cmd_lint(argv):
             # Label it with the name boost installs it under, not its dir.
             targets.append((util.lint_label(p), p))
         if not names or other_names:
+            # Only this branch reads the lock: a tap or a directory lints
+            # the same over a broken one.
+            _require_lock_integrity()
             targets += [(r.name, row_dir(r))
                         for r in _iter_installed_rows(other_names or None)]
     if not targets:
@@ -2132,6 +2117,9 @@ def cmd_test(argv):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
 
+    # As for `boost verify`: a lock that cannot be read over a populated store
+    # would iterate zero entries and pass the gate with nothing tested.
+    _require_lock_integrity()
     rows, failed_count = [], 0
     # The failed-check names, uncoloured. `rows` holds them wrapped in role()
     # escapes for the table, which is display, not data — a consumer parsing
@@ -2926,6 +2914,16 @@ def cmd_health(argv):
         if not args.json:
             out.kv(key, display)
 
+    # Not raised as `verify` does — this is a dashboard — but a lock that
+    # cannot be read hands every row below an empty skeleton, which read as
+    # "healthy" over a populated store. Same wording as the gates.
+    lock: dict[str, Any]
+    try:
+        _require_lock_integrity()
+        lock = {"ok": True, "error": None, "hint": None}
+    except BoostError as e:
+        lock = {"ok": False, "error": e.message, "hint": e.hint}
+
     # Skills-only used to be the whole dashboard, so a rule or workflow could
     # drift — or vanish from the store entirely — invisibly: the skills line
     # and the drift row below both only ever saw `_iter_installed()`. Walking
@@ -3036,7 +3034,7 @@ def cmd_health(argv):
     # the store dir is gone, the source is gone, no agent was ever written,
     # or the repo a `--local` row was installed into has been deleted. Leaving `unreachable` out would be the bug this status was
     # added for, wearing a new word.
-    attention = (bool(broken) or not coverage_ok
+    attention = (not lock["ok"] or bool(broken) or not coverage_ok
                  or drift_counts.get("store-missing", 0) > 0
                  or drift_counts.get("source-missing", 0) > 0
                  or drift_counts.get("unreachable", 0) > 0
@@ -3044,7 +3042,7 @@ def cmd_health(argv):
                  or journal.read_error() is not None
                  or not journal.rotation_healthy())
     if args.json:
-        print(json.dumps(data | {"ok": not attention,
+        print(json.dumps(data | {"lock": lock, "ok": not attention,
                                  "status": "needs attention" if attention
                                  else "healthy"}, indent=2))
     elif attention:
@@ -3126,6 +3124,11 @@ def cmd_trust(argv) -> int:
         # `trust add` offers. Restored, suppressed with the reason, and pinned
         # by tests/functional/test_tap_signing.py so it cannot be quietly
         # dropped a second time.
+        if args.json:
+            print(json.dumps(  # codeql[py/clear-text-logging-sensitive-data]
+                {"name": rec["name"], "fingerprint": rec["fingerprint"]},
+                indent=2))
+            return 0
         out.ok("trusted key %s (%s)"  # codeql[py/clear-text-logging-sensitive-data]
                % (rec["name"], rec["fingerprint"]))
         return 0
@@ -3137,6 +3140,9 @@ def cmd_trust(argv) -> int:
         if not provenance.remove_trusted_key(args.name):
             raise BoostError("no trusted key named %r" % args.name)
         journal.log("trust", args.name, op="remove-key")
+        if args.json:
+            print(json.dumps({"removed": args.name}, indent=2))
+            return 0
         out.ok("removed trusted key %s" % args.name)
         return 0
 
@@ -3194,8 +3200,11 @@ def cmd_trust(argv) -> int:
 
 
 def _result_json(tap_name: str, r: provenance.Result) -> dict:
+    # `detail` is the table's KEY / DETAIL text: the only explanation an
+    # invalid status gets, so a row without it leaves a script guessing.
     return {"tap": tap_name, "status": r.status, "key_name": r.key_name,
-            "fingerprint": r.fingerprint, "trusted_comment": r.trusted_comment}
+            "fingerprint": r.fingerprint, "trusted_comment": r.trusted_comment,
+            "detail": r.detail}
 
 
 def _print_provenance(results) -> None:

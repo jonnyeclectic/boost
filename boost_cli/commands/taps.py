@@ -584,7 +584,7 @@ def cmd_taps(argv) -> int:
     if not taps:
         print(out.empty_state(
             "no taps configured",
-            hint=config.setup_hint(),
+            hint=registry.empty_state_hint(),
             wrap=True))
         return 0
     # A pinned clone reads as its commit and a missing one as NOT_CLONED
@@ -722,14 +722,20 @@ def cmd_outdated(argv) -> int:
                         "ones too) and 0 if none is, like `git diff "
                         "--exit-code` — for gating CI")
     args = p.parse_args(argv)
+    # A corrupt lock reads as an empty one, which answered "everything up to
+    # date" at exit 0 — `--exit-code` passing a CI gate for the wrong reason.
+    # The repo's own lock too: a CI runner's HOME has no user lock at all.
+    integrity.require_readable_locks()
 
     results = []
     heads = {}  # tap name -> HEAD commit ("" when unknown)
     tap_memo: dict[str, registry.Tap | None] = {}
     # Read once and passed to every lookup: `find(name)` alone re-validates
     # every tap's cache per call, which over 308 installed skills and 460
-    # taps was a third of this command.
-    entries = catalog.all_entries()
+    # taps was a third of this command. Only the taps the lock rows name:
+    # every match is filtered to its row's own tap, and reading them all
+    # rescanned every stale cache on the machine after an upgrade.
+    entries = integrity.installed_tap_entries()
     # Both locks: a `--local` skill is recorded only in the repo's own, and
     # walking the user lock alone answered "everything up to date" in the
     # directory where `boost info` said the same skill had an update.

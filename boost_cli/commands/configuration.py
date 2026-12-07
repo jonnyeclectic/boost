@@ -64,7 +64,7 @@ from ..core import (
 from ..core import discovery as discovery_core
 from ..core import output as out
 from ..errors import AlreadyInstalled, BoostError
-from ._common import _s
+from ._common import _require_lock_integrity, _s
 
 _tilde = paths.tilde
 
@@ -271,6 +271,7 @@ def cmd_clean(argv) -> int:
             items.append((pth, ".DS_Store", pth.stat().st_size))
 
     declined = False
+    why: dict[str, str] = {}    # the decline's reason, in each --json document
     old_snaps: list[snapshot.Unit] = []
     if args.deep and paths.snapshots_dir().is_dir():
         # Counted and aged per snapshot — a tarball and its sidecar are one,
@@ -278,8 +279,8 @@ def cmd_clean(argv) -> int:
         old_snaps = snapshot.older_than(paths.snapshots_dir(),
                                         time.time() - 90 * 86400)
         # `quiet` under --json for the reason out.confirm documents: on a
-        # non-TTY decline it prints a bypass hint, which would land as a stray
-        # prose line ahead of the payload and stop it parsing.
+        # non-TTY decline its bypass hint goes to stderr, not as a stray prose
+        # line ahead of the payload that would stop it parsing.
         if old_snaps and not args.dry_run and not (args.yes or out.confirm(
                 "remove %d snapshot%s older than 90 days?"
                 % (len(old_snaps), _s(len(old_snaps))),
@@ -287,6 +288,7 @@ def cmd_clean(argv) -> int:
             if not args.json:
                 out.info("keeping old snapshots")
             declined = True
+            why = {"reason": out.decline_reason()}
             old_snaps = []
         for unit in old_snaps:
             items.extend((f, "old snapshot", size)
@@ -302,7 +304,7 @@ def cmd_clean(argv) -> int:
             print(json.dumps({"items": [], "count": 0, "bytes": 0,
                               "snapshots": 0,
                               "dry_run": args.dry_run, "removed": 0,
-                              "failed": [], "declined": declined,
+                              "failed": [], "declined": declined, **why,
                               "ok": not declined}, indent=2))
             return 1 if declined else 0
         if declined:
@@ -336,7 +338,7 @@ def cmd_clean(argv) -> int:
              "dry_run": False, "removed": removed,
              "failed": [{"path": str(pth), "error": err}
                         for pth, err in failures],
-             "declined": declined, "ok": not failures}, indent=2))
+             "declined": declined, **why, "ok": not failures}, indent=2))
         return 1 if failures else 0
     for pth, kind, _size in items:
         if pth in failed_errors:
@@ -759,6 +761,8 @@ def cmd_policy(argv) -> int:
         return 0
 
     # check
+    # Over a broken lock there was nothing to check, and the check passed.
+    _require_lock_integrity()
     pol = policy.load()
     everything = lockfile.all_installed()
     # The user lock's skills, plus the current project's: a skill installed
@@ -1441,7 +1445,7 @@ def cmd_schedule(argv) -> int:
     p.add_argument("--interval", choices=tuple(_INTERVALS), default=None,
                    help="how often to run `boost update` (default: 6h; enable only)")
     p.add_argument("--json", action="store_true",
-                   help="machine-readable output (status only)")
+                   help="machine-readable output")
     args = p.parse_args(argv)
     if args.interval is not None and args.action != "enable":
         p.error("--interval only applies to `schedule enable`")
@@ -1505,15 +1509,28 @@ def cmd_schedule(argv) -> int:
             out.dim("  enable with `boost schedule enable --interval 6h|12h|daily`", wrap=True)
         return 0
 
+    # enable/disable --json printed the lines below and no document. `facts`
+    # is what each branch did, beside the words: `scheduled` means what
+    # `schedule status` will then report; `warning` is the warn line's text.
+    facts: dict[str, object] = {"platform": sys.platform,
+                                "backend": "launchd" if darwin else "cron"}
+    warning: str | None = None
+    say = not args.json
+
     if args.action == "enable":
         args.interval = args.interval or "6h"
         seconds = _INTERVALS[args.interval]
         paths.ensure_dirs()
+        facts["interval"] = args.interval
         if darwin:
             plist = _plist_path()
             plist.parent.mkdir(parents=True, exist_ok=True)
             plist.write_text(_plist_body(shim, seconds), encoding="utf-8")
-            out.ok("wrote %s" % _tilde(plist))
+            # Absolute in the document, as every --json path is; `~` is for
+            # the human line below.
+            facts.update(scheduled=True, loaded=False, plist=str(plist))
+            if say:
+                out.ok("wrote %s" % _tilde(plist))
             try:
                 subprocess.run(["launchctl", "unload", str(plist)],
                                capture_output=True, text=True,
@@ -1523,19 +1540,26 @@ def cmd_schedule(argv) -> int:
                                       encoding="utf-8", errors="replace", timeout=30)
                 if proc.returncode != 0:
                     tail = (proc.stderr or "").strip().splitlines()
-                    out.warn("launchctl load failed: %s"
-                             % (tail[-1] if tail else "unknown error"))
-                    out.dim("  load it manually: launchctl load -w %s" % _tilde(plist))
+                    warning = ("launchctl load failed: %s"
+                               % (tail[-1] if tail else "unknown error"))
+                    if say:
+                        out.warn(warning)
+                        out.dim("  load it manually: launchctl load -w %s"
+                                % _tilde(plist))
                 else:
-                    out.ok("`boost update` scheduled every %s" % args.interval)
+                    facts["loaded"] = True
+                    if say:
+                        out.ok("`boost update` scheduled every %s" % args.interval)
             except (OSError, subprocess.TimeoutExpired):
-                out.warn("launchctl unavailable — the agent loads at next login")
+                warning = "launchctl unavailable — the agent loads at next login"
+                if say:
+                    out.warn(warning)
         else:
             lines = _crontab_lines()
             entry = _cron_entry(_CRON_SPECS[args.interval], shim)
+            facts.update(scheduled=False, entry=entry)
             if lines is None:
-                out.warn("crontab is not available — add this line yourself:")
-                out.info(entry)
+                warning = "crontab is not available — add this line yourself"
             else:
                 kept = [ln for ln in lines if not ln.rstrip().endswith(_CRON_MARK)]
                 try:
@@ -1546,11 +1570,19 @@ def cmd_schedule(argv) -> int:
                 except (OSError, subprocess.TimeoutExpired):
                     proc = None
                 if proc is None or proc.returncode != 0:
-                    out.warn("could not write crontab — add this line yourself:")
-                    out.info(entry)
+                    warning = "could not write crontab — add this line yourself"
                 else:
-                    out.ok("`boost update` scheduled every %s via cron" % args.interval)
+                    facts["scheduled"] = True
+                    if say:
+                        out.ok("`boost update` scheduled every %s via cron"
+                               % args.interval)
+            if say and warning:
+                out.warn(warning + ":")
+                out.info(entry)
         journal.log("schedule", "enable", interval=args.interval)
+        if args.json:
+            print(json.dumps(facts | ({"warning": warning} if warning else {}),
+                             indent=2))
         return 0
 
     # disable
@@ -1563,7 +1595,7 @@ def cmd_schedule(argv) -> int:
                                capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=30)
             except (OSError, subprocess.TimeoutExpired):
-                out.warn("launchctl unavailable — removed the plist only")
+                warning = "launchctl unavailable — removed the plist only"
             plist.unlink()
             removed = True
     else:
@@ -1580,10 +1612,17 @@ def cmd_schedule(argv) -> int:
                 except (OSError, subprocess.TimeoutExpired):
                     pass
                 if not removed:
-                    out.warn("could not rewrite crontab — remove the %s line yourself"
-                             % _CRON_MARK)
+                    warning = ("could not rewrite crontab — remove the %s line "
+                               "yourself" % _CRON_MARK)
     if removed:
         journal.log("schedule", "disable")
+    if args.json:
+        print(json.dumps(facts | {"removed": removed}
+                         | ({"warning": warning} if warning else {}), indent=2))
+        return 0
+    if warning:
+        out.warn(warning)
+    if removed:
         out.ok("automatic sync disabled")
     else:
         out.info("no schedule was configured")
@@ -1886,7 +1925,7 @@ def _tool_info(args: dict):
     name = mcp.str_arg(args, "name") or ""
     if not name.strip():
         return mcp.needs_name("boost_info"), True
-    name = catalog.addressable_qualified(name)
+    name = catalog.addressable_qualified(installplan.normalize_spec(name))
     path = mcp.str_arg(args, "path")
     # The resolver `boost info` uses: split a `tap:name`, hold the qualifier
     # against the installed record, and ask the project lock too. The unsplit
@@ -2001,7 +2040,7 @@ def _tool_read(args: dict):
     path = mcp.str_arg(args, "path")
     if not name.strip():
         return mcp.needs_name("boost_read"), True
-    name = catalog.addressable_qualified(name)
+    name = catalog.addressable_qualified(installplan.normalize_spec(name))
     if path:
         # A `path` names one tap copy, so that copy is what is served — even
         # when the other one is installed, or there would be no way to read
@@ -3112,6 +3151,34 @@ def _mcp_config(host: str) -> str:
                                                 str(paths.home())))
 
 
+def _replace_stale_registration(host: str, cmd, *,
+                                force: bool) -> tuple[str, str]:
+    """Turn an "already registered" into a fresh one when the entry is stale.
+
+    An older boost registered with ``no_proxy=*``, which switches off a user's
+    HTTPS_PROXY in the server. Claude Code keeps the old entry on a second
+    ``mcp add``, so upgrading and re-registering printed "nothing to do" and
+    left it there. Remove and add again, once, both through
+    :func:`_run_mcp_host` so the ``$HOME`` guard still applies. An entry
+    boost cannot read, or one without the retired pair, stays "already".
+    """
+    stale = mcphost.stale_registration(host, os.environ, paths.home())
+    if not stale:
+        return "already", ""
+    pairs = ", ".join("%s=%s" % (k, mcphost.RETIRED_LAUNCH_ENV[k])
+                      for k in stale)
+    out.info("%s's boost entry carries %s from an older boost, which turns "
+             "off HTTP(S)_PROXY for the server — replacing it"
+             % (mcphost.label(host), pairs), wrap=True)
+    rm = mcphost.argv(host, "unregister")
+    status, detail = _run_mcp_host(host, "unregister", rm, force=force)
+    if status != "ran":
+        return "failed", ("could not remove the entry carrying %s (%s); "
+                          "run `%s`, then the add below"
+                          % (pairs, detail or status, mcphost.shell_line(rm)))
+    return _run_mcp_host(host, "register", cmd, force=force)
+
+
 def _seed_catalog_for_mcp(force: bool) -> None:
     """Tap the recommended registries so the surface just registered can answer.
 
@@ -3492,6 +3559,9 @@ def cmd_mcp(argv) -> int:
         cmd = mcphost.argv(host, args.action, shim)
         status, detail = _run_mcp_host(host, args.action, cmd,
                                        force=args.force)
+        if status == "already":   # register only (classify_result)
+            status, detail = _replace_stale_registration(host, cmd,
+                                                         force=args.force)
         if status == "refused":
             # Collected like a failure, for the same reason: the next host is
             # a different config file and may well be inside this HOME.

@@ -1010,15 +1010,68 @@ def join_hints(*hints: str | None) -> str | None:
     return "; ".join(h for h in hints if h) or None
 
 
+#: ``owner/repo``, as :func:`installplan.untapped_repo` reads a qualifier
+#: (catalog cannot import installplan; a unit test holds the two to one
+#: answer).
+_REPO_QUALIFIER = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+#: A URL that points into a repository rather than at it (GitHub's and
+#: GitLab's ``/tree/<ref>/…`` and ``/blob/<ref>/…``): `boost tap` clones the
+#: string it is given, so echoing one back is a command that fails.
+_URL_INTO_REPO = re.compile(r"/(?:tree|blob)/")
+
+
+def _untapped_qualifier_hint(qualifier: str, bare: str) -> str | None:
+    """The tap step for ``owner/repo:name`` when no tap answers to it.
+
+    Only the qualified form, and only a repo-shaped qualifier: that can only
+    mean a repository, so the step is to tap it. Readers say so and stop —
+    `boost cat` and `boost info` must never clone — while `boost install`
+    offers the tap itself (``untapped_repo``).
+    """
+    if (not bare or not _REPO_QUALIFIER.fullmatch(qualifier)
+            or qualifier.split("/")[0] in (".", "..")):
+        return None
+    # The qualifier needs no quoting: the shape above admits only characters
+    # a shell reads literally. The bare name is whatever was typed.
+    return ("`boost tap %s` first, then run this again (`boost install %s` "
+            "offers to tap it for you)"
+            % (qualifier, util.shell_arg("%s:%s" % (qualifier, bare))))
+
+
+#: A repository URL with ``:item`` after its path, as ``tap:name`` spells it.
+#: The path is required, so a port (``https://host:8443/…``) and an scp-style
+#: ``git@host:owner/repo`` are not split: their ``:`` is followed by a ``/``.
+_URL_THEN_ITEM = re.compile(
+    r"((?:[A-Za-z][A-Za-z0-9+.-]*://[^/\s]+|git@[^:\s]+:)/?\S*?/\S+?)"
+    r":([^/:\s]+)")
+
+
+def _url_hint(url: str) -> str:
+    """The next step for a repository URL pasted where an item name goes.
+
+    `https://…/repo:skill` taps the URL before the ``:``; tapping the whole
+    string would clone a repository named ``repo:skill``.
+    """
+    split = _URL_THEN_ITEM.fullmatch(url)
+    if split:
+        url = split.group(1)
+    target = ("OWNER/REPO" if _URL_INTO_REPO.search(url)
+              else util.shell_arg(url))
+    return ("`boost tap %s` if that repository is not tapped yet, then name "
+            "an item from it as tap:name" % target)
+
+
 NO_TAPS_HINT = config.setup_hint("no taps configured — start with")
 
 
 def search_hint(name: str) -> str:
     """The next step after a failed lookup of ``name``: ``boost search`` it,
     unless nothing is tapped — then search fails too ("no taps configured"),
-    so the step is to tap something first."""
+    so the step is to tap something first — or, with config.json unusable,
+    to repair it (:func:`registry.empty_state_hint`)."""
     if not builtin.configured_tap_count():
-        return NO_TAPS_HINT
+        return registry.empty_state_hint(NO_TAPS_HINT)
     return "try `boost search %s`" % name
 
 
@@ -2007,6 +2060,11 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                     sorted(str(e.get("rel_dir", "?")) for e in matches)))
         matches = narrowed
     if not matches:
+        if registry.is_url(name):
+            # Split as `tap:skill`, `https://…` is tap "https", and "no tap
+            # named 'https'" names nothing the user typed.
+            raise BoostError("%r is a URL, not an item name" % name,
+                             hint=_url_hint(name))
         qualifier, bare = split_name(name)
         # Only when the last segment alone is a name there: `frontend/test`
         # is how a namespaced command is spelled (`command_name`), so a typo
@@ -2048,8 +2106,10 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                                      if e["name"] == bare})
                 raise BoostError(
                     "no tap named %r" % qualifier,
-                    hint=("%r is shipped by: %s" % (bare, ", ".join(shipped_by))
-                          if shipped_by else None))
+                    hint=join_hints(
+                        ("%r is shipped by: %s" % (bare, ", ".join(shipped_by))
+                         if shipped_by else None),
+                        _untapped_qualifier_hint(qualifier, bare)))
             query = bare
             search_entries = [e for e in all_entries() if e["tap"] in known]
             where = "in tap %s" % ", ".join(known)
@@ -2075,8 +2135,9 @@ def resolve_one(name: str, path: str | None = None) -> dict:
                 # Not `registry.list_taps()`: boost's own tap ships with the
                 # wheel and is appended on a machine the user has tapped
                 # nothing on, which silenced this hint exactly where a new
-                # user needs it.
-                hint = NO_TAPS_HINT
+                # user needs it. A config.json boost cannot use reads as no
+                # taps too, and its remedy is not `boost quickstart`.
+                hint = registry.empty_state_hint(NO_TAPS_HINT)
             else:
                 hint = "try `boost search %s`" % util.shell_arg(query)
         raise BoostError("no skill named %r %s" % (query, where),

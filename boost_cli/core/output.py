@@ -1511,9 +1511,12 @@ def confirm(prompt: str, default: bool = False, quiet: bool = False,
     Every path that resolves to a decline (as opposed to `default` being
     True) prints the bypass hint here, once, so callers inherit it instead
     of each command growing its own reminder — see the confirm-bypass-hints
-    roadmap item. ``quiet`` suppresses that hint — for a caller that is about
-    to print its own machine-readable (``--json``) result on a decline, where
-    the hint would land as a stray prose line ahead of it. ``hint`` replaces
+    roadmap item. ``quiet`` keeps that hint off stdout — for a caller that is
+    about to print its own machine-readable (``--json``) result on a decline,
+    where the hint would land as a stray prose line ahead of it. On a non-TTY
+    the hint then goes to stderr rather than nowhere: that decline is
+    automatic, and the caller reading the JSON (an agent never has a TTY) has
+    no other way to learn that -y was the retry. ``hint`` replaces
     the default wording, and ``hint=""`` prints none: for a prompt no flag
     answers, where any bypass line would name something that changes nothing
     or advertise a blanket yes the caller means to keep out of sight.
@@ -1523,8 +1526,12 @@ def confirm(prompt: str, default: bool = False, quiet: bool = False,
     if hint is None:
         hint = _CONFIRM_BYPASS_HINT
     if not stdin_is_tty():
-        if not default and not quiet and hint:
-            dim(hint)
+        if not default and hint:
+            if quiet:
+                _stdout_first(sys.stderr)
+                print(role(hint, "muted", stream=sys.stderr), file=sys.stderr)
+            else:
+                dim(hint)
         return default
     suffix = " [Y/n] " if default else " [y/N] "
     try:
@@ -1538,3 +1545,15 @@ def confirm(prompt: str, default: bool = False, quiet: bool = False,
     if not result and not quiet and hint:
         dim(hint)
     return result
+
+
+def decline_reason() -> str:
+    """Why a :func:`confirm` with the default hint said no, for a --json payload.
+
+    A non-TTY decline is automatic, and the payload is all a caller without a
+    terminal reads, so it names the bypass. A person at a terminal who typed
+    no gets no such advice — "stdin is not a terminal" would be false there.
+    """
+    if stdin_is_tty():
+        return "declined at the prompt"
+    return "stdin is not a terminal — " + _CONFIRM_BYPASS_HINT

@@ -106,10 +106,12 @@ a time, which is what the ``--`` bullet above cost.
 """
 from __future__ import annotations
 
+import json
 import os.path
 import re
 import shlex
 from collections.abc import Mapping
+from pathlib import Path
 
 from . import paths
 
@@ -122,11 +124,24 @@ SERVER_NAME = "boost"
 
 # Env vars every host launches boost with. A host that fork()s into
 # `boost mcp --stdio` on macOS can SIGABRT on the child side *pre-exec* if
-# Obj-C is touched post-fork (CFPreferences / _scproxy proxy lookup). Disabling
-# the fork-safety trap and short-circuiting proxy resolution keeps the host's
-# fork into boost from aborting before our Python ever runs.
+# Obj-C is touched post-fork (CFPreferences / _scproxy proxy lookup), so the
+# fork-safety trap is disabled here.
+#
+# `no_proxy=*` is deliberately NOT here. Written into a host's config it
+# outlives the network it was registered on and switches off a user's
+# HTTPS_PROXY for every request the server makes, git clones included. The
+# _scproxy half is covered at launch instead: `cli.main` runs
+# `nethttp.harden_fork_safety()` first, which seeds `no_proxy` only when no
+# `*_proxy` var is set; when one is, stdlib `getproxies()` never reaches
+# _scproxy anyway.
 LAUNCH_ENV = {
     "OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+}
+
+#: Launch env an older boost wrote into every registration and this one does
+#: not. Exact pairs: a ``no_proxy`` holding anything but ``*`` is the user's
+#: own, and :func:`stale_launch_env` must never read it as boost's leftover.
+RETIRED_LAUNCH_ENV = {
     "no_proxy": "*",
 }
 
@@ -312,8 +327,9 @@ def escapes_home(host: str, env: Mapping[str, str], home,
     """The file ``host`` would write, when it is **outside** ``home``.
 
     ``None`` means the write is contained (or ``force`` was asked for) and the
-    caller may shell out. This is the one function in this module that touches
-    the filesystem — :func:`scopes.contains` resolves both sides, which is what
+    caller may shell out. This is one of the two functions in this module that
+    touch the filesystem (:func:`stale_registration` reads the config it
+    names) — :func:`scopes.contains` resolves both sides, which is what
     makes it right on macOS, where a ``$HOME`` under ``/var/folders`` resolves
     to ``/private/var/...`` and comparing one resolved path against one nominal
     path never matches. It lives here rather than in the command layer anyway,
@@ -342,10 +358,11 @@ def shell_line(argv: list[str]) -> str:
 
     Every argv this module builds is *printed* as well as run — by
     ``--dry-run``, and as the "run it yourself" fallback whenever a host is
-    missing, refused or failed — and :data:`LAUNCH_ENV` carries
-    ``no_proxy=*``. Joined with spaces, that printed a line zsh rejects
-    outright (``no matches found: no_proxy=*``: an unmatched glob is an
-    error there, not a literal) and bash would expand against the current
+    missing, refused or failed — and an env value can hold a glob or a
+    space (``no_proxy=*`` once rode in :data:`LAUNCH_ENV`; a relocated
+    ``BOOST_HOME`` still can). Joined with spaces, that printed a line zsh
+    rejects outright (``no matches found: no_proxy=*``: an unmatched glob is
+    an error there, not a literal) and bash would expand against the current
     directory. Running it was never affected: the subprocess gets the list.
     """
     return shlex.join(argv)
@@ -469,6 +486,46 @@ def launch_env() -> dict[str, str]:
     ``~/.agents/skills`` to the agent instead.
     """
     return LAUNCH_ENV | paths.override_env()
+
+
+def stale_launch_env(config_text: str | None,
+                     name: str = SERVER_NAME) -> list[str]:
+    """Keys of :data:`RETIRED_LAUNCH_ENV` that a registration still carries.
+
+    ``config_text`` is Claude Code's ``.claude.json``: the user-scope entry is
+    top-level ``mcpServers.<name>``, and ``projects.<path>.mcpServers`` is a
+    different scope that boost neither writes nor removes. It matters for
+    Claude only, because its ``mcp add`` answers a duplicate name with
+    "already exists" and keeps the old entry. Gemini CLI 0.61.0 assigns
+    ``mcpServers[name] = newServer`` over a duplicate, and agy and Codex
+    upsert, so re-registering already replaces theirs. Anything unreadable
+    answers ``[]``, which leaves the caller's "already registered" as it was.
+    """
+    try:
+        doc = json.loads(config_text or "")
+    except ValueError:
+        return []
+    servers = doc.get("mcpServers") if isinstance(doc, dict) else None
+    entry = servers.get(name) if isinstance(servers, dict) else None
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return []
+    return [k for k, v in RETIRED_LAUNCH_ENV.items() if env.get(k) == v]
+
+
+def stale_registration(host: str, env: Mapping[str, str],
+                       home) -> list[str]:
+    """:func:`stale_launch_env` over the file ``host``'s ``mcp add`` writes.
+
+    The file is :func:`user_config_path`, so a ``CLAUDE_CONFIG_DIR`` the CLI
+    honours is honoured here too. A missing or undecodable file is ``[]``.
+    """
+    path = user_config_path(host, env, str(home))
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    return stale_launch_env(text)
 
 
 def unregister_argv(host: str, *, scope: str = "user",

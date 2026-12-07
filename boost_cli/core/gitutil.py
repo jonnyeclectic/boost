@@ -964,26 +964,33 @@ _HEADS = "refs/heads/"
 _WILDCARD_REFSPEC = "+refs/heads/*:refs/remotes/origin/*"
 
 
-def remote_default_branch(repo: Path) -> str:
-    """The branch the remote's HEAD points at *now*, or "" when it won't say.
+def remote_default_branch(repo: Path) -> tuple[str, str]:
+    """The branch the remote's HEAD points at *now*, and the commit it names.
 
     Asks the remote (``ls-remote --symref origin HEAD``) rather than reading
     ``origin/HEAD``, which git sets once at clone time and never refreshes. An
     old server, a dumb transport or a detached remote HEAD prints no symref
-    line; that, and any failure, is "" — the caller keeps today's behaviour.
+    line, so the branch is ""; any failure is ``("", "")`` — the caller keeps
+    today's behaviour. The commit comes from the same output, so knowing it
+    costs no second round trip.
     """
     proc = run(["-C", str(repo), "ls-remote", "--symref", "origin", "HEAD"],
                check=False)
     if proc.returncode != 0:
-        return ""
+        return "", ""
+    branch = sha = ""
     for line in (proc.stdout or "").splitlines():
         ref, _, name = line.partition("\t")
-        if name.strip() == "HEAD" and ref.startswith("ref: " + _HEADS):
-            return ref[len("ref: " + _HEADS):].strip()
-    return ""
+        if name.strip() != "HEAD":
+            continue
+        if ref.startswith("ref: " + _HEADS):
+            branch = ref[len("ref: " + _HEADS):].strip()
+        elif not ref.startswith("ref: "):
+            sha = ref.strip()
+    return branch, sha
 
 
-def follow_default_branch(repo: Path) -> str:
+def follow_default_branch(repo: Path) -> tuple[str, str, bool]:
     """Point `repo`'s fetch refspec at the remote's current default branch.
 
     A tap is cloned ``--depth 1``, which implies ``--single-branch``: the
@@ -992,20 +999,23 @@ def follow_default_branch(repo: Path) -> str:
     ``fetch origin`` keeps fetching the old one — so `boost update` reported a
     stale clone "already up to date", and once the old branch was deleted it
     failed on every run with "couldn't find remote ref" until the tap was
-    re-cloned. Returns the branch followed, or "" when the remote would not
-    name one (the refspec is then left alone). A wildcard refspec already
-    covers every branch and is kept.
+    re-cloned. Returns ``(branch, sha, tracked)``: the branch followed, or ""
+    when the remote would not name one (the refspec is then left alone); the
+    commit the remote's HEAD names, or ""; and whether the refspec already
+    covered the branch before this call. A wildcard refspec already covers
+    every branch and is kept.
     """
-    branch = remote_default_branch(repo)
+    branch, sha = remote_default_branch(repo)
     if not branch:
-        return ""
+        return "", sha, False
     spec = "+%s%s:refs/remotes/origin/%s" % (_HEADS, branch, branch)
     have = run(["-C", str(repo), "config", "--get-all", "remote.origin.fetch"],
                check=False).stdout.split()
-    if spec not in have and _WILDCARD_REFSPEC not in have:
+    tracked = spec in have or _WILDCARD_REFSPEC in have
+    if not tracked:
         run(["-C", str(repo), "config", "--replace-all",
              "remote.origin.fetch", spec])
-    return branch
+    return branch, sha, tracked
 
 
 def read_blob(repo: Path, rev: str, path: str) -> bytes | None:
@@ -1034,29 +1044,19 @@ def _rev(repo: Path, ref: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
-    """Update a clone to the remote's current default branch, keeping it as
-    shallow as it is. Returns a one-line summary.
+def _at_remote_head(repo: Path, before: str, branch: str, remote: str) -> bool:
+    """True when a fetch of ``branch`` would change nothing in ``repo``.
 
-    ``verify`` is called with the fetched commit **before** the clone moves
-    onto it; raising from it leaves the working tree and HEAD exactly where
-    they were. It is how a tap's provenance is checked on update: resetting
-    first and checking after would put an unverified tree on disk, scannable
-    and installable, for as long as the check took — or for good, if it
-    crashed.
+    HEAD and the branch's tracking ref must both already sit on ``remote``,
+    the commit the remote's HEAD names. Two empty strings are not a match:
+    an empty clone facing a remote that named no commit still fetches.
     """
-    before = head_commit(repo)
-    branch = follow_default_branch(repo)
-    proc = run(["-C", str(repo), "fetch", *_depth(repo), "--quiet", "origin"],
-              check=False)
-    if proc.returncode != 0:
-        stderr = (proc.stderr or "") + (proc.stdout or "")
-        _raise_git_error("git fetch failed", remote_url(repo) or str(repo), stderr)
-    if branch:
-        # `origin/HEAD` is a clone-time symref; move it with the branch so the
-        # reset below lands on what was just fetched, not on the old branch.
-        run(["-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD",
-             "refs/remotes/origin/" + branch], check=False)
+    return (bool(remote)
+            and remote == before == _rev(repo, "refs/remotes/origin/" + branch))
+
+
+def _fetched_target(repo: Path, before: str) -> str:
+    """The commit a fetch just brought: ``origin/HEAD``, else FETCH_HEAD."""
     # origin/HEAD may be unset on old git; fall back to the fetched head
     target = _rev(repo, "origin/HEAD")
     if not target or target == before:
@@ -1069,6 +1069,44 @@ def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
                 "%s has no commits" % (remote_url(repo) or repo),
                 hint="commit to it first — a tap indexes committed content only")
         target = fetched or target
+    return target
+
+
+def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
+    """Update a clone to the remote's current default branch, keeping it as
+    shallow as it is. Returns a one-line summary.
+
+    ``verify`` is called with the fetched commit **before** the clone moves
+    onto it; raising from it leaves the working tree and HEAD exactly where
+    they were. It is how a tap's provenance is checked on update: resetting
+    first and checking after would put an unverified tree on disk, scannable
+    and installable, for as long as the check took — or for good, if it
+    crashed.
+
+    A clone already at the remote's commit is not fetched: the ls-remote that
+    names the default branch names that commit too, and the fetch after it
+    was a second round trip per tap that brought nothing — half of a no-op
+    `boost update`. It is still reset and cleaned below.
+    """
+    before = head_commit(repo)
+    branch, remote, tracked = follow_default_branch(repo)
+    current = tracked and _at_remote_head(repo, before, branch, remote)
+    if not current:
+        proc = run(["-C", str(repo), "fetch", *_depth(repo), "--quiet",
+                    "origin"], check=False)
+        if proc.returncode != 0:
+            stderr = (proc.stderr or "") + (proc.stdout or "")
+            _raise_git_error("git fetch failed", remote_url(repo) or str(repo),
+                             stderr)
+    if branch:
+        # `origin/HEAD` is a clone-time symref; move it with the branch so the
+        # reset below lands on what was just fetched, not on the old branch.
+        run(["-C", str(repo), "symbolic-ref", "refs/remotes/origin/HEAD",
+             "refs/remotes/origin/" + branch], check=False)
+    # Never FETCH_HEAD without a fetch: it is whatever the last one wrote —
+    # a pin `checkout_commit` fetched, say — and resetting to it would move
+    # a current clone backwards.
+    target = before if current else _fetched_target(repo, before)
     if target:
         if verify is not None and target != before:
             verify(target)

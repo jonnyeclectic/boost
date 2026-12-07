@@ -355,6 +355,38 @@ class TestClean:
         assert "nothing to clean" not in r.out
         assert old_snap.is_dir()
 
+    @pytest.mark.parametrize("with_pycache", [False, True])
+    def test_deep_clean_json_declined_says_why(self, boost, installed,
+                                               monkeypatch, with_pycache):
+        # Both --json documents a declined clean can reach carry `declined`
+        # (nothing else to clean / the rest cleaned); a decline made for want
+        # of a TTY must also say so and name the bypass, or an agent, which
+        # never has a TTY, cannot tell how to retry.
+        import os
+        old_snap = paths.snapshots_dir() / "ancient"
+        old_snap.mkdir(parents=True)
+        (old_snap / "f").write_text("x", encoding="utf-8")
+        old = time.time() - 91 * 86400
+        os.utime(old_snap, (old, old))
+        pyc = paths.store_dir() / "brainstorming" / "__pycache__"
+        if with_pycache:
+            pyc.mkdir()
+        monkeypatch.delenv("BOOST_ASSUME_YES")
+        r = boost("clean", "--deep", "--json", expect=0 if with_pycache else 1)
+        d = json.loads(r.out)
+        assert d["declined"] is True
+        assert d["reason"] == ("stdin is not a terminal — pass -y or set "
+                               "BOOST_ASSUME_YES=1 to skip this prompt")
+        assert "pass -y" in r.err
+        assert old_snap.is_dir()
+        assert d["removed"] == (1 if with_pycache else 0)
+        assert not pyc.exists()
+
+    def test_deep_clean_json_without_a_decline_has_no_reason(
+            self, boost, installed):
+        d = json.loads(boost("clean", "--deep", "--json").out)
+        assert d["declined"] is False and "reason" not in d
+
     def test_deep_yes_flag_is_accepted_by_the_parser(self, boost, installed):
         # Bug: `boost clean --deep --yes` errored with "unrecognized
         # arguments: --yes" before out.confirm() was ever reached.
@@ -1560,6 +1592,135 @@ class TestScheduleCron:
         assert writes == [keep + "\n"]
 
 
+class TestScheduleEnableDisableJson:
+    """`schedule enable|disable --json` printed the human lines, rc 0.
+
+    ``subprocess.run`` is replaced for every test in this class: HOME does not
+    sandbox ``launchctl load`` or ``crontab -``, so a test that reached the
+    real one would rewrite this machine's schedule. A test that needs another
+    answer patches it again over this one.
+    """
+
+    @staticmethod
+    def _plist(home):
+        # Absolute, as every other --json path is: a program cannot open `~`.
+        return str(home / "Library" / "LaunchAgents" / "com.boost.sync.plist")
+
+    @pytest.fixture(autouse=True)
+    def calls(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(
+            "boost_cli.commands.configuration.subprocess.run",
+            lambda cmd, **kw: seen.append(list(cmd)) or _proc(cmd, 0))
+        return seen
+
+    @staticmethod
+    def _run(monkeypatch, fake):
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake)
+
+    def test_darwin_enable_then_disable(self, boost, sandbox, monkeypatch,
+                                        calls):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        r = boost("schedule", "enable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "interval": "6h",
+            "scheduled": True, "loaded": True, "plist": self._plist(sandbox)}
+        assert calls[1][:3] == ["launchctl", "load", "-w"]
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {"platform": "darwin",
+                                     "backend": "launchd", "removed": True}
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {"platform": "darwin",
+                                     "backend": "launchd", "removed": False}
+
+    def test_darwin_enable_load_failure(self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        self._run(monkeypatch, lambda cmd, **kw: _proc(
+            cmd, 1 if cmd[:2] == ["launchctl", "load"] else 0,
+            err="Load failed: 5"))
+        r = boost("schedule", "enable", "--interval", "daily", "--json")
+        # The plist is written, so `schedule status` reads it as scheduled;
+        # launchd did not take it now, and the document says why.
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "interval": "daily",
+            "scheduled": True, "loaded": False, "plist": self._plist(sandbox),
+            "warning": "launchctl load failed: Load failed: 5"}
+
+    def test_darwin_without_launchctl(self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+
+        def no_launchctl(cmd, **kw):
+            raise OSError("no launchctl")
+        self._run(monkeypatch, no_launchctl)
+        r = boost("schedule", "enable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "interval": "6h",
+            "scheduled": True, "loaded": False, "plist": self._plist(sandbox),
+            "warning": "launchctl unavailable — the agent loads at next login"}
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "darwin", "backend": "launchd", "removed": True,
+            "warning": "launchctl unavailable — removed the plist only"}
+
+    def test_cron_enable_then_disable(self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        crontab = []
+
+        def fake_run(cmd, **kw):
+            if cmd == ["crontab", "-l"]:
+                return _proc(cmd, 0, out="".join(crontab))
+            crontab[:] = [kw["input"]]
+            return _proc(cmd, 0)
+        self._run(monkeypatch, fake_run)
+        d = json.loads(boost("schedule", "enable", "--interval", "12h",
+                             "--json").out)
+        assert d.pop("entry").startswith("0 */12 * * * BOOST_HOME=")
+        assert d == {"platform": "linux", "backend": "cron",
+                     "interval": "12h", "scheduled": True}
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {"platform": "linux", "backend": "cron",
+                                     "removed": True}
+        assert crontab == [""]
+
+    @pytest.mark.parametrize(("failure", "warning"), [
+        (OSError("no crontab binary"),
+         "crontab is not available — add this line yourself"),
+        (1, "could not write crontab — add this line yourself"),
+    ])
+    def test_cron_enable_that_could_not_write(self, boost, sandbox,
+                                              monkeypatch, failure, warning):
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        def fake_run(cmd, **kw):
+            if isinstance(failure, OSError):
+                raise failure
+            if cmd == ["crontab", "-l"]:
+                return _proc(cmd, 0)
+            return _proc(cmd, failure, err="crontab: permission denied")
+        self._run(monkeypatch, fake_run)
+        d = json.loads(boost("schedule", "enable", "--json").out)
+        assert d.pop("entry").rstrip().endswith("# boost-sync")
+        assert d == {"platform": "linux", "backend": "cron", "interval": "6h",
+                     "scheduled": False, "warning": warning}
+
+    def test_cron_disable_that_could_not_rewrite(self, boost, sandbox,
+                                                 monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        mine = "0 */6 * * * /x/boost update # boost-sync"
+
+        def fake_run(cmd, **kw):
+            if cmd == ["crontab", "-l"]:
+                return _proc(cmd, 0, out=mine + "\n")
+            return _proc(cmd, 1)
+        self._run(monkeypatch, fake_run)
+        r = boost("schedule", "disable", "--json")
+        assert json.loads(r.out) == {
+            "platform": "linux", "backend": "cron", "removed": False,
+            "warning": "could not rewrite crontab — remove the # boost-sync "
+                       "line yourself"}
+
+
 # ---------------------------------------------------------------- serve
 
 class TestServe:
@@ -2637,7 +2798,6 @@ class TestMcp:
     def _claude_add(self):
         return ["claude", "mcp", "add", "boost", "--scope", "user",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "--", self._shim(), "mcp", "--stdio"]
 
     def _gemini_add(self):
@@ -2649,7 +2809,6 @@ class TestMcp:
         # command, not before it.
         return ["gemini", "mcp", "add", "--scope", "user",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "boost", self._shim(), "--", "mcp", "--stdio"]
 
     def _agy_add(self):
@@ -2660,7 +2819,6 @@ class TestMcp:
         # file.
         return ["agy", "mcp", "add",
                 "-e", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "-e", "no_proxy=*",
                 "boost", "--", self._shim(), "mcp", "--stdio"]
 
     def _codex_add(self):
@@ -2670,7 +2828,6 @@ class TestMcp:
         # all — `-e` exits 2 with "unexpected argument '-e' found".
         return ["codex", "mcp", "add",
                 "--env", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES",
-                "--env", "no_proxy=*",
                 "boost", "--", self._shim(), "mcp", "--stdio"]
 
     def test_register_seeds_the_catalog_on_an_empty_machine(
@@ -2792,6 +2949,88 @@ class TestMcp:
         assert ("already registered with Claude Code (~/.claude.json) — "
                 "nothing to do") in r.out
         assert "registered boost as an MCP server for Gemini CLI" in r.out
+
+    # An older boost registered with `no_proxy=*` in the env. Claude Code
+    # keeps the old entry on a second `mcp add` ("already exists"), so the
+    # upgrade never reached it and the proxy stayed off; the other three
+    # hosts replace the entry on add. These answer each claude call in turn.
+
+    def _claude_answers(self, monkeypatch, *answers):
+        monkeypatch.setattr(
+            "boost_cli.commands.configuration.shutil.which",
+            lambda c: "/usr/local/bin/" + c if c == "claude" else None)
+        calls, queue = [], list(answers)
+
+        def fake_run(cmd, **kw):
+            calls.append([pathlib.PurePosixPath(cmd[0]).name, *cmd[1:]])
+            rc, err = queue.pop(0)
+            return _proc(cmd, rc, err=err)
+
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake_run)
+        return calls
+
+    def _claude_json(self, env):
+        from boost_cli.core import mcphost
+        cfg = pathlib.Path(mcphost.user_config_path(
+            mcphost.CLAUDE, os.environ, str(paths.home())))
+        cfg.write_text(json.dumps({"mcpServers": {"boost": {
+            "type": "stdio", "command": self._shim(),
+            "args": ["mcp", "--stdio"], "env": env}}}), encoding="utf-8")
+
+    _EXISTS = (1, "MCP server boost already exists in user config")
+    _REMOVE = ("claude", "mcp", "remove", "--scope", "user", "boost")
+
+    def test_a_registration_carrying_no_proxy_is_replaced(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"OBJC_DISABLE_INITIALIZE_FORK_SAFETY": "YES",
+                           "no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS, (0, ""),
+                                     (0, ""))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed")
+        assert calls == [self._claude_add(), list(self._REMOVE),
+                         self._claude_add()], calls
+        out = _flat(r.out)
+        assert "nothing to do" not in out
+        assert "no_proxy=*" in out
+        assert ("registered boost as an MCP server for Claude Code "
+                "(scope: user)") in out
+
+    def test_a_users_own_no_proxy_is_left_alone(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "corp.internal"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS)
+        r = boost("mcp", "register", "--host", "claude", "--no-seed")
+        assert calls == [self._claude_add()], calls
+        assert ("already registered with Claude Code (~/.claude.json) — "
+                "nothing to do") in r.out
+
+    def test_a_failed_remove_keeps_the_entry_and_names_the_command(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS,
+                                     (1, "permission denied"))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed",
+                  expect=1)
+        assert calls == [self._claude_add(), list(self._REMOVE)], calls
+        both = _flat(r.out + r.err)
+        assert "nothing to do" not in both
+        assert "permission denied" in both
+        assert "claude mcp remove --scope user boost" in both
+
+    def test_a_failed_re_add_is_reported_with_the_add_to_run(
+            self, boost, sandbox, monkeypatch):
+        self._claude_json({"no_proxy": "*"})
+        calls = self._claude_answers(monkeypatch, self._EXISTS, (0, ""),
+                                     (1, "disk full"))
+        r = boost("mcp", "register", "--host", "claude", "--no-seed",
+                  expect=1)
+        assert calls == [self._claude_add(), list(self._REMOVE),
+                         self._claude_add()], calls
+        both = _flat(r.out + r.err)
+        assert "disk full" in both
+        assert "run it yourself: " + shlex.join(
+            ["claude", *self._claude_add()[1:]]) in both
 
     def test_a_real_failure_on_one_host_still_reaches_the_next(
             self, boost, sandbox, monkeypatch):
@@ -3114,14 +3353,34 @@ class TestMcp:
                 % shlex.join(self._gemini_add())) in r.out
         assert "dry run — nothing was registered, nothing tapped" in r.out
         assert "registered boost as an MCP server" not in r.out
-        # The printed line is for pasting: `no_proxy=*` bare is a zsh
-        # "no matches found" error, so it must arrive quoted and split back
-        # into exactly the argv boost would have run.
+        # The printed line is for pasting, so it must split back into
+        # exactly the argv boost would have run.
         line = next(ln for ln in r.out.splitlines()
                     if "Claude Code (installed): " in ln)
-        assert "'no_proxy=*'" in line
         assert shlex.split(line.split("(installed): ", 1)[1]) \
             == self._claude_add()
+        # A registered `no_proxy=*` switched off the user's HTTPS_PROXY in
+        # the server; no host's line may carry one.
+        assert "no_proxy" not in r.out
+
+    def test_dry_run_quotes_a_launch_env_value_for_the_shell(
+            self, boost, sandbox, monkeypatch):
+        # A relocated BOOST_HOME rides in the launch env; with a space in it,
+        # an unquoted line would hand the shell two words, and the paste
+        # would register a different path than boost would have.
+        home = sandbox / "boost home"
+        monkeypatch.setenv("BOOST_HOME", str(home))
+        calls = self._fake_clis(monkeypatch, "claude")
+        r = boost("mcp", "register", "--host", "claude", "--dry-run",
+                  "--no-seed")
+        assert calls == []
+        line = next(ln for ln in r.out.splitlines()
+                    if "Claude Code (installed): " in ln)
+        assert shlex.quote("BOOST_HOME=%s" % home) in line
+        expected = self._claude_add()
+        expected[expected.index("-e"):expected.index("-e")] = [
+            "-e", "BOOST_HOME=%s" % home]
+        assert shlex.split(line.split("(installed): ", 1)[1]) == expected
 
     def test_dry_run_scopes_to_the_named_host(self, boost, sandbox,
                                               monkeypatch):

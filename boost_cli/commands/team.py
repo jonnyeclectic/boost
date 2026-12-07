@@ -169,7 +169,8 @@ def cmd_cohort(argv) -> int:
                                         quiet=args.json)):
             if args.json:
                 print(json.dumps({"name": args.name, "deleted": False,
-                                  "cancelled": True}, indent=2))
+                                  "cancelled": True,
+                                  "reason": out.decline_reason()}, indent=2))
                 return 1
             out.info("cancelled")
             return 1
@@ -581,7 +582,8 @@ def cmd_profile(argv) -> int:
                                         quiet=args.json)):
             if args.json:
                 print(json.dumps({"name": args.name, "deleted": False,
-                                  "cancelled": True}, indent=2))
+                                  "cancelled": True,
+                                  "reason": out.decline_reason()}, indent=2))
                 return 1
             out.info("cancelled")
             return 1
@@ -732,6 +734,8 @@ def cmd_profile(argv) -> int:
                           "not_found": not_found, "failed": failed,
                           "uninstalled": uninstalled,
                           "sidelined": sidelined, "kept_extras": kept_extras,
+                          **({"reason": out.decline_reason()} if kept_extras
+                             else {}),
                           "other_kind": other_kind, "differs": sorted(changed),
                           **({"only_copies": only} if only else {}),
                           **({"left_linked": left_linked} if left_linked
@@ -1115,7 +1119,8 @@ def cmd_replay(argv) -> int:
                 % (lockfile.fault(integ), args.id, backup),
                 quiet=args.json)):
             if args.json:
-                print(json.dumps({"id": args.id, "cancelled": True}, indent=2))
+                print(json.dumps({"id": args.id, "cancelled": True,
+                                  "reason": out.decline_reason()}, indent=2))
             else:
                 out.info("cancelled")
             return 1
@@ -1257,7 +1262,8 @@ def cmd_replay(argv) -> int:
                  % (args.id, len(added), len(restorable), len(changed)))
     if not (args.yes or out.confirm("proceed?", quiet=args.json)):
         if args.json:
-            print(json.dumps({"id": args.id, "cancelled": True}, indent=2))
+            print(json.dumps({"id": args.id, "cancelled": True,
+                              "reason": out.decline_reason()}, indent=2))
             return 1
         out.info("cancelled")
         return 1

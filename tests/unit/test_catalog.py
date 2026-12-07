@@ -1830,14 +1830,27 @@ class TestResolveOne:
                    ("beta", [_entry("brainstorming", "beta")]))
         with pytest.raises(BoostError) as ei:
             catalog.resolve_one("nosuch/tap:brainstorming")
-        listed = ei.value.hint.rsplit(": ", 1)[-1].split(", ")
+        shipped = ei.value.hint.split("; ")[0]
+        listed = shipped.rsplit(": ", 1)[-1].split(", ")
         assert sorted(listed) == ["beta", "owner/alpha"]
 
-    def test_unknown_tap_qualifier_no_hint_when_name_unshipped(self, sandbox):
+    def test_unknown_tap_qualifier_unshipped_name_gets_only_the_tap_step(
+            self, sandbox):
+        # Nothing ships `ghost`, so there is no "shipped by" line; the
+        # repo-shaped qualifier still gets the step that would fix it.
         _fake_taps(("owner/repo", [_entry("brainstorming", "owner/repo")]))
         with pytest.raises(BoostError) as ei:
             catalog.resolve_one("nosuch/tap:ghost")
         assert ei.value.message == "no tap named 'nosuch/tap'"
+        assert ei.value.hint == (
+            "`boost tap nosuch/tap` first, then run this again (`boost "
+            "install nosuch/tap:ghost` offers to tap it for you)")
+
+    def test_unknown_tap_qualifier_no_hint_when_name_unshipped(self, sandbox):
+        _fake_taps(("owner/repo", [_entry("brainstorming", "owner/repo")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("nosuch:ghost")
+        assert ei.value.message == "no tap named 'nosuch'"
         assert ei.value.hint is None
 
     def test_known_tap_accepted_by_bare_repo_tail(self, sandbox):
