@@ -130,6 +130,9 @@ def cmd_audit(argv):
                          "of the content scan")
     args = ap.parse_args(argv)
 
+    # Both paths walk the lock; over a broken one they scanned nothing and
+    # reported a clean audit.
+    _require_lock_integrity()
     if args.skills:
         return _trust_audit(args.json)
 
@@ -792,6 +795,8 @@ def cmd_attest(argv):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
 
+    # Over a broken lock `--verify` attested zero records and passed.
+    _require_lock_integrity()
     # NAME may be installed at user OR project scope, as for `boost verify`:
     # a skill installed `--local` lives in the repo's own lock, which the
     # user-lock iterator never reads, so attest called it "not installed"

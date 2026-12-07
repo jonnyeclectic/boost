@@ -8981,6 +8981,35 @@ def sort_unrecorded(lock: dict, integ: lockfile.Integrity | None = None
     return out
 
 
+def missing_lock_dirs(integ: lockfile.Integrity) -> tuple[list[str], list]:
+    """What a missing lock leaves in the store: ``(lost, unreadable)``.
+
+    ``integ`` is the :func:`lockfile.check` that found it missing. ``lost``
+    is what `boost sync` re-records (:func:`sort_unrecorded`'s
+    ``unrecorded_store``), the dirs `boost doctor`'s lock line counts;
+    ``unreadable`` the ``(skill, path)`` rows boost cannot read, which may be
+    skills the lock had and which sync cannot record either.
+
+    :func:`has_content` alone answered this for the gates, and it counts any
+    ``SKILL.md``: a link the user made from the store to their own Claude
+    skill, or a Finder duplicate no lock can hold. Sync records neither, so
+    it never wrote the lock the gates asked for, and they stayed red over a
+    machine doctor called "nothing installed". With the agents' config
+    broken, whose a dir is cannot be told, so every skill under a name a lock
+    could hold counts. Not :func:`unrecorded_store_dirs`, which asks the
+    agents' dirs for workflow copies: that raised the agent's error, and a
+    gate reported it in place of the lock's.
+    """
+    if not has_content():
+        return [], []
+    if agents.check():
+        root = paths.store_dir()
+        return [n for n in _store_dirs() if util.is_safe_component(n)
+                and _may_hold_skill(os.path.join(root, n))], []
+    unrec = sort_unrecorded({}, integ)
+    return unrec["unrecorded_store"], unrec["unreadable_store"]
+
+
 #: Plan buckets that name something boost leaves alone by design. They are
 #: reported and never counted as issues: counting them would hold every health
 #: surface red on a state no boost command will change.
