@@ -723,3 +723,32 @@ def list_all_hooks(scope: str | None = None,
     return [{"host": hs} | row
             for hs in hookhost.resolve(host)
             for row in list_hooks(scope, project_dir, hs)]
+
+
+def elsewhere(name: str, host: str, scope: str, event: str | None = None,
+              project_dir: Path | None = None) -> list[tuple[str, str]]:
+    """Where a by-name remove that missed in ``host``/``scope`` should look.
+
+    ``hooks remove -n NAME`` searches one host and one scope, and a miss used
+    to say only "no boost hook named …" while ``hooks list`` showed the hook
+    under another host. This is every ``(host, scope)`` pair, in
+    :func:`list_all_hooks` order and once each, holding a boost hook named
+    ``name`` — except the pair just searched, since offering back the flags
+    that missed is no help.
+
+    ``event`` is the EVENT the user typed, if any. The re-run sends it again,
+    and each host spells it its own way, so a pair counts only when
+    ``translate`` turns it into that hook's event: a ``Stop`` hook is not
+    where ``hooks remove PreToolUse`` would find anything.
+    """
+    name = name.strip()
+    found: list[tuple[str, str]] = []
+    for row in list_all_hooks(None, project_dir):
+        where = (row["host"], row["scope"])
+        if row["name"] != name or where == (host, scope) or where in found:
+            continue
+        if event is not None and \
+                hookhost.translate(row["host"], event) != row["event"]:
+            continue
+        found.append(where)
+    return found

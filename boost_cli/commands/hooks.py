@@ -195,7 +195,7 @@ def _add(args) -> int:
     scope = args.scope or "project"
     host = _write_host(args.host)
     event = _native_event(host, args.event)
-    if event not in hookhost.events(host):
+    if not hookhost.known_event(host, event):
         out.warn("'%s' is not a known %s hook event — adding anyway"
                  % (event, hookhost.event_label(host)))
     snapshot = cs.add_hook(scope, event, args.name, args.command,
@@ -243,6 +243,23 @@ def _remove(args) -> int:
         out.ok("removed %d hook(s) named '%s' (%s)"
                % (removed, args.name, _where(host, scope)))
         return 0
-    out.warn("no boost hook named '%s' in %s scope"
-             % (args.name, _where(host, scope)))
+    return _remove_miss(args.name, host, scope, args.event)
+
+
+def _remove_miss(name: str, host: str, scope: str, event: str | None) -> int:
+    """Say where a remove looked and, if the hook is elsewhere, where that is.
+
+    The host is always named here, Claude included, unlike :func:`_where`:
+    with Claude the default, "in global scope" read as "nowhere" to someone
+    whose hook `hooks list` shows under codex/global.
+    """
+    if scope == "project":
+        # With no project here the remove read nothing — there is no file —
+        # so say what `add` says, from the same place `add` gets it.
+        cs.settings_path(scope, host=host)
+    out.warn("no boost hook named '%s' in %s/%s scope" % (name, host, scope))
+    for other_host, other_scope in cs.elsewhere(name, host, scope, event):
+        out.info("hint: '%s' is in %s/%s — re-run with `--host %s --scope %s`"
+                 % (name, other_host, other_scope, other_host, other_scope),
+                 wrap=True)
     return 1

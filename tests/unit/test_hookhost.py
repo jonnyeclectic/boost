@@ -263,3 +263,71 @@ class TestContextOutput:
         assert hh.context_output(hh.CLAUDE, "UserPromptSubmit", "x") == (
             '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", '
             '"additionalContext": "x"}}')
+
+
+class TestClaudeDocumentedEvents:
+    """The list the Claude-host "not a known Claude hook event" warning reads.
+
+    Claude Code's hooks reference (code.claude.com/docs/en/hooks, retrieved
+    2026-12-07) documents 34 events; `CLAUDE_EVENTS` has 10, so `hooks add
+    PermissionRequest` warned about an event Claude Code fires. The fix widens
+    only the warning: `CLAUDE_EVENTS` is also what the Gemini and Codex
+    translation tables are keyed by, and adding a name there turns a
+    warn-and-add into a refusal on those hosts.
+    """
+
+    DOCUMENTED = (
+        "SessionStart", "Setup", "UserPromptSubmit", "UserPromptExpansion",
+        "PreSkillShellCommand", "PreToolUse", "PermissionRequest",
+        "PermissionDenied", "PostToolUse", "PostToolUseFailure",
+        "PostToolBatch", "Notification", "MessageDisplay", "SubagentStart",
+        "SubagentStop", "TaskCreated", "TaskCompleted", "Stop", "StopFailure",
+        "TeammateIdle", "InstructionsLoaded", "ConfigChange", "CwdChanged",
+        "DirectoryAdded", "FileChanged", "WorktreeCreate", "WorktreeRemove",
+        "PreCompact", "PostCompact", "PreModelSwitch", "PostModelSwitch",
+        "Elicitation", "ElicitationResult", "SessionEnd",
+    )
+
+    def test_the_table_is_the_reference_table_in_its_order(self):
+        assert hh.CLAUDE_DOCUMENTED_EVENTS == self.DOCUMENTED
+        assert len(hh.CLAUDE_DOCUMENTED_EVENTS) == 34
+
+    def test_every_translated_claude_event_is_documented(self):
+        assert set(hh.CLAUDE_EVENTS) <= set(hh.CLAUDE_DOCUMENTED_EVENTS)
+
+    @pytest.mark.parametrize("event", ["PermissionRequest", "TaskCompleted",
+                                       "PostToolUseFailure",
+                                       "PreSkillShellCommand",
+                                       "SessionStart", "SessionEnd"])
+    def test_a_documented_event_is_known_on_claude(self, event):
+        assert hh.known_event(hh.CLAUDE, event) is True
+
+    @pytest.mark.parametrize("event", ["Frobnicate", "permissionrequest",
+                                       "BeforeTool", ""])
+    def test_anything_else_is_still_unknown_on_claude(self, event):
+        assert hh.known_event(hh.CLAUDE, event) is False
+
+    def test_other_hosts_still_read_their_own_vocabulary(self):
+        # A Claude-only documented name is not a Gemini event, and the
+        # Gemini warning for it stays — the widening is Claude's alone.
+        assert hh.known_event(hh.GEMINI, "PermissionRequest") is False
+        assert hh.known_event(hh.GEMINI, "TaskCompleted") is False
+        assert hh.known_event(hh.GEMINI, "BeforeTool") is True
+        assert hh.known_event(hh.CODEX, "PermissionRequest") is True
+        assert hh.known_event(hh.CODEX, "TaskCompleted") is False
+
+    def test_an_unknown_host_raises(self):
+        with pytest.raises(BoostError):
+            hh.known_event("nope", "SessionStart")
+
+    def test_the_translation_tables_are_untouched(self):
+        # Widening CLAUDE_EVENTS instead would have made each of these a
+        # refusal (translate -> None) on a host that today warns and adds.
+        assert hh.events(hh.CLAUDE) == hh.CLAUDE_EVENTS
+        assert len(hh.CLAUDE_EVENTS) == 10
+        assert hh.translate(hh.GEMINI, "PermissionRequest") == \
+            "PermissionRequest"
+        assert hh.translate(hh.GEMINI, "TaskCompleted") == "TaskCompleted"
+        assert hh.translate(hh.CODEX, "TaskCompleted") is None
+        assert hh.unmappable(hh.GEMINI) == ("SubagentStop", "SubagentStart")
+        assert hh.unmappable(hh.CODEX) == ("Notification",)
