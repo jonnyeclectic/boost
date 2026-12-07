@@ -493,6 +493,22 @@ class TestAlreadyPinned:
         with pytest.raises(BoostError, match="already used by"):
             registry.add("https://gitlab.com/o/a", at=SHA)
 
+    def test_two_config_rows_under_the_name_are_left_to_add(
+            self, sandbox, fake_clone, monkeypatch):
+        # A hand edit, or two machines' configs merged. Both rows qualify, so
+        # taking either would answer yes. `get` raised "ambiguous" here, with
+        # a hint to use the full name the user had just given; `add` names
+        # the state "already configured", as it did before this check.
+        self._tap(monkeypatch)
+        cfg = config.load()
+        cfg["taps"].append(dict(cfg["taps"][0]))
+        config.save(cfg)
+        assert [(t.name, t.pin) for t in registry.list_taps()] == [
+            ("o/a", SHA), ("o/a", SHA)]
+        assert registry.already_pinned("o/a", SHA) is None
+        with pytest.raises(BoostError, match="already configured"):
+            registry.add("o/a", at=SHA)
+
 
 class TestUpdateReturnsAnOffPinClone:
     def test_checks_the_pin_back_out_and_reports_a_move(self, sandbox,

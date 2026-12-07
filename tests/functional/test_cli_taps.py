@@ -152,6 +152,27 @@ class TestTap:
         assert "tap fixture-tap is already configured" in r.err
         assert "pin" not in config.load()["taps"][0]
 
+    def test_two_rows_pinned_there_still_say_already_configured(
+            self, boost, fixture_tap_src):
+        # A corrupt config: the name twice. The pinned check asked `get`,
+        # which called the full name the user typed ambiguous.
+        from boost_cli.core import gitutil
+        head = gitutil.head_commit(fixture_tap_src)
+        boost("tap", str(fixture_tap_src), "--at", head)
+        cfg = config.load()
+        [row] = [t for t in cfg["taps"] if t["name"] == "fixture-tap"]
+        cfg["taps"].append(dict(row))
+        config.save(cfg)
+        r = boost("tap", str(fixture_tap_src), "--at", head, expect=1)
+        assert "tap fixture-tap is already configured" in r.err
+        assert "ambiguous" not in r.err
+        r = boost("tap", "--dry-run", str(fixture_tap_src), "--at", head,
+                  expect=1)
+        assert "would not tap fixture-tap: already tapped, and --at does " \
+               "not move it" in " ".join(r.out.split())
+        assert "1 refused" in r.out
+        assert "ambiguous" not in r.err
+
     def test_untap_survives_a_nameless_config_row(self, boost, tapped):
         cfg = config.load()
         cfg["taps"].append({"url": "https://github.com/x/y"})

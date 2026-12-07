@@ -1275,12 +1275,18 @@ def already_pinned(spec: str, at: str) -> Tap | None:
     `boost update` would move it; and the clone's HEAD, because a clone moved
     off its pin is not there. Case-folded, as :func:`off_pin` compares. Asked
     of :func:`plan_specs`, so a spec the run would refuse, or another
-    repository under the same name, is never already pinned.
+    repository under the same name, is never already pinned. Nor is a name
+    two config rows hold (a hand edit, two machines' configs merged): that
+    is left to :func:`add` to refuse as already configured, where
+    :func:`get` would call the full name the user gave ambiguous.
     """
     [row] = plan_specs([spec])
     if not row.get("skipped"):
         return None
-    tap = get(row["tapped_as"])
+    held = [t for t in list_taps() if t.name == row["tapped_as"]]
+    if len(held) != 1:
+        return None
+    tap = held[0]
     want = at.lower()
     if tap.pin.lower() != want:
         return None
