@@ -16,6 +16,7 @@ the filesystem writes and the lock record so uninstall can reverse them.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from ..errors import BoostError
@@ -38,11 +39,16 @@ DEFAULT_RULE_EXT = ".md"
 # AGENTS.md.
 #
 # The value is ``(user_filename, project_filename)``. They differ for Claude
-# because it documents a personal, git-ignored ``CLAUDE.local.md`` for the
-# per-repo case, and installing a rule into the *committed* CLAUDE.md would
-# rewrite a file the whole team reviews. Gemini CLI documents no ``.local``
-# variant — its project context file is just ``<repo>/GEMINI.md`` — so both
-# entries are the same and the pair still expresses the choice explicitly.
+# because it documents a personal ``CLAUDE.local.md`` for the per-repo case,
+# and installing a rule into the *committed* CLAUDE.md would rewrite a file
+# the whole team reviews. Personal is not ignored: boost does not add the file
+# to ``.gitignore`` or ``.git/info/exclude``, so ``git add -A`` commits it.
+# It also counts as a CLAUDE.md to Claude Code 2.1.277 and later, which then
+# stops reading the repo's ``AGENTS.md`` (:func:`hidden_agents_md`).
+#
+# Gemini CLI documents no ``.local`` variant — its project context file is
+# just ``<repo>/GEMINI.md`` — so both entries are the same and the pair still
+# expresses the choice explicitly.
 #
 # Codex is the same shape as Gemini for the same reason: verified against Codex
 # CLI 0.156.1, the global `$CODEX_HOME/AGENTS.md` block is emitted first, then a
@@ -248,11 +254,16 @@ def require_well_formed(text: str, name: str,
     # beside doctor's `~/.claude/CLAUDE.md` for the same file.
     where = " in %s" % paths.tilde(path) if path is not None else ""
     if damaged:
+        # The alternative takes the rule's text with the start marker, as
+        # doctor's "delete the orphaned block" does: deleting the marker
+        # alone left the text in the file as unmarked prose the agent kept
+        # reading, with no command that could find it again.
         raise BoostError(
             "rule %s's managed block%s has no matching end marker, so boost "
             "cannot tell where its text stops and yours begins" % (name, where),
-            hint="restore `%s` after the rule's text (or delete `%s`), then "
-                 "run the command again" % (end, start),
+            hint="restore `%s` after the rule's text (or delete `%s` and the "
+                 "rule's text below it), then run the command again"
+                 % (end, start),
             wrap=True)
     if orphan_end(text, name):
         raise BoostError(
@@ -401,6 +412,126 @@ def unclosed_block(text: str, name: str) -> bool:
     start, end = markers(name)
     i = text.find(start)
     return i != -1 and text.find(end, i) == -1
+
+
+def replaces_text(text: str, name: str, body: str) -> bool:
+    """True when writing ``body`` as rule ``name``'s block in ``text`` would
+    replace a clean block (:func:`block_bodies`) holding different text.
+
+    ``body`` is compared as :func:`merge_block` would write it and
+    :func:`read_block` would read it back, so a block boost wrote from the
+    same source is no replacement. No block is none either.
+    """
+    want = neutralize_markers(body).replace("\r\n", "\n").strip("\n")
+    return any(have != want for have in block_bodies(text, name))
+
+
+#: The frontmatter keys Cursor reads to apply a rule without an @-mention.
+_CURSOR_APPLY_KEYS = ("globs", "description")
+
+
+def cursor_manual_only(source: str, meta: dict) -> bool:
+    """Whether Cursor applies the rule file ``source`` only when @-mentioned.
+
+    ``source`` is the tap file's name, ``meta`` its frontmatter. A rule is
+    written to Cursor's rules dir byte for byte, as ``<name>.mdc``; an
+    ``.mdc`` source carries Cursor's own frontmatter, but a ``.cursorrules``,
+    ``.windsurfrules``, ``.clinerules`` or Copilot ``.instructions.md`` does
+    not. Cursor's rules docs: with ``alwaysApply`` false or absent and
+    neither ``globs`` nor ``description``, a rule is "included only when you
+    @-mention the rule in chat" -- though a legacy ``.cursorrules`` was
+    always on, and an ``applyTo`` rule was meant to attach by path.
+    """
+    if source.endswith(".mdc") or meta.get("alwaysApply") is True:
+        return False
+    return not any(meta.get(key) for key in _CURSOR_APPLY_KEYS)
+
+
+#: Every file Claude Code (2.1.277 and later) counts as a CLAUDE.md when it
+#: decides whether to read ``AGENTS.md``: one of these in the working
+#: directory or above it, and ``AGENTS.md`` is not read.
+CLAUDE_COUNTED = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+
+
+def _repo_chain(base: Path) -> list[Path]:
+    """``base`` and each directory above it up to its repo root, nearest
+    first; ``base`` alone when no repo root is above it
+    (:func:`scopes.project_root`). Nominal paths: the root is matched
+    resolved, so a ``/var`` -> ``/private/var`` link does not end the walk
+    early."""
+    from . import scopes
+    root = scopes.project_root(base)
+    if root is None:
+        return [base]
+    chain: list[Path] = []
+    for d in (base, *base.parents):
+        chain.append(d)
+        if d.resolve() == root:
+            return chain
+    return [base]
+
+
+def hidden_agents_md(base, claude_local: Path,
+                     adding: str | None = None) -> Path | None:
+    """The ``AGENTS.md`` that ``claude_local`` stops Claude Code reading.
+
+    Claude Code 2.1.277 and later reads ``AGENTS.md`` only while there is no
+    file :data:`CLAUDE_COUNTED` names in the working directory or above it
+    ("Because ``CLAUDE.local.md`` counts, adding one … in a project that
+    relies on ``AGENTS.md`` stops Claude from reading ``AGENTS.md`` for
+    you" — code.claude.com/docs/en/memory). So boost writing
+    ``<base>/CLAUDE.local.md`` can take the team's instructions, or a rule
+    installed for codex alone, out of this developer's Claude sessions.
+
+    The walk is ``base`` up to its repo root. The answer is the nearest
+    ``AGENTS.md`` holding text beyond the blocks Claude still gets from
+    ``claude_local`` — those it holds now, and rule ``adding``, which an
+    install is about to write there — when no counted file other than
+    ``claude_local`` is there. Any other rule's block counts as text: a
+    codex-only install, or one whose ``claude_local`` was deleted, lives
+    only in ``AGENTS.md``. None otherwise: another CLAUDE file already hides
+    it, or there is no such ``AGENTS.md``. Reads the disk; writes nothing.
+    """
+    chain = _repo_chain(Path(base))
+    own = os.path.realpath(claude_local)
+    try:
+        repeated = set(block_names(claude_local.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError):
+        repeated = set()   # absent (an install creating it), or unreadable
+    if adding is not None:
+        repeated.add(adding)
+    for d in chain:
+        for counted in CLAUDE_COUNTED:
+            p = d / counted
+            # ``os.path``: ``Path.is_file`` raises under a ``.claude`` with
+            # no search bit on Python 3.12 and 3.13.
+            if (os.path.isfile(p)  # noqa: FURB146
+                    and os.path.realpath(p) != own):
+                return None
+    for d in chain:
+        agents_md = d / "AGENTS.md"
+        try:
+            text = agents_md.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for name in repeated:
+            text = strip_block(text, name)
+        if text.strip():
+            return agents_md
+    return None
+
+
+def agents_md_line(claude_local: Path, agents_md: Path) -> str:
+    """What install and doctor say about :func:`hidden_agents_md`'s answer.
+
+    The setting is Claude Code's own: "Project instructions" in ``/config``,
+    whose ``claude-md-and-agents-md`` reads both files.
+    """
+    return ("%s stops Claude Code reading %s: Claude Code 2.1.277 and later "
+            "reads AGENTS.md only while no CLAUDE.md or CLAUDE.local.md "
+            "exists — set Project instructions to claude-md-and-agents-md in "
+            "Claude Code's /config to read both"
+            % (paths.tilde(claude_local), paths.tilde(agents_md)))
 
 
 def strip_block(text: str, name: str) -> str:

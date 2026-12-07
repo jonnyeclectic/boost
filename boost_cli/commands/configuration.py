@@ -2506,7 +2506,11 @@ def _tool_doctor(args: dict):
     # the whole reply become the bare `expand` error, which names a variable
     # but not the config key the user has to change.
     agent_errs = agents.check()
-    plan = store.sync_plan() if not agent_errs else {}
+    # A half-closed rule block stays out of this reply's plan for now: the
+    # CLI's `sync` and `heal` refuse it by name, and this surface is held as
+    # it was until the MCP replies are brought into line together.
+    plan = (store.sync_plan(damaged_blocks=False) if not agent_errs
+            else {})
     # Counted as `boost doctor` counts them: a bucket naming something boost
     # leaves alone by design is listed below, not scored as a problem.
     issues = store.plan_issues(plan)
