@@ -1971,6 +1971,75 @@ class TestReplay:
                                                  "cowboy-coding"]
 
 
+def _big_tap(root, n=60):
+    """A local tap of ``n`` skills, big-1..big-n, in one commit."""
+    for i in range(1, n + 1):
+        d = root / "skills" / ("big-%d" % i)
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: big-%d\ndescription: big skill %d\nversion: 1.0.0\n"
+            "---\n\n# Big %d\n" % (i, i, i), encoding="utf-8")
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(root), *argv], check=True,
+                       capture_output=True)
+    return root
+
+
+def _history_holding(lock_bytes: bytes) -> list[str]:
+    """The ids of history entries that are byte copies of ``lock_bytes``."""
+    return [h["id"] for h in lockfile.history_list()
+            if (paths.lock_history_dir() / ("lock-%s.json" % h["id"]))
+            .read_bytes() == lock_bytes]
+
+
+class TestHistoryOutlivesABigCommand:
+    """A command writes the lock once per item, and history keeps 50: one
+    install of a 60-skill tap used to evict every entry from before it, so
+    `replay rollback` could no longer undo the command it had just run."""
+
+    def _install_sixty(self, boost, tmp_path):
+        boost("install", "brainstorming", "tdd-workflow", "commit-messages")
+        src = _big_tap(tmp_path / "bigtap")
+        boost("tap", src)
+        before = paths.lockfile_path().read_bytes()
+        rows = lockfile.installed()
+        boost("install", "bigtap", "-y")
+        assert len(lockfile.installed()) == 63
+        return src, before, rows
+
+    def test_rollback_undoes_an_install_of_sixty(
+            self, boost, tapped, tick_clock, tmp_path):
+        _src, before, rows = self._install_sixty(boost, tmp_path)
+        listed = json.loads(boost("replay", "list", "--json").out)
+        assert len(listed) == lockfile.HISTORY_KEEP
+        pre = _history_holding(before)
+        assert len(pre) == 1
+        assert {"id": pre[0], "count": 3}.items() <= next(
+            h for h in listed if h["id"] == pre[0]).items()
+
+        r = boost("replay", "rollback", pre[0], "-y")
+        assert "uninstall 60, install 0" in r.out
+        assert "rollback to %s complete" % pre[0] in r.out
+        assert lockfile.installed() == rows
+
+    def test_an_update_of_sixty_keeps_the_lock_from_before_it(
+            self, boost, tapped, tick_clock, tmp_path):
+        src, _before, _rows = self._install_sixty(boost, tmp_path)
+        for i in range(1, 61):
+            md = src / "skills" / ("big-%d" % i) / "SKILL.md"
+            md.write_text(md.read_text(encoding="utf-8") + "\nMore.\n",
+                          encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "commit", "-qam", "v2"],
+                       check=True, capture_output=True)
+        before = paths.lockfile_path().read_bytes()
+        assert "refreshed" in boost("update", "-y").out
+        pre = _history_holding(before)
+        assert len(pre) == 1
+        listed = json.loads(boost("replay", "list", "--json").out)
+        assert len(listed) == lockfile.HISTORY_KEEP
+        assert pre[0] in [h["id"] for h in listed]
+
+
 # ---------------------------------------------------------------- who
 
 class TestWho:

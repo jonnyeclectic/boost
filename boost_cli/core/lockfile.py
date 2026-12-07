@@ -35,6 +35,10 @@ from . import jsonstate, output, paths, util
 
 SCHEMA_VERSION = 3
 HISTORY_KEEP = 50
+# The first history snapshot this invocation took: the lock as it was before
+# the command. Pruning never evicts it (:func:`_prune_history`), however many
+# writes the command makes. :func:`begin_invocation` clears it.
+_run_first: Path | None = None
 
 # Once per process: one command can write the lock several times, and the
 # fix is the same each time.
@@ -699,9 +703,20 @@ def write(lock: dict) -> None:
                               "then re-run") from e
 
 
+def begin_invocation() -> None:
+    """Start a new command for history's purposes.
+
+    The next snapshot becomes the one :func:`_prune_history` keeps. Called
+    once per CLI command (``cli._dispatch``) and once per MCP tool call
+    (``mcp.Registry.call``), since the MCP server is one long process.
+    """
+    global _run_first
+    _run_first = None
+
+
 def _snapshot(p) -> None:
     """Copy the current lock into history; warn once if that is refused."""
-    global _WARNED_UNSAVED
+    global _WARNED_UNSAVED, _run_first
     hist = paths.lock_history_dir()
     try:
         hist.mkdir(parents=True, exist_ok=True)
@@ -714,6 +729,8 @@ def _snapshot(p) -> None:
         # plain copy: the snapshot's mtime is when it was TAKEN (copy2 would
         # inherit the lock file's older mtime and mis-sort it as oldest)
         shutil.copy(p, dest)
+        if _run_first is None:
+            _run_first = dest
         _prune_history()
     except OSError as e:
         if not _WARNED_UNSAVED:
@@ -790,7 +807,19 @@ def _history_files() -> list:
 
 
 def _prune_history() -> None:
-    for old in _history_files()[:-HISTORY_KEEP]:
+    """Keep the newest HISTORY_KEEP snapshots, this invocation's first among them.
+
+    A command writes the lock once per item, so one that writes more than
+    HISTORY_KEEP times would otherwise evict the lock as it was before it,
+    the entry `boost replay rollback` needs to undo it. That entry is kept,
+    and the oldest of the command's later ones goes in its place.
+    """
+    files = _history_files()
+    doomed = files[:-HISTORY_KEEP]
+    if _run_first in doomed:
+        doomed.remove(_run_first)
+        doomed.append(files[-HISTORY_KEEP])
+    for old in doomed:
         old.unlink()
 
 
