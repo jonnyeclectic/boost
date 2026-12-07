@@ -2912,7 +2912,10 @@ def cmd_health(argv):
         """
         data[key] = display if value is None else value
         if not args.json:
-            out.kv(key, display)
+            # out.kv pads to 14 and adds no separator, so an agent name of
+            # 14 or more (`claude-personal`) ran into its count. Only such a
+            # row widens; the rest keep their column.
+            out.kv(key, display, width=max(14, len(key) + 1))
 
     # Not raised as `verify` does — this is a dashboard — but a lock that
     # cannot be read hands every row below an empty skeleton, which read as
