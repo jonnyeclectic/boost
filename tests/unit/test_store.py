@@ -6670,6 +6670,21 @@ class TestARowForADisabledAgentIsNotRot:
             ("skill", "beta", "cursor", "is disabled"),
             ("rule", "team-conventions", "cursor", "is disabled")]
 
+    def test_the_agent_table_is_read_once_for_every_skill_row(
+            self, tap, monkeypatch):
+        """Asked per skill per agent, `known_agents` re-resolved every agent
+        dir for each pair: 80 table reads for 16 skills under doctor."""
+        calls: list = []
+        real = agents.known_agents
+        monkeypatch.setattr(agents, "known_agents",
+                            lambda: calls.append(1) or real())
+        assert store.unwritten_materializations() == []
+        assert calls == []                      # no skill rows, no table
+        for name in ("alpha", "beta", "gamma"):
+            lockfile.set_skill(name, {"agents": ["cursor", "claude-code"]})
+        assert store.unwritten_materializations() == []
+        assert calls == [1]
+
     def test_a_project_skill_is_judged_by_the_project_set(self, tap):
         base = scopes.resolve_base(scopes.SCOPE_PROJECT)
         projectlock.set_skill(base, "beta", {

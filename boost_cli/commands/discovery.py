@@ -3147,7 +3147,7 @@ def cmd_stats(argv):
             kind, lock = "skill", prow.entry
     kind = kind or "skill"
     qualifier, _bare = catalog.split_name(args.name)
-    matches = catalog.find(args.name)
+    matches = catalog.find_installed(args.name, lock)
     cat: dict | None
     if lock is None and matches:
         # Nothing installed to narrow by, so the row is picked the way `info`

@@ -547,16 +547,18 @@ class TestInstalledSetFromLocks:
 class TestForInstalled:
     @staticmethod
     def _wire(monkeypatch, installed, entries, seen=None):
-        monkeypatch.setattr(prereq.catalog, "cached_entries", lambda: entries)
-        monkeypatch.setattr(prereq.lockfile, "all_installed", lambda: installed)
-
-        def find(name, tap=None, pool=None):
+        # `keep` is the narrowing to the lock taps; the whole corpus (no
+        # `keep`) is only the prerequisite index's read.
+        def cached_entries(keep=None):
+            if keep is None:
+                return entries
+            rows = [e for e in entries if keep(e["tap"])]
             if seen is not None:
-                seen.append((name, tap))
-            return [e for e in entries
-                    if e["name"] == name and (tap is None or e["tap"] == tap)]
+                seen.extend(sorted({e["tap"] for e in rows}))
+            return rows
 
-        monkeypatch.setattr(prereq.catalog, "find", find)
+        monkeypatch.setattr(prereq.catalog, "cached_entries", cached_entries)
+        monkeypatch.setattr(prereq.lockfile, "all_installed", lambda: installed)
 
     def test_the_declaration_read_is_the_tap_the_lock_recorded(
             self, monkeypatch):
@@ -573,7 +575,7 @@ class TestForInstalled:
         self._wire(monkeypatch, {"skill": {"needy": {"tap": "t2"}}}, entries,
                    seen)
         rows = prereq.for_installed()
-        assert seen == [("needy", "t2")]
+        assert seen == ["t2"]
         assert [m.name for m in rows[0].unmet] == ["intruder"]
 
     def test_the_vendored_copy_the_lock_names_is_the_one_read(

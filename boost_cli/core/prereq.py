@@ -40,7 +40,7 @@ comment rather than warning about it.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from itertools import chain
 from typing import NamedTuple
 
@@ -185,8 +185,9 @@ def for_entries(entries: Sequence[Mapping], *, installed=None, pbase=None,
     in one command must not report them as each other's missing prerequisite.
 
     ``corpus`` is the catalog to index against when ``index`` is not supplied,
-    so a caller that has already read every entry (:func:`for_installed`) does
-    not pay for a second read.
+    so a caller that has already read every entry does not pay for a second
+    read; without it, every tap's cache is read, and only when something
+    declares a prerequisite.
     """
     if not entries:
         return []
@@ -227,12 +228,16 @@ def for_installed() -> list[ItemPrereqs]:
     from. An installed item whose tap is gone is skipped — there is no
     frontmatter left to read, and guessing from a same-named entry in another
     registry would report a prerequisite the user never declared.
+
+    Only the lock taps' caches are read to find those entries
+    (:func:`installed_entries`). The whole catalogue is read only when one of
+    them declares a prerequisite, whose candidates may live in any tap: that
+    is :func:`for_entries`' own read, not this one's.
     """
-    entries = catalog.cached_entries()
     installed = lockfile.all_installed()
     have = frozenset(chain.from_iterable(installed.values()))
-    picked = installed_entries(installed, entries)
-    return for_entries(list(picked.values()), installed=have, corpus=entries)
+    picked = installed_entries(installed)
+    return for_entries(list(picked.values()), installed=have)
 
 
 def _going(name: str, user: Mapping[str, Mapping], project: Mapping,
@@ -305,13 +310,11 @@ def required_by(names: Iterable[str], *, scope: str | None = None,
                                    .get("tap") or ""))
         return InstalledSet(taps)
 
-    corpus = catalog.cached_entries()
     found: dict[str, set[str]] = defaultdict(set)
     for lock, where in ((user, ("user",)),
                         ({"skill": project}, ("user", "project"))):
         before, after = present(where, False), present(where, True)
-        for (_kind, dependent), entry in installed_entries(
-                lock, corpus).items():
+        for (_kind, dependent), entry in installed_entries(lock).items():
             if dependent in targets:
                 continue
             for token in deps.requirement_names(entry.get("meta")):
@@ -320,10 +323,40 @@ def required_by(names: Iterable[str], *, scope: str | None = None,
     return {name: sorted(who) for name, who in found.items()}
 
 
+def _lock_taps(installed: Mapping[str, Mapping]) -> Callable[[str], bool] | None:
+    """The configured taps :func:`installed_entries` can resolve a row in.
+
+    Each row is looked up with its recorded tap as the qualifier — or the
+    ``tap:`` inside its name, which overrides it in ``find`` — and a row with
+    no tap is never looked up. ``None`` (every tap) when some qualifier is
+    empty: ``find`` reads ``":x"`` as unqualified.
+    """
+    qualifiers = set()
+    for section in installed.values():
+        for name, rec in section.items():
+            if isinstance(rec, dict) and rec.get("tap"):
+                qualifier = catalog.split_name(name)[0]
+                qualifiers.add(str(rec["tap"]) if qualifier is None
+                               else qualifier)
+    return None if "" in qualifiers else catalog.selects_any(qualifiers)
+
+
 def installed_entries(installed: Mapping[str, Mapping],
-                      entries: list[dict]) -> dict[tuple[str, str], dict]:
+                      entries: list[dict] | None = None,
+                      ) -> dict[tuple[str, str], dict]:
     """``{(kind, name): catalog entry}`` for each installed item whose tap
-    still describes it — the copy its lock row says was installed."""
+    still describes it — the copy its lock row says was installed.
+
+    ``entries`` is the corpus to search, looked up through ``find``'s shared
+    index memo; ``install`` hands in ``all_entries()``, whose index it has
+    usually built already. Without it, only the caches of the taps the lock
+    rows can resolve in are read (never written, as
+    :func:`catalog.cached_entries`), and indexed once without the memo: a
+    fresh list per call took a memo slot, and ``boost doctor``/``uninstall``
+    read all 471 caches on a real install to keep a handful of taps' rows.
+    """
+    lookup = (catalog.finder(catalog.cached_entries(_lock_taps(installed)))
+              if entries is None else None)
     picked: dict[tuple[str, str], dict] = {}
     for kind, section in installed.items():
         for name, rec in section.items():
@@ -334,7 +367,8 @@ def installed_entries(installed: Mapping[str, Mapping],
                 # `matches[0]` from whichever registry sorts first and report
                 # a prerequisite the user never declared.
                 continue
-            matches = catalog.find(name, lk["tap"], entries)
+            matches = (catalog.find(name, lk["tap"], entries) if lookup is None
+                       else lookup(name, lk["tap"]))
             if not matches:
                 continue
             # Not `matches[0]`: one tap can vendor a name into several
