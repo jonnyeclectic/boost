@@ -160,6 +160,26 @@ class TestUrlName:
         err = _miss("https://github.com/obra/superpowers")
         assert err.hint == _url_hint("https://github.com/obra/superpowers")
 
+    @pytest.mark.parametrize(("spec", "repo"), [
+        ("https://github.com/obra/superpowers:writing-plans",
+         "https://github.com/obra/superpowers"),
+        ("git@github.com:obra/superpowers.git:writing-plans",
+         "git@github.com:obra/superpowers.git")])
+    def test_a_url_with_an_item_after_it_names_only_the_repository(
+            self, sandbox, spec, repo):
+        # `boost tap <the whole spec>` would clone a repository named
+        # "superpowers:writing-plans", which does not exist.
+        _fake_taps(("owner/repo", ["brainstorming"]))
+        assert _miss(spec).hint == _url_hint(repo)
+
+    @pytest.mark.parametrize("url", [
+        "https://example.com:8443/team/skills",
+        "git@github.com:obra/superpowers.git",
+        "https://github.com/obra/superpowers"])
+    def test_a_port_or_a_scp_path_is_not_read_as_an_item(self, sandbox, url):
+        _fake_taps(("owner/repo", ["brainstorming"]))
+        assert _miss(url).hint == _url_hint(url)
+
 
 @pytest.fixture
 def widgets(sandbox, fixture_tap_src, monkeypatch):
