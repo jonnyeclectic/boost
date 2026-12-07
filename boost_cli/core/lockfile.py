@@ -35,6 +35,11 @@ from . import jsonstate, output, paths, util
 
 SCHEMA_VERSION = 3
 HISTORY_KEEP = 50
+# The history snapshots this invocation took, in order. The first is the lock
+# as it was before the command, which pruning keeps once the command's own
+# later snapshots fill history (:func:`_prune_history`).
+# :func:`begin_invocation` clears it.
+_run_taken: list[Path] = []
 
 # Once per process: one command can write the lock several times, and the
 # fix is the same each time.
@@ -699,6 +704,16 @@ def write(lock: dict) -> None:
                               "then re-run") from e
 
 
+def begin_invocation() -> None:
+    """Start a new command for history's purposes.
+
+    The next snapshot becomes the one :func:`_prune_history` can keep.
+    Called once per CLI command (``cli._dispatch``) and once per MCP tool call
+    (``mcp.Registry.call``), since the MCP server is one long process.
+    """
+    _run_taken.clear()
+
+
 def _snapshot(p) -> None:
     """Copy the current lock into history; warn once if that is refused."""
     global _WARNED_UNSAVED
@@ -714,6 +729,7 @@ def _snapshot(p) -> None:
         # plain copy: the snapshot's mtime is when it was TAKEN (copy2 would
         # inherit the lock file's older mtime and mis-sort it as oldest)
         shutil.copy(p, dest)
+        _run_taken.append(dest)
         _prune_history()
     except OSError as e:
         if not _WARNED_UNSAVED:
@@ -771,16 +787,42 @@ def row_differences(recorded: dict, current: dict) -> dict[str, tuple]:
     bumping its version, is a different state, and `replay show` called it
     "matches" while comparing versions alone. A ``commit`` or ``sha256`` one
     side does not record (an older lock) is no evidence either way.
+
+    Equal ``sha256`` on both rows settles ``commit``: it is the tap's HEAD at
+    install, so a reinstall after an upstream commit that touched other files
+    records a new one over the same bytes. A ``commit_pin`` on either row
+    keeps the commit a difference, since the pin holds the commit itself.
     """
+    same_bytes = (same_content(recorded, current)
+                  and not (recorded.get("commit_pin")
+                           or current.get("commit_pin")))
     diffs: dict[str, tuple] = {}
     for field in CONTENT_FIELDS + HOLD_FIELDS:
         want = _row_value(field, recorded.get(field))
         have = _row_value(field, current.get(field))
         if field in ("commit", "sha256") and not (want and have):
             continue
+        if field == "commit" and same_bytes:
+            continue
         if want != have:
             diffs[field] = (want, have)
     return diffs
+
+
+def same_content(a: dict, b: dict) -> bool | None:
+    """Whether two rows record the same installed bytes, by ``sha256``.
+
+    None when either row records no digest (an older lock or profile): that
+    is no evidence either way, and two absences are never a match. False
+    means only that the strings differ: a row from before hashing ignored
+    line endings holds the raw-byte digest and a newer one the normalized
+    digest of the same bytes, so a caller may let True clear a difference
+    but never let False make one.
+    """
+    x, y = a.get("sha256"), b.get("sha256")
+    if not (x and y):
+        return None
+    return x == y
 
 
 def _history_files() -> list:
@@ -790,7 +832,27 @@ def _history_files() -> list:
 
 
 def _prune_history() -> None:
-    for old in _history_files()[:-HISTORY_KEEP]:
+    """Keep the newest HISTORY_KEEP snapshots, or this invocation's first one
+    and the newest HISTORY_KEEP - 1 after it.
+
+    A command writes the lock once per item, so one that writes more than
+    HISTORY_KEEP times would otherwise evict the lock as it was before it,
+    the entry `boost replay rollback` needs to undo it. So when every slot
+    pruning keeps holds a snapshot this invocation took after its first, the
+    first is kept and the oldest of those goes in its place. Otherwise the
+    newest HISTORY_KEEP stay, as they always did: a command of HISTORY_KEEP
+    writes or fewer cannot fill the slots, and one whose first snapshot sorts
+    deep in history (a rollback to an old entry restores that entry's
+    ``updated``) must not cost earlier commands their entries.
+    """
+    files = _history_files()
+    doomed = files[:-HISTORY_KEEP]
+    if _run_taken and _run_taken[0] in doomed:
+        kept = files[-HISTORY_KEEP:]
+        if set(kept) <= set(_run_taken[1:]):
+            doomed.remove(_run_taken[0])
+            doomed.append(kept[0])
+    for old in doomed:
         old.unlink()
 
 

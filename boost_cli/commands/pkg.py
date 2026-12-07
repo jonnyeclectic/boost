@@ -818,10 +818,14 @@ def _others_installed() -> str:
     """"N rule(s) and N workflow(s)" across the non-skill lock sections — what
     a skills-only artifact (Boostfile, export archive, snapshot) leaves out —
     or "" when there is nothing to leave out."""
-    parts = [_plural(len(section), kind)
-             for kind, section in (("rule", lockfile.installed_rules()),
-                                   ("workflow", lockfile.installed_workflows()))
-             if section]
+    return _kinds_phrase(len(lockfile.installed_rules()),
+                         len(lockfile.installed_workflows()))
+
+
+def _kinds_phrase(rules: int, workflows: int) -> str:
+    """"N rule(s) and N workflow(s)", leaving out a zero count, or "" for none."""
+    parts = [_plural(n, kind)
+             for kind, n in (("rule", rules), ("workflow", workflows)) if n]
     return " and ".join(parts)
 
 
@@ -4301,7 +4305,8 @@ def _snapshot_restore(snap_id: str, yes: bool = False) -> int:
     declined = store.decline_restored_by_policy(pre_skills)
     for line in declined:
         out.warn(line, wrap=True)
-    actions = store.sync_apply(store.sync_plan())
+    plan = store.sync_plan()
+    actions = store.sync_apply(plan)
     # A repair sync_apply declined (a damaged block, a pin) is no success:
     # warned, as `heal` and `sync` print it.
     for action in actions:
@@ -4309,11 +4314,14 @@ def _snapshot_restore(snap_id: str, yes: bool = False) -> int:
     journal.log("snapshot-restore", snap_id)
     out.ok("restored %s (%s)" % (snap_id,
                                  _plural(len(lockfile.installed()), "skill")))
-    rematerialized = sum(1 for a in actions if a.startswith("re-materialized "))
+    tally = _restore_tally(actions, plan.get("missing_materializations", []),
+                           pre_rules, pre_workflows)
     kept_n = len(kept["rules"]) + len(kept["workflows"])
-    others = _others_installed()
-    if others:
-        msg = "%s untouched — snapshots cover the skill store only" % others
+    untouched = _kinds_phrase(*tally["untouched"])
+    rules_back, workflows_back = tally["back"]
+    parts = []
+    if untouched:
+        msg = "%s untouched — snapshots cover the skill store only" % untouched
         extra = []
         if kept_n:
             extra.append("%s installed after this snapshot kept as-is"
@@ -4321,15 +4329,52 @@ def _snapshot_restore(snap_id: str, yes: bool = False) -> int:
         if kept["live"]:
             extra.append("%s kept at the installed version, not the "
                          "snapshot's" % _plural(len(kept["live"]), "entry"))
-        if rematerialized:
-            extra.append("%s re-materialized from its tap"
-                         % _plural(rematerialized, "entry"))
         if extra:
             msg += " (%s)" % "; ".join(extra)
-        out.warn(msg)
+        parts.append(msg)
+    if rules_back or workflows_back:
+        parts.append("%s restored from %s (snapshots hold the lock row, not "
+                     "the file)" % (_kinds_phrase(rules_back, workflows_back),
+                                    "its tap" if rules_back + workflows_back == 1
+                                    else "their taps"))
+    if any(tally["missing"]):
+        parts.append("%s back in the lock but not re-materialized (snapshots "
+                     "hold the lock row, not the file)"
+                     % _kinds_phrase(*tally["missing"]))
+    if parts:
+        out.warn("; ".join(parts))
     # Partial on purpose, and said so in the exit code: a declined skill is
     # what `replay rollback` and `install` fail on too.
     return 1 if declined else 0
+
+
+def _restore_tally(actions: list[str], attempted: list[tuple[str, str]],
+                   pre_rules: dict, pre_workflows: dict
+                   ) -> dict[str, tuple[int, int]]:
+    """``(rules, workflows)`` counts for a snapshot restore's summary.
+
+    ``back``: re-materialized from the tap by the restore's sync.
+    ``untouched``: installed before the swap and not re-materialized, so the
+    restore left it as it was. ``missing``: a row only the snapshot held
+    (uninstalled since it was saved) whose file the sync set out to write
+    and did not. A row only the snapshot held whose file was already in
+    place is in none of them.
+    """
+    done = {a.split(" from ", 1)[0] for a in actions
+            if a.startswith("re-materialized ")}
+    tried = set(attempted)
+    counts = {k: [0, 0] for k in ("back", "untouched", "missing")}
+    for i, (kind, live, pre) in enumerate((
+            ("rule", lockfile.installed_rules(), pre_rules),
+            ("workflow", lockfile.installed_workflows(), pre_workflows))):
+        for name in live:
+            if "re-materialized %s %s" % (kind, name) in done:
+                counts["back"][i] += 1
+            elif name in pre:
+                counts["untouched"][i] += 1
+            elif (kind, name) in tried:
+                counts["missing"][i] += 1
+    return {k: (v[0], v[1]) for k, v in counts.items()}
 
 
 # ── export ───────────────────────────────────────────────────────────────

@@ -784,9 +784,10 @@ class TestProfile:
         assert data[0]["name"] == "daily" and data[0]["skills"] == 1
         r = boost("profile", "show", "daily", "--json")
         prof = json.loads(r.out)
+        row = lockfile.get_skill("brainstorming")
         assert prof["skills"]["brainstorming"] == {
             "tap": "fixture-tap", "version": "1.4.0",
-            "commit": lockfile.get_skill("brainstorming")["commit"]}
+            "commit": row["commit"], "sha256": row["sha256"]}
         assert prof["user"] == USER
 
     def test_save_json(self, boost, installed):
@@ -1140,11 +1141,72 @@ class TestProfileRestoresWhatItSaved:
 
         def move(row):
             row["commit"] = "f" * 40
+            row["sha256"] = "e" * 64
         lockfile.update_skill("brainstorming", move)
         r = boost("profile", "diff", "p1")
         assert "~ brainstorming  (commit differs)" in r.out
         assert json.loads(boost("profile", "diff", "p1", "--json").out)[
             "changed"] == ["brainstorming"]
+
+    def test_unequal_digests_at_one_commit_are_no_difference(
+            self, boost, installed):
+        # A row from before hashing ignored line endings holds the raw-byte
+        # digest, and a reinstall at the same commit records the normalized
+        # one (util.sha256_matches accepts both): unequal strings over the
+        # same bytes. A digest may clear a commit difference, never make one.
+        boost("profile", "save", "p1")
+        lockfile.update_skill("brainstorming",
+                              lambda row: row.update(sha256="e" * 64))
+        assert "current setup matches profile p1" in boost(
+            "profile", "diff", "p1").out
+        assert json.loads(boost("profile", "diff", "p1", "--json").out)[
+            "changed"] == []
+        r = boost("profile", "use", "p1")
+        assert "differs" not in r.out
+        assert "switched to profile p1" in r.out
+
+    def test_a_profile_without_digests_still_compares_commits(
+            self, boost, installed):
+        # Saved before profiles recorded sha256: the commit is all it has.
+        boost("profile", "save", "p1")
+        path = paths.profiles_dir() / "p1.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["skills"]["brainstorming"]["sha256"] == (
+            lockfile.get_skill("brainstorming")["sha256"])
+        del data["skills"]["brainstorming"]["sha256"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        lockfile.update_skill("brainstorming",
+                              lambda row: row.update(commit="f" * 40))
+        assert "~ brainstorming  (commit differs)" in boost(
+            "profile", "diff", "p1").out
+
+    def test_a_tap_that_moved_for_other_skills_is_no_difference(
+            self, boost, fixture_tap_src, tmp_path):
+        # `commit` is the tap's HEAD at install: a reinstall after a commit
+        # that touched only another skill records a new one over the same
+        # bytes, and `use` and `diff` called that drift forever.
+        src = tmp_path / "moving-tap"
+        shutil.copytree(fixture_tap_src, src)
+        boost("tap", src)
+        boost("install", "tdd-workflow", "commit-messages")
+        saved = lockfile.get_skill("tdd-workflow")
+        boost("profile", "save", "p1")
+        boost("uninstall", "tdd-workflow")
+        md = src / "skills" / "brainstorming" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nMore.\n",
+                      encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "commit", "-aqm", "other"],
+                       check=True, capture_output=True)
+        boost("update")
+
+        r = boost("profile", "use", "p1")
+        now = lockfile.get_skill("tdd-workflow")
+        assert now["commit"] != saved["commit"]
+        assert now["sha256"] == saved["sha256"]
+        assert "differs" not in r.out
+        assert "switched to profile p1" in r.out
+        assert "current setup matches profile p1" in boost(
+            "profile", "diff", "p1").out
 
     def test_an_older_profile_without_the_new_fields_still_switches(
             self, boost, installed):
@@ -1861,6 +1923,36 @@ class TestReplay:
         assert "already at this snapshot — nothing to do" in boost(
             "replay", "rollback", snap_id).out
 
+    def test_a_tap_that_moved_for_other_files_is_no_difference(
+            self, boost, tick_clock, fixture_tap_src, tmp_path):
+        # Restored from a tap whose HEAD moved for a README: same bytes, new
+        # commit. Rollback said "still differing", exited 1, and never
+        # converged.
+        src = tmp_path / "moving-tap"
+        shutil.copytree(fixture_tap_src, src)
+        boost("tap", src)
+        boost("install", "tdd-workflow", "commit-messages")
+        boost("uninstall", "commit-messages")
+        snap_id = lockfile.history_list()[-1]["id"]   # before the uninstall
+        recorded = lockfile.history_read(snap_id)["skills"]["commit-messages"]
+        readme = src / "README.md"
+        readme.write_text(readme.read_text(encoding="utf-8") + "# v4\n",
+                          encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "commit", "-aqm", "v4 readme"],
+                       check=True, capture_output=True)
+        boost("update")
+
+        r = boost("replay", "rollback", snap_id, "-y")
+        row = lockfile.get_skill("commit-messages")
+        assert row["commit"] != recorded["commit"]
+        assert row["sha256"] == recorded["sha256"]
+        assert "differs" not in r.out
+        assert "rollback to %s complete" % snap_id in r.out
+        assert "already at this snapshot — nothing to do" in boost(
+            "replay", "rollback", snap_id).out
+        assert "current state matches this snapshot" in boost(
+            "replay", "show", snap_id).out
+
     def test_rollback_reapplies_a_released_pin_json(self, boost, tapped,
                                                     tick_clock):
         boost("install", "brainstorming")
@@ -1969,6 +2061,75 @@ class TestReplay:
         assert "rollback to %s complete" % kept[0]["id"] in r.out
         assert sorted(lockfile.installed()) == ["brainstorming",
                                                  "cowboy-coding"]
+
+
+def _big_tap(root, n=60):
+    """A local tap of ``n`` skills, big-1..big-n, in one commit."""
+    for i in range(1, n + 1):
+        d = root / "skills" / ("big-%d" % i)
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: big-%d\ndescription: big skill %d\nversion: 1.0.0\n"
+            "---\n\n# Big %d\n" % (i, i, i), encoding="utf-8")
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(root), *argv], check=True,
+                       capture_output=True)
+    return root
+
+
+def _history_holding(lock_bytes: bytes) -> list[str]:
+    """The ids of history entries that are byte copies of ``lock_bytes``."""
+    return [h["id"] for h in lockfile.history_list()
+            if (paths.lock_history_dir() / ("lock-%s.json" % h["id"]))
+            .read_bytes() == lock_bytes]
+
+
+class TestHistoryOutlivesABigCommand:
+    """A command writes the lock once per item, and history keeps 50: one
+    install of a 60-skill tap used to evict every entry from before it, so
+    `replay rollback` could no longer undo the command it had just run."""
+
+    def _install_sixty(self, boost, tmp_path):
+        boost("install", "brainstorming", "tdd-workflow", "commit-messages")
+        src = _big_tap(tmp_path / "bigtap")
+        boost("tap", src)
+        before = paths.lockfile_path().read_bytes()
+        rows = lockfile.installed()
+        boost("install", "bigtap", "-y")
+        assert len(lockfile.installed()) == 63
+        return src, before, rows
+
+    def test_rollback_undoes_an_install_of_sixty(
+            self, boost, tapped, tick_clock, tmp_path):
+        _src, before, rows = self._install_sixty(boost, tmp_path)
+        listed = json.loads(boost("replay", "list", "--json").out)
+        assert len(listed) == lockfile.HISTORY_KEEP
+        pre = _history_holding(before)
+        assert len(pre) == 1
+        assert {"id": pre[0], "count": 3}.items() <= next(
+            h for h in listed if h["id"] == pre[0]).items()
+
+        r = boost("replay", "rollback", pre[0], "-y")
+        assert "uninstall 60, install 0" in r.out
+        assert "rollback to %s complete" % pre[0] in r.out
+        assert lockfile.installed() == rows
+
+    def test_an_update_of_sixty_keeps_the_lock_from_before_it(
+            self, boost, tapped, tick_clock, tmp_path):
+        src, _before, _rows = self._install_sixty(boost, tmp_path)
+        for i in range(1, 61):
+            md = src / "skills" / ("big-%d" % i) / "SKILL.md"
+            md.write_text(md.read_text(encoding="utf-8") + "\nMore.\n",
+                          encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "commit", "-qam", "v2"],
+                       check=True, capture_output=True)
+        before = paths.lockfile_path().read_bytes()
+        assert "refreshed" in boost("update", "-y").out
+        pre = _history_holding(before)
+        assert len(pre) == 1
+        listed = json.loads(boost("replay", "list", "--json").out)
+        assert len(listed) == lockfile.HISTORY_KEEP
+        assert pre[0] in [h["id"] for h in listed]
 
 
 # ---------------------------------------------------------------- who
