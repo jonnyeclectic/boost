@@ -1608,9 +1608,6 @@ class TestTheDeclineNamesWhatStopsTheRepair:
             "has an unquoted `: ` in `model`, which is not valid YAML")
 
     @pytest.mark.parametrize("raw, why", [
-        # A grant the reader cannot read: the repair cannot say which entry.
-        ("---\nname: x\ndescription: d\ncolor: red\ntools: &a [frob]\n---\nB\n",
-         "carries `color`, which Gemini's agent schema does not allow"),
         # A deny with nothing to subtract it from: the key IS the blocker.
         ("---\nname: x\ndescription: d\ndisallowedTools: [Bash]\n---\nB\n",
          "carries `disallowedTools`, which Gemini's agent schema does not "
@@ -1622,17 +1619,41 @@ class TestTheDeclineNamesWhatStopsTheRepair:
         assert workflows.gemini_agent_decline_reason("x", raw) is None
         assert _declined("x", raw) == why
 
-    @pytest.mark.parametrize("raw, named", [
-        ("---\nname: x\ndescription: d\ncolor: red\ntools: &a [frob]\n---\nB\n",
-         "color: red\n"),
-        ("---\nname: x\ndescription: d\ndisallowedTools: [Bash]\n---\nB\n",
-         "disallowedTools: [Bash]\n"),
-    ])
-    def test_where_it_still_names_keys_removing_them_clears_it(self, raw,
-                                                               named):
+    def test_where_it_still_names_keys_removing_them_clears_it(self):
         """The output-side reason stays only where it is the whole fix."""
-        assert _declined("x", raw).startswith("carries ")
-        assert _declined("x", raw.replace(named, "")) is None
+        raw = ("---\nname: x\ndescription: d\ncolor: red\n"
+               "disallowedTools: [Bash]\n---\nB\n")
+        assert _declined("x", raw) == (
+            "carries `color`, `disallowedTools`, which Gemini's agent schema "
+            "does not allow")
+        stripped = raw.replace("color: red\ndisallowedTools: [Bash]\n", "")
+        assert _declined("x", stripped) is None
+
+    @pytest.mark.parametrize("tools", [
+        "tools: &a [frob]",
+        # github/awesome-copilot's elasticsearch-observability.agent.md.
+        "tools:\n  # Standard tools\n  - read\n  - shell",
+        # ... and react19-commander.agent.md.
+        "tools: [\n  'agent',\n  'vscode/memory'\n]",
+        # opencode's spelling.
+        "tools:\n  read: true\n  write: false",
+    ])
+    def test_a_grant_it_cannot_read_is_named_not_the_keys_beside_it(
+            self, tools):
+        # It said "carries `color`"; removed, the file was written as the tap
+        # had it, with a grant no one had checked against Gemini's tools.
+        raw = "---\nname: x\ndescription: d\ncolor: red\n%s\n---\nB\n" % tools
+        why = "has `tools` in a form boost cannot read as a list"
+        assert workflows.sanitize_gemini_agent("x", raw) == raw
+        assert workflows.gemini_agent_decline_reason("x", raw) == why
+        assert _declined("x", raw) == why
+        # Unreadable alone is still not a refusal: text decides WHETHER.
+        assert _declined("x", raw.replace("color: red\n", "")) is None
+
+    def test_an_unreadable_allow_spelling_is_named_by_its_own_key(self):
+        raw = "---\nname: x\ndescription: d\nallowedTools: &a [Read]\n---\nB\n"
+        assert _declined("x", raw) == (
+            "has `allowedTools` in a form boost cannot read as a list")
 
     @pytest.mark.parametrize("tools", ["tools:", "tools: ~", "tools: null",
                                        "tools: ''"])

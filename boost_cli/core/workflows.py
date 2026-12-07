@@ -905,6 +905,9 @@ def _grants(names: list[str]) -> str:
 _REQUIRED = "has no `%s`, which Gemini requires"
 #: The reason for a grant key with no value.
 _EMPTY_GRANT = "has an empty `%s`, which Gemini reads as null"
+#: The reason for a grant :func:`_tools_entries` cannot read (a comment in a
+#: block list, a flow list over several lines, a mapping, an anchor).
+_UNREAD_GRANT = "has `%s` in a form boost cannot read as a list"
 _NULL_TEXTS = ("", "~", "null")
 
 
@@ -931,8 +934,9 @@ def _plan(install: str, lines: list[tuple[str, str]],
     """The edit to make, or None for "hand this file back untouched".
 
     A string is also "untouched", and says why: the refusal a user can act
-    on, when the plan knows it -- a missing ``description``, an empty grant,
-    or the ``tools`` entries with no Gemini counterpart. It is what
+    on, when the plan knows it -- a missing ``description``, an empty or
+    unreadable grant, or the ``tools`` entries with no Gemini counterpart.
+    It is what
     :func:`gemini_agent_decline_reason` reports, because asking the untouched
     file instead names the keys this plan would have deleted by itself.
     """
@@ -972,7 +976,7 @@ def _plan(install: str, lines: list[tuple[str, str]],
             # Before the entries: `tools: ~` reads as the one entry `~`.
             if _is_empty_value(lines, tools_key):
                 return _EMPTY_GRANT % tools_key.name
-            return _grants(tools) if tools else None
+            return _grants(tools) if tools else _UNREAD_GRANT % tools_key.name
         if verdict == _KEEP and (deny_key is not None
                                  or tools_key.name != "tools"):
             # A grant we would otherwise have left byte-identical still has to
@@ -1211,8 +1215,10 @@ def gemini_agent_decline_reason(name: str, raw: str) -> str | None:
     named ``argument-hint``, ``mcp-servers`` and ``handoffs``; a user who
     removed them met a second refusal naming the ``tools`` entries, which had
     been the blocker all along. None covers a file the repair edits, and
-    every decline it has no words for (an unreadable value, a remote agent):
-    the caller keeps the output-side reason for those.
+    every decline it has no words for: a deny list with no grant to subtract
+    it from (where the key named IS the blocker), a ``kind`` other than
+    ``local``, a ``name`` it cannot read, a duplicated key. The caller keeps
+    the output-side reason for those.
     """
     planned = _planned(name, raw.removeprefix("\ufeff"))
     if planned is None:
