@@ -186,6 +186,8 @@ def cmd_search(argv):
     engine = ""
     hit_cap = False
     k = 0
+    # Each row's matched passage, for --json; the substring floor has none.
+    snips: dict[tuple[str, str], str] = {}
     # Whether --tap/--owner narrowed the corpus before ranking (the index
     # path), rather than the page after it (the substring floor). Narrowed,
     # an empty page says nothing about the taps outside the scope, and a
@@ -228,6 +230,7 @@ def cmd_search(argv):
         # time either way.
         hit_cap = more
         scored = [(h["entry"], h["score"]) for h in hits]
+        snips = rag.snippets_by_key(hits)
     else:
         scored = catalog.search(query)
     # Whether the query matched before --category narrowed it: an empty list
@@ -383,7 +386,13 @@ def cmd_search(argv):
         # precomputed at scan time and can be a third of the payload. #815
         # strips it here; main had since moved this emit below --smart so the
         # rows carry `ranker`. Both hold.
-        print(json.dumps([catalog.public_entry(e) | {"score": s, "ranker": ranker}
+        # `snippet` is the engine's passage for the row (its best chunk's
+        # stored head, centred on a query term), or null where the
+        # engine kept none (the substring floor), so every row has the key.
+        print(json.dumps([catalog.public_entry(e)
+                          | {"score": s, "ranker": ranker,
+                             "snippet": snips.get(rag.entry_key(e))
+                             if snips else None}
                           for e, s in scored[:args.limit]]))
         _warn_dropped_terms(dropped)
         return 0
