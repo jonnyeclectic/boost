@@ -569,12 +569,14 @@ class TestInfoQualifiedName:
         # fixture-tap's HEAD no longer ships brainstorming (removed upstream,
         # then `update --taps-only`); rival-tap's copy, given a category so
         # its absence below is a real check, is the only row left.
+        # At `load_tap`, which every read goes through: the whole-corpus
+        # `all_entries` and the one-tap read an installed name takes.
         from boost_cli.core import catalog as core_catalog
-        real_all_entries = core_catalog.all_entries
+        real_load_tap = core_catalog.load_tap
 
-        def dropped():
+        def dropped(tap, rebuild=False):
             rows = []
-            for e in real_all_entries():
+            for e in real_load_tap(tap, rebuild):
                 if e.get("name") == "brainstorming":
                     if e.get("tap") == "fixture-tap":
                         continue
@@ -582,7 +584,7 @@ class TestInfoQualifiedName:
                 rows.append(e)
             return rows
 
-        monkeypatch.setattr(core_catalog, "all_entries", dropped)
+        monkeypatch.setattr(core_catalog, "load_tap", dropped)
 
     def test_an_installed_skill_is_never_described_by_another_taps_row(
             self, boost, rival_tap, monkeypatch):

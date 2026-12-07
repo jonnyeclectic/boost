@@ -1312,8 +1312,12 @@ def tap_entries(keep: Callable[[str], bool]) -> list[dict] | None:
     return out
 
 
-def cached_entries() -> list[dict]:
+def cached_entries(keep: Callable[[str], bool] | None = None) -> list[dict]:
     """:func:`all_entries`, but never writing — whatever the caches hold.
+
+    ``keep``, when given, reads only the configured taps whose name it accepts,
+    in config order: the :func:`tap_entries` narrowing, for a caller that must
+    not write either. ``None`` reads every tap.
 
     :func:`load_tap` *rescans* a missing or stale cache and writes it, which is
     the right default for a command whose answer depends on the catalogue. It
@@ -1330,6 +1334,8 @@ def cached_entries() -> list[dict]:
     """
     out: list[dict] = []
     for tap in registry.list_taps():
+        if keep is not None and not keep(tap.name):
+            continue
         cached = _cached_tap(tap)
         if cached is not None:
             out.extend(cached[0])
@@ -1398,6 +1404,20 @@ def tap_matches(tap_name: str, qualifier: str) -> bool:
     only one to accept or reject, so any tier accepts it.
     """
     return bool(tap_name) and any(t(tap_name) for t in _tap_tiers(qualifier))
+
+
+def selects_any(qualifiers: Iterable[str]) -> Callable[[str], bool]:
+    """A test on a configured tap's name: does any of ``qualifiers`` select it.
+
+    :func:`tap_matches` against each, any tier, with the tiers built once
+    rather than per tap: it is asked of every configured tap (471 on a real
+    install) to decide which catalogues an installed-item lookup reads. Any
+    tier rather than the best, because :func:`find` keeps a row when its tap
+    passes *some* tier of the qualifier, so every tap that can contribute
+    passes this and the rest are read for nothing.
+    """
+    tiers = [tier for q in set(qualifiers) for tier in _tap_tiers(q)]
+    return lambda tap_name: any(tier(tap_name) for tier in tiers)
 
 
 def owner_matches(tap_name: str, owner: str) -> bool:
@@ -1617,6 +1637,64 @@ def find(name: str, tap: str | None = None,
         hits = _in_tap([e for e in builtin.shipped_entries()
                         if e["name"] == name], tap)
     return hits
+
+
+def finder(entries: list[dict]) -> Callable[[str, str | None], list[dict]]:
+    """``find(name, tap, entries)``, as a function over one index built now.
+
+    For a caller resolving many names in a corpus it read for itself — a
+    narrowed one, a few taps' rows. The index is built here and not
+    memoised: :func:`find` memoises by the corpus's identity in a few shared
+    slots (:data:`_NAME_INDEX`), and a fresh list per call would push the
+    whole-catalogue index out of them in a long-lived process (the MCP
+    server's ``boost_doctor``, ``boost serve``), costing the next
+    unqualified find a ~0.1 s rebuild. Like ``find`` with ``entries``, a miss
+    is a miss: the builtin-wheel fallback is a whole-corpus answer.
+    """
+    index = _build_name_index(entries)
+
+    def lookup(name: str, tap: str | None) -> list[dict]:
+        qualifier, bare = split_name(name)
+        if qualifier is not None:
+            tap, name = qualifier, bare
+        return _in_tap(list(index.get(unicodedata.normalize("NFC", name), ())),
+                       tap)
+
+    return lookup
+
+
+def find_installed(name: str, lock: dict | None) -> list[dict]:
+    """:func:`find` for an installed item, reading only its lock's tap.
+
+    The caller has ``lock`` — the item's lock row, user or project — and
+    keeps only the rows from the tap it records: by equality (`reinstall`,
+    `audit`, :func:`installed_row`) or by :func:`tap_matches`
+    (:func:`for_lock`). An unqualified ``find(name)`` parses every catalogue
+    on the machine first (471 on a real install, ~0.3 s) to have them thrown
+    away. So when ``name`` is bare and the lock records a tap, only the
+    configured taps that tap can select (:func:`selects_any`) are read, and
+    their rows for ``name`` are returned in config order. Either filter keeps
+    exactly what it kept from the full find, in the same order: every row
+    it can keep is in those taps (a cached row carries the tap that scanned
+    it), and a full find with any hit never reaches the builtin fallback.
+
+    Anything else is the full ``find(name)``, which is what the caller
+    filtered before: no lock or no recorded tap (nothing to narrow by), a
+    qualified name (``find`` narrows by the qualifier itself), and a miss in
+    the lock's taps — none configured, a dead tap with nothing cached, a name
+    the tap dropped, an unregistered ``boost/builtin`` whose items only the
+    wheel fallback answers. A miss is diagnosed exactly as it was.
+
+    Like any narrowed read (:func:`tap_entries`), another tap's stale cache
+    is not rescanned as a side effect, so no rescan notice comes of it.
+    """
+    lock_tap = (lock or {}).get("tap")
+    if lock_tap and split_name(name)[0] is None:
+        pool = tap_entries(selects_any([str(lock_tap)]))
+        hits = finder(pool)(name, None) if pool else []
+        if hits:
+            return hits
+    return find(name)
 
 
 def _in_tap(matches: list[dict], tap: str | None) -> list[dict]:

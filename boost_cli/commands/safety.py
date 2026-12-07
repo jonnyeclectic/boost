@@ -314,8 +314,8 @@ def _upstream_reason(name, lk, tap_name, head):
     """
     # Skills only, as in cmd_outdated: a same-named workflow is not this
     # skill's upstream.
-    matches = [e for e in catalog.find(name) if e["tap"] == tap_name
-               and e.get("kind", "skill") == "skill"]
+    matches = [e for e in catalog.find_installed(name, lk)
+               if e["tap"] == tap_name and e.get("kind", "skill") == "skill"]
     if not matches:
         return None
     entry, _warning = catalog.select_lock_source(matches, lk)

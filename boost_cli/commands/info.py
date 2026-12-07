@@ -780,7 +780,7 @@ def cmd_info(argv):
     if picked is not None:
         cat = picked
     elif lock or plock:
-        matches = catalog.find(args.name)
+        matches = catalog.find_installed(args.name, lock or plock)
         # Describe the copy that is installed: a tap can ship one name twice
         # -- two skill copies, or a skill and a workflow -- and the first
         # same-tap row showed the other item's description beside this one's
