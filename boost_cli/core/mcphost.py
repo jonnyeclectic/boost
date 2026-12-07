@@ -111,6 +111,7 @@ import os.path
 import re
 import shlex
 from collections.abc import Mapping
+from pathlib import Path
 
 from . import paths
 
@@ -521,8 +522,7 @@ def stale_registration(host: str, env: Mapping[str, str],
     """
     path = user_config_path(host, env, str(home))
     try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
+        text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
     return stale_launch_env(text)
