@@ -1581,15 +1581,19 @@ def _passage(text: str, terms: Sequence[str], width: int = SNIP_WIDTH) -> str:
 
 
 def snippets_by_key(hits: Sequence[Hit]) -> dict[tuple[str, str], str]:
-    """Each hit's matched passage on one line, keyed by ``entry_key``.
+    """Each hit's passage on one line, keyed by ``entry_key``.
 
-    The passage is why a row ranked where it did: for "commit message
-    conventions" the top row's description is about code in agent replies,
-    and its passage reads "…the commit message conventions for this app".
-    Keyed by row, not by position or name, because ``--smart`` reorders the
-    rows and a filter drops some, and one name can be several rows. The
-    stored passage is Markdown with its line breaks, so whitespace collapses
-    to single spaces; a hit with no passage has no key.
+    The passage is the engine's display window: the head of the best-matching
+    chunk the index stored (``SNIP_STORE``), centred on the first query term
+    found in it. It is evidence for a rank, not a proof of it: for "commit
+    message conventions" the top row's description is about code in agent
+    replies, and its passage reads "…the commit message conventions for this
+    app". A term past the stored head is not in it, and a dense-only hit's
+    passage is its nearest chunk. Keyed by row, not by position or name,
+    because ``--smart`` reorders the rows and a filter drops some, and one
+    name can be several rows. The stored text is Markdown with its line
+    breaks, so whitespace collapses to single spaces; a hit with no passage
+    has no key.
     """
     found: dict[tuple[str, str], str] = {}
     for h in hits:

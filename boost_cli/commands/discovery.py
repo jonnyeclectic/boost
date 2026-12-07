@@ -386,7 +386,8 @@ def cmd_search(argv):
         # precomputed at scan time and can be a third of the payload. #815
         # strips it here; main had since moved this emit below --smart so the
         # rows carry `ranker`. Both hold.
-        # `snippet` is the passage the row matched on, or null where the
+        # `snippet` is the engine's passage for the row (its best chunk's
+        # stored head, centred on a query term), or null where the
         # engine kept none (the substring floor), so every row has the key.
         print(json.dumps([catalog.public_entry(e)
                           | {"score": s, "ranker": ranker,
