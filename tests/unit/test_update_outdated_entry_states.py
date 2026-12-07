@@ -390,8 +390,13 @@ class TestInstalledNotTap:
 
     def test_an_odd_name_is_quoted(self, sandbox):
         lockfile.set_skill("a b", {"tap": "fx", "version": "1"})
+        # The platform's own quoting: single quotes on POSIX, double on
+        # Windows, where a single-quoted name is not an argument cmd.exe
+        # reads as one.
+        quoted = util.shell_arg("a b")
+        assert quoted != "a b"
         assert integrity.installed_not_tap("a b").hint.startswith(
-            "`boost reinstall 'a b'` ")
+            "`boost reinstall %s` " % quoted)
 
 
 # ── integrity.installed_tap_entries ──────────────────────────────────────
