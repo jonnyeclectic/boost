@@ -471,7 +471,8 @@ def _repo_chain(base: Path) -> list[Path]:
     return [base]
 
 
-def hidden_agents_md(base, claude_local: Path) -> Path | None:
+def hidden_agents_md(base, claude_local: Path,
+                     adding: str | None = None) -> Path | None:
     """The ``AGENTS.md`` that ``claude_local`` stops Claude Code reading.
 
     Claude Code 2.1.277 and later reads ``AGENTS.md`` only while there is no
@@ -479,18 +480,26 @@ def hidden_agents_md(base, claude_local: Path) -> Path | None:
     ("Because ``CLAUDE.local.md`` counts, adding one … in a project that
     relies on ``AGENTS.md`` stops Claude from reading ``AGENTS.md`` for
     you" — code.claude.com/docs/en/memory). So boost writing
-    ``<base>/CLAUDE.local.md`` can take the team's instructions out of this
-    developer's Claude sessions.
+    ``<base>/CLAUDE.local.md`` can take the team's instructions, or a rule
+    installed for codex alone, out of this developer's Claude sessions.
 
     The walk is ``base`` up to its repo root. The answer is the nearest
-    ``AGENTS.md`` holding text beyond boost's own blocks — a file holding
-    only those (codex's blocks, which ``claude_local`` repeats) costs Claude
-    nothing — when no counted file other than ``claude_local`` is there.
-    None otherwise: another CLAUDE file already hides it, or there is no
-    such ``AGENTS.md``. Reads the disk; writes nothing.
+    ``AGENTS.md`` holding text beyond the blocks Claude still gets from
+    ``claude_local`` — those it holds now, and rule ``adding``, which an
+    install is about to write there — when no counted file other than
+    ``claude_local`` is there. Any other rule's block counts as text: a
+    codex-only install, or one whose ``claude_local`` was deleted, lives
+    only in ``AGENTS.md``. None otherwise: another CLAUDE file already hides
+    it, or there is no such ``AGENTS.md``. Reads the disk; writes nothing.
     """
     chain = _repo_chain(Path(base))
     own = os.path.realpath(claude_local)
+    try:
+        repeated = set(block_names(claude_local.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError):
+        repeated = set()   # absent (an install creating it), or unreadable
+    if adding is not None:
+        repeated.add(adding)
     for d in chain:
         for counted in CLAUDE_COUNTED:
             p = d / counted
@@ -505,7 +514,7 @@ def hidden_agents_md(base, claude_local: Path) -> Path | None:
             text = agents_md.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for name in block_names(text):
+        for name in repeated:
             text = strip_block(text, name)
         if text.strip():
             return agents_md

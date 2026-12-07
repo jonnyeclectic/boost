@@ -524,10 +524,26 @@ class TestHiddenAgentsMd:
         repo = _repo(tmp_path, agents_md=None)
         assert rules.hidden_agents_md(repo, repo / "CLAUDE.local.md") is None
 
-    def test_an_agents_md_of_boost_blocks_only_hides_nothing(self, sandbox,
-                                                             tmp_path):
+    def test_a_block_the_local_file_repeats_hides_nothing(self, sandbox,
+                                                          tmp_path):
+        """Only a block ``claude_local`` holds too, or the one an install
+        is ``adding``, costs Claude nothing; any other rule's block in
+        AGENTS.md is a rule Claude stops reading."""
         repo = _repo(tmp_path, agents_md=rules.merge_block("", "r", "# r"))
-        assert rules.hidden_agents_md(repo, repo / "CLAUDE.local.md") is None
+        local = repo / "CLAUDE.local.md"
+        assert rules.hidden_agents_md(repo, local, adding="r") is None
+        assert (rules.hidden_agents_md(repo, local, adding="other")
+                == repo / "AGENTS.md")
+        assert rules.hidden_agents_md(repo, local) == repo / "AGENTS.md"
+        local.write_text(rules.merge_block("", "r", "# r"), encoding="utf-8")
+        assert rules.hidden_agents_md(repo, local) is None
+        local.write_text(rules.merge_block("", "s", "# s"), encoding="utf-8")
+        assert rules.hidden_agents_md(repo, local) == repo / "AGENTS.md"
+        assert rules.hidden_agents_md(repo, local, adding="r") is None
+        # Not UTF-8: unreadable, so it repeats nothing, its block included.
+        local.write_bytes(b"\xff\xfe\n"
+                          + rules.merge_block("", "r", "# r").encode())
+        assert rules.hidden_agents_md(repo, local) == repo / "AGENTS.md"
 
     @pytest.mark.parametrize("claude", ["CLAUDE.md", ".claude/CLAUDE.md",
                                         "CLAUDE.local.md"])
@@ -592,12 +608,54 @@ class TestHiddenAgentsMd:
         assert res.rule_notes == []
         assert (repo / "AGENTS.md").exists()   # codex's, written by boost
 
-    def test_install_is_silent_over_boost_s_own_agents_md(self, tap,
-                                                          tmp_path):
+    def test_install_is_silent_over_its_own_block_only(self, tap, tmp_path):
+        """An AGENTS.md holding this rule's block alone loses Claude nothing;
+        one holding another rule's block loses that rule."""
+        repo = _repo(tmp_path, agents_md=rules.merge_block("", "bo", "# bo"))
+        res = store.install(_rule(tap, "bo"), scope="project", base=str(repo))
+        # Only the replaced-text note (its text was not the tap's).
+        assert res.rule_notes == [
+            "%s held a block of this rule that boost had no record of, with "
+            "different text — replaced it with the tap's"
+            % paths.tilde(repo / "AGENTS.md")]
         repo = _repo(tmp_path, agents_md=rules.merge_block("", "other",
                                                            "# other"))
-        res = store.install(_rule(tap, "bo"), scope="project", base=str(repo))
+        res = store.install(_rule(tap, "bp"), scope="project", base=str(repo))
+        assert res.rule_notes == [rules.agents_md_line(
+            repo / "CLAUDE.local.md", repo / "AGENTS.md")]
+
+    def test_install_warns_over_another_rule_s_codex_block(self, tap,
+                                                           tmp_path):
+        """rule-a installed for codex alone lives only in AGENTS.md; the
+        CLAUDE.local.md rule-b creates takes it out of Claude's sessions."""
+        repo = _repo(tmp_path, agents_md=None)
+        store.install(_rule(tap, "ca"), scope="project", base=str(repo),
+                      only_agents=["codex"])
+        local = repo / "CLAUDE.local.md"
+        assert not local.exists()
+        res = store.install(_rule(tap, "cb"), scope="project", base=str(repo))
+        assert res.rule_notes == [rules.agents_md_line(
+            local, repo / "AGENTS.md")]
+        assert store.hidden_agents_md_rows() == [
+            (str(local), str(repo / "AGENTS.md"))]
+
+    def test_install_warns_when_the_local_file_was_deleted(self, tap,
+                                                           tmp_path):
+        """rule-a's CLAUDE.local.md deleted by hand: until heal writes it
+        back, the file rule-b creates holds rule-b alone."""
+        repo = _repo(tmp_path, agents_md=None)
+        da = _rule(tap, "da")
+        store.install(da, scope="project", base=str(repo))
+        local = repo / "CLAUDE.local.md"
+        local.unlink()
+        # Reinstalling da: AGENTS.md holds da's own codex block alone, which
+        # the new file repeats — no loss.
+        res = store.install(da, force=True, scope="project", base=str(repo))
         assert res.rule_notes == []
+        local.unlink()
+        res = store.install(_rule(tap, "db"), scope="project", base=str(repo))
+        assert res.rule_notes == [rules.agents_md_line(
+            local, repo / "AGENTS.md")]
 
     def test_install_is_silent_when_the_file_was_there(self, tap, tmp_path):
         repo = _repo(tmp_path)

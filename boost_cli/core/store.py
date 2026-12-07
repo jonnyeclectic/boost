@@ -5458,9 +5458,10 @@ def _install_rule(entry: dict, force: bool = False,
         if mode != rules.MODE_CLAUDE:
             _refuse_shared_rule_file(name, path)
             continue
-        # Asked before any write, so the AGENTS.md is the one the repo had:
-        # codex's block, written later in this loop, is no team's text.
-        hidden = _agents_md_hidden_by(agent, path, resolved_base)
+        # Asked before any write, so the AGENTS.md is the one the repo had.
+        # This rule's own codex block costs Claude nothing: the new file
+        # holds the rule too. Any other rule's block there is a loss.
+        hidden = _agents_md_hidden_by(name, agent, path, resolved_base)
         if hidden is not None:
             hides[path] = hidden
         try:
@@ -5617,9 +5618,11 @@ _REPLACED_BLOCK = ("%s held a block of this rule that boost had no record "
                    "of, with different text — replaced it with the tap's")
 
 
-def _agents_md_hidden_by(agent: str, path: Path, base) -> Path | None:
-    """The repo's ``AGENTS.md`` that writing ``path`` for ``agent`` would
-    stop Claude Code reading (:func:`rules.hidden_agents_md`), or None.
+def _agents_md_hidden_by(name: str, agent: str, path: Path,
+                         base) -> Path | None:
+    """The repo's ``AGENTS.md`` that writing rule ``name``'s block to
+    ``path`` for ``agent`` would stop Claude Code reading
+    (:func:`rules.hidden_agents_md`), or None.
 
     Only a ``CLAUDE.local.md`` this install creates, at project scope: one
     already there has hidden it already, and a user-scope file is not in
@@ -5630,7 +5633,7 @@ def _agents_md_hidden_by(agent: str, path: Path, base) -> Path | None:
             or path.name != rules.CONTEXT_FILES["claude-code"][1]
             or os.path.lexists(path)):
         return None
-    return rules.hidden_agents_md(base, path)
+    return rules.hidden_agents_md(base, path, adding=name)
 
 
 def _written_rule_notes(agent: str, path: Path, source: str, meta: dict,
