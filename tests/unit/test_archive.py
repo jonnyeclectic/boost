@@ -3,11 +3,17 @@
 """Unit tests: boost_cli/core/archive.py — export archive-format helpers."""
 from __future__ import annotations
 
+import contextlib
 import io
+import os
 import stat
+import sys
 import tarfile
+import threading
 import zipfile
 from pathlib import Path
+
+import pytest
 
 from boost_cli.core import archive, util
 
@@ -185,6 +191,59 @@ class TestExportArchiveFormat:
     def test_a_missing_path_and_a_directory_are_not(self, tmp_path):
         assert archive.export_archive_format(tmp_path / "gone.tar.gz") is None
         assert archive.export_archive_format(tmp_path) is None
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX named pipes")
+    def test_a_named_pipe_is_not_and_is_never_opened(self, tmp_path):
+        # Its caller already drained it; a second open has no writer to
+        # wait for and blocked `boost bundle install` forever.
+        fifo = tmp_path / "bf"
+        os.mkfifo(fifo)
+        got, stalled = _within(lambda: archive.export_archive_format(fifo),
+                               fifo)
+        assert not stalled, "export_archive_format opened the FIFO"
+        assert got is None
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privilege")
+    def test_a_symlink_to_an_export_is_read_through(self, tmp_path):
+        p = _tar(tmp_path / "exp.tar.gz", ["Boostfile", "alpha/SKILL.md"])
+        link = tmp_path / "link.tar.gz"
+        link.symlink_to(p)
+        assert archive.export_archive_format(link) == "tar"
+
+    def test_bytes_already_read_are_recognised(self, tmp_path):
+        # Standard input is read once; the sniff runs on what was read.
+        tar = _tar(tmp_path / "exp.tar.gz", ["Boostfile", "a/SKILL.md"])
+        zp = _zip(tmp_path / "exp.zip", ["Boostfile", "a/SKILL.md"])
+        assert archive.export_archive_format(tar.read_bytes()) == "tar"
+        assert archive.export_archive_format(zp.read_bytes()) == "zip"
+
+    def test_bytes_of_anything_else_are_not(self, tmp_path):
+        other_tar = _tar(tmp_path / "o.tar.gz", ["a/SKILL.md", "Boostfile"])
+        other_zip = _zip(tmp_path / "o.zip", ["a/SKILL.md"])
+        for data in (b"", b"# caf\xe9\nskill fx:alpha\n", b"\x1f\x8b\x08junk",
+                     other_tar.read_bytes(), other_zip.read_bytes()):
+            assert archive.export_archive_format(data) is None
+
+
+def _within(fn, fifo, seconds=5.0):
+    """``fn()``'s result, and whether it was still blocked after ``seconds``.
+
+    A blocked open of ``fifo`` is released by opening its write end (each
+    open, zip's then tar's), so a regression fails the test rather than
+    hanging the worker.
+    """
+    result: list = []
+    t = threading.Thread(target=lambda: result.append(fn()), daemon=True)
+    t.start()
+    t.join(seconds)
+    stalled = t.is_alive()
+    for _ in range(50):
+        if not t.is_alive():
+            break
+        with contextlib.suppress(OSError):   # ENXIO: no reader yet
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        t.join(0.1)
+    return (result[0] if result else None), stalled
 
 
 class TestExtractCommand:

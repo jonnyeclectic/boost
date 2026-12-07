@@ -16,10 +16,14 @@ Each class is one finding from the sweep, reproduced on main first:
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import os
 import shutil
+import sys
 import tarfile
+import threading
 import zipfile
 
 import pytest
@@ -98,6 +102,40 @@ class TestImportListedSlug:
         assert "the store holds the only copy of cafe-helper" in _flat(r.out)
         assert (d / "SKILL.md").read_text(encoding="utf-8") == "# mine\n"
         assert "alpha-tool" not in _lock()
+
+    @pytest.mark.parametrize("first,second", [
+        ("café-helper", "cafe-helper"),
+        ("cafe-helper", "café-helper"),
+    ])
+    def test_all_skips_a_second_skill_that_slugs_onto_a_taken_name(
+            self, boost, sandbox, tmp_path, first, second):
+        # Before the slug, café-helper was refused and rc was 1. Slugged, it
+        # landed on the same lock row as cafe-helper: the second install
+        # replaced the first and the summary counted both.
+        root = tmp_path / "R"
+        a = _skill(root, "skills/a", first)
+        _skill(root, "skills/b", second)
+        r = boost("import", root, "--all", expect=1)
+        assert ("skills/b: not imported — it installs as cafe-helper, which "
+                "skills/a took earlier in this run") in _flat(r.out)
+        assert "Imported 1 skill" in r.out
+        assert r.out.count("imported cafe-helper") == 1
+        assert sorted(_lock()) == ["cafe-helper"]
+        assert _lock()["cafe-helper"]["source_dir"] == str(a)
+        copy = (paths.store_dir() / "cafe-helper" / "SKILL.md").read_text(
+            encoding="utf-8")
+        assert "# %s\n" % first in copy
+
+    def test_all_keeps_importing_per_agent_copies_of_one_skill(
+            self, boost, sandbox, tmp_path):
+        # A repo shipping one skill under .claude/ and .cursor/ has two dirs
+        # with one name and no slug; that imported cleanly before, and does.
+        root = tmp_path / "R"
+        _skill(root, ".claude/skills/x-tool", "x-tool")
+        _skill(root, ".cursor/skills/x-tool", "x-tool")
+        r = boost("import", root, "--all")
+        assert "not imported" not in r.out + r.err
+        assert sorted(_lock()) == ["x-tool"]
 
     def test_a_lone_slugged_skill_imports_under_its_slug(self, boost, sandbox,
                                                          tmp_path):
@@ -264,6 +302,69 @@ class TestBundleInstallAnArchive:
         r = boost("bundle", "install", bf, expect=1)
         assert "is not UTF-8 text (byte 5)" in r.err
         assert "save the Boostfile as UTF-8" in r.err
+
+    @pytest.mark.parametrize(("flags", "name", "cmd"), [
+        ((), "exp.tar.gz", "mkdir DIR && tar -xzf ARCHIVE -C DIR"),
+        (("--zip",), "exp.zip", "unzip ARCHIVE -d DIR"),
+    ])
+    def test_an_archive_on_stdin_says_to_extract_it_first(
+            self, boost, installed, tmp_path, monkeypatch, flags, name, cmd):
+        # `bundle install - < exp.tar.gz` said to save it as UTF-8. There is
+        # no path to name, so the hint names the file as ARCHIVE, as DIR.
+        data = _export(boost, tmp_path, *flags, name=name).read_bytes()
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data),
+                                                          encoding="utf-8"))
+        r = boost("bundle", "install", "-", expect=1)
+        assert _flat(r.err) == (
+            "Error: <stdin> is a boost export archive, not a Boostfile "
+            "hint: extract it first (`%s`), then `boost bundle install "
+            "DIR/Boostfile`" % cmd)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX named pipes")
+    def test_a_named_pipe_is_not_opened_twice(self, boost, installed,
+                                              tmp_path):
+        # The archive sniff reopened the path once the read failed: on a
+        # named pipe that read had drained, the open waited for a writer
+        # that never came. It gets the error it got before the sniff.
+        data = _export(boost, tmp_path).read_bytes()
+        fifo = tmp_path / "bf"
+        os.mkfifo(fifo)
+
+        def feed():
+            with open(fifo, "wb") as w:
+                w.write(data)
+        threading.Thread(target=feed, daemon=True).start()
+        with _released(fifo) as stalled:
+            r = boost("bundle", "install", fifo, expect=1)
+        assert not stalled, "bundle install opened the drained pipe again"
+        assert "is not UTF-8 text" in r.err
+        assert "save the Boostfile as UTF-8" in r.err
+
+
+@contextlib.contextmanager
+def _released(fifo, seconds=5.0):
+    """Yield a list that is non-empty if the body blocked on ``fifo``.
+
+    After ``seconds`` a watchdog keeps opening the pipe's write end, which
+    releases a reader blocked in open(), so a regression fails the test
+    instead of hanging the worker.
+    """
+    done = threading.Event()
+    stalled: list[bool] = []
+
+    def watch():
+        if done.wait(seconds):
+            return
+        stalled.append(True)
+        while not done.is_set():
+            with contextlib.suppress(OSError):   # ENXIO: no reader yet
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            done.wait(0.1)
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield stalled
+    finally:
+        done.set()
 
 
 # ── (e) a moved local source ──────────────────────────────────────────────

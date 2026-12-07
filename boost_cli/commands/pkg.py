@@ -3254,8 +3254,25 @@ def _read_stdin_utf8() -> str:
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as e:
+        # Sniffed from the bytes in hand: stdin cannot be read a second time.
+        fmt = archive.export_archive_format(data)
+        if fmt is not None:
+            # No path to name, so the file redirected in is ARCHIVE, as DIR.
+            raise _export_archive_error("<stdin>", "ARCHIVE", fmt) from None
         raise BoostError("<stdin> is not UTF-8 text (byte %d)" % e.start,
                          hint="save the Boostfile as UTF-8") from None
+
+
+def _export_archive_error(shown: str, path: str, fmt: str) -> BoostError:
+    """`boost bundle install` was handed an archive `boost export` wrote.
+
+    ``shown`` is how the message names it; ``path`` is what the extract
+    command in the hint reads; ``fmt`` is :func:`archive.export_archive_format`.
+    """
+    return BoostError(
+        "%s is a boost export archive, not a Boostfile" % shown,
+        hint="extract it first (`%s`), then `boost bundle install "
+             "DIR/Boostfile`" % archive.extract_command(path, fmt))
 
 
 def _held_tap(tname: str, turl: str, tat: str, where: str) -> str:
@@ -3358,14 +3375,12 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
             raise BoostError("cannot read %s: %s" % (shown, e.strerror or e)) from e
         except UnicodeDecodeError as e:
             # Asked only once the bytes are known not to be text: a pipe
-            # (`<(…)`) is read once, and a sniff first would empty it.
+            # (`<(…)`) is read once, and a sniff first would empty it. The
+            # sniff opens only a regular file — a drained named pipe would
+            # wait for a writer forever — so a pipe keeps the error below.
             fmt = archive.export_archive_format(path)
             if fmt is not None:
-                raise BoostError(
-                    "%s is a boost export archive, not a Boostfile" % shown,
-                    hint="extract it first (`%s`), then `boost bundle install "
-                         "DIR/Boostfile`"
-                         % archive.extract_command(str(path), fmt)) from None
+                raise _export_archive_error(shown, str(path), fmt) from None
             raise BoostError("%s is not UTF-8 text (byte %d)" % (shown, e.start),
                              hint="save the Boostfile as UTF-8") from None
     # A Boostfile saved by a Windows editor opens with a BOM, which glued itself
@@ -3842,16 +3857,33 @@ def _import_root(root: Path, name: str | None, do_all: bool,
         if not replacing([(dir_of(e), store.slugged_rename(e)) for e in entries]):
             return 1
         imported, refused = 0, 0
+        # Name -> (rel_dir, slugged) of the dir that took it this run. A slug
+        # can land on a name another dir already installed (`café-helper`
+        # beside `cafe-helper`), and the second install replaced the first
+        # while the summary counted both: before the slug the café dir was
+        # refused, so it is skipped now. Two dirs sharing one plain name (a
+        # repo's per-agent copies) import as they always did.
+        taken: dict[str, tuple[str, bool]] = {}
         for e in entries:
+            rename = store.slugged_rename(e)
+            target = store.import_name(dir_of(e), rename)
+            prior = taken.get(target)
+            if prior is not None and (rename is not None or prior[1]):
+                out.warn("%s: not imported — it installs as %s, which %s "
+                         "took earlier in this run"
+                         % (out.plain(e["rel_dir"]), target,
+                            out.plain(prior[0])), wrap=True)
+                refused += 1
+                continue
             try:
-                res = store.install_from_path(dir_of(e),
-                                              name=store.slugged_rename(e),
+                res = store.install_from_path(dir_of(e), name=rename,
                                               only_agents=only,
                                               remote=remote)
             except BoostError as err:
                 out.warn("%s: %s" % (e["name"], err.message))
                 refused += 1
                 continue
+            taken[target] = (e["rel_dir"], rename is not None)
             out.ok("imported %s v%s (score %d/100)" % (res.name,
                                                        out.plain(e["version"]),
                                                        res.score))
