@@ -1148,13 +1148,22 @@ class TestProfileRestoresWhatItSaved:
         assert json.loads(boost("profile", "diff", "p1", "--json").out)[
             "changed"] == ["brainstorming"]
 
-    def test_new_bytes_at_the_same_commit_are_a_difference(
+    def test_unequal_digests_at_one_commit_are_no_difference(
             self, boost, installed):
+        # A row from before hashing ignored line endings holds the raw-byte
+        # digest, and a reinstall at the same commit records the normalized
+        # one (util.sha256_matches accepts both): unequal strings over the
+        # same bytes. A digest may clear a commit difference, never make one.
         boost("profile", "save", "p1")
         lockfile.update_skill("brainstorming",
                               lambda row: row.update(sha256="e" * 64))
-        assert "~ brainstorming  (content differs)" in boost(
+        assert "current setup matches profile p1" in boost(
             "profile", "diff", "p1").out
+        assert json.loads(boost("profile", "diff", "p1", "--json").out)[
+            "changed"] == []
+        r = boost("profile", "use", "p1")
+        assert "differs" not in r.out
+        assert "switched to profile p1" in r.out
 
     def test_a_profile_without_digests_still_compares_commits(
             self, boost, installed):

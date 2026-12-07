@@ -35,10 +35,11 @@ from . import jsonstate, output, paths, util
 
 SCHEMA_VERSION = 3
 HISTORY_KEEP = 50
-# The first history snapshot this invocation took: the lock as it was before
-# the command. Pruning never evicts it (:func:`_prune_history`), however many
-# writes the command makes. :func:`begin_invocation` clears it.
-_run_first: Path | None = None
+# The history snapshots this invocation took, in order. The first is the lock
+# as it was before the command, which pruning keeps once the command's own
+# later snapshots fill history (:func:`_prune_history`).
+# :func:`begin_invocation` clears it.
+_run_taken: list[Path] = []
 
 # Once per process: one command can write the lock several times, and the
 # fix is the same each time.
@@ -706,17 +707,16 @@ def write(lock: dict) -> None:
 def begin_invocation() -> None:
     """Start a new command for history's purposes.
 
-    The next snapshot becomes the one :func:`_prune_history` keeps. Called
-    once per CLI command (``cli._dispatch``) and once per MCP tool call
+    The next snapshot becomes the one :func:`_prune_history` can keep.
+    Called once per CLI command (``cli._dispatch``) and once per MCP tool call
     (``mcp.Registry.call``), since the MCP server is one long process.
     """
-    global _run_first
-    _run_first = None
+    _run_taken.clear()
 
 
 def _snapshot(p) -> None:
     """Copy the current lock into history; warn once if that is refused."""
-    global _WARNED_UNSAVED, _run_first
+    global _WARNED_UNSAVED
     hist = paths.lock_history_dir()
     try:
         hist.mkdir(parents=True, exist_ok=True)
@@ -729,8 +729,7 @@ def _snapshot(p) -> None:
         # plain copy: the snapshot's mtime is when it was TAKEN (copy2 would
         # inherit the lock file's older mtime and mis-sort it as oldest)
         shutil.copy(p, dest)
-        if _run_first is None:
-            _run_first = dest
+        _run_taken.append(dest)
         _prune_history()
     except OSError as e:
         if not _WARNED_UNSAVED:
@@ -829,18 +828,26 @@ def _history_files() -> list:
 
 
 def _prune_history() -> None:
-    """Keep the newest HISTORY_KEEP snapshots, this invocation's first among them.
+    """Keep the newest HISTORY_KEEP snapshots, or this invocation's first one
+    and the newest HISTORY_KEEP - 1 after it.
 
     A command writes the lock once per item, so one that writes more than
     HISTORY_KEEP times would otherwise evict the lock as it was before it,
-    the entry `boost replay rollback` needs to undo it. That entry is kept,
-    and the oldest of the command's later ones goes in its place.
+    the entry `boost replay rollback` needs to undo it. So when every slot
+    pruning keeps holds a snapshot this invocation took after its first, the
+    first is kept and the oldest of those goes in its place. Otherwise the
+    newest HISTORY_KEEP stay, as they always did: a command of HISTORY_KEEP
+    writes or fewer cannot fill the slots, and one whose first snapshot sorts
+    deep in history (a rollback to an old entry restores that entry's
+    ``updated``) must not cost earlier commands their entries.
     """
     files = _history_files()
     doomed = files[:-HISTORY_KEEP]
-    if _run_first in doomed:
-        doomed.remove(_run_first)
-        doomed.append(files[-HISTORY_KEEP])
+    if _run_taken and _run_taken[0] in doomed:
+        kept = files[-HISTORY_KEEP:]
+        if set(kept) <= set(_run_taken[1:]):
+            doomed.remove(_run_taken[0])
+            doomed.append(kept[0])
     for old in doomed:
         old.unlink()
 

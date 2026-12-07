@@ -384,23 +384,24 @@ def _profile_row(entry: dict) -> dict:
 def _row_differs(saved: dict, entry: dict) -> str:
     """Why an installed ``entry`` is not the profile's ``saved`` row, or "".
 
-    A version first; failing that the installed bytes when both sides record
-    a ``sha256``, and otherwise a recorded commit, since a tap that moved can
-    change a skill without bumping its version. The digest comes before the
-    commit because the commit is the tap's HEAD, which moves for other skills'
-    files too. A side that records neither (an older profile, a local
-    import) is no evidence either way.
+    A version first; failing that a recorded commit, since a tap that moved
+    can change a skill without bumping its version. A side that records no
+    commit (an older profile, a local import) is no evidence either way.
+
+    Equal ``sha256`` on both sides clears a commit difference: the commit is
+    the tap's HEAD, which moves for other skills' files too. Unequal ones
+    never make a difference on their own: a row from before hashing ignored
+    line endings holds the raw-byte digest, a reinstall the normalized one
+    (``util.sha256_matches`` accepts both), so two strings can differ over
+    the same bytes.
     """
     if str(saved.get("version")) != str(entry.get("version")):
         return "version differs"
-    same = lockfile.same_content(saved, entry)
-    if same:
+    if lockfile.same_content(saved, entry):
         return ""
     have, want = entry.get("commit"), saved.get("commit")
     if have and want and have != want:
         return "commit differs"
-    if same is False:
-        return "content differs"
     return ""
 
 

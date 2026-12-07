@@ -9,10 +9,12 @@ mid-install states and delete the one `boost replay rollback` exists to reach:
 the lock from before the command. Measured: after that install, `replay list`
 held counts 13..62 and the 3-skill state was gone.
 
-Pruning now keeps the first snapshot the current invocation recorded, and gives
-up the oldest of that invocation's later ones in its place, so history still
-holds ``HISTORY_KEEP`` entries. An invocation is one CLI command
-(`cli._dispatch`) or one MCP tool call (`mcp.Registry.call`).
+Once the current invocation's own later snapshots fill every slot pruning
+keeps, pruning keeps its first snapshot and gives up the oldest of those in its
+place, so history still holds ``HISTORY_KEEP`` entries. Until then it prunes as
+it always did, so a command of ``HISTORY_KEEP`` writes or fewer leaves the same
+history as before. An invocation is one CLI command (`cli._dispatch`) or one MCP
+tool call (`mcp.Registry.call`).
 """
 from __future__ import annotations
 
@@ -117,6 +119,34 @@ class TestOneInvocation:
         assert [len(h["skills"]) for h in _history()] == [2, 3, 4, 5, 6]
         _run(7, 3)
         assert [len(h["skills"]) for h in _history()] == [5, 6, 7, 8, 9]
+
+    def test_a_first_snapshot_that_sorts_deep_prunes_as_before(
+            self, sandbox, clock, keep):
+        # `replay rollback` of the oldest entry: restore copies its bytes,
+        # `updated` and all, so the command's first snapshot sorts second in
+        # history. Protecting it from the second write on deleted entries
+        # from earlier commands (E1, E2) where base deletes only its own.
+        _seed(KEEP)
+        ids = [h["id"] for h in lockfile.history_list()]
+        assert [len(h["skills"]) for h in _history()] == [1, 2, 3, 4, 5]
+        lockfile.restore(ids[0])
+        _run(10, 3)
+        hist = _history()
+        assert [len(h["skills"]) for h in hist] == [3, 4, 5, 11, 12]
+        assert [h["id"] for h in hist[:3]] == ids[2:]
+
+    def test_one_foreign_entry_among_the_kept_prunes_as_before(
+            self, sandbox, clock, keep):
+        # Restored to the second-newest entry, then KEEP writes: when the
+        # first snapshot comes up for pruning, one entry from an earlier
+        # command is still among the KEEP kept, so it goes as in base.
+        _seed(KEEP)
+        ids = [h["id"] for h in lockfile.history_list()]
+        lockfile.restore(ids[-2])
+        _run(10, KEEP)
+        hist = _history()
+        assert [len(h["skills"]) for h in hist] == [5, 11, 12, 13, 14]
+        assert hist[0]["id"] == ids[-1]
 
     def test_record_history_is_the_entry_kept(self, sandbox, clock, keep):
         # `snapshot restore` records the live lock before it swaps one in;

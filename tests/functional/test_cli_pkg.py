@@ -3230,6 +3230,46 @@ class TestKindAwarePkgSurface:
                 "row, not the file)") in " ".join(r.out.split())
         assert "hello" in lockfile.installed_workflows()
 
+    def test_restore_never_calls_a_row_it_could_not_rematerialize_untouched(
+            self, boost, fixture_tap_src, tmp_path):
+        # Not installed before the restore: the archived lock brought its row
+        # back, its source was gone, and the summary said "1 rule untouched".
+        tap_dir = self._tap_with_rule(fixture_tap_src, tmp_path, "gone-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming", "house-style")
+        snap_id = re.search(r"saved (snap-[\w-]+)",
+                            boost("snapshot", "save").out).group(1)
+        boost("uninstall", "house-style")
+        for argv in (["rm", "-q", "rules/house.mdc"],
+                     ["commit", "-qm", "drop the rule"]):
+            subprocess.run(["git", "-C", str(tap_dir), *argv], check=True,
+                           capture_output=True)
+        boost("update")
+
+        r = boost("snapshot", "restore", snap_id, "-y")
+        flat = " ".join(r.out.split())
+        assert ("rule house-style has a missing materialization but its "
+                "source is gone") in flat
+        assert ("1 rule back in the lock but not re-materialized "
+                "(snapshots hold the lock row, not the file)") in flat
+        assert "untouched" not in flat
+        assert "house-style" in lockfile.installed_rules()
+
+    def test_restore_says_nothing_of_a_row_whose_file_was_in_place(
+            self, boost, fixture_tap_src, tmp_path):
+        # The live lock had lost the row and the CLAUDE.md block stayed: the
+        # restore puts the row back and the file needs nothing.
+        boost("tap", self._tap_with_rule(fixture_tap_src, tmp_path, "kept-tap"))
+        boost("install", "brainstorming", "house-style")
+        snap_id = re.search(r"saved (snap-[\w-]+)",
+                            boost("snapshot", "save").out).group(1)
+        assert lockfile.remove_rule("house-style")
+
+        r = boost("snapshot", "restore", snap_id, "-y")
+        assert "re-materialized" not in r.out
+        assert "untouched" not in r.out
+        assert "house-style" in lockfile.installed_rules()
+
 
 # ── edge coverage: install ───────────────────────────────────────────────
 
