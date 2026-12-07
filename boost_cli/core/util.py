@@ -671,13 +671,14 @@ def epoch_from_iso(iso) -> float | None:
         return None
 
 
-def rel_time(iso: str) -> str:
-    """'2026-07-16T01:00:00Z' -> '3h ago' (best effort)."""
+def rel_time(iso: str, now: datetime | None = None) -> str:
+    """'2026-07-16T01:00:00Z' -> '3h ago' (best effort), counted back from
+    ``now`` (default: the current time)."""
     try:
         then = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except (ValueError, TypeError):
         return iso or "?"
-    secs = (datetime.now(UTC) - then).total_seconds()
+    secs = ((now or datetime.now(UTC)) - then).total_seconds()
     if secs < 0:
         # A stamp from a machine whose clock runs ahead (the feed is shared
         # via `boost onboard`). Floored, it read "1s ago" however far ahead

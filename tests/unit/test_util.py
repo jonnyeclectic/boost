@@ -106,6 +106,13 @@ class TestRelTime:
     def test_59_seconds_still_seconds_bucket(self):
         assert util.rel_time(iso_ago(59)) == "59s ago"
 
+    def test_counts_back_from_a_given_now(self):
+        # The frozen clock is ignored when the caller names its own instant.
+        now = datetime(2026, 12, 15, tzinfo=UTC)
+        assert util.rel_time("2026-10-27T00:00:00Z", now) == "7w ago"
+        assert util.rel_time("2026-12-14T23:00:00Z", now) == "1h ago"
+        assert util.rel_time("2026-12-15T00:05:00Z", now) == "in the future"
+
     def test_90_seconds_is_one_minute(self):
         assert util.rel_time(iso_ago(90)) == "1m ago"
 

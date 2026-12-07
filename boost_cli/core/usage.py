@@ -435,10 +435,16 @@ def age_cell(since: int | None, now: int) -> str:
     return "?" if age is None else "%dd ago" % age
 
 
-def last_cell(last: int | None) -> str:
+def last_cell(last: int | None, now: int | None = None) -> str:
     """The table's LAST USED cell: how long ago, or ``none recorded`` — the
-    record may simply not reach back to a use."""
-    return "none recorded" if last is None else util.rel_time(_iso(last))
+    record may simply not reach back to a use. ``now`` (epoch ms) is the
+    clock the AGE cell beside it reads, so the two cells count from one
+    instant; without it, the current time."""
+    if last is None:
+        return "none recorded"
+    if now is None:
+        return util.rel_time(_iso(last))
+    return util.rel_time(_iso(last), _EPOCH + timedelta(milliseconds=now))
 
 
 def _skills(n: int) -> str:

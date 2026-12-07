@@ -2287,7 +2287,7 @@ def _print_unused(rep: usage.Report, days: int) -> None:
     if rep.rows:
         now = usage.now_ms()
         out.table([(r.name, usage.age_cell(r.since, now),
-                    usage.last_cell(r.last_used), format(r.chars, ","))
+                    usage.last_cell(r.last_used, now), format(r.chars, ","))
                    for r in rep.rows],
                   headers=("SKILL", "INSTALLED", "LAST USED", "LISTING"),
                   whole=("SKILL",))  # `boost uninstall <name>`
