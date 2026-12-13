@@ -516,7 +516,13 @@ def _same_file(a: str, b: str) -> bool:
         return False
 
 
-def _source_key(url: str) -> str:
+def _host_and_path(url: str) -> tuple[str, str] | None:
+    """``(host, path)`` of a ``git@host:path`` or ``scheme://[user@]host/path``
+    URL, or None for a local path.
+
+    The host is lowercased and keeps any ``:port``; the path keeps its case
+    and loses a trailing slash and one ``.git`` suffix.
+    """
     if url.startswith("git@"):
         url = url[len("git@"):].replace(":", "/", 1)
     elif _SCHEME.match(url):
@@ -524,16 +530,44 @@ def _source_key(url: str) -> str:
         # Userinfo sits before the host; an `@` after the first `/` is path.
         url = url.split("@", 1)[-1] if "@" in url.split("/", 1)[0] else url
     else:
-        return url
+        return None
     host, _, path = url.partition("/")
-    host = host.lower()
-    path = path.rstrip("/").removesuffix(".git")
+    return host.lower(), path.rstrip("/").removesuffix(".git")
+
+
+def _source_key(url: str) -> str:
+    parts = _host_and_path(url)
+    if parts is None:
+        return url
+    host, path = parts
     # A host is case-blind everywhere, a path only where the forge says so:
     # a self-hosted `Team/Repo` and a `file:///srv/A` are not their
     # lowercase twins.
     if host.split(":", 1)[0] == "github.com":
         path = path.lower()
     return host + "/" + path
+
+
+def web_url(url: str) -> str | None:
+    """The web page of the repository a tap ``url`` names, or None.
+
+    An http(s) URL is its own page, less the ``.git`` of a github.com clone
+    URL (``https://github.com/o/r.git``). A github.com repository reached
+    over SSH (``git@github.com:o/r.git``, ``ssh://git@github.com/o/r.git``)
+    has its page at ``https://github.com/o/r``, its case kept. Anything else
+    has no page boost can name: a local path, and SSH to any other host — an
+    ssh-config alias or a self-hosted forge, whose web address is not
+    derivable from its SSH one.
+    """
+    parts = _host_and_path(url)
+    path = None if parts is None or parts[0].split(":", 1)[0] != "github.com" \
+        else parts[1].strip("/")
+    if url.startswith(("http://", "https://")):
+        page = url.rstrip("/")
+        return page if path is None else page.removesuffix(".git")
+    if path is None or not url.startswith(("git@", "ssh://")):
+        return None
+    return "https://github.com/" + path if path.count("/") == 1 else None
 
 
 def tapped_source_keys() -> set[str]:
