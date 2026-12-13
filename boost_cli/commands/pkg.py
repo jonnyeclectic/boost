@@ -3774,9 +3774,19 @@ def _import_file_error(path: Path, shown: str) -> BoostError:
 
     It said "no such directory" for a file that exists. An archive `boost
     export` wrote is named as one, with both ways back in: its Boostfile
-    reinstalls each skill from its tap, an import records them as local.
+    reinstalls each skill from its tap, an import records them as local. A
+    skill package (:func:`archive.skill_package`) is named as one too, with
+    the unzip and the import of the folder it holds.
     """
     fmt = archive.export_archive_format(path)
+    folder = archive.skill_package(path) if fmt is None else None
+    if folder is not None:
+        return BoostError(
+            "%s is a skill package — boost import takes a directory or a git "
+            "URL" % shown,
+            hint="extract it (`%s`), then `boost import %s`"
+                 % (archive.extract_command(str(path), "zip"),
+                    util.shell_arg("DIR/" + folder)))
     if fmt is None:
         return BoostError("%s is a file, not a directory" % shown,
                           hint="pass the skill's directory or a git URL")

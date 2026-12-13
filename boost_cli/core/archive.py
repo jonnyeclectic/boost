@@ -1,10 +1,12 @@
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""Archive-format helpers for `boost export`.
+"""Archive-format helpers for `boost export`, and for the archives `boost
+import` is handed.
 
 Kept out of commands/pkg.py (thin CLI glue) so the mutation gate, which only
 targets boost_cli/core, covers the format-inference and member-normalization
-logic `boost export` depends on.
+logic `boost export` depends on, and the sniffing that tells `boost import`
+what kind of file it was given.
 """
 from __future__ import annotations
 
@@ -139,6 +141,49 @@ def _archive_format(f: IO[bytes]) -> str | None:
     with tarfile.open(fileobj=f, mode="r:*") as tf:
         first = tf.next()
     return "tar" if first is not None and first.name == BOOSTFILE else None
+
+
+#: The folder macOS Finder's Compress writes beside the one it zipped,
+#: holding resource-fork shadows (``__MACOSX/pdf/._SKILL.md``). Never part of
+#: the skill, so never a second root and never extracted.
+FINDER_FORKS = "__MACOSX/"
+
+
+def skill_package(src: Path) -> str | None:
+    """The folder a skill package at ``src`` holds, or None if it is not one.
+
+    A skill package is a zip whose every entry sits under one top-level
+    folder, with ``SKILL.md`` directly in it: what skill-creator's
+    ``package_skill.py`` writes as a ``.skill`` file (each entry prefixed with
+    the skill folder) and what Claude.ai hands a user to download. Decided by
+    the entries, not the suffix. ``__MACOSX/`` entries are left out of the
+    question (:data:`FINDER_FORKS`). Anything else — another archive, a text
+    file, a damaged or missing path — is None and never an exception, as
+    :func:`export_archive_format` is, and a path that is not a regular file
+    is never opened.
+    """
+    names = _zip_names(src)
+    if not names:
+        return None
+    top = names[0].split("/", 1)[0]
+    if "%s/SKILL.md" % top not in names:
+        return None
+    return top if all(n.startswith(top + "/") for n in names) else None
+
+
+def _zip_names(src: Path) -> list[str] | None:
+    """The entry names of the zip at ``src``, Finder's forks left out.
+
+    None when ``src`` is not a regular file or not a readable zip.
+    """
+    try:
+        if not src.is_file():
+            return None
+        with zipfile.ZipFile(src) as zf:     # BadZipFile for anything else
+            names = zf.namelist()
+    except (OSError, EOFError, ValueError, zipfile.BadZipFile):
+        return None
+    return [n for n in names if not n.startswith(FINDER_FORKS)]
 
 
 def extract_command(path: str, fmt: str) -> str:

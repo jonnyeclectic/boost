@@ -12,7 +12,9 @@ Each class is one finding from the sweep, reproduced on main first:
 - `import <export archive>` said "no such directory" for a file that exists,
   and `bundle install <archive>` said to save it as UTF-8;
 - `reinstall` of a moved local skill named no way back, and the import that
-  re-points it declined off a TTY without saying what it asked.
+  re-points it declined off a TTY without saying what it asked;
+- `import <skill package>` (a `.skill`/`.zip` skill-creator or Claude.ai
+  hands out) said "is a file, not a directory" and named no way in.
 """
 from __future__ import annotations
 
@@ -461,3 +463,41 @@ class TestMovedLocalSource:
             monkeypatch.delenv("BOOST_ASSUME_YES")
         r = boost(*args)
         assert "only copy" not in r.err + r.out
+
+
+# ── (f) a skill package: the .skill/.zip skill-creator and Claude.ai hand out
+
+def _package(tmp_path, name="pdf", archive_name="pdf.skill"):
+    """A package as skill-creator's package_skill.py writes one."""
+    src = _skill(tmp_path / "src", name, name)
+    (src / "scripts").mkdir()
+    (src / "scripts" / "fill.py").write_text("print('fill')\n", encoding="utf-8")
+    dest = tmp_path / archive_name
+    with zipfile.ZipFile(str(dest), "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in sorted(src.rglob("*")):
+            if f.is_file():
+                zf.write(f, f.relative_to(src.parent).as_posix())
+    return dest
+
+
+class TestImportASkillPackage:
+    def test_a_package_is_named_with_the_steps_that_import_it(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        for archive_name in ("pdf.skill", "pdf.zip"):
+            _package(tmp_path / archive_name.replace(".", "-"),
+                     archive_name=archive_name)
+            monkeypatch.chdir(tmp_path / archive_name.replace(".", "-"))
+            r = boost("import", archive_name, expect=1)
+            assert r.err == (
+                "Error: %s is a skill package — boost import takes a "
+                "directory or a git URL\n"
+                "  hint: extract it (`unzip %s -d DIR`), then "
+                "`boost import DIR/pdf`\n" % (archive_name, archive_name))
+
+    def test_the_steps_it_names_work(self, boost, sandbox, tmp_path):
+        pkg = _package(tmp_path)
+        d = tmp_path / "DIR"
+        with zipfile.ZipFile(str(pkg)) as zf:
+            zf.extractall(d)   # noqa: S202 — the archive this test wrote
+        r = boost("import", d / "pdf")
+        assert "Imported pdf" in r.out

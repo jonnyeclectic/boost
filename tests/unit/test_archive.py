@@ -276,3 +276,76 @@ class TestExtractCommand:
             "unzip %s -d DIR" % quoted)
         assert archive.extract_command("my exp.zip", "tar") == (
             "mkdir DIR && tar -xzf %s -C DIR" % quoted)
+
+
+class TestSkillPackage:
+    """The folder a skill package holds: one top-level dir with SKILL.md in it.
+
+    What skill-creator's ``package_skill.py`` writes (each entry prefixed
+    with the skill folder) and what Claude.ai hands a user to download.
+    """
+
+    def test_a_folder_with_its_skill_md_is_a_package(self, tmp_path):
+        p = _zip(tmp_path / "pdf.skill",
+                 ["pdf/SKILL.md", "pdf/scripts/fill.py", "pdf/ref/forms.md"])
+        assert archive.skill_package(p) == "pdf"
+
+    def test_directory_entries_do_not_change_the_answer(self, tmp_path):
+        # `zip -r` writes `pdf/` and `pdf/scripts/` entries; package_skill.py
+        # writes files only. The root comes from the paths either way.
+        p = _zip(tmp_path / "pdf.zip",
+                 ["pdf/", "pdf/SKILL.md", "pdf/scripts/", "pdf/scripts/a.py"])
+        assert archive.skill_package(p) == "pdf"
+
+    def test_finder_resource_forks_are_not_a_second_root(self, tmp_path):
+        # macOS Finder's Compress adds __MACOSX/ beside the folder it zipped.
+        p = _zip(tmp_path / "pdf.zip",
+                 ["pdf/SKILL.md", "__MACOSX/pdf/._SKILL.md", "__MACOSX/"])
+        assert archive.skill_package(p) == "pdf"
+
+    def test_the_suffix_does_not_decide(self, tmp_path):
+        p = _zip(tmp_path / "anything.bin", ["pdf/SKILL.md"])
+        assert archive.skill_package(p) == "pdf"
+
+    @pytest.mark.parametrize("members", [
+        ["pdf/SKILL.md", "docx/SKILL.md"],          # two skills
+        ["pdf/SKILL.md", "README.md"],               # a file beside the folder
+        ["SKILL.md", "ref.md"],                      # no folder at all
+        ["pdf/sub/SKILL.md", "pdf/README.md"],       # SKILL.md not at its top
+        ["pdf/README.md"],                           # no SKILL.md
+        ["pdf", "pdf/SKILL.md"],                     # a file named as the folder
+        ["Boostfile", "alpha/SKILL.md"],             # boost's own export
+        ["__MACOSX/pdf/SKILL.md"],                   # only resource forks
+        [],
+    ])
+    def test_anything_else_is_not(self, tmp_path, members):
+        assert archive.skill_package(_zip(tmp_path / "x.zip", members)) is None
+
+    def test_a_tarball_of_a_skill_folder_is_not(self, tmp_path):
+        p = _tar(tmp_path / "pdf.tar.gz", ["pdf/SKILL.md"])
+        assert archive.skill_package(p) is None
+
+    def test_a_text_file_a_missing_path_and_a_directory_are_not(self, tmp_path):
+        text = tmp_path / "notes.skill"
+        text.write_text("pdf/SKILL.md\n", encoding="utf-8")
+        assert archive.skill_package(text) is None
+        assert archive.skill_package(tmp_path / "gone.skill") is None
+        assert archive.skill_package(tmp_path) is None
+
+    def test_a_corrupt_zip_is_not_and_does_not_raise(self, tmp_path):
+        # The end record survives; the central directory it points at does
+        # not, so opening it raises BadZipFile.
+        whole = bytearray(_zip(tmp_path / "w.zip", ["pdf/SKILL.md"]).read_bytes())
+        start = int.from_bytes(whole[-22:][16:20], "little")
+        whole[start:start + 4] = b"\0\0\0\0"
+        p = tmp_path / "bad.zip"
+        p.write_bytes(bytes(whole))
+        assert archive.skill_package(p) is None
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX named pipes")
+    def test_a_named_pipe_is_not_and_is_never_opened(self, tmp_path):
+        fifo = tmp_path / "pkg.skill"
+        os.mkfifo(fifo)
+        got, stalled = _within(lambda: archive.skill_package(fifo), fifo)
+        assert not stalled, "skill_package opened the FIFO"
+        assert got is None
