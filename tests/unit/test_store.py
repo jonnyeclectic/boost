@@ -1633,6 +1633,38 @@ class TestExistingSkillOwner:
         assert store.existing_skill_owner("transient") is None
 
 
+class TestRecordSelfSourced:
+    """A skill generated into a tempdir has no source once the tempdir goes:
+    distill/infer/absorb --install record the store dir instead, the row
+    `boost sync` writes for a skill put in the store by hand."""
+
+    def _install_from_tempdir(self, tmp_path):
+        src = tmp_path / "boost-gen-xyz" / "made-here"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text(
+            "---\nname: made-here\nversion: 1.0.0\n---\n\nBody\n",
+            encoding="utf-8")
+        store.install_from_path(src, name="made-here", tap_label="local")
+        shutil.rmtree(src.parent)
+        return lockfile.get_skill("made-here")
+
+    def test_points_the_row_at_the_store_dir(self, sandbox, tmp_path):
+        before = self._install_from_tempdir(tmp_path)
+        assert not integrity.self_sourced("made-here", before)
+        assert store.record_self_sourced("made-here") is True
+        after = lockfile.get_skill("made-here")
+        assert after["source_dir"] == str(paths.store_dir() / "made-here")
+        assert integrity.self_sourced("made-here", after)
+        assert store.only_copy("made-here", after)
+        # Only the source moves: the digest, dates and tap are the install's.
+        assert {k: v for k, v in after.items() if k != "source_dir"} == {
+            k: v for k, v in before.items() if k != "source_dir"}
+
+    def test_a_missing_row_is_not_created(self, sandbox):
+        assert store.record_self_sourced("nobody-home") is False
+        assert lockfile.get_skill("nobody-home") is None
+
+
 class TestUninstall:
     def test_uninstall_removes_everything(self, brainstorming):
         result = store.uninstall("brainstorming")
