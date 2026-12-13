@@ -12,11 +12,11 @@ import sys
 import tarfile
 import threading
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
-from boost_cli.core import archive, paths, util
+from boost_cli.core import archive, output, paths, util
 from boost_cli.errors import BoostError
 
 
@@ -490,6 +490,11 @@ class TestExtractSkillPackage:
     @pytest.mark.parametrize("bad", [
         "pdf/../../evil.md", "pdf/../pdf2/x.md", "pdf/./x.md", "pdf//x.md",
         "pdf/a\\..\\..\\x.md", "pdf/..",
+        # On Windows each of these joins to a drive-relative path outside
+        # the extraction (`D:evil.md`), or names a stream or no file at all;
+        # refused everywhere, so a package means the same on every system.
+        "pdf/D:evil.md", "pdf/D:/Windows/x", "pdf/SKILL.md:hidden",
+        "pdf/a<b", "pdf/a>b", "pdf/a\"b", "pdf/a|b", "pdf/a?b", "pdf/a*b",
     ])
     def test_an_entry_that_is_not_a_plain_path_refuses_it_all(self, tmp_path,
                                                              bad):
@@ -503,6 +508,50 @@ class TestExtractSkillPackage:
             "pdf.skill is a skill package, but its entry %s is not a plain "
             "path inside its folder — nothing was extracted" % bad)
         assert list(dest.iterdir()) == []
+
+    @pytest.mark.parametrize("code", [0x01, 0x09, 0x1f])
+    def test_a_control_character_in_an_entry_refuses_it_all(self, tmp_path,
+                                                            code):
+        bad = "pdf/a%sb" % chr(code)
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL),
+                                            (bad, b"x")])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message == (
+            "pdf.skill is a skill package, but its entry %s is not a plain "
+            "path inside its folder — nothing was extracted"
+            % output.plain(bad))
+        assert list(dest.iterdir()) == []
+
+    def test_a_drive_as_the_folder_refuses_it_all(self, tmp_path):
+        # One root holding SKILL.md is a package, even when the root is `D:`.
+        src = _pkg(tmp_path / "pdf.skill", [("D:/SKILL.md", _SKILL)])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message == (
+            "pdf.skill is a skill package, but its entry D:/SKILL.md is not a "
+            "plain path inside its folder — nothing was extracted")
+        assert list(dest.iterdir()) == []
+
+    @pytest.mark.parametrize("dest, parts, outside", [
+        # What Path.joinpath does with a drive or an absolute part: the
+        # part wins, and the join lands outside the extraction.
+        (PureWindowsPath("C:/u/.boost-x"), ["pdf", "D:evil.md"], True),
+        (PureWindowsPath("C:/u/.boost-x"), ["pdf", "D:", "Windows"], True),
+        (PureWindowsPath("C:/u/.boost-x"), ["pdf", "C:/Windows"], True),
+        (PurePosixPath("/u/.boost-x"), ["pdf", "/etc/passwd"], True),
+        (PureWindowsPath("C:/u/.boost-x"), ["pdf", "SKILL.md"], False),
+        (PurePosixPath("/u/.boost-x"), ["pdf", "ref", "a.md"], False),
+    ])
+    def test_a_join_that_leaves_the_extraction_is_caught(self, dest, parts,
+                                                         outside):
+        # The last check before a path is used, whatever the system does
+        # with a name the part checks did not foresee.
+        assert archive._outside(dest, parts) is outside
 
     @pytest.mark.parametrize("ftype, what", [
         (stat.S_IFLNK, "a symbolic link"),

@@ -20,7 +20,7 @@ import tempfile
 import zipfile
 import zlib
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import IO
 
 from ..errors import BoostError
@@ -167,6 +167,13 @@ MAX_PACKAGE_BYTES = 256 * 1024 * 1024
 #: General-purpose flag bit 0: the entry is encrypted.
 _ENCRYPTED = 0x1
 
+#: Characters no part of an entry's path may hold: those Windows cannot put
+#: in a file name, and every control character. On Windows a part with a
+#: colon is a drive (``pdf/D:evil.md`` joins to ``D:evil.md``, outside the
+#: extraction) or a stream (``SKILL.md:x``); refused on every system, so a
+#: package extracts to the same files wherever it is opened.
+_NOT_IN_A_NAME = frozenset('<>:"|?*' + "".join(map(chr, range(32))))
+
 
 def skill_package(src: Path) -> str | None:
     """The folder a skill package at ``src`` holds, or None if it is not one.
@@ -249,7 +256,8 @@ def extract_skill_package(src: Path, dest: Path, shown: str) -> Path:
                                     if not e.filename.startswith(FINDER_FORKS)])
             if folder is None:
                 raise BoostError("%s is not a skill package" % shown)
-            for entry, parts in _checked_entries(entries, folder, shown):
+            for entry, parts in _checked_entries(entries, folder, shown,
+                                                 dest):
                 _write_entry(zf, entry, dest.joinpath(*parts))
             return dest / folder
     except (OSError, EOFError, ValueError, RuntimeError, zlib.error,
@@ -261,11 +269,13 @@ def extract_skill_package(src: Path, dest: Path, shown: str) -> Path:
 
 
 def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
-                     shown: str) -> list[tuple[zipfile.ZipInfo, list[str]]]:
+                     shown: str,
+                     dest: Path) -> list[tuple[zipfile.ZipInfo, list[str]]]:
     """The entries of package ``shown`` to write, each with its path parts.
 
-    Raises naming the first entry that is not a plain relative path, a link
-    or other special file, or encrypted, and when the package is over
+    Raises naming the first entry that is not a plain relative path (or
+    whose parts, joined onto ``dest``, would leave it), a link or other
+    special file, or encrypted, and when the package is over
     :data:`MAX_PACKAGE_ENTRIES` or :data:`MAX_PACKAGE_BYTES`. The size is the
     one each entry declares: zipfile never yields more than that from an
     entry, and a stream longer than it declared fails its checksum, so the
@@ -282,7 +292,9 @@ def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
             continue
         parts = name.removesuffix("/").split("/")
         ftype = stat.S_IFMT(entry.external_attr >> 16)
-        if "\\" in name or any(p in ("", ".", "..") for p in parts):
+        if ("\\" in name or not _NOT_IN_A_NAME.isdisjoint(name)
+                or any(p in ("", ".", "..") for p in parts)
+                or _outside(dest, parts)):
             raise _refused(shown, name, "is not a plain path inside its folder")
         if ftype == stat.S_IFLNK:
             raise _refused(shown, name, "is a symbolic link")
@@ -298,6 +310,17 @@ def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
         raise _too_big(shown, folder, "%s unpacked" % util.human_size(total),
                        util.human_size(MAX_PACKAGE_BYTES))
     return kept
+
+
+def _outside(dest: PurePath, parts: list[str]) -> bool:
+    """Whether ``parts`` joined onto ``dest`` land anywhere but inside it.
+
+    The last word on a path before it is used, after the checks on each
+    part: ``joinpath`` lets an absolute or drive part replace everything
+    before it, so whatever a system makes of a name those checks did not
+    foresee, a path that leaves the extraction is never written.
+    """
+    return not dest.joinpath(*parts).is_relative_to(dest)
 
 
 def _write_entry(zf: zipfile.ZipFile, entry: zipfile.ZipInfo,
