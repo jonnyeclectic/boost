@@ -558,6 +558,12 @@ INSTALL_HINT = {
 # shell command with nothing left to automate.
 RC_FILE = {"bash": ".bashrc", "zsh": ".zshrc"}
 
+# ...and the directory each sits in. zsh reads every startup file from
+# `${ZDOTDIR:-$HOME}`, so a user who keeps their config under ~/.config/zsh has
+# a ~/.zshrc zsh never opens — writing there reported `✓ wired` for a block no
+# shell ran. `paths.expand` treats an empty ZDOTDIR as unset, as zsh does.
+_RC_DIR = {"bash": "~", "zsh": "${ZDOTDIR:-~}"}
+
 # Shell-comment markers, not core.rules's HTML-comment ones: an rc file
 # executes as shell code, so `<!-- ... -->` there is a syntax error, not a
 # comment.
@@ -565,13 +571,16 @@ _RC_START = "# >>> boost completions >>>"
 _RC_END = "# <<< boost completions <<<"
 
 
-def _rc_block(shell: str) -> str:
+def _rc_line(shell: str) -> str:
     # Calls back into `boost completions <shell> --eval` at every shell
     # startup, rather than embedding a frozen copy of the script, so an
     # installed hook never drifts from whatever boost version is on PATH.
-    return ("%s\ncommand -v boost >/dev/null 2>&1 && "
-            "eval \"$(boost completions %s --eval)\"\n%s"
-            % (_RC_START, shell, _RC_END))
+    return ("command -v boost >/dev/null 2>&1 && "
+            "eval \"$(boost completions %s --eval)\"" % shell)
+
+
+def _rc_block(shell: str) -> str:
+    return "%s\n%s\n%s" % (_RC_START, _rc_line(shell), _RC_END)
 
 
 def _spans(text: str, rc: Path | None = None) -> list[tuple[int, int]]:
@@ -660,7 +669,7 @@ def _rc_path(shell: str) -> Path:
             hint="fish needs none — install: `%s`, remove: `rm %s`"
                  % (INSTALL_HINT["fish"], _FISH_FILE)
             if shell == "fish" else "supported: %s" % ", ".join(RC_FILE))
-    return paths.expand("~/" + RC_FILE[shell])
+    return paths.expand(_RC_DIR[shell] + "/" + RC_FILE[shell])
 
 
 @dataclass(frozen=True)
@@ -725,7 +734,7 @@ def apply(plan: RcPlan) -> Path:
     — ``fi\\r`` gives ``syntax error: unexpected end of file``, so nothing
     after the user's first ``if`` or ``for`` runs at all.
 
-    This rewrites the user's **whole** ``~/.bashrc`` or ``~/.zshrc``, not
+    This rewrites the user's **whole** ``~/.bashrc`` or ``.zshrc``, not
     only the lines boost added, so an unpinned write on Windows re-endings a
     file boost does not own — ``tests (windows-latest, 3.14)`` measured
     ``b'export A=1\\r\\neval "$(boost _complete)"\\r\\n'`` from a one-line
@@ -740,6 +749,10 @@ def apply(plan: RcPlan) -> Path:
     mangled, and would keep saying "already wired" over it.
     """
     if plan.changes:
+        # Only $ZDOTDIR can be missing (HOME is not): zsh reads nothing from a
+        # directory that does not exist, so creating it is what makes the
+        # block run, rather than a FileNotFoundError traceback.
+        plan.path.parent.mkdir(parents=True, exist_ok=True)
         plan.path.write_text(plan.after, encoding="utf-8", newline="\n")
     return plan.path
 
@@ -754,6 +767,145 @@ def install(shell: str) -> Path:
 def uninstall(shell: str) -> Path:
     """Remove what :func:`install` wired up. A no-op if never installed."""
     return apply(plan_uninstall(shell))
+
+
+# bash as a *login* shell reads the first of these that exists and is readable,
+# and never ~/.bashrc unless that file sources it. macOS terminals open login
+# shells, so there a ~/.bashrc nothing sources is a file no new window reads —
+# and `--install` still writes ~/.bashrc, which every non-login bash does read.
+BASH_LOGIN_FILES = (".bash_profile", ".bash_login", ".profile")
+
+# The line that makes a login shell read ~/.bashrc too. ~/.profile gets it
+# behind a bash check: sh and dash login shells read that file as well, and
+# ~/.bashrc (boost's block included) is bash code.
+SOURCE_BASHRC = "[ -f ~/.bashrc ] && . ~/.bashrc"
+_BASH_ONLY = '[ -n "$BASH_VERSION" ] && '
+
+# What the completion line in boost's block runs. A login file that runs it
+# loads the completions without ~/.bashrc, so it is no gap — which is also
+# what stops the warning once someone has followed it.
+_LOADS_COMPLETIONS = "boost completions bash --eval"
+
+
+@dataclass(frozen=True)
+class LoginGap:
+    """A bash login startup file that does not lead to ~/.bashrc.
+
+    ``exists`` is False when there is no login file at all and ``path`` is the
+    one to create (macOS only — see :func:`bash_login_gap`). ``mutual`` is True
+    when ~/.bashrc already sources ``path``, so making ``path`` source ~/.bashrc
+    back would have the two source each other until bash overflows its stack —
+    every bash, login or not, exits 139 (mathiasbynens/dotfiles ships that
+    ~/.bashrc).
+    """
+    path: Path
+    exists: bool
+    mutual: bool = False
+
+    @property
+    def line(self) -> str:
+        """The line to append to ``path`` so login shells load completions:
+        one that sources ~/.bashrc, or boost's own completion line when
+        ``mutual`` rules that out."""
+        line = _rc_line("bash") if self.mutual else SOURCE_BASHRC
+        return _BASH_ONLY + line if self.path.name == ".profile" else line
+
+
+def _names(text: str, name: str) -> bool:
+    # A mention on any line that is not a comment: every usual spelling
+    # (`. ~/.bashrc`, `source "$HOME/.bashrc"`, an `if [ -f ... ]` block) names
+    # the file, and a commented-out one is the case worth catching.
+    return any(name in line for line in text.splitlines()
+               if not line.lstrip().startswith("#"))
+
+
+def _read_or_none(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None         # missing or unreadable: bash moves on too
+
+
+def _reaches(home: Path, text: str, *needles: str) -> bool:
+    """Whether ``text`` names one of ``needles``, directly or in another login
+    file it sources — one hop, no further. A ~/.bash_profile that sources
+    ~/.profile, which sources ~/.bashrc, is a common layout, and warning about
+    it sent the user to source ~/.bashrc twice."""
+    if any(_names(text, n) for n in needles):
+        return True
+    for name in BASH_LOGIN_FILES:
+        if _names(text, name):
+            hop = _read_or_none(home / name)
+            if hop is not None and any(_names(hop, n) for n in needles):
+                return True
+    return False
+
+
+def _gap(home: Path, name: str, exists: bool) -> LoginGap:
+    bashrc = _read_or_none(home / ".bashrc") or ""
+    return LoginGap(home / name, exists, mutual=_reaches(home, bashrc, name))
+
+
+def bash_login_gap(platform: str | None = None) -> LoginGap | None:
+    """The login file that keeps bash login shells from loading completions.
+
+    None when the first login file bash would read reaches ~/.bashrc or runs
+    boost's completion line, or when there is none and ``platform`` (default:
+    this one) is not macOS — Linux terminals open non-login shells, which read
+    ~/.bashrc directly.
+    """
+    home = paths.home()
+    for name in BASH_LOGIN_FILES:
+        text = _read_or_none(home / name)
+        if text is not None:
+            return (None if _reaches(home, text, ".bashrc", _LOADS_COMPLETIONS)
+                    else _gap(home, name, exists=True))
+    if (platform or sys.platform) == "darwin":
+        return _gap(home, BASH_LOGIN_FILES[0], exists=False)
+    return None
+
+
+def _loading_lines(text: str,
+                   skip: list[tuple[int, int]]) -> list[int]:
+    """1-based numbers of the lines in ``text`` that run boost's bash
+    completion line — not commented out, not inside a ``skip`` span."""
+    # Blank each span but keep its newlines, so every line after it keeps its
+    # number. Last span first: blanking one shifts the offsets of any after it.
+    for s, e in reversed(skip):
+        text = text[:s] + "\n" * text.count("\n", s, e) + text[e:]
+    return [number for number, line in enumerate(text.split("\n"), 1)
+            if _names(line, _LOADS_COMPLETIONS)]
+
+
+def bash_leftovers() -> list[tuple[Path, int]]:
+    """Every line that still loads bash completions once ``--uninstall`` is
+    done: ``(file, 1-based line)`` in ~/.bash_profile, ~/.bash_login,
+    ~/.profile, then ~/.bashrc — the files bash starts from.
+
+    ``--uninstall`` removes boost's block from ~/.bashrc and nothing else, so
+    the only lines it accounts for are inside that block: before the removal
+    (a dry run) they are skipped, after it they are gone. A block pasted into a
+    login file is not skipped — nothing removes it. Nor is ``_spans`` asked
+    about a login file: a stray marker there would turn a removal that worked
+    into an error. Unreadable files are skipped, as bash skips them.
+
+    Files are told apart by where they lead, not by name: with
+    ``ln -s ~/.bashrc ~/.bash_profile`` the login name holds boost's block
+    too, and a line seen through both names is one line, reported under the
+    first. ``os.path.realpath`` because it never raises on a symlink loop.
+    """
+    home = paths.home()
+    bashrc = home / RC_FILE["bash"]
+    found, seen = [], set()
+    for path in (*(home / n for n in BASH_LOGIN_FILES), bashrc):
+        real = os.path.realpath(path)
+        text = None if real in seen else _read_or_none(path)
+        if text is not None:
+            seen.add(real)
+            skip = (_spans(text, path)
+                    if real == os.path.realpath(bashrc) else [])
+            found += [(path, n) for n in _loading_lines(text, skip)]
+    return found
 
 
 def detect_shell() -> str:
