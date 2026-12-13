@@ -799,6 +799,19 @@ def _reset_localembed_failure():
 
 
 @pytest.fixture(autouse=True)
+def _reset_stalled_clones():
+    """Forget the clones whose `gitutil.unshallow` fetch timed out.
+
+    A module global like the two above: one test's stubbed timeout would make
+    every later test's `unshallow` of a clone at the same path skip its fetch.
+    """
+    from boost_cli.core import gitutil
+    gitutil.forget_stalled()
+    yield
+    gitutil.forget_stalled()
+
+
+@pytest.fixture(autouse=True)
 def _no_interpreter_ceiling():
     """Make every interpreter one onnxruntime has a wheel for, by default.
 

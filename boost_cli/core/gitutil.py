@@ -1379,6 +1379,20 @@ def is_shallow(repo: Path) -> bool:
 #: Seconds :func:`unshallow` waits for history before giving the date up.
 UNSHALLOW_TIMEOUT = 60
 
+#: Clones whose :func:`unshallow` fetch timed out in this invocation.
+_stalled: set[Path] = set()
+
+
+def forget_stalled() -> None:
+    """Start a new invocation for :func:`unshallow`: try every clone again.
+
+    Called once per CLI command (``cli._dispatch``) and once per MCP tool
+    call (``mcp.Registry.call``), as :func:`lockfile.begin_invocation` is.
+    The MCP server is one long process, and without this one timeout would
+    stop that tap being deepened until it restarted, network or no.
+    """
+    _stalled.clear()
+
 
 def unshallow(repo: Path) -> bool:
     """Fetch the rest of a shallow clone's history, still without blobs.
@@ -1399,9 +1413,16 @@ def unshallow(repo: Path) -> bool:
     "Unable to create ... shallow.lock: File exists". So a lock this fetch
     created is removed when it dies; one that was there before is another
     git process's and is left alone.
+
+    Each skill installed asks again, so three skills from one stalled tap
+    waited the timeout three times. A clone whose fetch timed out is False
+    at once for the rest of the invocation (:func:`forget_stalled`); one
+    whose fetch failed fast is tried again, since that costs little.
     """
     if not is_shallow(repo):
         return True
+    if Path(repo) in _stalled:
+        return False
     lock = Path(repo) / ".git" / "shallow.lock"
     held = lock.exists()
     try:
@@ -1411,6 +1432,7 @@ def unshallow(repo: Path) -> bool:
     except BoostError:
         if not held:
             lock.unlink(missing_ok=True)
+        _stalled.add(Path(repo))
         return False
     return proc.returncode == 0 and not is_shallow(repo)
 
