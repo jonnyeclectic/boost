@@ -1612,9 +1612,14 @@ def cmd_home(argv):
         # SSH to a host with no page boost can name (an ssh-config alias, a
         # self-hosted forge). Read as a path, the URL printed as
         # `ssh:/host/o/r.git/skills/x` — neither a URL nor a file. The
-        # clone is a real copy of the item.
+        # clone is the nearest copy, but a sparse one: it holds the item's
+        # Markdown, not the scripts/ or assets/ beside it until an install
+        # fetches them.
         out.info(_tilde(tap.path if rel == "." else tap.path / rel))
-        out.dim("  no web page known for %s" % tap.url)
+        # The path is the answer and the note is chrome: on stdout the note
+        # made `boost home X --print` two lines for one answer.
+        out.info(out.role("no web page known for %s" % tap.url, "muted",
+                          stream=sys.stderr), stream=sys.stderr)
         return 0
     # GitHub serves a directory under /tree/ and a file under /blob/.
     view = "tree" if kind == "skill" else "blob"

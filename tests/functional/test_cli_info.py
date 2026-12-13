@@ -1304,22 +1304,24 @@ class TestHome:
         assert opened == [
             "https://github.com/acme/skills/tree/HEAD/skills/brainstorming"]
 
+    @pytest.mark.parametrize("flags", [(), ("--print",)])
     def test_an_ssh_tap_on_another_host_shows_its_clone(self, boost, installed,
-                                                        monkeypatch):
+                                                        monkeypatch, flags):
         # An ssh-config alias or a self-hosted forge: no page boost can name,
-        # so the clone is the copy to show, and nothing is opened.
+        # so the clone is the copy to show, and nothing is opened. The path
+        # is the one line on stdout: the note went there too, so a script
+        # reading `boost home X --print` got two lines for one answer.
         tap = self._only_tap()
         self._github_url(tap.name, "ssh://alias/org/repo.git")
         opened = []
         monkeypatch.setattr("boost_cli.commands.info.webbrowser.open",
                             opened.append)
         _force_tty(monkeypatch)
-        r = boost("home", "brainstorming")
-        assert r.out.splitlines() == [
-            "  " + paths.tilde(tap.path / "skills" / "brainstorming"),
-            "  no web page known for ssh://alias/org/repo.git"]
+        r = boost("home", "brainstorming", *flags)
+        assert r.out == "  %s\n" % paths.tilde(
+            tap.path / "skills" / "brainstorming")
+        assert r.err == "  no web page known for ssh://alias/org/repo.git\n"
         assert opened == []
-        assert "ssh:/alias" not in r.out
 
     def test_a_rule_links_its_file_not_its_directory(self, boost,
                                                      sibling_rules_tap):
