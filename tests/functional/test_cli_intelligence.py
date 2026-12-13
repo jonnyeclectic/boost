@@ -710,6 +710,96 @@ class TestAbsorb:
         assert FALLBACK not in flat(r.out)
 
 
+# Prompts whose meaning sits in punctuation and case: a path, a flag in
+# backticks, a version number. Each one is typed three times.
+_PATH_RULE = ("Never edit data/registries.json by hand, regenerate it with "
+              "build_registries.py instead")
+_FLAG_RULE = "Don't use `git push --force` on main: it rewrites history"
+_VERSION_RULE = "Target Python 3.12 or newer in every new module"
+
+
+def _punctuated_history(tmp_path):
+    f = tmp_path / "punct.jsonl"
+    f.write_text("\n".join(_display_line(t) for t in
+                           [_PATH_RULE, _FLAG_RULE, _VERSION_RULE] * 3) + "\n",
+                 encoding="utf-8")
+    return f
+
+
+class TestAbsorbKeepsWhatWasTyped:
+    """Bug: absorb split on every `.` and wrote the lowercased, punctuation-
+    stripped key as the rule — `Never edit data registries.` and `Json by
+    hand regenerate it with build registries.` from one instruction."""
+
+    def test_rules_are_the_sentences_as_typed(self, boost, sandbox, tmp_path):
+        r = boost("absorb", "--history", _punctuated_history(tmp_path))
+        assert ("- Never edit data/registries.json by hand, regenerate it with "
+                "build_registries.py instead. (seen 3x)") in r.out
+        assert ("- Don't use `git push --force` on main: it rewrites "
+                "history. (seen 3x)") in r.out
+        assert "- Target Python 3.12 or newer in every new module. (seen 3x)" in r.out
+        assert "Never edit data registries" not in r.out
+        assert "Json by hand" not in r.out
+
+    def test_the_ai_is_given_the_sentences_as_typed(
+            self, boost, sandbox, tmp_path, monkeypatch, ai_on):
+        from boost_cli.core import ai
+        ai_on()
+        prompts = []
+
+        def ask_author(prompt, **_kw):
+            prompts.append(prompt)
+
+        monkeypatch.setattr(ai, "ask_author", ask_author)
+        boost("absorb", "--history", _punctuated_history(tmp_path))
+        assert len(prompts) == 1
+        assert "- (seen 3x) %s\n" % _PATH_RULE in prompts[0]
+        assert "- (seen 3x) %s\n" % _FLAG_RULE in prompts[0]
+        assert "never edit data registries" not in prompts[0]
+
+    def test_repeats_differing_in_case_and_punctuation_count_as_one(
+            self, sandbox, tmp_path):
+        # Counted on the normalised key, written as the most common spelling;
+        # a run of terminators is not carried into the rule.
+        from boost_cli.commands import intelligence
+        f = tmp_path / "h.jsonl"
+        f.write_text("\n".join(_display_line(t) for t in [
+            "always run make lint first!!", "Always run `make lint` first",
+            "Always run `make lint` first.", "  Always   run `make lint` first  ",
+            "Stop and ask before deleting files!!",
+            "Stop and ask before deleting files?!",
+            "Stop and ask before deleting files...",
+        ]) + "\n", encoding="utf-8")
+        assert intelligence._recurring_patterns([f], 5) == [
+            ("Always run `make lint` first", 4),
+            ("Stop and ask before deleting files", 3)]
+
+    def test_lowercase_prompts_are_unchanged(self, boost, sandbox, tmp_path):
+        # Only the first letter is raised; the rest is left as typed.
+        f = tmp_path / "h.jsonl"
+        f.write_text("\n".join([_display_line(
+            "use pytest fixtures, not setUp in TestCase classes")] * 3) + "\n",
+            encoding="utf-8")
+        r = boost("absorb", "--history", f)
+        assert ("- Use pytest fixtures, not setUp in TestCase classes. "
+                "(seen 3x)") in r.out
+
+    def test_control_bytes_reach_neither_the_rule_nor_the_table(
+            self, boost, sandbox, tmp_path):
+        # The key had no room for an escape byte; the typed text does, and it
+        # is printed, written into SKILL.md and handed to the AI. It goes
+        # through out.plain like any other text boost did not author.
+        f = tmp_path / "h.jsonl"
+        f.write_text("\n".join([_display_line(
+            "Always run \x1b[31mred\x1b[0m checks before you commit")] * 3)
+            + "\n", encoding="utf-8")
+        r = boost("absorb", "--history", f)
+        assert "\x1b" not in r.out
+        assert "\x1b" not in r.err
+        assert ("- Always run [31mred[0m checks before you commit. "
+                "(seen 3x)") in r.out
+
+
 # ---------------------------------------------------------------- evolve
 
 def _transcript_rows():

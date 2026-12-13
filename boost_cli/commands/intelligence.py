@@ -719,7 +719,16 @@ def cmd_absorb(argv: list[str]) -> int:
 
 
 def _recurring_patterns(files: list[Path], limit: int) -> list[tuple[str, int]]:
+    """The ``limit`` most repeated sentences, as ``(sentence, times seen)``.
+
+    Repeats are counted on a normalised key, so a change of case or
+    punctuation is still the same request. What comes back is the spelling
+    typed most often under that key: the key drops the dots, slashes and
+    backticks that carry a path's or a flag's meaning, and the sentence is
+    what absorb writes as a standing rule.
+    """
     counts: Counter = Counter()
+    spellings: dict[str, Counter] = {}
     for f in files:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -731,13 +740,14 @@ def _recurring_patterns(files: list[Path], limit: int) -> list[tuple[str, int]]:
             except json.JSONDecodeError:
                 continue
             for text in _user_texts(obj):
-                for sent in _norm_sentences(text):
-                    counts[sent] += 1
+                for key, typed in _sentences(text):
+                    counts[key] += 1
+                    spellings.setdefault(key, Counter())[typed] += 1
     hits = [(s, n) for s, n in counts.items()
             if n >= 3 and 4 <= len(s.split()) <= 30
             and len(s) >= 15 and s not in _TRIVIAL]
     hits.sort(key=lambda x: (-x[1], x[0]))
-    return hits[:limit]
+    return [(spellings[s].most_common(1)[0][0], n) for s, n in hits[:limit]]
 
 
 _PASTE_PLACEHOLDER = re.compile(
@@ -794,13 +804,27 @@ def _user_texts(obj) -> list[str]:
     return []
 
 
-def _norm_sentences(text: str) -> list[str]:
+# A sentence ends at a line break or at a terminator followed by whitespace,
+# never at the dot inside `registries.json` or `3.12`.
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
+
+
+def _sentences(text: str) -> list[tuple[str, str]]:
+    """``(key, as typed)`` for each sentence of ``text``.
+
+    The key is lowercased with punctuation turned to spaces, for counting.
+    The typed form loses only control bytes (:func:`out.plain`: it is
+    printed, written into SKILL.md and handed to the AI), runs of whitespace
+    and any trailing run of terminators, since the rule absorb writes ends in
+    its own ``.``.
+    """
     sents = []
-    for chunk in re.split(r"[.!?\n]+", text):
-        s = re.sub(r"[^a-z0-9\s']", " ", chunk.lower())
-        s = re.sub(r"\s+", " ", s).strip()
-        if s:
-            sents.append(s)
+    for chunk in _SENTENCE_END.split(text):
+        key = re.sub(r"[^a-z0-9\s']", " ", chunk.lower())
+        key = re.sub(r"\s+", " ", key).strip()
+        if key:
+            typed = re.sub(r"\s+", " ", out.plain(chunk)).strip()
+            sents.append((key, typed.rstrip(".!?").rstrip()))
     return sents
 
 
@@ -826,7 +850,9 @@ def _absorb_template(name: str, patterns: list[tuple[str, int]]) -> str:
             "These requests came up repeatedly in chat history (%d recurring "
             "patterns). Treat them as standing instructions:" % len(patterns),
             ""]
-    body += ["- %s %s" % (p.capitalize() + ".", "(seen %dx)" % n)
+    # The first letter only: str.capitalize() lowercases the rest, which
+    # would turn `setUp` into `setup` and `README.md` into `readme.md`.
+    body += ["- %s. (seen %dx)" % (p[:1].upper() + p[1:], n)
              for p, n in patterns]
     return frontmatter.dump(meta) + "\n\n" + "\n".join(body) + "\n"
 
