@@ -168,6 +168,18 @@ class TestWebUrl:
         ("https://github.com/o/r", "https://github.com/o/r"),
         ("https://github.com/o/r/", "https://github.com/o/r"),
         ("http://forge.example/o/r", "http://forge.example/o/r"),
+        # A GitHub clone URL is the page without its `.git`: `boost tap
+        # https://github.com/o/r.git` records it verbatim, and the item
+        # link came out as `https://github.com/o/r.git/tree/HEAD/...`.
+        ("https://github.com/Acme/Skills.git", "https://github.com/Acme/Skills"),
+        ("https://github.com/o/r.git/", "https://github.com/o/r"),
+        ("https://GitHub.com/o/r.git", "https://GitHub.com/o/r"),
+        ("https://github.com/o/my.github.io.git",
+         "https://github.com/o/my.github.io"),
+        # Another host's web layout is not boost's to guess: as tapped.
+        ("https://forge.example/o/r.git", "https://forge.example/o/r.git"),
+        ("https://github.com.evil.example/o/r.git",
+         "https://github.com.evil.example/o/r.git"),
         # GitHub over SSH: the same repository's https page, case kept.
         ("git@github.com:Acme/Skills.git", "https://github.com/Acme/Skills"),
         ("git@github.com:acme/skills", "https://github.com/acme/skills"),

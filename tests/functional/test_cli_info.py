@@ -1287,12 +1287,14 @@ class TestHome:
     @pytest.mark.parametrize("url", [
         "git@github.com:acme/skills.git",
         "ssh://git@github.com/acme/skills.git",
+        "https://github.com/acme/skills.git",
     ])
-    def test_a_github_ssh_tap_links_its_web_page(self, boost, installed,
-                                                 monkeypatch, url):
+    def test_a_github_clone_url_links_its_web_page(self, boost, installed,
+                                                   monkeypatch, url):
         # `boost tap git@...` records the spec verbatim, and home read it as
         # a path: `git@github.com:acme/skills.git/skills/brainstorming`, or
-        # `ssh:/git@github.com/...` once Path() collapsed the `//`.
+        # `ssh:/git@github.com/...` once Path() collapsed the `//`. An https
+        # clone URL kept its `.git` in the middle of the link.
         self._github_url(self._only_tap().name, url)
         opened = []
         monkeypatch.setattr("boost_cli.commands.info.webbrowser.open",

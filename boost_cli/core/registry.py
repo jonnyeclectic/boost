@@ -551,19 +551,22 @@ def _source_key(url: str) -> str:
 def web_url(url: str) -> str | None:
     """The web page of the repository a tap ``url`` names, or None.
 
-    An http(s) URL is its own page. A github.com repository reached over SSH
-    (``git@github.com:o/r.git``, ``ssh://git@github.com/o/r.git``) has its
-    page at ``https://github.com/o/r``, its case kept. Anything else has no
-    page boost can name: a local path, and SSH to any other host — an
+    An http(s) URL is its own page, less the ``.git`` of a github.com clone
+    URL (``https://github.com/o/r.git``). A github.com repository reached
+    over SSH (``git@github.com:o/r.git``, ``ssh://git@github.com/o/r.git``)
+    has its page at ``https://github.com/o/r``, its case kept. Anything else
+    has no page boost can name: a local path, and SSH to any other host — an
     ssh-config alias or a self-hosted forge, whose web address is not
     derivable from its SSH one.
     """
+    parts = _host_and_path(url)
+    path = None if parts is None or parts[0].split(":", 1)[0] != "github.com" \
+        else parts[1].strip("/")
     if url.startswith(("http://", "https://")):
-        return url.rstrip("/")
-    parts = _host_and_path(url) if url.startswith(("git@", "ssh://")) else None
-    if parts is None or parts[0].split(":", 1)[0] != "github.com":
+        page = url.rstrip("/")
+        return page if path is None else page.removesuffix(".git")
+    if path is None or not url.startswith(("git@", "ssh://")):
         return None
-    path = parts[1].strip("/")
     return "https://github.com/" + path if path.count("/") == 1 else None
 
 
