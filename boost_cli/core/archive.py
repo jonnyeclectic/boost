@@ -236,7 +236,9 @@ def extract_skill_package(src: Path, dest: Path, shown: str) -> Path:
     """Extract the skill package at ``src`` into ``dest``; return its folder.
 
     ``dest`` is an empty directory boost made, and ``shown`` is how the user
-    named ``src``. Every entry is checked before anything is written
+    named ``src``: the messages repeat it, and each hint's unzip names
+    ``src`` itself, a path it can open where ``shown`` may be a `file://`
+    URL. Every entry is checked before anything is written
     (:func:`_checked_entries`), and the archive never chooses a destination:
     each path is joined from the parts checked there, so a ``..``, an
     absolute name or a link refuses the whole package rather than being
@@ -256,21 +258,21 @@ def extract_skill_package(src: Path, dest: Path, shown: str) -> Path:
                                     if not e.filename.startswith(FINDER_FORKS)])
             if folder is None:
                 raise BoostError("%s is not a skill package" % shown)
-            for entry, parts in _checked_entries(entries, folder, shown,
-                                                 dest):
+            manual = _by_hand(src, folder)
+            for entry, parts in _checked_entries(entries, shown, dest,
+                                                 manual):
                 _write_entry(zf, entry, dest.joinpath(*parts))
             return dest / folder
     except (OSError, EOFError, ValueError, RuntimeError, zlib.error,
             zipfile.BadZipFile) as exc:
-        again = ("; if it still fails, " + _by_hand(shown, folder)
+        again = ("; if it still fails, " + _by_hand(src, folder)
                  if folder else "")
         raise BoostError("cannot extract %s: %s" % (shown, exc),
                          hint="download it again" + again) from exc
 
 
-def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
-                     shown: str,
-                     dest: Path) -> list[tuple[zipfile.ZipInfo, list[str]]]:
+def _checked_entries(entries: list[zipfile.ZipInfo], shown: str, dest: Path,
+                     manual: str) -> list[tuple[zipfile.ZipInfo, list[str]]]:
     """The entries of package ``shown`` to write, each with its path parts.
 
     Raises naming the first entry that is not a plain relative path (or
@@ -279,11 +281,12 @@ def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
     :data:`MAX_PACKAGE_ENTRIES` or :data:`MAX_PACKAGE_BYTES`. The size is the
     one each entry declares: zipfile never yields more than that from an
     entry, and a stream longer than it declared fails its checksum, so the
-    declared total bounds what is written.
+    declared total bounds what is written. ``manual`` is :func:`_by_hand`
+    for the package, the hint where boost will not extract it but unzip can.
     """
     if len(entries) > MAX_PACKAGE_ENTRIES:
-        raise _too_big(shown, folder, "%d entries" % len(entries),
-                       "%d" % MAX_PACKAGE_ENTRIES)
+        raise _too_big(shown, "%d entries" % len(entries),
+                       "%d" % MAX_PACKAGE_ENTRIES, manual)
     kept: list[tuple[zipfile.ZipInfo, list[str]]] = []
     total = 0
     for entry in entries:
@@ -302,13 +305,12 @@ def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
             raise _refused(shown, name, "is not a regular file or folder")
         if entry.flag_bits & _ENCRYPTED:
             raise _refused(shown, name, "is encrypted",
-                           hint="boost takes no passwords: "
-                                + _by_hand(shown, folder))
+                           hint="boost takes no passwords: " + manual)
         total += entry.file_size
         kept.append((entry, parts))
     if total > MAX_PACKAGE_BYTES:
-        raise _too_big(shown, folder, "%s unpacked" % util.human_size(total),
-                       util.human_size(MAX_PACKAGE_BYTES))
+        raise _too_big(shown, "%s unpacked" % util.human_size(total),
+                       util.human_size(MAX_PACKAGE_BYTES), manual)
     return kept
 
 
@@ -344,17 +346,21 @@ def _refused(shown: str, name: str, why: str,
                       hint=hint)
 
 
-def _too_big(shown: str, folder: str, size: str, cap: str) -> BoostError:
-    """The error for a package over one of the caps."""
+def _too_big(shown: str, size: str, cap: str, manual: str) -> BoostError:
+    """The error for a package over one of the caps; ``manual`` the way past."""
     return BoostError("%s is a skill package of %s, over the %s boost "
                       "extracts — nothing was extracted" % (shown, size, cap),
-                      hint="if you trust it, " + _by_hand(shown, folder))
+                      hint="if you trust it, " + manual)
 
 
-def _by_hand(shown: str, folder: str) -> str:
-    """The two steps that import package ``shown`` without boost extracting it."""
+def _by_hand(src: Path, folder: str) -> str:
+    """The two steps that import the package at ``src`` without boost.
+
+    Unzip the file itself, by its path (what `_import_file_error` names
+    too), then import the ``folder`` that unpacks.
+    """
     return "extract it yourself (`%s`), then `boost import %s`" % (
-        extract_command(shown, "zip"),
+        extract_command(str(src), "zip"),
         util.shell_arg("DIR/" + output.plain(folder)))
 
 

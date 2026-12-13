@@ -26,11 +26,12 @@ import shutil
 import sys
 import tarfile
 import threading
+import warnings
 import zipfile
 
 import pytest
 
-from boost_cli.core import journal, paths
+from boost_cli.core import journal, paths, util
 
 
 def _lock():
@@ -600,6 +601,26 @@ class TestImportASkillPackage:
         assert _skills_in_store() == []
         assert _leftovers() == []
         assert not (tmp_path.parent / "escaped.md").exists()
+
+    def test_a_file_url_gets_a_hint_unzip_can_follow(self, boost, sandbox,
+                                                      tmp_path):
+        # A second entry of one name: refused while extracting, with the
+        # unzip that imports it by hand. It named the `file://` URL as
+        # typed, a path unzip cannot open.
+        pkg = tmp_path / "dup.skill"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)   # "Duplicate name"
+            _package_zip(pkg, [
+                ("pdf/SKILL.md", "---\nname: pdf\ndescription: x.\n---\n"),
+                ("pdf/a.md", "one"), ("pdf/a.md", "two")])
+        r = boost("import", pkg.as_uri(), expect=1)
+        err = _flat(r.err)
+        assert "cannot extract %s: " % pkg.as_uri() in err
+        assert ("extract it yourself (`unzip %s -d DIR`), then `boost import "
+                "DIR/pdf`" % util.shell_arg(str(pkg))) in err
+        assert "unzip file:" not in err
+        assert _skills_in_store() == []
+        assert _leftovers() == []
 
     def test_a_policy_refusal_leaves_no_extraction_behind(
             self, boost, sandbox, tmp_path):

@@ -592,9 +592,11 @@ class TestExtractSkillPackage:
         assert e.value.message == (
             "big.skill is a skill package of 4 entries, over the 3 boost "
             "extracts — nothing was extracted")
+        # The command names the file, not how it was spelled (a `file://`
+        # URL, say), so unzip can open it.
         assert e.value.hint == (
-            "if you trust it, extract it yourself (`unzip big.skill -d DIR`), "
-            "then `boost import DIR/pdf`")
+            "if you trust it, extract it yourself (`unzip %s -d DIR`), then "
+            "`boost import DIR/pdf`" % util.shell_arg(str(big)))
         assert list(out.iterdir()) == []
 
     def test_the_size_cap_holds_at_n_and_refuses_n_plus_one(
@@ -616,7 +618,9 @@ class TestExtractSkillPackage:
             "big.skill is a skill package of %s unpacked, over the %s boost "
             "extracts — nothing was extracted"
             % (util.human_size(size + 1), util.human_size(size)))
-        assert "`unzip big.skill -d DIR`" in e.value.hint
+        assert e.value.hint == (
+            "if you trust it, extract it yourself (`unzip %s -d DIR`), then "
+            "`boost import DIR/pdf`" % util.shell_arg(str(big)))
         assert list(out.iterdir()) == []
 
     def test_the_size_cap_is_on_what_unpacks_not_what_is_stored(
@@ -654,7 +658,8 @@ class TestExtractSkillPackage:
         assert e.value.message.startswith("cannot extract pdf.skill: ")
         assert e.value.hint == (
             "download it again; if it still fails, extract it yourself "
-            "(`unzip pdf.skill -d DIR`), then `boost import DIR/pdf`")
+            "(`unzip %s -d DIR`), then `boost import DIR/pdf`"
+            % util.shell_arg(str(src)))
         written = dest / "pdf" / "SKILL.md"
         assert not written.exists() or written.stat().st_size <= 10
 
@@ -671,8 +676,8 @@ class TestExtractSkillPackage:
             "pdf.skill is a skill package, but its entry pdf/SKILL.md is "
             "encrypted — nothing was extracted")
         assert e.value.hint == (
-            "boost takes no passwords: extract it yourself (`unzip pdf.skill "
-            "-d DIR`), then `boost import DIR/pdf`")
+            "boost takes no passwords: extract it yourself (`unzip %s -d "
+            "DIR`), then `boost import DIR/pdf`" % util.shell_arg(str(src)))
         assert list(dest.iterdir()) == []
 
     def test_a_file_that_is_no_zip_at_all_says_to_download_it_again(
@@ -705,8 +710,25 @@ class TestExtractSkillPackage:
             archive.extract_skill_package(src, tmp_path, "my pdf.skill")
         assert e.value.hint == (
             "if you trust it, extract it yourself (`unzip %s -d DIR`), then "
-            "`boost import %s`" % (util.shell_arg("my pdf.skill"),
+            "`boost import %s`" % (util.shell_arg(str(src)),
                                     util.shell_arg("DIR/my pdf")))
+
+    def test_the_messages_name_the_file_as_given_and_unzip_its_path(
+            self, tmp_path, monkeypatch):
+        # `boost import file:///…/pdf.skill`: the message repeats what the
+        # user typed, and the hint's unzip gets a path it can open.
+        monkeypatch.setattr(archive, "MAX_PACKAGE_ENTRIES", 1)
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL),
+                                            ("pdf/a", b"a")])
+        shown = src.as_uri()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, tmp_path, shown)
+        assert e.value.message == (
+            "%s is a skill package of 2 entries, over the 1 boost extracts "
+            "— nothing was extracted" % shown)
+        assert e.value.hint == (
+            "if you trust it, extract it yourself (`unzip %s -d DIR`), then "
+            "`boost import DIR/pdf`" % util.shell_arg(str(src)))
 
 
 class TestExtractedPackage:
