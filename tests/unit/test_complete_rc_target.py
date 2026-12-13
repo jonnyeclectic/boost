@@ -155,6 +155,37 @@ class TestBashLoginGap:
         (sandbox / ".bash_profile").write_text(line, encoding="utf-8")
         assert complete.bash_login_gap(platform="darwin") is None
 
+    @pytest.mark.parametrize("hop", ["~/.profile", '"$HOME/.bash_login"'])
+    def test_one_hop_through_another_login_file_counts(self, sandbox, hop):
+        # A ~/.bash_profile that sources ~/.profile, which sources ~/.bashrc,
+        # is a common layout, and a real login shell loads the block.
+        (sandbox / ".bash_profile").write_text(". %s\n" % hop,
+                                               encoding="utf-8")
+        (sandbox / hop.strip('"').rsplit("/", 1)[1]).write_text(
+            SOURCES, encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") is None
+
+    def test_a_hop_that_does_not_reach_bashrc_names_the_first_file(self,
+                                                                   sandbox):
+        (sandbox / ".bash_profile").write_text(". ~/.profile\n",
+                                               encoding="utf-8")
+        (sandbox / ".profile").write_text("export A=1\n", encoding="utf-8")
+        assert complete.bash_login_gap(platform="linux") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=True)
+
+    def test_a_commented_out_hop_does_not_count(self, sandbox):
+        (sandbox / ".bash_profile").write_text("# . ~/.profile\n",
+                                               encoding="utf-8")
+        (sandbox / ".profile").write_text(SOURCES, encoding="utf-8")
+        assert complete.bash_login_gap(platform="linux") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=True)
+
+    def test_a_hop_to_a_missing_file_is_still_a_gap(self, sandbox):
+        (sandbox / ".bash_profile").write_text(
+            "[ -f ~/.profile ] && . ~/.profile\n", encoding="utf-8")
+        assert complete.bash_login_gap(platform="linux") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=True)
+
     def test_none_on_macos_names_the_file_to_create(self, sandbox):
         assert complete.bash_login_gap(platform="darwin") == \
             complete.LoginGap(path=sandbox / ".bash_profile", exists=False)
@@ -217,9 +248,11 @@ _BASH = "/bin/bash"
     {".bash_profile": "export A=1\n", ".profile": SOURCES},
     {".profile": SOURCES},
     {".profile": "export A=1\n"},
+    {".bash_profile": ". ~/.profile\n", ".profile": SOURCES},
+    {".bash_profile": "source ~/.profile\n", ".profile": "export A=1\n"},
 ], ids=["none", "profile-no-source", "profile-sources", "login-sources",
         "profile-shadows-dot-profile", "dot-profile-sources",
-        "dot-profile-no-source"])
+        "dot-profile-no-source", "via-dot-profile", "via-dot-profile-no-source"])
 def test_the_gap_agrees_with_a_real_bash_login_shell(sandbox, tmp_path,
                                                      files):
     for name, text in files.items():

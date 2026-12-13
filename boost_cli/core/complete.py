@@ -796,29 +796,50 @@ class LoginGap:
                 else SOURCE_BASHRC)
 
 
-def _sources_bashrc(text: str) -> bool:
+def _names(text: str, name: str) -> bool:
     # A mention on any line that is not a comment: every usual spelling
     # (`. ~/.bashrc`, `source "$HOME/.bashrc"`, an `if [ -f ... ]` block) names
     # the file, and a commented-out one is the case worth catching.
-    return any(".bashrc" in line for line in text.splitlines()
+    return any(name in line for line in text.splitlines()
                if not line.lstrip().startswith("#"))
+
+
+def _read_or_none(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None         # missing or unreadable: bash moves on too
+
+
+def _reaches_bashrc(home: Path, text: str) -> bool:
+    """Whether a login file's ``text`` leads to ~/.bashrc, directly or by
+    sourcing another login file that does — one hop, no further. A
+    ~/.bash_profile that sources ~/.profile, which sources ~/.bashrc, is a
+    common layout, and warning about it sent the user to source ~/.bashrc
+    twice."""
+    if _names(text, ".bashrc"):
+        return True
+    for name in BASH_LOGIN_FILES:
+        if _names(text, name):
+            hop = _read_or_none(home / name)
+            if hop is not None and _names(hop, ".bashrc"):
+                return True
+    return False
 
 
 def bash_login_gap(platform: str | None = None) -> LoginGap | None:
     """The login file that keeps bash login shells from reading ~/.bashrc.
 
-    None when the first login file bash would read sources ~/.bashrc, or when
+    None when the first login file bash would read reaches ~/.bashrc, or when
     there is none and ``platform`` (default: this one) is not macOS — Linux
     terminals open non-login shells, which read ~/.bashrc directly.
     """
     home = paths.home()
     for name in BASH_LOGIN_FILES:
-        path = home / name
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue        # missing or unreadable: bash moves on too
-        return None if _sources_bashrc(text) else LoginGap(path, exists=True)
+        text = _read_or_none(home / name)
+        if text is not None:
+            return (None if _reaches_bashrc(home, text)
+                    else LoginGap(home / name, exists=True))
     if (platform or sys.platform) == "darwin":
         return LoginGap(home / BASH_LOGIN_FILES[0], exists=False)
     return None
