@@ -1188,3 +1188,162 @@ class TestTheTaggingEdgesTheCoverageReportFound:
         monkeypatch.setattr(serve.Path, "read_text", lambda *a, **k: "{not json")
         assert serve.registry_categories() == {}
         monkeypatch.setattr(serve, "_CATEGORIES", None)
+
+
+# ── a skill link names the row it came from, not only the name ─────────────
+
+class TestASkillLinkOpensTheRowItNames:
+    """Measured on a 471-tap machine: one search page held 75 rows named
+    `frontend-design`, from 26 taps. Every one linked to
+    `/skill/frontend-design`, which answered with the installed
+    anthropics/skills copy — so clicking bear2u/my-skills' row showed another
+    tap's text. The link now carries the row's tap and directory, and the
+    installed copy answers only for the row the lock installed.
+    """
+
+    ROWS = (("a/one", "x"), ("a/one", "z"), ("b/two", "y"), ("b/two", "."),
+            ("b/two", "my skill"))
+
+    def _taps(self, monkeypatch, tmp_path, *, lock=None, stored=True):
+        roots = {"a/one": tmp_path / "one", "b/two": tmp_path / "two"}
+        entries = []
+        for tap, rel in self.ROWS:
+            d = roots[tap] if rel == "." else roots[tap] / rel
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "SKILL.md").write_text("%s:%s" % (tap, rel), encoding="utf-8")
+            entries.append({"name": "thing", "tap": tap, "rel_dir": rel,
+                            "kind": "skill",
+                            "skill_md": ("" if rel == "." else rel + "/")
+                            + "SKILL.md"})
+        store_dir = tmp_path / "store" / "thing"
+        store_dir.mkdir(parents=True)
+        if stored:
+            (store_dir / "SKILL.md").write_text("store-copy", encoding="utf-8")
+        finds = []
+        _patch_catalog(monkeypatch, installed=lock or {}, entries=entries)
+        monkeypatch.setattr(serve.catalog, "find",
+                            lambda n: finds.append(n) or
+                            (entries if n == "thing" else []))
+        monkeypatch.setattr(serve.store, "skill_store_dir",
+                            lambda n: store_dir)
+        monkeypatch.setattr(serve.registry, "get", lambda t: _Tap(roots[t]))
+        return finds
+
+    @staticmethod
+    def _get(**params):
+        return serve.route("/skill/thing?" + urllib.parse.urlencode(params))
+
+    @pytest.mark.parametrize(("tap", "rel"), ROWS)
+    def test_each_row_opens_its_own_file(self, monkeypatch, tmp_path, tap, rel):
+        self._taps(monkeypatch, tmp_path, stored=False)
+        assert self._get(tap=tap, path=rel) == (
+            200, "text/plain; charset=utf-8", ("%s:%s" % (tap, rel)).encode())
+
+    def test_the_installed_copy_answers_only_for_the_installed_row(
+            self, monkeypatch, tmp_path):
+        self._taps(monkeypatch, tmp_path,
+                   lock={"thing": {"tap": "a/one", "source_dir": "x"}})
+        assert self._get(tap="a/one", path="x")[2] == b"store-copy"
+        # Same tap, another directory: an agent mirror, not the install.
+        assert self._get(tap="a/one", path="z")[2] == b"a/one:z"
+        assert self._get(tap="b/two", path="y")[2] == b"b/two:y"
+
+    def test_a_lock_row_that_names_no_tap_answers_no_pinned_link(
+            self, monkeypatch, tmp_path):
+        # Nothing says which row it came from, so no row may claim it.
+        self._taps(monkeypatch, tmp_path, lock={"thing": {"version": "1"}})
+        assert self._get(tap="a/one", path="x")[2] == b"a/one:x"
+
+    def test_a_lock_row_with_no_source_dir_answers_a_tap_only_link(
+            self, monkeypatch, tmp_path):
+        self._taps(monkeypatch, tmp_path, lock={"thing": {"tap": "a/one"}})
+        assert self._get(tap="a/one")[2] == b"store-copy"
+        assert self._get(tap="a/one", path="x")[2] == b"a/one:x"
+        assert self._get(tap="b/two")[2] == b"b/two:y"
+
+    def test_a_tap_alone_narrows_to_that_taps_first_row(self, monkeypatch,
+                                                        tmp_path):
+        self._taps(monkeypatch, tmp_path, stored=False)
+        assert self._get(tap="b/two")[2] == b"b/two:y"
+        assert self._get(path="z")[2] == b"a/one:z"
+
+    def test_skill_text_takes_the_same_two_halves(self, monkeypatch, tmp_path):
+        self._taps(monkeypatch, tmp_path, stored=False)
+        assert serve.skill_text("thing", tap="b/two", rel_dir=".") == "b/two:."
+        assert serve.skill_text("thing", tap="c/three") is None
+
+    @pytest.mark.parametrize("stored, want", [(True, b"store-copy"),
+                                              (False, b"a/one:x")])
+    def test_a_bare_link_keeps_todays_answer(self, monkeypatch, tmp_path,
+                                             stored, want):
+        # Links already out in the world name only the skill.
+        self._taps(monkeypatch, tmp_path, stored=stored,
+                   lock={"thing": {"tap": "b/two", "source_dir": "y"}})
+        assert serve.route("/skill/thing")[:2] == (200,
+                                                   "text/plain; charset=utf-8")
+        assert serve.route("/skill/thing")[2] == want
+
+    def test_a_row_the_catalogue_no_longer_has_is_a_404_naming_only_the_skill(
+            self, monkeypatch, tmp_path):
+        self._taps(monkeypatch, tmp_path,
+                   lock={"thing": {"tap": "a/one", "source_dir": "x"}})
+        status, ctype, body = self._get(tap="c/three", path="x")
+        assert (status, ctype) == (404, "application/json")
+        assert json.loads(body) == {
+            "error": "no skill named 'thing' at the requested tap and path"}
+        assert b"three" not in body
+        # Either half alone pins the link, so either alone earns the suffix.
+        assert json.loads(self._get(tap="c/three")[2]) == {
+            "error": "no skill named 'thing' at the requested tap and path"}
+        assert json.loads(self._get(path="nowhere")[2]) == {
+            "error": "no skill named 'thing' at the requested tap and path"}
+
+    @pytest.mark.parametrize("payload", TestTheRequestIsNeverReflectedIntoTheResponse.PAYLOADS)
+    @pytest.mark.parametrize("key", ["tap", "path"])
+    def test_a_crafted_tap_or_path_comes_back_in_nobody(self, monkeypatch,
+                                                        tmp_path, key, payload):
+        self._taps(monkeypatch, tmp_path)
+        status, _ctype, body = self._get(**{key: payload})
+        assert status == 404
+        for fragment in (b"<", b">", b"script", b"onerror", b"onload",
+                         b"alert", b"img", b"svg"):
+            assert fragment not in body, (key, payload, fragment)
+
+    @pytest.mark.parametrize(("key", "value"), [
+        ("path", "../../etc"), ("path", "a/../b"), ("path", ".."),
+        ("path", "/etc"), ("tap", "../one"), ("tap", "/one"),
+        ("path", "x\x00"), ("tap", "a\x1fone"), ("path", "x\x7f"),
+    ])
+    def test_a_traversal_or_control_shape_is_refused_before_any_lookup(
+            self, monkeypatch, tmp_path, key, value):
+        finds = self._taps(monkeypatch, tmp_path)
+        status, ctype, body = self._get(**{key: value})
+        assert (status, ctype) == (404, "application/json")
+        assert json.loads(body) == {"error": "invalid skill link"}
+        assert finds == []
+
+    def test_a_space_and_a_dot_are_ordinary_directory_names(self, monkeypatch,
+                                                            tmp_path):
+        finds = self._taps(monkeypatch, tmp_path, stored=False)
+        assert self._get(tap="b/two", path="my skill")[2] == b"b/two:my skill"
+        assert self._get(tap="b/two", path=".")[2] == b"b/two:."
+        assert finds == ["thing", "thing"]
+
+
+class TestTheRowCarriesWhatItsLinkNeeds:
+    def test_a_row_carries_its_directory(self, monkeypatch):
+        e = dict(_entry("alpha", tap="a/b"), rel_dir="skills/alpha")
+        bare = {k: v for k, v in _entry("beta").items() if k != "rel_dir"}
+        _patch_catalog(monkeypatch, entries=[e, bare])
+        rows = json.loads(serve.route("/search.json")[2])["rows"]
+        assert {r["name"]: (r["tap"], r["rel_dir"]) for r in rows} == {
+            "alpha": ("a/b", "skills/alpha"), "beta": ("o/r", "")}
+
+    def test_the_page_links_a_row_by_its_tap_and_directory(self, monkeypatch):
+        _patch_catalog(monkeypatch, entries=[])
+        page = serve.serve_page()
+        assert "p.set('tap',r.tap)" in page
+        assert "p.set('path',r.rel_dir)" in page
+        assert "href=\"'+skillHref(r)+'\"" in page
+        # The name-only link is gone, not merely joined by a second one.
+        assert "'<a href=\"/skill/'+encodeURIComponent(r.name)+'\">'" not in page
