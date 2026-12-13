@@ -10696,6 +10696,18 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
             actions.append(how or "left %s unrecorded (no SKILL.md to record)" % name)
     for name in plan.get("adoptable_store", []):
         actions.extend(adopt_unrecorded(name))
+    # Swept before the links are made, as heal does. A dangling boost link
+    # where a skill's link goes is in both lists: linked first, it was then
+    # removed as stale, under a "linked" line and a lock row naming the agent.
+    for path in plan["stale_links"]:
+        p = Path(path)
+        if p.is_symlink():
+            p.unlink()
+            # `--diff` shows this same path tilde-contracted (`_tilde` in
+            # commands/pkg.py); the raw absolute string here made the two
+            # views of one path disagree in the exact case a user compares
+            # them — planned vs. applied.
+            actions.append("removed stale link %s" % paths.tilde(path))
     relinked: set[str] = set()
     for name, agent in plan["missing_links"]:
         res = link_agents(name, only=[agent])
@@ -10711,15 +10723,6 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
         def rerecord(row: dict, now: list[str] = now_linked) -> None:
             row["agents"] = now
         lockfile.update_skill(name, rerecord)
-    for path in plan["stale_links"]:
-        p = Path(path)
-        if p.is_symlink():
-            p.unlink()
-            # `--diff` shows this same path tilde-contracted (`_tilde` in
-            # commands/pkg.py); the raw absolute string here made the two
-            # views of one path disagree in the exact case a user compares
-            # them — planned vs. applied.
-            actions.append("removed stale link %s" % paths.tilde(path))
     for name in plan["missing_store"]:
         # The branch is decided in one place, so `sync_preview` words the same
         # decision rather than re-deriving (and mis-deriving) it.

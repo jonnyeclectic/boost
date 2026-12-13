@@ -964,6 +964,36 @@ class TestPlanIssues:
         assert store.plan_issues({}) == 0
 
 
+class TestSyncRelinksADanglingLink:
+    """A dangling boost link where an installed skill's link goes is in both
+    ``missing_links`` and ``stale_links``. Sync linked it, then removed the
+    link it had just made as stale, printed both, and recorded the agent as
+    linked; only a second sync left a link there. Heal sweeps first."""
+
+    def test_one_sync_leaves_a_live_link(self, installed):
+        cursor = agents.linking_agents()["cursor"] / "brainstorming"
+        cursor.unlink()
+        cursor.symlink_to(paths.store_dir() / "gone")
+        # Live, and named for no installed skill: still swept.
+        ghost = _claude_link("ghost")
+        ghost.symlink_to(paths.store_dir() / "brainstorming")
+        plan = store.sync_plan()
+        assert plan["missing_links"] == [("brainstorming", "cursor")]
+        assert sorted(plan["stale_links"]) == sorted([str(cursor), str(ghost)])
+        actions = store.sync_apply(plan)
+        assert cursor.is_symlink(), actions
+        assert _leads_to(cursor, paths.store_dir() / "brainstorming")
+        assert not os.path.lexists(ghost)
+        fresh = store.sync_plan()
+        assert (fresh["missing_links"], fresh["stale_links"]) == ([], [])
+        assert lockfile.get_skill("brainstorming")["agents"] == LINKED
+        assert store.linked_agents("brainstorming") == LINKED
+        assert sorted(actions[:2]) == [
+            "removed stale link ~/.claude/skills/ghost",
+            "removed stale link ~/.cursor/skills/brainstorming"]
+        assert actions[2:] == ["linked brainstorming → cursor"]
+
+
 class TestSyncPlanKeepsAnAdoptedSkillsLink:
     def test_a_hand_made_link_to_an_adoptable_skill_is_not_stale(self, installed):
         mine = _mine("pr-me")
