@@ -29,9 +29,11 @@ import sqlite3
 import tempfile
 import time
 import unicodedata
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from functools import lru_cache
+from itertools import accumulate
 from pathlib import Path
 from typing import cast
 
@@ -710,9 +712,113 @@ def _dropped_ranges(keep: Sequence[int], n: int) -> list[tuple[int, int]]:
     return out
 
 
+#: A varint longer than one byte: continuation bytes, then the byte ending it.
+_MULTI_BYTE = re.compile(rb"[\x80-\xff]+[\x00-\x7f]")
+
+
+def _varint_table(blob: bytes) -> tuple[list[int], list[int]] | None:
+    """Each varint in ``blob`` and the offset it starts at, then ``len(blob)``.
+
+    Only the multi-byte varints are decoded one by one; each stretch of
+    one-byte varints between them is its own values, added at C speed. None
+    when a varint spends a byte on a zero top group, a spelling no encoder
+    writes and the only one that re-encodes to different bytes.
+    Expects a blob that passes :func:`_intact`.
+    """
+    vals: list[int] = []
+    starts: list[int] = []
+    pos = 0
+    for found in _MULTI_BYTE.finditer(blob):
+        at, end = found.span()
+        if not blob[end - 1]:
+            return None
+        vals += blob[pos:at]
+        starts += range(pos, at)
+        value = 0
+        for byte in reversed(found[0]):
+            value = value << 7 | byte & 0x7F
+        vals.append(value)
+        starts.append(at)
+        pos = end
+    vals += blob[pos:]
+    starts += range(pos, len(blob))
+    starts.append(len(blob))
+    return vals, starts
+
+
 def _splice(blob: bytes, df: int, last: int,
             drops: Sequence[tuple[int, int]]) -> Carried | None:
     """One term's postings without the ``drops`` runs, later ids shifted down.
+
+    Two splices give the same bytes, df and last, at different costs.
+    :func:`_splice_walk` decodes up to the end of the last run at or below
+    ``last``, re-encodes every kept posting from the first run on, and copies
+    the rest unread; :func:`_splice_copy` decodes the whole blob, several
+    times faster per byte. So the walk takes a blob when what it reads plus
+    what it re-encodes stays under half of ``last``'s ids, and the copy takes
+    every other. Measured over the 256k terms of a 471-tap install: one moved
+    tap at the front of doc order splices in 0.25 s by the walk and 1.55 s by
+    the copy; at 60% of the way through, 1.47 s against 1.30 s; and five
+    moved taps spread over the first 45%, 2.29 s against 1.66 s.
+    """
+    k = bisect_right(drops, last, key=operator.itemgetter(0))
+    if k:
+        read = drops[k - 1][1]
+        redo = drops[k - 1][0] - drops[0][0]
+        if 2 * (read + redo) < last:
+            return _splice_walk(blob, df, last, drops)
+    return _splice_copy(blob, df, last, drops)
+
+
+def _splice_copy(blob: bytes, df: int, last: int,
+                 drops: Sequence[tuple[int, int]]) -> Carried | None:
+    """:func:`_splice`, by copying the bytes of each kept stretch.
+
+    Between two dropped runs every kept id shifts by the same amount, so
+    only the first gap after each run changes: the kept stretches are copied
+    as bytes and that one posting re-encoded. The returned bytes, df and
+    last are the ones :func:`_splice_walk` returns, which still takes every
+    blob this cannot vouch for: one that fails :func:`_intact`, holds a
+    varint an encoder would spell shorter, or ends on a doc other than
+    ``last``. That keeps its errors and its corruption handling as they were.
+    """
+    table = _varint_table(blob) if _intact(blob, df) else None
+    if table is None:
+        return _splice_walk(blob, df, last, drops)
+    vals, starts = table
+    docs = list(accumulate(vals[::2]))
+    if docs[-1] != last:
+        return _splice_walk(blob, df, last, drops)
+    # The kept postings, as (first, end, shift) stretches of posting
+    # indexes: one before the first run, one after each run, each shifted
+    # down by every run before it. Runs past `last` hold none of them.
+    stretches: list[tuple[int, int, int]] = []
+    first = shift = 0
+    for s, e in drops[:bisect_right(drops, last, key=operator.itemgetter(0))]:
+        stretches.append((first, bisect_left(docs, s), shift))
+        first = bisect_left(docs, e)
+        shift += e - s
+    stretches.append((first, len(docs), shift))
+    out = bytearray()
+    kept = prev = 0
+    for a, b, by in stretches:
+        if b > a:
+            out += _encode_plist([[docs[a] - by, vals[2 * a + 1]]], prev)
+            out += blob[starts[2 * a + 2]:starts[2 * b]]
+            kept += b - a
+            prev = docs[b - 1] - by
+    if not kept:
+        return None
+    return bytes(out), kept, prev
+
+
+def _splice_walk(blob: bytes, df: int, last: int,
+                 drops: Sequence[tuple[int, int]]) -> Carried | None:
+    """One term's postings without the ``drops`` runs, by walking its bytes.
+
+    :func:`_splice`'s route for a blob whose dropped runs all end early,
+    :func:`_splice_copy`'s fallback for a blob it cannot vouch for, and the
+    oracle the copy's tests compare it with.
 
     A doc below the first run keeps its id, so those bytes are copied; past
     the last run every id shifts by the same amount, so the gaps between
