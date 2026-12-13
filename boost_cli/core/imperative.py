@@ -97,7 +97,7 @@ _TITLE_RE = re.compile(
 # (``---``, ``* * *``), a setext heading's underline (``===``) or a comment
 # closer (``-->``), a fence indented too deep for ``_FENCE_RE`` to open a
 # block (four spaces, then ```json), or a stray backtick. Or an elision:
-# ``…`` alone, or ``...`` alone or opening the line. ``_SENTENCE_END`` cuts
+# ``…`` alone, or ``...`` alone or followed by whitespace. ``_SENTENCE_END`` cuts
 # ``... (continues)`` to its ``...``, so that line never gave a word.
 _BLOCK_RE = re.compile(
     r"$|[|>]|#{1,6}(?:\s|$)|(?:[-*+]|\d+[.)])\s|<!--|\.{3,}(?:\s|$)"

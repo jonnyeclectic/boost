@@ -388,6 +388,9 @@ class TestUnwrappedProse:
                 ("a --> b here.", "a --> b here."),
                 ("--> b here.", "--> b here."),
                 ("...args here.", "...args here."),
+                # Two dots are not an elision, and two backticks open no fence.
+                (".. b here.", ".."),
+                ("``x here.", "``x here."),
                 ("…and so on.", "…and so on."),
                 # Wrapped prose: project-artifact's "… ids) — the next
                 # refresh edits the previous render in place".
