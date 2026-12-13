@@ -750,6 +750,30 @@ def _splice(blob: bytes, df: int, last: int,
             drops: Sequence[tuple[int, int]]) -> Carried | None:
     """One term's postings without the ``drops`` runs, later ids shifted down.
 
+    Two splices give the same bytes, df and last, at different costs.
+    :func:`_splice_walk` decodes up to the end of the last run at or below
+    ``last``, re-encodes every kept posting from the first run on, and copies
+    the rest unread; :func:`_splice_copy` decodes the whole blob, several
+    times faster per byte. So the walk takes a blob when what it reads plus
+    what it re-encodes stays under half of ``last``'s ids, and the copy takes
+    every other. Measured over the 256k terms of a 471-tap install: one moved
+    tap at the front of doc order splices in 0.25 s by the walk and 1.55 s by
+    the copy; at 60% of the way through, 1.47 s against 1.30 s; and five
+    moved taps spread over the first 45%, 2.29 s against 1.66 s.
+    """
+    k = bisect_right(drops, last, key=operator.itemgetter(0))
+    if k:
+        read = drops[k - 1][1]
+        redo = drops[k - 1][0] - drops[0][0]
+        if 2 * (read + redo) < last:
+            return _splice_walk(blob, df, last, drops)
+    return _splice_copy(blob, df, last, drops)
+
+
+def _splice_copy(blob: bytes, df: int, last: int,
+                 drops: Sequence[tuple[int, int]]) -> Carried | None:
+    """:func:`_splice`, by copying the bytes of each kept stretch.
+
     Between two dropped runs every kept id shifts by the same amount, so
     only the first gap after each run changes: the kept stretches are copied
     as bytes and that one posting re-encoded. The returned bytes, df and
@@ -792,8 +816,9 @@ def _splice_walk(blob: bytes, df: int, last: int,
                  drops: Sequence[tuple[int, int]]) -> Carried | None:
     """One term's postings without the ``drops`` runs, by walking its bytes.
 
-    :func:`_splice`'s fallback for a blob it cannot vouch for, and the
-    oracle its tests compare it with.
+    :func:`_splice`'s route for a blob whose dropped runs all end early,
+    :func:`_splice_copy`'s fallback for a blob it cannot vouch for, and the
+    oracle the copy's tests compare it with.
 
     A doc below the first run keeps its id, so those bytes are copied; past
     the last run every id shifts by the same amount, so the gaps between

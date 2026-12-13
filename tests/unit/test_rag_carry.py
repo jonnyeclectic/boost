@@ -864,12 +864,14 @@ def _random_case(rnd):
     return plist, drops
 
 
-class TestSpliceFastPath:
-    """`_splice` copies the kept stretches of a blob instead of walking it.
+class TestSpliceCopy:
+    """`_splice_copy` copies the kept stretches of a blob instead of walking it.
 
     The byte walk it replaces stays as `_splice_walk`, the fallback for a
-    blob the fast path cannot trust, so it is also the oracle here: the same
-    bytes, the same df and the same last, for every input.
+    blob the copy cannot trust, so it is also the oracle here: the same
+    bytes, the same df and the same last, for every input. These call the
+    copy directly: `_splice` hands blobs whose dropped runs all end early to
+    the walk, which would take most of these cases away from it.
     """
 
     @pytest.fixture
@@ -893,7 +895,7 @@ class TestSpliceFastPath:
             if not drops:
                 continue
             blob = rag._encode_plist(plist)
-            got = rag._splice(blob, len(plist), plist[-1][0], drops)
+            got = rag._splice_copy(blob, len(plist), plist[-1][0], drops)
             assert got == _remapped(plist, drops), (plist, drops)
             cases += 1
             emptied += got is None
@@ -913,7 +915,7 @@ class TestSpliceFastPath:
             if not drops:
                 continue
             args = (rag._encode_plist(plist), len(plist), plist[-1][0], drops)
-            assert rag._splice(*args) == walk(*args), (plist, drops)
+            assert rag._splice_copy(*args) == walk(*args), (plist, drops)
 
     def test_drops_from_kept_sets_like_carry_makes_them(self, walks):
         rnd = random.Random(17)  # noqa: S311  seeded test data, not a secret
@@ -926,17 +928,17 @@ class TestSpliceFastPath:
             if not drops:
                 continue
             args = (rag._encode_plist(plist), len(plist), plist[-1][0], drops)
-            assert rag._splice(*args) == _remapped(plist, drops)
+            assert rag._splice_copy(*args) == _remapped(plist, drops)
         assert not walks
 
     def test_no_drops_returns_the_blob_unchanged(self, walks):
         blob = rag._encode_plist([[0, 1], [200, 128], [20000, 3]])
-        assert rag._splice(blob, 3, 20000, []) == (blob, 3, 20000)
+        assert rag._splice_copy(blob, 3, 20000, []) == (blob, 3, 20000)
         assert not walks
 
     def test_a_first_id_drop_shifts_every_id(self, walks):
         blob = rag._encode_plist([[0, 1], [129, 2], [300, 128]])
-        got = rag._splice(blob, 3, 300, [(0, 2)])
+        got = rag._splice_copy(blob, 3, 300, [(0, 2)])
         # 129 -> 127 re-encodes a two-byte gap as one; 300 -> 298 keeps its
         # gap of 171 and its tf of 128, both copied as they were.
         assert got == (b"\x7f\x02\xab\x01\x80\x01", 2, 298)
@@ -945,31 +947,31 @@ class TestSpliceFastPath:
     def test_a_shift_across_the_two_to_three_byte_boundary(self, walks):
         blob = rag._encode_plist([[16384, 1], [16390, 16384]])
         assert blob == b"\x80\x80\x01\x01\x06\x80\x80\x01"
-        got = rag._splice(blob, 2, 16390, [(3, 4)])
+        got = rag._splice_copy(blob, 2, 16390, [(3, 4)])
         assert got == (b"\xff\x7f\x01\x06\x80\x80\x01", 2, 16389)
         assert not walks
 
     def test_a_last_id_drop(self, walks):
         blob = rag._encode_plist([[3, 1], [7, 1]])
-        assert rag._splice(blob, 2, 7, [(7, 8)]) == (b"\x03\x01", 1, 3)
-        assert rag._splice(blob, 2, 7, [(4, 8)]) == (b"\x03\x01", 1, 3)
+        assert rag._splice_copy(blob, 2, 7, [(7, 8)]) == (b"\x03\x01", 1, 3)
+        assert rag._splice_copy(blob, 2, 7, [(4, 8)]) == (b"\x03\x01", 1, 3)
         assert not walks
 
     def test_a_single_posting(self, walks):
         blob = rag._encode_plist([[5, 9]])
-        assert rag._splice(blob, 1, 5, [(1, 3)]) == (b"\x03\x09", 1, 3)
-        assert rag._splice(blob, 1, 5, [(5, 6)]) is None
+        assert rag._splice_copy(blob, 1, 5, [(1, 3)]) == (b"\x03\x09", 1, 3)
+        assert rag._splice_copy(blob, 1, 5, [(5, 6)]) is None
         assert not walks
 
     def test_every_posting_dropped(self, walks):
         blob = rag._encode_plist([[1, 1], [2, 200], [9, 1]])
-        assert rag._splice(blob, 3, 9, [(0, 3), (9, 10)]) is None
-        assert rag._splice(blob, 3, 9, [(1, 10)]) is None
+        assert rag._splice_copy(blob, 3, 9, [(0, 3), (9, 10)]) is None
+        assert rag._splice_copy(blob, 3, 9, [(1, 10)]) is None
         assert not walks
 
     def test_runs_with_no_posting_in_them_still_shift(self, walks):
         blob = rag._encode_plist([[0, 5], [10, 1], [20, 1], [30, 1]])
-        got = rag._splice(blob, 4, 30, [(2, 4), (12, 15), (31, 40)])
+        got = rag._splice_copy(blob, 4, 30, [(2, 4), (12, 15), (31, 40)])
         # 0 -> 0, 10 -> 8, 20 -> 15, 30 -> 25: gaps 0, 8, 7 and a copied 10.
         assert got == (b"\x00\x05\x08\x01\x07\x01\x0a\x01", 4, 25)
         assert not walks
@@ -977,7 +979,7 @@ class TestSpliceFastPath:
     def test_drops_both_sides_of_a_kept_stretch(self, walks):
         plist = [[0, 1], [4, 2], [5, 300], [6, 1], [9, 1], [12, 7]]
         blob = rag._encode_plist(plist)
-        got = rag._splice(blob, 6, 12, [(0, 1), (8, 10)])
+        got = rag._splice_copy(blob, 6, 12, [(0, 1), (8, 10)])
         assert got == (rag._encode_plist([[3, 2], [4, 300], [5, 1], [9, 7]]),
                        4, 9)
         assert not walks
@@ -986,20 +988,20 @@ class TestSpliceFastPath:
         # Three postings where the terms table says two: the walk counts
         # what df says, which `_carry`'s `_intact` check then refuses.
         blob = rag._encode_plist([[0, 1], [2, 1], [4, 1]])
-        got = rag._splice(blob, 2, 4, [(1, 2)])
+        got = rag._splice_copy(blob, 2, 4, [(1, 2)])
         assert got == (b"\x00\x01\x01\x01\x02\x01", 2, 3)
         assert len(walks) == 1
 
     def test_a_recorded_last_below_the_real_one_takes_the_walk(self, walks):
         blob = rag._encode_plist([[0, 1], [3, 1], [9, 1]])
-        got = rag._splice(blob, 3, 3, [(1, 2)])
+        got = rag._splice_copy(blob, 3, 3, [(1, 2)])
         # The walk trusts `last` (3 -> 2); the blob's own last is 9 -> 8.
         assert got == (b"\x00\x01\x02\x01\x06\x01", 3, 2)
         assert len(walks) == 1
 
     def test_a_recorded_last_past_the_real_one_takes_the_walk(self, walks):
         with pytest.raises(ValueError, match="before its recorded last"):
-            rag._splice(rag._encode_plist([[0, 1]]), 1, 5, [(2, 3)])
+            rag._splice_copy(rag._encode_plist([[0, 1]]), 1, 5, [(2, 3)])
         assert len(walks) == 1
 
     def test_a_non_canonical_varint_takes_the_walk(self, walks):
@@ -1008,14 +1010,14 @@ class TestSpliceFastPath:
         # bytes the walk always gave.
         blob = b"\x00\x01\x02\x01\x02\x81\x00\x02\x01"
         assert rag._decode_plist(blob) == [[0, 1], [2, 1], [4, 1], [6, 1]]
-        got = rag._splice(blob, 4, 6, [(1, 2), (5, 6)])
+        got = rag._splice_copy(blob, 4, 6, [(1, 2), (5, 6)])
         assert got == (b"\x00\x01\x01\x01\x02\x01\x01\x01", 4, 4)
         assert len(walks) == 1
 
     def test_a_non_canonical_last_varint_takes_the_walk(self, walks):
         blob = rag._encode_plist([[0, 1], [3, 1]])[:-1] + b"\x81\x00"
         assert rag._decode_plist(blob) == [[0, 1], [3, 1]]
-        rag._splice(blob, 2, 3, [(1, 2)])
+        rag._splice_copy(blob, 2, 3, [(1, 2)])
         assert len(walks) == 1
 
     def test_non_canonical_blobs_match_the_walk(self):
@@ -1032,9 +1034,137 @@ class TestSpliceFastPath:
             blob[end:end + 1] = bytes((blob[end] | 0x80, 0))
             assert rag._decode_plist(bytes(blob)) == plist
             args = (bytes(blob), len(plist), plist[-1][0], drops)
-            assert rag._splice(*args) == walk(*args), (plist, drops, end)
+            assert rag._splice_copy(*args) == walk(*args), (plist, drops, end)
 
     def test_an_empty_blob_takes_the_walk(self, walks):
         with pytest.raises(ValueError, match="before its recorded last"):
-            rag._splice(b"", 0, 3, [(1, 2)])
+            rag._splice_copy(b"", 0, 3, [(1, 2)])
         assert len(walks) == 1
+
+
+class TestSpliceRoute:
+    """`_splice` walks a blob whose dropped runs all end early, copies the rest.
+
+    The walk reads up to the end of the last run at or below ``last``,
+    re-encodes every kept posting from the first run on, and copies the rest
+    unread; the copy decodes the whole blob before it copies anything. So the
+    walk takes a blob when what it reads plus what it re-encodes stays under
+    half of ``last``'s ids. Both give the same result, so only the route
+    tells them apart.
+    """
+
+    @pytest.fixture
+    def routes(self, monkeypatch):
+        """The name of each splice `_splice` hands a blob to, in call order."""
+        calls = []
+
+        def spy(name, real):
+            def call(*args):
+                calls.append(name)
+                return real(*args)
+            return call
+
+        for name in ("_splice_walk", "_splice_copy"):
+            monkeypatch.setattr(rag, name, spy(name, getattr(rag, name)))
+        return calls
+
+    @staticmethod
+    def _splice(plist, drops):
+        return rag._splice(rag._encode_plist(plist), len(plist), plist[-1][0],
+                           drops)
+
+    def test_a_run_ending_under_half_of_last_walks(self, routes):
+        plist = [[0, 1], [2, 5], [7, 2]]
+        # The run ends at 3, and 2 * 3 < 7.
+        assert self._splice(plist, [(2, 3)]) == (b"\x00\x01\x06\x02", 2, 6)
+        assert routes == ["_splice_walk"]
+
+    def test_a_run_ending_at_half_of_last_copies(self, routes):
+        plist = [[0, 1], [2, 5], [6, 2]]
+        assert self._splice(plist, [(2, 3)]) == (b"\x00\x01\x05\x02", 2, 5)
+        assert routes == ["_splice_copy"]
+
+    def test_a_run_ending_past_half_of_last_copies(self, routes):
+        plist = [[0, 1], [3, 5], [7, 2]]
+        assert self._splice(plist, [(3, 4)]) == (b"\x00\x01\x06\x02", 2, 6)
+        assert routes == ["_splice_copy"]
+
+    def test_the_last_run_at_or_below_last_decides(self, routes):
+        plist = [[0, 1], [5, 1], [9, 1], [11, 1]]
+        # Two early runs, then one ending at 10 of 11: the copy.
+        got = self._splice(plist, [(1, 2), (3, 4), (9, 10)])
+        assert got == (b"\x00\x01\x03\x01\x05\x01", 3, 8)
+        assert routes == ["_splice_copy"]
+
+    def test_runs_past_last_do_not_count(self, routes):
+        plist = [[0, 1], [5, 1], [13, 1]]
+        # Reads to 4 and re-encodes from 1 to 3: 2 * (4 + 2) < 13. The run
+        # at 40 would send it to the copy.
+        got = self._splice(plist, [(1, 2), (3, 4), (40, 50)])
+        assert got == (b"\x00\x01\x03\x01\x08\x01", 3, 11)
+        assert routes == ["_splice_walk"]
+
+    def test_the_stretch_between_runs_counts(self, routes):
+        # Reads to 6 and re-encodes from 1 to 5: 2 * (6 + 4) is not < 20,
+        # though 2 * 6 alone is.
+        plist = [[0, 1], [1, 1], [5, 1], [20, 1]]
+        drops = [(1, 2), (5, 6)]
+        assert self._splice(plist, drops) == _remapped(plist, drops)
+        assert routes == ["_splice_copy"]
+
+    def test_a_stretch_just_under_the_cutoff_walks(self, routes):
+        plist = [[0, 1], [1, 1], [5, 1], [21, 1]]
+        drops = [(1, 2), (5, 6)]
+        assert self._splice(plist, drops) == _remapped(plist, drops)
+        assert routes == ["_splice_walk"]
+
+    @pytest.mark.parametrize(("last", "route"), [(28, "_splice_copy"),
+                                                 (29, "_splice_walk")])
+    def test_the_stretch_runs_from_the_first_run(self, routes, last, route):
+        # Reads to 8 and re-encodes from 1 to 7: 2 * (8 + 6) = 28.
+        plist = [[0, 1], [1, 2], [7, 3], [last, 1]]
+        drops = [(1, 2), (5, 6), (7, 8)]
+        assert self._splice(plist, drops) == _remapped(plist, drops)
+        assert routes == [route]
+
+    def test_a_run_starting_at_last_counts(self, routes):
+        plist = [[0, 1], [5, 1], [11, 1]]
+        assert self._splice(plist, [(1, 2), (11, 12)]) == (b"\x00\x01\x04\x01",
+                                                           2, 4)
+        assert routes == ["_splice_copy"]
+
+    def test_no_drops_copies(self, routes):
+        blob = rag._encode_plist([[0, 1], [200, 128]])
+        assert rag._splice(blob, 2, 200, []) == (blob, 2, 200)
+        assert routes == ["_splice_copy"]
+
+    def test_every_run_past_last_copies(self, routes):
+        blob = rag._encode_plist([[0, 1], [200, 128]])
+        assert rag._splice(blob, 2, 200, [(201, 300)]) == (blob, 2, 200)
+        assert routes == ["_splice_copy"]
+
+    def test_both_routes_match_a_decode_over_random_cases(self, routes):
+        rnd = random.Random(19)  # noqa: S311  seeded test data, not a secret
+        multi_run_walks = 0
+        for _ in range(3000):
+            plist, drops = _random_case(rnd)
+            last = plist[-1][0]
+            # The same list again with only the runs in its first third,
+            # the shape the walk is chosen for.
+            early = [r for r in drops if 3 * r[1] <= last]
+            for runs in (drops, early):
+                if not runs:
+                    continue
+                before = len(routes)
+                assert self._splice(plist, runs) == _remapped(plist, runs), (
+                    plist, runs)
+                multi_run_walks += (routes[before:] == ["_splice_walk"]
+                                    and runs[1:2] != [] and runs[1][0] <= last)
+        # Canonical blobs, so the copy never hands one on to the walk: each
+        # call is one route, and the corpus takes both, the walk often with
+        # several runs (1,778 walks, 949 of them multi-run, and 3,096 copies
+        # for this seed).
+        assert len(routes) > 4500
+        assert routes.count("_splice_walk") > 1500
+        assert routes.count("_splice_copy") > 2500
+        assert multi_run_walks > 800
