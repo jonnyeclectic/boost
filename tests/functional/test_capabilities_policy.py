@@ -176,3 +176,77 @@ def test_info_shows_declared_and_underdeclared(boost, fixture_tap_src, tmp_path)
     data = json.loads(boost("info", "mixed", "--json").out)
     assert data["capabilities"] == ["network"]
     assert data["detected_capabilities"] == ["filesystem"]
+
+
+# ── `policy set` stores what enforcement compares ────────────────────────
+# `policy set denied_capabilities net,bash` stored ["net", "bash"] with a
+# check mark; the skill side folds those aliases and the policy side did not,
+# so a skill declaring [net, bash] installed and `policy check` passed.
+
+def test_a_capability_alias_set_from_the_cli_is_enforced(boost,
+                                                         fixture_tap_src,
+                                                         tmp_path):
+    tap = _tap_with(fixture_tap_src, tmp_path, "net-fetcher",
+                    frontmatter_extra="capabilities: [net, bash]\n")
+    boost("tap", tap)
+    res = boost("policy", "set", "denied_capabilities", "net,bash")
+    assert 'set denied_capabilities = ["network", "shell"]' in res.out
+    assert policy.load()["denied_capabilities"] == ["network", "shell"]
+    res = boost("install", "net-fetcher", expect=1)
+    assert ("policy blocks installing net-fetcher: declares the 'network' "
+            "capability, denied by policy; declares the 'shell' capability, "
+            "denied by policy") in res.err
+    assert boost("list").out.count("net-fetcher") == 0
+
+
+def test_an_unknown_capability_is_refused_naming_the_vocabulary(boost):
+    res = boost("policy", "set", "denied_capabilities", "netwrok", expect=1)
+    err = " ".join(res.err.split())
+    assert ("denied_capabilities expects a comma-separated list of network, "
+            "shell or filesystem (aliases such as net, bash and fs fold to "
+            "them)") in err
+    assert 'got "netwrok"' in err
+    assert "boost policy set denied_capabilities <list>" in err
+    assert policy.load()["denied_capabilities"] == []
+
+
+def test_a_name_list_of_numbers_is_refused(boost):
+    res = boost("policy", "set", "blocked_skills", "[1,2]", expect=1)
+    assert "blocked_skills expects a comma-separated list of names" in (
+        " ".join(res.err.split()))
+    assert policy.load()["blocked_skills"] == []
+
+
+@pytest.mark.parametrize("spelling", ["NetSkill-Tap", "netskill-tap.git",
+                                      "netskill-tap/"])
+def test_a_blocked_tap_spelled_another_way_still_blocks(boost,
+                                                        fixture_tap_src,
+                                                        tmp_path, spelling):
+    tap = _tap_with(fixture_tap_src, tmp_path, "netskill")
+    boost("tap", tap)
+    boost("policy", "set", "blocked_taps", spelling)
+    res = boost("install", "netskill", "--dry-run", expect=1)
+    assert ("policy blocks installing netskill: tap 'netskill-tap' is "
+            "blocked") in res.err
+    res = boost("install", "netskill", expect=1)
+    assert "tap 'netskill-tap' is blocked" in res.err
+
+
+def test_a_blocked_tap_url_is_stored_as_its_tap_name(boost):
+    res = boost("policy", "set", "blocked_taps",
+                "https://github.com/anthropics/skills.git")
+    assert 'set blocked_taps = ["anthropics/skills"]' in res.out
+    assert policy.load()["blocked_taps"] == ["anthropics/skills"]
+
+
+def test_policy_check_matches_a_tap_entry_in_another_case(boost,
+                                                          fixture_tap_src,
+                                                          tmp_path):
+    tap = _tap_with(fixture_tap_src, tmp_path, "netskill")
+    boost("tap", tap)
+    boost("install", "netskill")
+    boost("policy", "set", "allowed_taps", "NETSKILL-TAP")
+    boost("policy", "check")
+    boost("policy", "set", "blocked_taps", "NetSkill-Tap")
+    res = boost("policy", "check", expect=1)
+    assert "tap netskill-tap is blocked" in res.out + res.err

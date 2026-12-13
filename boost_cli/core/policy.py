@@ -65,9 +65,68 @@ def parse_value(key: str, raw: str):
 
     Raises :class:`typedvalue.ValueTypeError` when the text cannot be read at
     the key's type — at the setter, where the user can still fix it, rather
-    than as a traceback out of the middle of the next install.
+    than as a traceback out of the middle of the next install. A list key's
+    entries come back in the form enforcement compares (:func:`_entries`).
     """
-    return _in_range(key, typedvalue.coerce(key, raw, spec_for(key)), raw)
+    value = _in_range(key, typedvalue.coerce(key, raw, spec_for(key)), raw)
+    return _entries(key, value, raw)
+
+
+# Keys whose entries are names; enforcement compares them as strings.
+_NAME_LISTS = ("blocked_skills", "blocked_taps", "allowed_taps")
+_TAP_LISTS = ("blocked_taps", "allowed_taps")
+
+
+def _entries(key: str, value, raw: str):
+    """``value`` with each list entry in the form enforcement compares.
+
+    The type check let entries through that no install could ever match, each
+    with a check mark: ``denied_capabilities net,bash`` (the skill side folds
+    aliases, the policy side did not), ``netwrok``, ``blocked_skills [1,2]``,
+    and a ``blocked_taps`` entry pasted as the tap's URL. Capabilities fold
+    to their bucket and anything outside :data:`capabilities.KNOWN` is
+    refused; name lists hold strings; a tap entry becomes the name `boost
+    tap` would give it (:func:`_tap_entry`). Case is kept — tap names have
+    one — and matching ignores it (:func:`tap_listed`).
+    """
+    from . import capabilities
+    if key == "denied_capabilities":
+        names = list(dict.fromkeys(map(capabilities.fold, value)))
+        if not set(names) <= set(capabilities.KNOWN):
+            raise typedvalue.ValueTypeError(
+                key, raw, typedvalue.LIST,
+                expected="a comma-separated list of %s or %s (aliases such "
+                         "as net, bash and fs fold to them)"
+                         % (", ".join(capabilities.KNOWN[:-1]),
+                            capabilities.KNOWN[-1]))
+        return names
+    if key not in _NAME_LISTS:
+        return value
+    if not all(isinstance(entry, str) for entry in value):
+        raise typedvalue.ValueTypeError(
+            key, raw, typedvalue.LIST,
+            expected="a comma-separated list of names, or a JSON array of "
+                     "strings")
+    if key in _TAP_LISTS:
+        return [_tap_entry(entry) for entry in value]
+    return value
+
+
+def _tap_entry(entry: str) -> str:
+    """The tap name ``entry`` stands for, as `boost tap` would name it.
+
+    A URL is named by :func:`registry.parse_spec` (one it cannot name stays
+    as typed, which is how a URL import is matched too); anything else loses
+    a trailing ``/`` and ``.git``, which `boost tap` never keeps in a name.
+    """
+    from . import registry
+    name = entry.strip()
+    if registry.is_url(name):
+        try:
+            return str(registry.parse_spec(name)[0])
+        except BoostError:
+            return name
+    return name.rstrip("/").removesuffix(".git") or name
 
 
 def _range_phrase(key: str, low: int, high: int | None) -> str:
@@ -266,6 +325,18 @@ def set_key(key: str, value) -> None:
     mutate(put, repairs=(key,))
 
 
+def tap_listed(tap: str | None, entries) -> bool:
+    """Whether ``blocked_taps``/``allowed_taps`` ``entries`` name ``tap``.
+
+    Case-folded (:func:`registry.name_key`), as tap lookup is: `boost install
+    Anthropics/Skills:pdf` installs from ``anthropics/skills``, so an exact
+    comparison let a blocklist entry typed either way block nothing.
+    """
+    from . import registry
+    want = registry.name_key(tap or "")
+    return any(registry.name_key(str(entry)) == want for entry in entries)
+
+
 def is_blocked(name: str, tap: str | None, blocked) -> bool:
     """Whether ``blocked_skills`` names this item, bare or tap-qualified.
 
@@ -292,9 +363,10 @@ def check_install(entry: dict, installed_count: int) -> list[str]:
         v.append("environment is pin-only (frozen)")
     if is_blocked(name, tap, pol["blocked_skills"]):
         v.append("skill %r is on the blocklist" % name)
-    if tap in pol["blocked_taps"]:
+    if tap_listed(tap, pol["blocked_taps"]):
         v.append("tap %r is blocked" % tap)
-    if pol["allowed_taps"] and tap not in pol["allowed_taps"] and tap != "local":
+    if (pol["allowed_taps"] and not tap_listed(tap, pol["allowed_taps"])
+            and tap != "local"):
         v.append("tap %r is not on the allowlist" % tap)
     if pol["require_description"] and not entry.get("description"):
         v.append("skill has no description (required by policy)")
@@ -395,7 +467,9 @@ def check_capabilities(meta: dict, text: str) -> list[str]:
         return []
     from . import capabilities
     pol = load()
-    denied = {str(c).strip().lower() for c in pol["denied_capabilities"]}
+    # Folded here too: a policy.json written before `policy set` folded
+    # aliases holds ["net"], which means network.
+    denied = set(map(capabilities.fold, pol["denied_capabilities"]))
     if not denied:
         return []
     return capabilities.violations(
@@ -413,9 +487,9 @@ def source_violations(name: str, pol: dict) -> list[str]:
     its tap would — with no ``local`` exemption. ``pol`` is a :func:`load`.
     """
     v: list[str] = []
-    if name in pol["blocked_taps"]:
+    if tap_listed(name, pol["blocked_taps"]):
         v.append("source %r is blocked" % name)
-    if pol["allowed_taps"] and name not in pol["allowed_taps"]:
+    if pol["allowed_taps"] and not tap_listed(name, pol["allowed_taps"]):
         v.append("source %r is not on the allowlist" % name)
     return v
 
