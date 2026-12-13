@@ -149,3 +149,27 @@ class TestFailedMembers:
     def test_no_failure_keeps_the_old_rule(self):
         assert cohort.apply_exit_code(1, 0, 1, 0) == 0
         assert cohort.apply_exit_code(0, 0, 1, 0) == 1
+
+
+class TestCreateWarning:
+    """What `cohort create` says about a member `apply` will skip."""
+
+    def test_a_name_no_tap_ships_keeps_the_not_found_line(self):
+        assert cohort.create_warning("ghost", False, None) == (
+            "skill 'ghost' not found in any tap (kept anyway)")
+
+    def test_not_shipped_wins_over_any_reason(self):
+        # A reason only means ambiguity when some tap answers to the name.
+        assert cohort.create_warning("t:x", False, "no tap named 't'") == (
+            "skill 't:x' not found in any tap (kept anyway)")
+
+    def test_an_ambiguous_name_carries_the_reason_and_its_hint(self):
+        why = ("'x' exists in multiple taps: a/b, c/d "
+               "(qualify it, e.g. `a/b:x`)")
+        assert cohort.create_warning("x", True, why) == (
+            "skill 'x' is ambiguous — 'x' exists in multiple taps: a/b, c/d "
+            "(qualify it, e.g. `a/b:x`) (kept anyway)")
+
+    @pytest.mark.parametrize("why", [None, ""])
+    def test_a_name_that_resolves_says_nothing(self, why):
+        assert cohort.create_warning("x", True, why) is None

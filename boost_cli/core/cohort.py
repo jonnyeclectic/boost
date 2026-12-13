@@ -25,6 +25,22 @@ def parse_skills(values: list[str]) -> list[str]:
     return [s.strip() for v in values for s in v.split(",") if s.strip()]
 
 
+def create_warning(name: str, shipped: bool, why: str | None) -> str | None:
+    """What ``cohort create`` warns about a member ``apply`` will skip, or None.
+
+    ``shipped`` is whether any tap answers to ``name`` as written; ``why`` is
+    the reason it still resolves to no one copy, which with ``shipped`` can
+    only be ambiguity. Before this, ``create`` asked only whether some tap
+    shipped the name, so a name several taps ship was accepted in silence and
+    every ``apply`` after it skipped the member.
+    """
+    if not shipped:
+        return "skill %r not found in any tap (kept anyway)" % name
+    if why:
+        return "skill %r is ambiguous — %s (kept anyway)" % (name, why)
+    return None
+
+
 def apply_summary(installed: int, present: int, missing: int,
                   failed: int = 0) -> str:
     """The one-line summary ``cohort apply`` prints after a rollout pass.
