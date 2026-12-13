@@ -270,8 +270,10 @@ class TestCheck:
         d = tmp_path / "x"
         d.mkdir()
         (d / "SKILL.md").write_bytes(
-            b"---\nname: x\ndescription: d\xe9\n---\nbody \xff\n")
-        assert specrules.check(d) == ([], [])
+            b"---\nname: Bad\ndescription: d\xe9\n---\nbody \xff\n")
+        assert specrules.check(d) == (
+            ["name 'Bad' must be lowercase",
+             "name 'Bad' must match its directory 'x'"], [])
 
     def test_a_newline_in_a_name_is_a_bad_character(self):
         assert name_violations("a\nb") == [

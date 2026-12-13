@@ -1360,6 +1360,20 @@ class TestLint:
             "`version` is not an Agent Skills field — the spec keeps it "
             "under `metadata`, as `metadata.version`"]
 
+    def test_spec_over_a_tap_judges_each_skill_by_its_own_dir(self, boost,
+                                                               tapped):
+        doc = json.loads(boost("lint", "--tap", "fixture-tap", "--spec",
+                               "--json").out)
+        assert {r["name"]: r["errors"] for r in doc["skills"]} == {
+            "brainstorming": [], "commit-messages": [], "cowboy-coding": [],
+            "jira-integration": [], "tdd-workflow": []}
+        row = next(r for r in doc["skills"] if r["name"] == "brainstorming")
+        assert row["notes"] == [
+            "`version` is not an Agent Skills field — the spec keeps it "
+            "under `metadata`, as `metadata.version`",
+            "`tags` is not an Agent Skills field — a host that checks the "
+            "spec rejects it"]
+
     def test_spec_reports_one_cause_once(self, boost, sandbox, tmp_path):
         d = tmp_path / "no-desc"
         d.mkdir()
