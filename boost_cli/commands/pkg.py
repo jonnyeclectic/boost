@@ -3569,6 +3569,24 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                         for field, have, want in drift)), wrap=True)
                     drifted += 1
                     continue
+                # The same contract holds the line's pin, commit pin and tags:
+                # dropping them reported a clean reproduction of a file whose
+                # `--pin` never landed, so `boost update` moved the skill.
+                # Said, counted and kept, as tap/version drift is — clearing a
+                # pin may have been the user's call — with the command that
+                # applies each piece. Unscoped, `boost pin` refuses a name
+                # both locks hold, so the command names the scope then.
+                gaps = boostfile.state_drift(
+                    spec, lk, kind=kind_here,
+                    scope_flag="--local" if local
+                    else "--global" if sname in have_project else "")
+                for problem, cmd in gaps:
+                    out.warn("%s: %s: %s — kept as installed%s"
+                             % (where, sname, problem,
+                                " (`%s`)" % cmd if cmd else ""), wrap=True)
+                if gaps:
+                    drifted += 1
+                    continue
                 if kind_here != "skill":
                     out.info("%s is already installed as a %s — skipped"
                              % (sname, kind_here))
@@ -3656,7 +3674,9 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                             " at project scope" if local else ""))
                 if entry_kind == "rule":
                     would_rules.append(sname)
-                here[sname] = (entry_kind, entry)
+                # As the run's row will read, so a repeated line is held
+                # against this one's pin and tags, not a bare catalogue entry.
+                here[sname] = (entry_kind, boostfile.line_applied(entry, spec))
                 installed_kinds.add(entry_kind)
                 installed_n += 1
                 continue
@@ -3677,7 +3697,7 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
             _warn_unwritable(res)
             if not _apply_line_state(spec, entry_kind, pbase, where):
                 drifted += 1
-            here[sname] = (entry_kind, entry)
+            here[sname] = (entry_kind, boostfile.line_applied(entry, spec))
             installed_kinds.add(entry_kind)
             installed_n += 1
         else:

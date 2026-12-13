@@ -5547,6 +5547,125 @@ class TestBundleRoundTrip:
         assert row.get("only_agents") is None and not row.get("pinned")
 
 
+
+class TestBundlePresentLineState:
+    """A line whose skill is already installed at the right tap and version
+    still asks for its pin, commit pin and tags. They were dropped without a
+    word and the run reported "1 already present", so a teammate replaying a
+    Boostfile that gained `--pin` kept an unpinned skill `boost update` moves.
+    Each missing piece is now said with the command that applies it, and the
+    line counts as differing — warned and kept, as tap/version drift is."""
+
+    PIN = ("bf:1: brainstorming: Boostfile pins it, installed copy is not "
+           "pinned — kept as installed (`boost pin brainstorming`)")
+    TAG = ("bf:1: brainstorming: Boostfile tags it #team, installed copy does "
+           "not carry it — kept as installed (`boost tag brainstorming +team`)")
+
+    @staticmethod
+    def _bf(tmp_path, *lines):
+        bf = tmp_path / "bf"
+        bf.write_text("".join(ln + "\n" for ln in lines), encoding="utf-8")
+        return bf
+
+    def test_a_missing_pin_and_tag_differ_and_are_not_applied(
+            self, boost, tapped, tmp_path):
+        boost("install", "brainstorming")
+        bf = self._bf(tmp_path,
+                      "skill fixture-tap:brainstorming --pin --tag team")
+        r = boost("bundle", "install", bf)              # drift keeps rc 0
+        flat = _flat(r.out)
+        assert self.PIN in flat and self.TAG in flat
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 differs from the Boostfile")
+        row = _lock()["brainstorming"]
+        assert not row.get("pinned") and not row.get("tags")
+
+    def test_the_dry_run_reports_the_same_difference(self, boost, tapped,
+                                                     tmp_path):
+        boost("install", "brainstorming")
+        bf = self._bf(tmp_path,
+                      "skill fixture-tap:brainstorming --pin --tag team")
+        r = boost("bundle", "install", "--dry-run", bf)
+        flat = _flat(r.out)
+        assert self.PIN in flat and self.TAG in flat
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "would install 0 skills, 1 differs from the Boostfile")
+
+    def test_the_named_commands_make_the_line_present(self, boost, tapped,
+                                                      tmp_path):
+        boost("install", "brainstorming")
+        commit = _lock()["brainstorming"]["commit"]
+        bf = self._bf(tmp_path, "skill fixture-tap:brainstorming --pin "
+                                "--commit-pin %s --tag team" % commit)
+        r = boost("bundle", "install", bf)
+        assert ("bf:1: brainstorming: Boostfile commit-pins %s, installed "
+                "copy is not commit-pinned — kept as installed (`boost pin "
+                "--commit brainstorming`)" % commit[:12]) in _flat(r.out)
+        boost("pin", "brainstorming")
+        boost("pin", "--commit", "brainstorming")
+        boost("tag", "brainstorming", "+team")
+        r = boost("bundle", "install", bf)
+        assert "kept as installed" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
+
+    def test_a_row_holding_more_than_the_line_is_present(self, boost, tapped,
+                                                         tmp_path):
+        boost("install", "brainstorming")
+        boost("pin", "--commit", "brainstorming")
+        boost("tag", "brainstorming", "+team", "+mine")
+        bf = self._bf(tmp_path, "skill fixture-tap:brainstorming --tag team")
+        r = boost("bundle", "install", bf)
+        assert "kept as installed" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
+
+    def test_a_project_line_names_the_project_pin(self, boost, tapped,
+                                                  tmp_path, monkeypatch):
+        repo = tmp_path / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        boost("install", "--local", "brainstorming")
+        bf = self._bf(tmp_path,
+                      "skill fixture-tap:brainstorming --local --pin")
+        r = boost("bundle", "install", bf)
+        assert ("bf:1: brainstorming: Boostfile pins it, installed copy is "
+                "not pinned — kept as installed (`boost pin brainstorming "
+                "--local`)") in _flat(r.out)
+        assert "1 differs from the Boostfile" in r.out
+        boost("pin", "brainstorming", "--local")
+        r = boost("bundle", "install", bf)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
+
+    def test_a_user_line_shadowed_by_a_project_copy_says_global(
+            self, boost, tapped, tmp_path, monkeypatch):
+        # Unscoped, `boost pin` refuses a name both scopes hold.
+        repo = tmp_path / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        boost("install", "brainstorming")
+        boost("install", "--local", "brainstorming")
+        bf = self._bf(tmp_path, "skill fixture-tap:brainstorming --pin")
+        r = boost("bundle", "install", bf)
+        assert "(`boost pin brainstorming --global`)" in _flat(r.out)
+        boost("pin", "brainstorming", "--global")
+        r = boost("bundle", "install", bf)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
+
+    @pytest.mark.parametrize("dry", [False, True])
+    def test_a_repeated_line_is_held_against_what_the_first_wrote(
+            self, boost, tapped, tmp_path, dry):
+        line = "skill fixture-tap:brainstorming --pin --tag team"
+        bf = self._bf(tmp_path, line, line)
+        r = boost("bundle", "install", *(["--dry-run"] if dry else []), bf)
+        assert "kept as installed" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "%s 1 skill, 1 already present"
+            % ("would install" if dry else "Installed"))
+
+
 class TestBundleTapConflict:
     """`tap NAME URL` for a NAME already configured from another repository
     is refused aloud, and its skill lines with it — installing from the
