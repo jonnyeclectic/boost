@@ -94,10 +94,15 @@ _TITLE_RE = re.compile(
 # A stripped line that opens a block of its own: blank, a table row, a
 # blockquote, a heading or a list item. Or a line that is markup and no
 # words: an HTML comment, a tag alone (``</Tool_Usage>``), a thematic break
-# (``---``, ``* * *``) or a setext heading's underline (``===``).
+# (``---``, ``* * *``), a setext heading's underline (``===``) or a comment
+# closer (``-->``), a fence indented too deep for ``_FENCE_RE`` to open a
+# block (four spaces, then ```json), or a stray backtick. Or an elision:
+# ``…`` alone, or ``...`` alone or opening the line. ``_SENTENCE_END`` cuts
+# ``... (continues)`` to its ``...``, so that line never gave a word.
 _BLOCK_RE = re.compile(
-    r"$|[|>]|#{1,6}(?:\s|$)|(?:[-*+]|\d+[.)])\s|<!--"
-    r"|(?:</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?/?>|([-*_])(?:\s*\1){2,}|=+|-+)$")
+    r"$|[|>]|#{1,6}(?:\s|$)|(?:[-*+]|\d+[.)])\s|<!--|\.{3,}(?:\s|$)"
+    r"|(?:</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?/?>|([-*_])(?:\s*\1){2,}|=+|-+"
+    r"|\W*-->|`{3,}[^`]*|`+|…+)$")
 
 
 def _whole(line: str, lines: list[str | None], start: int) -> str:
@@ -107,7 +112,8 @@ def _whole(line: str, lines: list[str | None], start: int) -> str:
     so a rule that read whole before reads the same. Otherwise the following
     lines are appended until one finishes the sentence, which is cut there,
     or until a fence, a blank line, a new block, a line of bare markup (a
-    tag, a comment, a ``---``), or a line that is a rule of its own.
+    tag, a comment or its ``-->``, a ``---``, a run of backticks), an
+    elision (``...``), or a line that is a rule of its own.
     """
     parts = [line.rstrip()]
     if _TITLE_RE.match(line):

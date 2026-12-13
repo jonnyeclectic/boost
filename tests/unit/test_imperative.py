@@ -338,6 +338,35 @@ class TestUnwrappedProse:
             body = "Never skip\n" + comment + "\n"
             assert _whole(body, "Never skip") == "Never skip", comment
 
+    def test_a_comment_closer_on_its_own_line_stops_the_tail(self):
+        # svelte-runes keeps its LLM workflow in a comment, so its last step
+        # read "follow: validate again to confirm -->".
+        for closer in ("-->", "  -->  ", "--->", "*/ -->", "] -->"):
+            body = "5. Validate again to confirm\n" + closer + "\n"
+            assert (_whole(body, "5. Validate again to confirm")
+                    == "5. Validate again to confirm"), closer
+
+    def test_an_elision_on_its_own_line_stops_the_tail(self):
+        # A template's "3. [Step 3]: [Description]" over "..." read
+        # "follow: [step 3]: [description] ...". A line that opens with
+        # "... " was cut at the sentence end to just the "...".
+        for elision in ("...", "....", "  ...  ", "…", "……",
+                        "... (continues for each field)", "...\tmore"):
+            body = "3. [Step 3]: [Description]\n" + elision + "\n"
+            assert (_whole(body, "3. [Step 3]: [Description]")
+                    == "3. [Step 3]: [Description]"), elision
+
+    def test_a_fence_too_deep_to_open_a_block_stops_the_tail(self):
+        # Past three spaces of indent a fence is not one to `prose_lines`,
+        # so a list step took its code: conductor-revert read "follow:
+        # cancel revert ```", and crash-analysis "heap read overflow
+        # ```json ..." up to the closing fence. A stray backtick is no
+        # tail either.
+        for fence in ("    ```", "\t```", "     ```json", "    ````",
+                      "    ```bash  ", "`", "``"):
+            body = "3. Cancel revert\n" + fence + "\nx\n"
+            assert _whole(body, "3. Cancel revert") == "3. Cancel revert", fence
+
     def test_a_thematic_break_or_setext_underline_stops_the_tail(self):
         for rule in ("---", "***", "___", "_ _ _", "-----", "* * *",
                      "===", "=", "--", "-", "  ---  "):
@@ -354,7 +383,19 @@ class TestUnwrappedProse:
                 ("== b here.", "== b here."),
                 ("---x here.", "---x here."),
                 ("<b>x</b>", "<b>x</b>"),
-                ("<!x> here.", "<!x> here.")):
+                ("<!x> here.", "<!x> here."),
+                ("x -->", "x -->"),
+                ("a --> b here.", "a --> b here."),
+                ("--> b here.", "--> b here."),
+                ("...args here.", "...args here."),
+                ("…and so on.", "…and so on."),
+                # Wrapped prose: project-artifact's "… ids) — the next
+                # refresh edits the previous render in place".
+                ("… ids) here.", "… ids) here."),
+                ("…… x", "…… x"),
+                ("`x` here.", "`x` here."),
+                ("``a`b`` here.", "``a`b`` here."),
+                ("    ```x``` here.", "```x``` here.")):
             body = "Never use\n" + tail + "\n"
             assert _whole(body, "Never use") == "Never use " + whole, tail
 
@@ -376,6 +417,12 @@ class TestImperativeRulesReadWholeSentences:
             "never block on external tools; proceed with available agents "
             "if delegation fails",
             "always do Y"]
+
+    def test_a_comment_closer_is_not_part_of_the_rule(self):
+        body = ("<!--\nLLM WORKFLOW:\n1. Format the file\n"
+                "2. Validate again to confirm\n-->\n")
+        assert imperative.imperative_rules(body) == [
+            "follow: format the file", "follow: validate again to confirm"]
 
     def test_a_rule_gets_its_wrapped_tail(self):
         body = ("3. Load the bundled review playbook from the trusted base "
