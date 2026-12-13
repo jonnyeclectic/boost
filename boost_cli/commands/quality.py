@@ -3008,8 +3008,8 @@ def cmd_health(argv):
     installed = by_kind.get("skill", [])
     # The skills line counts what `boost list` shows, the current project's
     # `--local` installs included; the rows below stay user-scope.
-    skill_items = installed.copy() + [
-        (n, e) for n, e in integrity.project_skills()[1].items()]
+    pbase, pskills = integrity.project_skills()
+    skill_items = installed.copy() + list(pskills.items())
     taps = registry.list_taps()
     cloned = [t for t in taps if t.is_cloned]
 
@@ -3106,7 +3106,14 @@ def cmd_health(argv):
     # the store dir is gone, the source is gone, no agent was ever written,
     # or the repo a `--local` row was installed into has been deleted. Leaving `unreachable` out would be the bug this status was
     # added for, wearing a new word.
+    # A project skill with an agent's copy gone is the same loss at project
+    # scope, and doctor counts it: the drift row stays the user lock's, so
+    # it is asked here. Not `project_status`, which ranks an edit above a
+    # deleted sibling and read "modified" over it.
+    project_gone = any(integrity.project_missing_rows(e, pbase)
+                       for e in pskills.values())
     attention = (not lock["ok"] or bool(broken) or not coverage_ok
+                 or project_gone
                  or drift_counts.get("store-missing", 0) > 0
                  or drift_counts.get("source-missing", 0) > 0
                  or drift_counts.get("unreachable", 0) > 0
