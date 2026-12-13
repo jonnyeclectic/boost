@@ -235,6 +235,119 @@ class TestBashLoginGap:
             '[ -n "$BASH_VERSION" ] && [ -f ~/.bashrc ] && . ~/.bashrc'
 
 
+EVAL_LINE = ('command -v boost >/dev/null 2>&1 && '
+             'eval "$(boost completions bash --eval)"')
+
+
+class TestBashrcThatSourcesTheLoginFile:
+    # A ~/.bashrc that sources the login file (mathiasbynens/dotfiles ships
+    # `[ -n "$PS1" ] && source ~/.bash_profile`) means the usual fix — make
+    # the login file source ~/.bashrc — has the two source each other until
+    # bash overflows its stack: every bash, login or not, exits 139. The login
+    # file gets boost's completion line itself instead.
+
+    def test_it_gets_the_completion_line_not_the_source_line(self, sandbox):
+        (sandbox / ".bashrc").write_text(
+            '[ -n "$PS1" ] && source ~/.bash_profile\n', encoding="utf-8")
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        gap = complete.bash_login_gap(platform="darwin")
+        assert gap == complete.LoginGap(path=sandbox / ".bash_profile",
+                                        exists=True, mutual=True)
+        assert gap.line == EVAL_LINE
+
+    def test_it_is_the_line_the_block_runs(self, sandbox):
+        (sandbox / ".bashrc").write_text(". ~/.bash_profile\n",
+                                         encoding="utf-8")
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap is not None
+        assert gap.line in complete._rc_block("bash").splitlines()
+
+    def test_profile_keeps_the_bash_only_guard(self, sandbox):
+        (sandbox / ".bashrc").write_text(". ~/.profile\n", encoding="utf-8")
+        (sandbox / ".profile").write_text("export A=1\n", encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap == complete.LoginGap(path=sandbox / ".profile",
+                                        exists=True, mutual=True)
+        assert gap.line == '[ -n "$BASH_VERSION" ] && ' + EVAL_LINE
+
+    def test_a_login_file_still_to_create_counts(self, sandbox):
+        # macOS, no login file: creating ~/.bash_profile with the source line
+        # would loop just the same.
+        (sandbox / ".bashrc").write_text(
+            "[ -f ~/.bash_profile ] && . ~/.bash_profile\n", encoding="utf-8")
+        gap = complete.bash_login_gap(platform="darwin")
+        assert gap == complete.LoginGap(path=sandbox / ".bash_profile",
+                                        exists=False, mutual=True)
+        assert gap.line == EVAL_LINE
+
+    def test_one_hop_back_to_the_login_file_counts(self, sandbox):
+        # ~/.bashrc -> ~/.profile -> ~/.bash_profile: sourcing ~/.bashrc from
+        # ~/.bash_profile closes the circle.
+        (sandbox / ".bashrc").write_text(". ~/.profile\n", encoding="utf-8")
+        (sandbox / ".profile").write_text(". ~/.bash_profile\n",
+                                          encoding="utf-8")
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap == complete.LoginGap(path=sandbox / ".bash_profile",
+                                        exists=True, mutual=True)
+
+    def test_a_bashrc_sourcing_another_login_file_is_not_mutual(self,
+                                                                sandbox):
+        (sandbox / ".bashrc").write_text(". ~/.profile\n", encoding="utf-8")
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap == complete.LoginGap(path=sandbox / ".bash_profile",
+                                        exists=True, mutual=False)
+        assert gap.line == "[ -f ~/.bashrc ] && . ~/.bashrc"
+
+    def test_a_commented_out_source_in_bashrc_is_not_mutual(self, sandbox):
+        (sandbox / ".bashrc").write_text("# . ~/.bash_profile\n",
+                                         encoding="utf-8")
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap == complete.LoginGap(path=sandbox / ".bash_profile",
+                                        exists=True, mutual=False)
+
+    def test_no_bashrc_is_not_mutual(self, sandbox):
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap == complete.LoginGap(path=sandbox / ".bash_profile",
+                                        exists=True, mutual=False)
+
+    @pytest.mark.parametrize("profile", [
+        "export A=1\n" + EVAL_LINE + "\n",
+        '[ -n "$BASH_VERSION" ] && ' + EVAL_LINE + "\n",
+    ])
+    def test_a_login_file_that_runs_the_line_is_no_gap(self, sandbox,
+                                                       profile):
+        # ...so following the advice ends the warning rather than repeating
+        # it, and the same line on every later `--install`.
+        (sandbox / ".bashrc").write_text(". ~/.bash_profile\n",
+                                         encoding="utf-8")
+        (sandbox / ".bash_profile").write_text(profile, encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") is None
+
+    def test_a_login_file_that_runs_it_one_hop_away_is_no_gap(self,
+                                                              sandbox):
+        (sandbox / ".bash_profile").write_text(". ~/.profile\n",
+                                               encoding="utf-8")
+        (sandbox / ".profile").write_text(EVAL_LINE + "\n", encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") is None
+
+    def test_a_commented_out_completion_line_is_still_a_gap(self, sandbox):
+        (sandbox / ".bash_profile").write_text("# " + EVAL_LINE + "\n",
+                                               encoding="utf-8")
+        assert complete.bash_login_gap(platform="linux") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=True)
+
+
 _BASH = "/bin/bash"
 
 
@@ -250,30 +363,41 @@ _BASH = "/bin/bash"
     {".profile": "export A=1\n"},
     {".bash_profile": ". ~/.profile\n", ".profile": SOURCES},
     {".bash_profile": "source ~/.profile\n", ".profile": "export A=1\n"},
+    # ~/.bashrc sources the login file: the source line would loop.
+    {".bashrc": '[ -n "$PS1" ] && source ~/.bash_profile\n',
+     ".bash_profile": "export A=1\n"},
+    {".bashrc": ". ~/.profile\n", ".profile": "export A=1\n"},
+    {".bashrc": "[ -f ~/.bash_profile ] && . ~/.bash_profile\n"},
+    {".bashrc": ". ~/.profile\n", ".profile": ". ~/.bash_profile\n",
+     ".bash_profile": "export A=1\n"},
 ], ids=["none", "profile-no-source", "profile-sources", "login-sources",
         "profile-shadows-dot-profile", "dot-profile-sources",
-        "dot-profile-no-source", "via-dot-profile", "via-dot-profile-no-source"])
+        "dot-profile-no-source", "via-dot-profile", "via-dot-profile-no-source",
+        "bashrc-sources-profile", "bashrc-sources-dot-profile",
+        "bashrc-sources-missing-profile", "bashrc-reaches-profile-via-hop"])
 def test_the_gap_agrees_with_a_real_bash_login_shell(sandbox, tmp_path,
                                                      files):
     for name, text in files.items():
         (sandbox / name).write_text(text, encoding="utf-8")
-    complete.install("bash")
+    complete.install("bash")      # appends to a ~/.bashrc written above
     _fake_boost(tmp_path / "bin", "bash")
     env = {"PATH": "%s:/usr/bin:/bin" % (tmp_path / "bin"),
            "HOME": str(sandbox), "BASH_SILENCE_DEPRECATION_WARNING": "1"}
 
-    def login_shell_loads():
-        res = subprocess.run([_BASH, "-l", "-i", "-c", "complete -p boost"],
+    def shell_loads(*flags):
+        res = subprocess.run([_BASH, *flags, "-i", "-c", "complete -p boost"],
                              capture_output=True, text=True, env=env,
                              check=False, timeout=60)
         return "complete -F _boost_complete boost" in res.stdout.splitlines()
 
     # "darwin": a terminal that opens login shells, which is what this runs.
     gap = complete.bash_login_gap(platform="darwin")
-    assert (gap is None) == login_shell_loads(), gap
+    assert (gap is None) == shell_loads("-l"), gap
     if gap is not None:
-        # ...and the line boost tells the user to add is one that works.
-        with gap.path.open("a", encoding="utf-8") as f:
-            f.write(gap.line + "\n")
-        assert login_shell_loads(), gap
+        # ...and the command boost tells the user to run is one that works,
+        # run as printed — without leaving any bash unable to start.
+        subprocess.run(["/bin/sh", "-c", "echo '%s' >> '%s'"
+                        % (gap.line, gap.path)], check=True, timeout=60)
+        assert shell_loads("-l"), gap
+        assert shell_loads(), gap
         assert complete.bash_login_gap(platform="darwin") is None

@@ -1251,9 +1251,13 @@ def _warn_bash_login_gap() -> None:
              ("there is no %s to source ~/.bashrc, so bash login shells (what "
               "macOS terminals open) will not load these completions" % where),
              wrap=True)
+    # ...and never the source line when ~/.bashrc already sources that file:
+    # the two would source each other and every bash would crash (exit 139).
+    why = ("~/.bashrc already sources %s, so sourcing ~/.bashrc from it would "
+           "loop; " % where) if gap.mutual else ""
     # Four columns in: under the warning's text, which this line completes.
-    out.dim("    to load them there too, run `echo '%s' >> %s`"
-            % (gap.line, where), wrap=True)
+    out.dim("    %sto load them there too, run `echo '%s' >> %s`"
+            % (why, gap.line, where), wrap=True)
 
 
 def _rc_plan_diff(plan) -> list[str]:

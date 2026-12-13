@@ -1370,6 +1370,22 @@ class TestCompletionsInstall:
         assert ("run `echo '[ -n \"$BASH_VERSION\" ] && [ -f ~/.bashrc ] && "
                 ". ~/.bashrc' >> ~/.profile`") in flat
 
+    def test_a_bashrc_that_sources_the_login_file_is_not_told_to_loop(
+            self, boost, sandbox):
+        # Sourcing ~/.bashrc from a ~/.bash_profile that ~/.bashrc sources
+        # makes every bash recurse until it segfaults (exit 139).
+        (sandbox / ".bashrc").write_text(
+            '[ -n "$PS1" ] && source ~/.bash_profile\n', encoding="utf-8")
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        flat = self._flat(boost("completions", "bash", "--install").out)
+        assert "! " + self._LOGIN_GAP in flat
+        assert ". ~/.bashrc' >> ~/.bash_profile" not in flat
+        assert ("~/.bashrc already sources ~/.bash_profile, so sourcing "
+                "~/.bashrc from it would loop; to load them there too, run "
+                "`echo 'command -v boost >/dev/null 2>&1 && eval \"$(boost "
+                "completions bash --eval)\"' >> ~/.bash_profile`") in flat
+
     def test_bash_says_nothing_more_when_the_login_file_sources_it(
             self, boost, sandbox):
         (sandbox / ".bash_profile").write_text(

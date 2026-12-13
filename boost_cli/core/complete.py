@@ -571,13 +571,16 @@ _RC_START = "# >>> boost completions >>>"
 _RC_END = "# <<< boost completions <<<"
 
 
-def _rc_block(shell: str) -> str:
+def _rc_line(shell: str) -> str:
     # Calls back into `boost completions <shell> --eval` at every shell
     # startup, rather than embedding a frozen copy of the script, so an
     # installed hook never drifts from whatever boost version is on PATH.
-    return ("%s\ncommand -v boost >/dev/null 2>&1 && "
-            "eval \"$(boost completions %s --eval)\"\n%s"
-            % (_RC_START, shell, _RC_END))
+    return ("command -v boost >/dev/null 2>&1 && "
+            "eval \"$(boost completions %s --eval)\"" % shell)
+
+
+def _rc_block(shell: str) -> str:
+    return "%s\n%s\n%s" % (_RC_START, _rc_line(shell), _RC_END)
 
 
 def _spans(text: str, rc: Path | None = None) -> list[tuple[int, int]]:
@@ -776,7 +779,12 @@ BASH_LOGIN_FILES = (".bash_profile", ".bash_login", ".profile")
 # behind a bash check: sh and dash login shells read that file as well, and
 # ~/.bashrc (boost's block included) is bash code.
 SOURCE_BASHRC = "[ -f ~/.bashrc ] && . ~/.bashrc"
-_SOURCE_BASHRC_SH = '[ -n "$BASH_VERSION" ] && ' + SOURCE_BASHRC
+_BASH_ONLY = '[ -n "$BASH_VERSION" ] && '
+
+# What the completion line in boost's block runs. A login file that runs it
+# loads the completions without ~/.bashrc, so it is no gap — which is also
+# what stops the warning once someone has followed it.
+_LOADS_COMPLETIONS = "boost completions bash --eval"
 
 
 @dataclass(frozen=True)
@@ -784,16 +792,23 @@ class LoginGap:
     """A bash login startup file that does not lead to ~/.bashrc.
 
     ``exists`` is False when there is no login file at all and ``path`` is the
-    one to create (macOS only — see :func:`bash_login_gap`).
+    one to create (macOS only — see :func:`bash_login_gap`). ``mutual`` is True
+    when ~/.bashrc already sources ``path``, so making ``path`` source ~/.bashrc
+    back would have the two source each other until bash overflows its stack —
+    every bash, login or not, exits 139 (mathiasbynens/dotfiles ships that
+    ~/.bashrc).
     """
     path: Path
     exists: bool
+    mutual: bool = False
 
     @property
     def line(self) -> str:
-        """The line to append to ``path`` so login shells read ~/.bashrc."""
-        return (_SOURCE_BASHRC_SH if self.path.name == ".profile"
-                else SOURCE_BASHRC)
+        """The line to append to ``path`` so login shells load completions:
+        one that sources ~/.bashrc, or boost's own completion line when
+        ``mutual`` rules that out."""
+        line = _rc_line("bash") if self.mutual else SOURCE_BASHRC
+        return _BASH_ONLY + line if self.path.name == ".profile" else line
 
 
 def _names(text: str, name: str) -> bool:
@@ -811,37 +826,42 @@ def _read_or_none(path: Path) -> str | None:
         return None         # missing or unreadable: bash moves on too
 
 
-def _reaches_bashrc(home: Path, text: str) -> bool:
-    """Whether a login file's ``text`` leads to ~/.bashrc, directly or by
-    sourcing another login file that does — one hop, no further. A
-    ~/.bash_profile that sources ~/.profile, which sources ~/.bashrc, is a
-    common layout, and warning about it sent the user to source ~/.bashrc
-    twice."""
-    if _names(text, ".bashrc"):
+def _reaches(home: Path, text: str, *needles: str) -> bool:
+    """Whether ``text`` names one of ``needles``, directly or in another login
+    file it sources — one hop, no further. A ~/.bash_profile that sources
+    ~/.profile, which sources ~/.bashrc, is a common layout, and warning about
+    it sent the user to source ~/.bashrc twice."""
+    if any(_names(text, n) for n in needles):
         return True
     for name in BASH_LOGIN_FILES:
         if _names(text, name):
             hop = _read_or_none(home / name)
-            if hop is not None and _names(hop, ".bashrc"):
+            if hop is not None and any(_names(hop, n) for n in needles):
                 return True
     return False
 
 
-def bash_login_gap(platform: str | None = None) -> LoginGap | None:
-    """The login file that keeps bash login shells from reading ~/.bashrc.
+def _gap(home: Path, name: str, exists: bool) -> LoginGap:
+    bashrc = _read_or_none(home / ".bashrc") or ""
+    return LoginGap(home / name, exists, mutual=_reaches(home, bashrc, name))
 
-    None when the first login file bash would read reaches ~/.bashrc, or when
-    there is none and ``platform`` (default: this one) is not macOS — Linux
-    terminals open non-login shells, which read ~/.bashrc directly.
+
+def bash_login_gap(platform: str | None = None) -> LoginGap | None:
+    """The login file that keeps bash login shells from loading completions.
+
+    None when the first login file bash would read reaches ~/.bashrc or runs
+    boost's completion line, or when there is none and ``platform`` (default:
+    this one) is not macOS — Linux terminals open non-login shells, which read
+    ~/.bashrc directly.
     """
     home = paths.home()
     for name in BASH_LOGIN_FILES:
         text = _read_or_none(home / name)
         if text is not None:
-            return (None if _reaches_bashrc(home, text)
-                    else LoginGap(home / name, exists=True))
+            return (None if _reaches(home, text, ".bashrc", _LOADS_COMPLETIONS)
+                    else _gap(home, name, exists=True))
     if (platform or sys.platform) == "darwin":
-        return LoginGap(home / BASH_LOGIN_FILES[0], exists=False)
+        return _gap(home, BASH_LOGIN_FILES[0], exists=False)
     return None
 
 
