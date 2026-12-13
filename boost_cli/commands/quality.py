@@ -2879,16 +2879,17 @@ def cmd_conflict(argv):
             "contradictory:\n%s\nWhich numbered pairs are genuine "
             "contradictions? Reply with the numbers only, comma-separated, "
             "or 'none'." % listing, max_tokens=100)
-        if reply:
-            confirmed = {int(x) for x in re.findall(r"\d+", reply)}
+        confirmed = ai.pair_verdict(reply, len(heuristic))
+        if confirmed is not None:
             for i, p in enumerate(heuristic, 1):
                 if i in confirmed:
                     p["kind"] = "ai-confirmed"
         elif not args.json:
-            # The backend was available but the call itself produced nothing —
+            # The backend was available but the call produced nothing, or a
+            # reply that is not "none" or a list of listed pair numbers —
             # distinct from "no backend at all", so it gets the same
             # attributed note rather than leaving the pairs silently
-            # unconfirmed.
+            # unconfirmed as if the AI had judged them.
             out.warn(ai.fallback_note(), wrap=True)
     elif heuristic and not args.json:
         out.warn(ai.fallback_note(), wrap=True)
