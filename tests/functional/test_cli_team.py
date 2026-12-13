@@ -465,6 +465,43 @@ class TestRecordedNamesAcrossTaps:
     """`cohort apply` and `profile use` installed `find()[0]` — the first
     tap's copy — for a name two taps ship, or whose recorded tap was gone."""
 
+    # Each member gets the line `cohort apply` would otherwise only say later:
+    # an ambiguous name, a qualified copy (resolves, so silent), a tap that is
+    # not tapped and a name no tap ships (both the unchanged not-found line).
+    CREATE_SKILLS = ("brainstorming,fixture-tap:brainstorming,"
+                     "nosuch-tap:brainstorming,ghost-skill")
+    CREATE_WARNINGS = (
+        "  ! skill 'brainstorming' is ambiguous — 'brainstorming' exists in "
+        "multiple taps: fixture-tap, rival-tap (qualify it, e.g. "
+        "`fixture-tap:brainstorming`) (kept anyway)\n"
+        "  ! skill 'nosuch-tap:brainstorming' not found in any tap "
+        "(kept anyway)\n"
+        "  ! skill 'ghost-skill' not found in any tap (kept anyway)\n")
+
+    def test_cohort_create_warns_on_an_ambiguous_member(self, boost, rival_tap,
+                                                        monkeypatch):
+        # create used to check only that *some* tap shipped the name, so a
+        # name two taps ship passed in silence and every apply after skipped it.
+        monkeypatch.setenv("COLUMNS", "200")
+        r = boost("cohort", "create", "pilot", "--percent", "100",
+                  "--skills", self.CREATE_SKILLS)
+        assert r.err == self.CREATE_WARNINGS
+        assert "ambiguous" not in r.out
+        assert ("created cohort pilot (100% rollout, 4 skills) — "
+                "you are IN") in r.out
+
+    def test_cohort_create_json_keeps_the_ambiguity_off_stdout(
+            self, boost, rival_tap, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "200")
+        r = boost("cohort", "create", "pilot", "--percent", "100",
+                  "--skills", self.CREATE_SKILLS, "--json")
+        assert json.loads(r.out) == {
+            "name": "pilot", "percent": 100,
+            "skills": ["brainstorming", "fixture-tap:brainstorming",
+                       "nosuch-tap:brainstorming", "ghost-skill"],
+            "updated": False, "member": True}
+        assert r.err == self.CREATE_WARNINGS
+
     def test_cohort_apply_skips_an_ambiguous_member(self, boost, rival_tap,
                                                     monkeypatch):
         monkeypatch.setenv("COLUMNS", "200")

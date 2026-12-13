@@ -127,10 +127,15 @@ def cmd_cohort(argv) -> int:
         if not skills:
             p.error("create needs --skills a,b,...")
         for s in skills:
-            if not catalog.find(s):
+            shipped = bool(catalog.find(s))
+            # Resolved as `apply` will resolve it, but only for a name some
+            # tap answers to: a qualified miss (`other-tap:x`) also has a
+            # reason, and it is a not-found, not an ambiguity.
+            why = _resolve_entry(s)[1] if shipped else None
+            warning = cohort.create_warning(s, shipped, why)
+            if warning:
                 # stderr: under --json, stdout holds the JSON object alone.
-                out.warn("skill %r not found in any tap (kept anyway)" % s,
-                         stream=sys.stderr)
+                out.warn(warning, stream=sys.stderr, wrap=True)
         existing = cohorts.get(args.name)
         cohorts[args.name] = {
             "skills": skills, "percent": args.percent,
