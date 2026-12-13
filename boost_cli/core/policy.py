@@ -11,9 +11,13 @@ import copy
 import json
 import sys
 from collections.abc import Callable, Collection
+from typing import TYPE_CHECKING
 
 from ..errors import BoostError
 from . import config, jsonstate, output, paths, typedvalue, util
+
+if TYPE_CHECKING:
+    from .provenance import Result
 
 # Once per process: install consults the policy several times, and the fault
 # is the same each time.
@@ -450,22 +454,38 @@ def check_tap_signing(clone_dir, what: str = "tap",
     store, instead of the working tree — so ``boost update`` can refuse a
     fetched commit before the clone moves onto it.
     """
+    return tap_signing_verdict(clone_dir, what, commit)[0]
+
+
+def tap_signing_verdict(clone_dir, what: str = "tap",
+                        commit: str | None = None
+                        ) -> tuple[list[str], Result | None]:
+    """:func:`check_tap_signing`'s violations, plus the verification behind
+    them — ``None`` when no signature was checked (enforcement off, signing
+    not required, or a policy too unreadable to say).
+
+    The status is what decides the repair: trusting a key answers only an
+    UNTRUSTED signer, so a refusal's hint has to know which one it was. One
+    verification serves both, because a second one read later would read
+    the wrong tree — the working tree rather than the fetched ``commit``, or
+    a clone already removed for failing.
+    """
     if not config.get("policy_enforce", True):
-        return []
+        return [], None
     # Fail closed like check_install: a truncated policy.json, or a
     # "require_signed_taps": "maybe", reads as the default, False, and would
     # admit any tap.
     unreadable = unreadable_violation("tap")
     if unreadable is not None:
-        return [unreadable]
+        return [unreadable], None
     pol = load()
     if not pol["require_signed_taps"]:
-        return []
+        return [], None
     from . import provenance
     result = (provenance.verify_dir(clone_dir) if commit is None
               else provenance.verify_commit(clone_dir, commit))
     if result.ok:
-        return []
+        return [], result
     reason = {
         provenance.UNSIGNED: "%s is unsigned",
         provenance.UNTRUSTED: "%s is signed but by no trusted key",
@@ -473,4 +493,4 @@ def check_tap_signing(clone_dir, what: str = "tap",
     }.get(result.status, "%s is not verified") % what
     if result.detail:
         reason += " (%s)" % result.detail
-    return [reason + ", and policy requires a trusted signature"]
+    return [reason + ", and policy requires a trusted signature"], result

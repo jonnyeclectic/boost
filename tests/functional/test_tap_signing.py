@@ -271,10 +271,17 @@ def test_unsigned_tap_refused_when_signing_required(boost, fixture_tap_src,
     dst = tmp_path / "plain"
     shutil.copytree(fixture_tap_src, dst)
     r = boost("tap", dst, expect=1)
-    assert "provenance policy" in (r.out + r.err)
-    assert "unsigned" in (r.out + r.err)
-    assert "boost trust add" in (r.out + r.err)
-    assert "repair policy.json" not in (r.out + r.err)
+    text = " ".join((r.out + r.err).split())
+    assert "provenance policy" in text
+    assert "unsigned" in text
+    # No key can verify a signature that is not there, and nothing was
+    # recorded for `boost untap` to remove.
+    assert ("hint: this tap publishes no signature, so no key you trust can "
+            "verify it — ask its publisher to sign it, or accept unsigned "
+            "taps with `boost policy set require_signed_taps false`") in text
+    assert "boost trust add" not in text
+    assert "boost untap" not in text
+    assert "repair policy.json" not in text
     assert boost("taps").out.count("plain") == 0     # nothing recorded
 
 
@@ -368,7 +375,12 @@ def test_named_update_refuses_and_names_the_repair(boost, signed_tapped):
     r = boost("update", "stap", expect=1)
     assert "tap stap failed provenance policy" in r.err
     assert "kept at %s" % before[:7] in r.err
-    assert "boost trust add" in r.err
+    assert ("hint: this tap publishes no signature, so no key you trust can "
+            "verify it — ask its publisher to sign it, remove it with "
+            "`boost untap stap`, or accept unsigned taps with "
+            "`boost policy set require_signed_taps false`"
+            ) in " ".join(r.err.split())
+    assert "boost trust add" not in r.err
     assert gitutil.head_commit(clone) == before
 
 
