@@ -619,6 +619,28 @@ class TestExtractSkillPackage:
         assert "`unzip big.skill -d DIR`" in e.value.hint
         assert list(out.iterdir()) == []
 
+    def test_the_size_cap_is_on_what_unpacks_not_what_is_stored(
+            self, tmp_path, monkeypatch):
+        # A zip bomb is small on disk and huge unpacked: the cap must count
+        # the second. 100,000 zero bytes deflate to about a hundred.
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL),
+                                            ("pdf/z", b"\0" * 100_000)])
+        with zipfile.ZipFile(src) as zf:
+            stored = sum(e.compress_size for e in zf.infolist())
+            unpacked = sum(e.file_size for e in zf.infolist())
+        cap = unpacked // 2
+        assert stored < cap < unpacked
+        monkeypatch.setattr(archive, "MAX_PACKAGE_BYTES", cap)
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message == (
+            "pdf.skill is a skill package of %s unpacked, over the %s boost "
+            "extracts — nothing was extracted"
+            % (util.human_size(unpacked), util.human_size(cap)))
+        assert list(dest.iterdir()) == []
+
     def test_a_size_the_archive_understates_is_never_exceeded(self, tmp_path):
         # The cap reads the sizes the archive declares. zipfile never yields
         # more than that from an entry, and a stream longer than it declared
