@@ -85,6 +85,16 @@ _FETCH = r"(?:curl|wget)\b"
 # every "+" passes its lookbehind and walks the "/" segments to the end of
 # the blob. That is quadratic: a 2.5M-character data-URI line in
 # openshift-docs held an install silent for over half an hour.
+#
+# Rules run per line, not over whole text: scan_text hands every rule one
+# splitlines() line, after _benign_joiners_removed, and the gate and the
+# pattern search that same string. Only HTML_COMMENT_DIRECTIVE sees whole
+# text, and it has no gate. The gate would hold over whole text too: each of
+# its alternatives is searched at the same offset of the same string with the
+# same flags (_rx) as the piece of the rule it copies, so where `\s*` after
+# `$(` or `<(` crosses a line break for the rule, it crosses it for the gate.
+# Whitespace splitlines() does not break on (\t, \x1f, \xa0) stays inside one
+# line for both.
 _FETCH_THEN_PIPE = r"\b(?:curl|wget|fetch)\b[^\n|]*\|"
 _SUBSHELL_FETCH = r"(?:\$\(|`)\s*" + _FETCH
 _PROCSUB_FETCH = r"<\(\s*" + _FETCH

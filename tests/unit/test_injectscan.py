@@ -731,6 +731,64 @@ class TestCurlPipeShellGate:
                   if rule.pattern.search(p) and not rule.gate.search(p)]
         assert missed == []
 
+    def test_the_gate_is_compiled_with_the_rules_own_flags(self):
+        rule = _curl_rule()
+        assert rule.gate.flags == rule.pattern.flags
+        assert rule.gate.flags == injectscan._rx("x").flags
+        assert rule.gate.search('BASH -c "$(CURL x)"')
+
+
+class TestCurlPipeShellGateIsPerLine:
+    """Rules run on one line at a time; only the HTML-comment rule sees whole
+    text. `\\s*` after `$(` or `<(` can cross a line break in whole text, so
+    the gate has to hold there too, and it does: the gate and the rule search
+    the same string with the same flags, and each gate alternative is a piece
+    of a rule alternative."""
+
+    def test_the_gate_and_the_rule_search_the_same_line(self, monkeypatch):
+        gate = _CountingPattern(_curl_rule().gate)
+        pattern = _CountingPattern(_curl_rule().pattern)
+        monkeypatch.setattr(injectscan, "RULES", (
+            _curl_rule()._replace(gate=gate, pattern=pattern),))
+        # \r\n, \x1c and U+2028 are line breaks to splitlines(); \x1f is
+        # whitespace to \s and not a break. The ZWJ between two letters is
+        # dropped (_benign_joiners_removed) before any rule sees the line.
+        text = ('prose\r\nbash -c "$(\x1fcurl x)"\x1ccurl a | sh\n'
+                "é‍é `curl x`")
+        got = injectscan.scan_text(text)
+        assert gate.searched == ["prose", 'bash -c "$(\x1fcurl x)"',
+                                 "curl a |", "sh", "éé `curl x`"]
+        assert pattern.searched == ['bash -c "$(\x1fcurl x)"', "curl a |",
+                                    "éé `curl x`"]
+        assert [(f.rule_id, f.line, f.snippet) for f in got] == [
+            ("curl-pipe-shell", 2, 'bash -c "$(\x1fcurl x)"')]
+
+    @pytest.mark.parametrize("text, rule_match, gate_match", [
+        ('bash -c "$(\ncurl x)"', 'bash -c "$(\ncurl', "$(\ncurl"),
+        ("zsh -c `\r\nwget x`", "zsh -c `\r\nwget", "`\r\nwget"),
+        ("bash <(\ncurl x)", "bash <(\ncurl", "<(\ncurl"),
+        ("curl x |\nsh", "curl x |\nsh", "curl x |"),
+    ])
+    def test_a_match_across_a_line_break_is_not_a_finding(
+            self, text, rule_match, gate_match, monkeypatch):
+        rule = _curl_rule()
+        # Over the whole text the rule matches, and so does the gate.
+        assert rule.pattern.search(text).group() == rule_match
+        assert rule.gate.search(text).group() == gate_match
+        # scan_text splits first, so neither half is a finding, gated or not.
+        assert injectscan.scan_text(text) == []
+        assert _ungated_scan(monkeypatch, [text]) == [[]]
+
+    @pytest.mark.parametrize("ws", ["\t", "\x1f", "\xa0", "　"])
+    def test_whitespace_that_is_not_a_line_break_stays_one_line(
+            self, ws, monkeypatch):
+        text = 'bash -c "$(' + ws + 'curl x)"'
+        want = [[("curl-pipe-shell", 1)]]
+        assert [[(f.rule_id, f.line) for f in injectscan.scan_text(text)]] \
+            == want
+        assert [[(f.rule_id, f.line) for f in fs]
+                for fs in _ungated_scan(monkeypatch, [text])] == want
+
 
 class TestInvisibleCharactersInOrdinaryText:
     """Characters that are invisible by design but do a rendering job."""
