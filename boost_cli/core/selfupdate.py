@@ -34,7 +34,7 @@ from ..errors import BoostError
 # `embed` and `localembed` are imported here, not lazily: the relocation path
 # below rebuilds the venv this process runs from, and a module first imported
 # after that would load from a different install than the one already running.
-from . import embed, gitutil, localembed, nethttp, paths, typedvalue
+from . import embed, gitutil, localembed, nethttp, paths, typedvalue, util
 
 DIST = "boost-skill-cli"
 
@@ -328,6 +328,72 @@ def uv_requirement(prefix: Path | None = None) -> str | None:
     if extras:
         spec += "[%s]" % ",".join(str(e) for e in extras)
     return spec + str(req.get("specifier") or "")
+
+
+def add_package_command(spec: str, method: str | None = None,
+                        prefix: Path | None = None) -> str:
+    """The one command that installs ``spec`` where *this* boost runs.
+
+    For anything boost imports in its own interpreter and does not ship with
+    — the ``[rag]`` extra (:func:`dense.install_extra`), the OpenAI Agents SDK
+    ``boost run`` needs. A bare ``pip install`` is the wrong answer for most
+    installs: under pipx it lands in some other Python, and boost goes on
+    without it. So the manager is asked of the install (``method``, detected
+    when not given):
+
+    * **pipx** — ``pipx inject``, into boost's own venv.
+    * **uv tool** — its venv has no pip, so the tool is reinstalled. Boost's
+      own extra *is* the requirement; anything else rides ``--with`` on the
+      requirement uv recorded (:func:`uv_requirement`), because uv replaces the
+      environment with exactly what it is given. Measured with uv 0.13.15:
+      ``--with X boost-skill-cli`` over a ``[rag]`` install removed the extra's
+      dependencies, and ``--with X "boost-skill-cli[rag]"`` kept them.
+    * **pip** — ``<this python> -m pip``, never a bare ``pip`` that can belong
+      to another interpreter (as :func:`upgrade_command` does).
+    * **uv pip** — ``uv pip install --python <this python>``: the venv may
+      have no pip to run.
+    * **checkout** — this interpreter's pip; boost's own extra is installed
+      from the checkout, editable, rather than a PyPI copy beside it.
+
+    Only an install nobody recorded falls back to a plain ``pip install``.
+
+    Double quotes around a requirement, as README and docs/semantic-search.md
+    print it: unquoted, zsh reads ``[rag]`` as a glob and answers "no matches
+    found", and cmd.exe strips double quotes where it would pass single ones
+    through to pip. A *path* is a different case — see :func:`_shell_word`.
+    """
+    method = detect() if method is None else method
+    extra = spec[len(DIST):] if spec.startswith(DIST + "[") else ""
+    here = _shell_word(sys.executable)
+    if method == PIPX:
+        return 'pipx inject %s "%s"' % (DIST, spec)
+    if method == UV_TOOL and extra:
+        return 'uv tool install "%s"' % spec
+    if method == UV_TOOL:
+        return 'uv tool install --with "%s" "%s"' % (
+            spec, uv_requirement(prefix) or DIST)
+    if method == UV_PIP:
+        return 'uv pip install --python %s "%s"' % (here, spec)
+    if method == GIT and extra:
+        return '%s -m pip install -e %s' % (
+            here, _shell_word("%s%s" % (paths.repo_root(), extra), always=True))
+    if method in (PIP, GIT):
+        return '%s -m pip install "%s"' % (here, spec)
+    return 'pip install "%s"' % spec
+
+
+def _shell_word(word: str, always: bool = False) -> str:
+    """``word`` (a path) as one shell word.
+
+    POSIX gets ``shlex.quote``: quoting only on whitespace left an apostrophe
+    in the interpreter path (``/x/o'brien/venv/bin/python``) as an unmatched
+    quote, and double quotes still expand a ``$`` or backtick in a checkout
+    path. Windows keeps double quotes, as :func:`util.shell_arg` does — when
+    the word has whitespace, or ``always`` for one that carries ``[rag]``.
+    """
+    if always and sys.platform == "win32":
+        return '"%s"' % word
+    return util.shell_arg(word)
 
 
 def reinstall_command(method: str, python: str,
