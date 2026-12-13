@@ -1260,6 +1260,24 @@ def _warn_bash_login_gap() -> None:
             % (why, gap.line, where), wrap=True)
 
 
+def _warn_bash_leftovers() -> None:
+    """Name each line outside boost's block that still loads bash completions.
+
+    `--uninstall` removes only that block. The login-gap advice above can put
+    boost's own completion line in ~/.bash_profile, outside it — and without
+    this, "✓ removed" stood over a shell that kept loading them.
+    """
+    found = complete.bash_leftovers()
+    if not found:
+        return
+    for path, number in found:
+        # One token, so a wrap can never split the file from its line.
+        out.warn("%s:%d still loads boost completions" % (_tilde(path), number))
+    out.dim("    boost does not edit lines it did not write; delete %s to stop "
+            "bash loading them"
+            % ("that line" if len(found) == 1 else "those lines"), wrap=True)
+
+
 def _rc_plan_diff(plan) -> list[str]:
     """The +/- lines between a plan's before and after, for the dry run.
 
@@ -1325,6 +1343,10 @@ def cmd_completions(argv) -> int:
         # what someone runs when TAB still does nothing.
         if args.install and detected == "bash":
             _warn_bash_login_gap()
+        # ...and every uninstall path: "already free" is what someone sees
+        # when they run it again because TAB still completes.
+        if args.uninstall and detected == "bash":
+            _warn_bash_leftovers()
         return 0
 
     shell = detected if detected in ("bash", "zsh", "fish") else "bash"

@@ -401,3 +401,127 @@ def test_the_gap_agrees_with_a_real_bash_login_shell(sandbox, tmp_path,
         assert shell_loads("-l"), gap
         assert shell_loads(), gap
         assert complete.bash_login_gap(platform="darwin") is None
+
+
+# ------------------------------------------------------------ uninstall leftovers
+
+# `--uninstall` removes boost's block from ~/.bashrc and touches nothing else.
+# When ~/.bashrc sources the login file, the login-gap advice above is boost's
+# own completion line, appended to that login file outside any block — so
+# "✓ removed" was followed by every new bash loading completions anyway.
+# boost does not edit a line it did not write; it names each one instead.
+
+
+class TestBashLeftovers:
+    def test_nothing_anywhere_is_no_leftover(self, sandbox):
+        assert complete.bash_leftovers() == []
+
+    def test_boosts_own_block_is_not_a_leftover(self, sandbox):
+        # Before removal (the dry run) as well as after it.
+        (sandbox / ".bashrc").write_text("export A=1\n", encoding="utf-8")
+        complete.install("bash")
+        assert complete.bash_leftovers() == []
+        complete.uninstall("bash")
+        assert complete.bash_leftovers() == []
+
+    @pytest.mark.parametrize("name", [".bash_profile", ".bash_login",
+                                      ".profile"])
+    def test_the_advised_line_in_a_login_file_is_named(self, sandbox, name):
+        login = sandbox / name
+        (sandbox / ".bashrc").write_text(". ~/%s\n" % name, encoding="utf-8")
+        login.write_text("export A=1\n", encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap is not None
+        assert (gap.path, gap.mutual) == (login, True)
+        login.write_text("export A=1\n" + gap.line + "\n", encoding="utf-8")
+        complete.install("bash")
+        complete.uninstall("bash")
+        assert complete.bash_leftovers() == [(login, 2)]
+
+    def test_the_source_line_advice_leaves_nothing(self, sandbox):
+        # Not mutual: the advice sources ~/.bashrc, which --uninstall empties.
+        login = sandbox / ".bash_profile"
+        login.write_text("export A=1\n", encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap is not None and not gap.mutual
+        login.write_text("export A=1\n" + gap.line + "\n", encoding="utf-8")
+        complete.install("bash")
+        complete.uninstall("bash")
+        assert complete.bash_leftovers() == []
+
+    def test_a_bashrc_line_outside_the_block_counts_by_its_line_now(
+            self, sandbox):
+        rc = sandbox / ".bashrc"
+        rc.write_text("export A=1\n", encoding="utf-8")
+        complete.install("bash")
+        rc.write_text(rc.read_text(encoding="utf-8") + EVAL_LINE + "\n",
+                      encoding="utf-8")
+        # export, blank, start marker, the block's own line, end marker, ours.
+        assert complete.bash_leftovers() == [(rc, 6)]
+        complete.uninstall("bash")
+        assert rc.read_text(encoding="utf-8") == \
+            "export A=1\n\n" + EVAL_LINE + "\n"
+        assert complete.bash_leftovers() == [(rc, 3)]
+
+    def test_lines_between_two_blocks_keep_their_numbers(self, sandbox):
+        # A doubled block (the dry run of removing both): each is skipped, and
+        # every line around them is counted where it sits in the file.
+        rc = sandbox / ".bashrc"
+        block = complete._rc_block("bash")
+        rc.write_text("\n".join([EVAL_LINE, block, EVAL_LINE, block,
+                                 EVAL_LINE]) + "\n", encoding="utf-8")
+        assert complete.bash_leftovers() == [(rc, 1), (rc, 5), (rc, 9)]
+
+    def test_a_block_pasted_into_a_login_file_counts(self, sandbox):
+        # --uninstall never edits a login file, so markers there still load.
+        login = sandbox / ".bash_profile"
+        login.write_text(complete._rc_block("bash") + "\n", encoding="utf-8")
+        assert complete.bash_leftovers() == [(login, 2)]
+
+    def test_an_unclosed_marker_in_a_login_file_is_no_error(self, sandbox):
+        # After a removal that worked, a stray marker elsewhere must not turn
+        # the command into a failure.
+        login = sandbox / ".profile"
+        login.write_text("# >>> boost completions >>>\n" + EVAL_LINE + "\n",
+                         encoding="utf-8")
+        assert complete.bash_leftovers() == [(login, 2)]
+
+    @pytest.mark.parametrize("line", [
+        "# " + EVAL_LINE,
+        "   # " + EVAL_LINE,
+        'eval "$(boost completions zsh --eval)"',
+        "boost completions bash --install",
+    ])
+    def test_lines_that_load_nothing_do_not_count(self, sandbox, line):
+        (sandbox / ".bash_profile").write_text(line + "\n", encoding="utf-8")
+        (sandbox / ".bashrc").write_text(line + "\n", encoding="utf-8")
+        assert complete.bash_leftovers() == []
+
+    def test_every_hit_in_line_order_and_the_files_in_bash_order(self,
+                                                                  sandbox):
+        files = {name: sandbox / name for name in
+                 (".bash_profile", ".bash_login", ".profile", ".bashrc")}
+        files[".bashrc"].write_text(EVAL_LINE + "\n", encoding="utf-8")
+        files[".profile"].write_text("  " + EVAL_LINE + "\n",
+                                     encoding="utf-8")
+        files[".bash_login"].write_text("export B=2\n" + EVAL_LINE,
+                                        encoding="utf-8")
+        files[".bash_profile"].write_text(
+            EVAL_LINE + "\nexport A=1\n" + EVAL_LINE + "\n", encoding="utf-8")
+        assert complete.bash_leftovers() == [
+            (files[".bash_profile"], 1), (files[".bash_profile"], 3),
+            (files[".bash_login"], 2), (files[".profile"], 1),
+            (files[".bashrc"], 1)]
+
+    @pytest.mark.skipif(sys.platform == "win32"
+                        or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                        reason="needs POSIX permissions, not root")
+    def test_an_unreadable_file_is_skipped(self, sandbox):
+        first = sandbox / ".bash_profile"
+        first.write_text(EVAL_LINE + "\n", encoding="utf-8")
+        first.chmod(0)
+        (sandbox / ".profile").write_text(EVAL_LINE + "\n", encoding="utf-8")
+        try:
+            assert complete.bash_leftovers() == [(sandbox / ".profile", 1)]
+        finally:
+            first.chmod(0o644)

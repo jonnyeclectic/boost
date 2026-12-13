@@ -1424,6 +1424,78 @@ class TestCompletionsInstall:
         assert "login shells" not in boost("completions", "zsh",
                                            "--install").out
 
+    # When ~/.bashrc sources ~/.bash_profile, the advice above is boost's own
+    # completion line, appended to ~/.bash_profile outside the block that
+    # --uninstall removes — so completions kept loading after "✓ removed".
+    _LEFTOVER = "! ~/.bash_profile:2 still loads boost completions"
+    _DELETE = ("boost does not edit lines it did not write; delete that line "
+               "to stop bash loading them")
+
+    def _follow_the_mutual_advice(self, boost, sandbox):
+        (sandbox / ".bashrc").write_text(
+            '[ -n "$PS1" ] && source ~/.bash_profile\n', encoding="utf-8")
+        profile = sandbox / ".bash_profile"
+        profile.write_text("export A=1\n", encoding="utf-8")
+        boost("completions", "bash", "--install")
+        from boost_cli.core import complete
+        gap = complete.bash_login_gap(platform="darwin")
+        assert gap is not None and gap.path == profile and gap.mutual
+        profile.write_text("export A=1\n" + gap.line + "\n", encoding="utf-8")
+        return profile, profile.read_bytes()
+
+    def test_uninstall_names_a_completion_line_it_leaves_behind(
+            self, boost, sandbox):
+        profile, before = self._follow_the_mutual_advice(boost, sandbox)
+        flat = self._flat(boost("completions", "bash", "--uninstall").out)
+        assert "✓ removed boost completions from ~/.bashrc" in flat
+        assert self._LEFTOVER in flat
+        assert self._DELETE in flat
+        assert profile.read_bytes() == before, "named, never edited"
+        assert "boost completions" not in (sandbox / ".bashrc").read_text(
+            encoding="utf-8")
+
+    def test_a_repeat_and_a_dry_run_uninstall_name_it_too(self, boost,
+                                                          sandbox):
+        # "already free of boost completions" is what the user sees when they
+        # run it again because TAB still completes.
+        profile, before = self._follow_the_mutual_advice(boost, sandbox)
+        dry = self._flat(boost("completions", "bash", "--uninstall",
+                               "--dry-run").out)
+        assert self._LEFTOVER in dry
+        assert "boost completions" in (sandbox / ".bashrc").read_text(
+            encoding="utf-8"), "a dry run writes nothing"
+        boost("completions", "bash", "--uninstall")
+        again = self._flat(boost("completions", "bash", "--uninstall").out)
+        assert "~/.bashrc already free of boost completions" in again
+        assert self._LEFTOVER in again
+        assert profile.read_bytes() == before
+
+    def test_every_leftover_is_named(self, boost, sandbox):
+        line = ('command -v boost >/dev/null 2>&1 && '
+                'eval "$(boost completions bash --eval)"\n')
+        (sandbox / ".profile").write_text(line, encoding="utf-8")
+        (sandbox / ".bashrc").write_text("export A=1\n" + line,
+                                         encoding="utf-8")
+        flat = self._flat(boost("completions", "bash", "--uninstall").out)
+        assert ("! ~/.profile:1 still loads boost completions "
+                "! ~/.bashrc:2 still loads boost completions") in flat
+        assert ("boost does not edit lines it did not write; delete those "
+                "lines to stop bash loading them") in flat
+
+    def test_a_clean_uninstall_and_zsh_say_nothing_more(self, boost, sandbox):
+        (sandbox / ".bash_profile").write_text(
+            "[ -f ~/.bashrc ] && . ~/.bashrc\n", encoding="utf-8")
+        boost("completions", "bash", "--install")
+        r = boost("completions", "bash", "--uninstall")
+        assert "still loads" not in r.out
+        assert "!" not in r.out
+        (sandbox / ".bash_profile").write_text(
+            'eval "$(boost completions bash --eval)"\n', encoding="utf-8")
+        assert "still loads" not in boost("completions", "zsh",
+                                          "--uninstall").out
+        assert "still loads" not in boost("completions", "bash",
+                                          "--install").out
+
     def test_fish_has_no_one_shot_install_yet(self, boost, sandbox):
         r = boost("completions", "fish", "--install", expect=1)
         assert "no one-shot install for fish yet" in r.err

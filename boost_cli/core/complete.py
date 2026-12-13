@@ -865,6 +865,41 @@ def bash_login_gap(platform: str | None = None) -> LoginGap | None:
     return None
 
 
+def _loading_lines(text: str,
+                   skip: list[tuple[int, int]]) -> list[int]:
+    """1-based numbers of the lines in ``text`` that run boost's bash
+    completion line — not commented out, not inside a ``skip`` span."""
+    # Blank each span but keep its newlines, so every line after it keeps its
+    # number. Last span first: blanking one shifts the offsets of any after it.
+    for s, e in reversed(skip):
+        text = text[:s] + "\n" * text.count("\n", s, e) + text[e:]
+    return [number for number, line in enumerate(text.split("\n"), 1)
+            if _names(line, _LOADS_COMPLETIONS)]
+
+
+def bash_leftovers() -> list[tuple[Path, int]]:
+    """Every line that still loads bash completions once ``--uninstall`` is
+    done: ``(file, 1-based line)`` in ~/.bash_profile, ~/.bash_login,
+    ~/.profile, then ~/.bashrc — the files bash starts from.
+
+    ``--uninstall`` removes boost's block from ~/.bashrc and nothing else, so
+    the only lines it accounts for are inside that block: before the removal
+    (a dry run) they are skipped, after it they are gone. A block pasted into a
+    login file is not skipped — nothing removes it. Nor is ``_spans`` asked
+    about a login file: a stray marker there would turn a removal that worked
+    into an error. Unreadable files are skipped, as bash skips them.
+    """
+    home = paths.home()
+    bashrc = home / RC_FILE["bash"]
+    found = []
+    for path in (*(home / n for n in BASH_LOGIN_FILES), bashrc):
+        text = _read_or_none(path)
+        if text is not None:
+            skip = _spans(text, path) if path == bashrc else []
+            found += [(path, n) for n in _loading_lines(text, skip)]
+    return found
+
+
 def detect_shell() -> str:
     """The caller's shell from ``$SHELL``, basename only (e.g. "zsh")."""
     return Path(os.environ.get("SHELL", "")).name
