@@ -88,6 +88,23 @@ class TestDistillMergeFences:
             "new", [_source("a", body_a), _source("b", body_b)])
         assert merged.count("shared rule: always write tests first") == 1
 
+    def test_shared_headings_and_table_rows_survive_in_each_section(self):
+        # Bug: the second source lost every heading and table header the
+        # first one already had — its text ran on under the previous heading,
+        # and its table kept a separator row with no header above it, which
+        # is not a table at all.
+        shared = ["## Overview", "shared prose line",
+                  "| Excuse | Reality |", "|--------|---------|",
+                  "| busy | not really |"]
+        merged = intelligence._distill_merge(
+            "new", [_source("a", "\n".join([*shared, "only in a"])),
+                    _source("b", "\n".join([*shared, "only in b"]))])
+        _, second = merged.split("## From b", 1)
+        assert second.strip().splitlines() == [
+            "## Overview", "| Excuse | Reality |", "|--------|---------|",
+            "| busy | not really |", "only in b"]
+        assert merged.count("shared prose line") == 1
+
     def test_unclosed_fence_in_one_source_does_not_leak_into_next(self):
         # Fence state is per-source: a malformed/unbalanced source must not
         # put the next source's lines inside a phantom fence.
@@ -112,6 +129,22 @@ class TestIsStructuralLine:
     def test_does_not_flag_ordinary_prose(self):
         assert not intelligence._is_structural_line("always write tests first")
         assert not intelligence._is_structural_line("x = 1")
+
+    def test_recognizes_headings_of_every_level(self):
+        for level in range(1, 7):
+            assert intelligence._is_structural_line("#" * level + " Overview")
+        assert intelligence._is_structural_line("#\tTabbed")
+
+    def test_recognizes_table_rows(self):
+        assert intelligence._is_structural_line("| Excuse | Reality |")
+        assert intelligence._is_structural_line("|a|b|")
+
+    def test_hashes_that_are_not_headings_still_dedupe(self):
+        # A heading needs a space after one to six #s: a hashtag or a run of
+        # seven is prose, and a prose line still dedupes.
+        assert not intelligence._is_structural_line("#tag")
+        assert not intelligence._is_structural_line("####### seven")
+        assert not intelligence._is_structural_line("see #12 | and #13")
 
 
 class TestDistillMergeTags:

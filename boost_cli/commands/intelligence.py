@@ -289,16 +289,23 @@ def _distill_ai(new: str, sources: list[dict]) -> str | None:
 _FENCE_RE = re.compile(r"^`{3,}")
 _STRUCTURAL_LINES = frozenset({"```", "---", "}", ");"})
 _TABLE_RULE_RE = re.compile(r"^-{3,}$|^[\s:|-]*\|[\s:|-]*$")
+# A Markdown heading (one to six #s, then whitespace) or any table row.
+_OUTLINE_RE = re.compile(r"^#{1,6}\s|^\|")
 
 
 def _is_structural_line(key: str) -> bool:
-    """Pure-syntax lines that must survive a dedupe pass unconditionally.
+    """Lines that must survive a dedupe pass unconditionally.
 
     A closing fence, a lone brace/paren, an hr, or a table separator row
     repeats verbatim across sources by construction, not by accident —
-    deduping them corrupts the merged document's structure.
+    deduping them corrupts the merged document's structure. So do headings
+    and table rows: two skills that both open with ``## Overview`` or share
+    a ``| Excuse | Reality |`` header each need theirs, or the second one's
+    text runs on under the previous heading and its table keeps a separator
+    row with no header, which Markdown no longer reads as a table.
     """
-    return key in _STRUCTURAL_LINES or bool(_TABLE_RULE_RE.match(key))
+    return (key in _STRUCTURAL_LINES or bool(_TABLE_RULE_RE.match(key))
+            or bool(_OUTLINE_RE.match(key)))
 
 
 def _distill_merge(new: str, sources: list[dict]) -> str:

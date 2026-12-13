@@ -103,7 +103,12 @@ class TestDistill:
         boost("distill", "brainstorming", "commit-messages", "-o", "combo")
         text = (tmp_path / "combo" / "SKILL.md").read_text(encoding="utf-8")
         assert frontmatter.parse(text)[0]["name"] == "combo"
-        assert text.count("## Rules") == 1      # exact-duplicate line dropped
+        # Both sources' `## Rules` heading survives: a heading is structure,
+        # and dropping the second left its rules under the wrong section.
+        # Prose dedupe is pinned in tests/unit/test_distill_merge.py.
+        _, second = text.split("## From commit-messages", 1)
+        assert text.count("## Rules") == 2
+        assert "## Rules" in second
         # Each source's own fenced example is structural, not a duplicate
         # heading — its opening/closing fences must both survive, balanced.
         assert text.count("```text") == 2
