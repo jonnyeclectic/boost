@@ -117,6 +117,48 @@ def _audit_text(text: str) -> list[tuple[str, str, int, str]]:
             for (line_no, label), (sev, snip) in sorted(hits.items())]
 
 
+def _hits(text: str, part: str = "") -> list[installscan.Hit]:
+    """:func:`_audit_text` over one file, as ``installscan.Hit`` rows."""
+    return [installscan.Hit(severity, label, part, line_no, snippet)
+            for severity, label, line_no, snippet in _audit_text(text)]
+
+
+def _skill_copy(sdir: Path, base: Path | None) -> installscan.Copy:
+    """One skill directory, scanned: SKILL.md plus every scanned file under
+    it. A project copy is named from the repo (``.cursor/skills/<x>/``)."""
+    parts = []
+    for rel, f in installscan.skill_files(sdir):
+        try:
+            parts.append((rel, f.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    where = sdir
+    if base is not None:
+        with suppress(ValueError):
+            where = sdir.relative_to(base)
+    return installscan.Copy(
+        installscan.files_digest(parts), "",
+        "%s/" % paths.tilde(where), [h for rel, text in parts
+                                     for h in _hits(text, rel)])
+
+
+def _materialized_copy(kind: str, name: str,
+                       m: dict) -> installscan.Copy | None:
+    """One materialization of a rule or workflow, scanned, or None when it
+    cannot be read. A CLAUDE.md-style file is scanned for this item's block."""
+    path = Path(m.get("path", ""))
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if m.get("mode") == rules_mod.MODE_CLAUDE:
+        text = rules_mod.read_block(text, name) or ""
+    return installscan.Copy(
+        installscan.materialized_digest(text, m.get("sha256")),
+        "%s %s" % (kind, path.name), "%s %s" % (kind, paths.tilde(path)),
+        _hits(text))
+
+
 def cmd_audit(argv):
     ap = cliparse.parser(
         prog="boost audit",
@@ -171,18 +213,21 @@ def cmd_audit(argv):
             if score < min_score:
                 add(name, "MED", "quality-below-policy", "SKILL.md",
                     "score %d < policy minimum %d" % (score, min_score))
-        for rel, f in installscan.skill_files(sdir):
-            try:
-                text = f.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for severity, label, line_no, snippet in _audit_text(text):
-                add(name, severity, label, "%s:%d" % (rel, line_no), snippet)
+        # Every copy an agent loads: a project skill is a real directory per
+        # agent, and a payload in `.cursor/skills/<x>` is what Cursor runs
+        # however clean the first copy is.
+        dirs = (integrity.project_skill_dirs(row.entry, row.base)
+                if row.is_project else [sdir])
+        for f in installscan.merge_copies(
+                [_skill_copy(d, row.base) for d in dirs]):
+            findings.setdefault(name, []).append(f)
 
     # Rules and workflows get the same content scan, over what is actually
     # materialized — the CLAUDE.md block or rendered command file is the text
-    # the agent loads. One materialization per item suffices (every agent gets
-    # the same content, rendered); quarantined items have no active artifacts.
+    # the agent loads. Every materialization, the workflow's skill copy too:
+    # each agent loads its own, and one edited copy is what that agent runs.
+    # A copy still as boost wrote it stands with the first (merge_copies);
+    # quarantined items have no active artifacts.
     mat_scanned = 0
     for kind, section in (("rule", lockfile.installed_rules()),
                           ("workflow", lockfile.installed_workflows())):
@@ -194,19 +239,10 @@ def cmd_audit(argv):
                                  pol.get("blocked_skills")):
                 add(name, "HIGH", "policy-blocked", "policy.json",
                     "%s is on the policy blocklist" % kind)
-            for m in entry.get("materializations") or []:
-                path = Path(m.get("path", ""))
-                try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                if m.get("mode") == rules_mod.MODE_CLAUDE:
-                    text = rules_mod.read_block(text, name) or ""
-                where = "%s %s" % (kind, path.name)
-                for severity, label, line_no, snippet in _audit_text(text):
-                    add(name, severity, label, "%s:%d" % (where, line_no),
-                        snippet)
-                break  # identical content per agent — one scan is the signal
+            copies = [c for m in entry.get("materializations") or []
+                      if (c := _materialized_copy(kind, name, m)) is not None]
+            for f in installscan.merge_copies(copies):
+                findings.setdefault(name, []).append(f)
 
     # Deterministic, worst-first order: the scan above appends findings in
     # pattern order (whichever regex happens to match first), so a HIGH could
