@@ -910,6 +910,10 @@ def _sandbox_home(tmp_path, monkeypatch):
     # records from here when it is set (core/foreign.py), so an exported one
     # would judge every sync test against the developer's real plugins.
     monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
+    # zsh reads its rc files from $ZDOTDIR when it is set, and so does
+    # `boost completions zsh --install` — a developer who exports it would
+    # have every completions test rewrite their real `.zshrc`.
+    monkeypatch.delenv("ZDOTDIR", raising=False)
     # ...and the one input there that no variable moves: managed settings sit
     # at a system path, so a machine whose organization blocks or forces a
     # plugin would judge every plugin test against that policy. A dir that

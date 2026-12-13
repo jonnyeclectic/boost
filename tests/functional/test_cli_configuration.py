@@ -1325,6 +1325,19 @@ class TestCompletionsInstall:
         assert "removed boost completions from ~/.bashrc" in r.out
         assert (sandbox / ".bashrc").read_text(encoding="utf-8") == "export EDITOR=vim\n"
 
+    def test_zsh_with_zdotdir_wires_and_names_the_file_zsh_reads(
+            self, boost, sandbox, monkeypatch):
+        zd = sandbox / ".config" / "zsh"
+        zd.mkdir(parents=True)
+        monkeypatch.setenv("ZDOTDIR", str(zd))
+        r = boost("completions", "zsh", "--install")
+        assert "wired boost completions into ~/.config/zsh/.zshrc" in r.out
+        assert not (sandbox / ".zshrc").exists()
+        r = boost("completions", "zsh", "--uninstall")
+        assert "removed boost completions from ~/.config/zsh/.zshrc" in r.out
+        assert "boost completions" not in (zd / ".zshrc").read_text(
+            encoding="utf-8")
+
     def test_fish_has_no_one_shot_install_yet(self, boost, sandbox):
         r = boost("completions", "fish", "--install", expect=1)
         assert "no one-shot install for fish yet" in r.err

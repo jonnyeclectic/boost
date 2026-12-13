@@ -558,6 +558,12 @@ INSTALL_HINT = {
 # shell command with nothing left to automate.
 RC_FILE = {"bash": ".bashrc", "zsh": ".zshrc"}
 
+# ...and the directory each sits in. zsh reads every startup file from
+# `${ZDOTDIR:-$HOME}`, so a user who keeps their config under ~/.config/zsh has
+# a ~/.zshrc zsh never opens — writing there reported `✓ wired` for a block no
+# shell ran. `paths.expand` treats an empty ZDOTDIR as unset, as zsh does.
+_RC_DIR = {"bash": "~", "zsh": "${ZDOTDIR:-~}"}
+
 # Shell-comment markers, not core.rules's HTML-comment ones: an rc file
 # executes as shell code, so `<!-- ... -->` there is a syntax error, not a
 # comment.
@@ -660,7 +666,7 @@ def _rc_path(shell: str) -> Path:
             hint="fish needs none — install: `%s`, remove: `rm %s`"
                  % (INSTALL_HINT["fish"], _FISH_FILE)
             if shell == "fish" else "supported: %s" % ", ".join(RC_FILE))
-    return paths.expand("~/" + RC_FILE[shell])
+    return paths.expand(_RC_DIR[shell] + "/" + RC_FILE[shell])
 
 
 @dataclass(frozen=True)
@@ -725,7 +731,7 @@ def apply(plan: RcPlan) -> Path:
     — ``fi\\r`` gives ``syntax error: unexpected end of file``, so nothing
     after the user's first ``if`` or ``for`` runs at all.
 
-    This rewrites the user's **whole** ``~/.bashrc`` or ``~/.zshrc``, not
+    This rewrites the user's **whole** ``~/.bashrc`` or ``.zshrc``, not
     only the lines boost added, so an unpinned write on Windows re-endings a
     file boost does not own — ``tests (windows-latest, 3.14)`` measured
     ``b'export A=1\\r\\neval "$(boost _complete)"\\r\\n'`` from a one-line
@@ -740,6 +746,10 @@ def apply(plan: RcPlan) -> Path:
     mangled, and would keep saying "already wired" over it.
     """
     if plan.changes:
+        # Only $ZDOTDIR can be missing (HOME is not): zsh reads nothing from a
+        # directory that does not exist, so creating it is what makes the
+        # block run, rather than a FileNotFoundError traceback.
+        plan.path.parent.mkdir(parents=True, exist_ok=True)
         plan.path.write_text(plan.after, encoding="utf-8", newline="\n")
     return plan.path
 
