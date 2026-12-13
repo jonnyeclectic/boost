@@ -218,3 +218,43 @@ class TestUserScopeOnlyCommandsNameTheScope:
         assert "boost install" not in r.err
         # Nothing was written to the project lock.
         assert "tags" not in projectlock.get_skill(repo, "cowboy-coding")
+
+
+class TestQuarantineWithAProjectCopy:
+    """A name installed in both scopes: quarantine acts on the user copy.
+
+    The project copy is real directories in the repo, so every agent opened
+    there keeps loading it while quarantine reported the skill isolated and
+    said nothing more. It now says so, as it does for a same-named rule.
+    """
+
+    def _warning(self, repo):
+        return ("! a project copy of cowboy-coding in %s stays active — "
+                "boost quarantine applies to user-scope skills; `boost "
+                "uninstall cowboy-coding --local` removes it"
+                % paths.tilde(repo))
+
+    def test_quarantine_names_the_project_copy(self, boost, tapped, repo):
+        boost("install", "cowboy-coding")
+        boost("install", "--local", "cowboy-coding")
+        r = boost("quarantine", "cowboy-coding")
+        assert _flat(r.out) == _flat(
+            self._warning(repo) + " ✓ quarantined cowboy-coding (store copy "
+            "held aside, links removed)")
+        # Again on a re-run: the project copy is still live.
+        r = boost("quarantine", "cowboy-coding")
+        assert _flat(r.out) == _flat(
+            self._warning(repo) + " ! cowboy-coding is already quarantined")
+        # The command it names removes the project copy and leaves the
+        # quarantine in place.
+        boost("uninstall", "cowboy-coding", "--local")
+        assert projectlock.get_skill(repo, "cowboy-coding") is None
+        r = boost("quarantine", "cowboy-coding")
+        assert _flat(r.out) == "! cowboy-coding is already quarantined"
+
+    def test_no_project_copy_no_warning(self, boost, tapped, repo):
+        boost("install", "cowboy-coding")
+        r = boost("quarantine", "cowboy-coding")
+        assert r.out.splitlines() == [
+            "  ✓ quarantined cowboy-coding (store copy held aside, links "
+            "removed)"]
