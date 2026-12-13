@@ -472,6 +472,20 @@ class TestBashLeftovers:
                                  EVAL_LINE]) + "\n", encoding="utf-8")
         assert complete.bash_leftovers() == [(rc, 1), (rc, 5), (rc, 9)]
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks")
+    def test_a_login_file_linked_to_bashrc_is_read_as_bashrc(self, sandbox):
+        # `ln -s ~/.bashrc ~/.bash_profile` is a common dotfiles layout: the
+        # block seen through the login name is still the one --uninstall
+        # removes, and a line seen through both names is one line.
+        rc = sandbox / ".bashrc"
+        rc.write_text("export A=1\n", encoding="utf-8")
+        (sandbox / ".bash_profile").symlink_to(rc)
+        complete.install("bash")
+        assert complete.bash_leftovers() == []
+        rc.write_text(rc.read_text(encoding="utf-8") + EVAL_LINE + "\n",
+                      encoding="utf-8")
+        assert complete.bash_leftovers() == [(sandbox / ".bash_profile", 6)]
+
     def test_a_block_pasted_into_a_login_file_counts(self, sandbox):
         # --uninstall never edits a login file, so markers there still load.
         login = sandbox / ".bash_profile"

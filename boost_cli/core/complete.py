@@ -888,14 +888,22 @@ def bash_leftovers() -> list[tuple[Path, int]]:
     login file is not skipped — nothing removes it. Nor is ``_spans`` asked
     about a login file: a stray marker there would turn a removal that worked
     into an error. Unreadable files are skipped, as bash skips them.
+
+    Files are told apart by where they lead, not by name: with
+    ``ln -s ~/.bashrc ~/.bash_profile`` the login name holds boost's block
+    too, and a line seen through both names is one line, reported under the
+    first. ``os.path.realpath`` because it never raises on a symlink loop.
     """
     home = paths.home()
     bashrc = home / RC_FILE["bash"]
-    found = []
+    found, seen = [], set()
     for path in (*(home / n for n in BASH_LOGIN_FILES), bashrc):
-        text = _read_or_none(path)
+        real = os.path.realpath(path)
+        text = None if real in seen else _read_or_none(path)
         if text is not None:
-            skip = _spans(text, path) if path == bashrc else []
+            seen.add(real)
+            skip = (_spans(text, path)
+                    if real == os.path.realpath(bashrc) else [])
             found += [(path, n) for n in _loading_lines(text, skip)]
     return found
 
