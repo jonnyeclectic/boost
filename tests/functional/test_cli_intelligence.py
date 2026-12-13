@@ -1077,8 +1077,11 @@ class TestEvolve:
     def test_apply_pins_the_revision_and_says_so(self, boost, installed):
         r = boost("evolve", "brainstorming", "--apply", "--feedback", "cap ideas")
         assert self._lock_entry()["pinned"] is True
-        assert ("pinned it so `boost update` keeps this revision; "
-                "`boost unpin brainstorming` lets the tap replace it") in flat(r.out)
+        # Not "`boost unpin` lets the tap replace it": once unpinned, the
+        # revision is still a local edit, and `boost update` holds that too.
+        assert ("pinned it so `boost update` keeps this revision; to go back "
+                "to the tap's copy, `boost unpin brainstorming` then "
+                "`boost reinstall brainstorming`") in flat(r.out)
         assert [e["subject"] for e in journal.events(action="pin")] == [
             "brainstorming"]
 
@@ -1113,6 +1116,43 @@ class TestEvolve:
         r = boost("outdated")
         assert "1.4.1 (pinned)" in r.out
         assert "pinned and quarantined items stay put" in r.out
+
+    def test_the_way_back_it_prints_restores_the_tap_copy(
+            self, boost, fixture_tap_src, tmp_path):
+        tap = tmp_path / "moving-tap"
+        shutil.copytree(fixture_tap_src, tap)
+        boost("tap", tap)
+        boost("install", "brainstorming")
+        boost("evolve", "brainstorming", "--apply", "--feedback", "cap ideas")
+        md = tap / "skills" / "brainstorming" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nupstream edit\n",
+                      encoding="utf-8")
+        _git(tap, "commit", "-aqm", "move brainstorming")
+        boost("update")
+
+        # Unpinning alone is not enough, and says so.
+        r = boost("unpin", "brainstorming")
+        assert ("unpinned brainstorming (v1.4.1) — its local edits still "
+                "hold updates back; `boost reinstall brainstorming` discards "
+                "them") in flat(r.out)
+        assert "updates apply again" not in r.out
+        r = boost("update")
+        assert "brainstorming has local edits — update skipped" in flat(r.out)
+
+        boost("reinstall", "brainstorming")
+        text = (paths.store_dir() / "brainstorming" / "SKILL.md").read_text(
+            encoding="utf-8")
+        assert "upstream edit" in text
+        assert "- cap ideas." not in text
+        assert self._lock_entry()["pinned"] is False
+        assert self._lock_entry()["version"] == "1.4.0"
+
+    def test_unpinning_an_unedited_revision_still_says_updates_apply(
+            self, boost, installed):
+        boost("pin", "brainstorming")
+        r = boost("unpin", "brainstorming")
+        assert "unpinned brainstorming (v1.4.0) — updates apply again" in r.out
+        assert "local edits" not in r.out
 
     def test_info_after_apply_is_ahead_not_an_update(self, boost, installed):
         boost("evolve", "brainstorming", "--apply", "--feedback", "cap ideas")

@@ -930,9 +930,13 @@ def cmd_evolve(argv: list[str]) -> int:
     # a local edit, and the lock keeps the digest of the tap copy it came from.
     entry["updated_at"] = util.now_iso()
     entry["version"] = new_ver
-    # Pinned, because this revision exists nowhere but the store: once the
-    # tap moves, `boost update` sees a source whose bytes differ from the
-    # lock's and reinstalls over it with a plain "refreshed" line.
+    # Pinned, because this revision exists nowhere but the store. `boost
+    # update` holds it as a local edit anyway (staleness.update_hold), but
+    # `--discard-edits` releases every edited item at once, and the pin keeps
+    # this one out of that. So unpinning alone brings nothing back: the edit
+    # still holds it. The way back is both steps, as the line below says:
+    # reinstall alone refuses a pinned skill whose tap has moved, and leaves
+    # the pin in place when it does run.
     was_pinned = bool(entry.get("pinned"))
     entry["pinned"] = True
     lockfile.set_skill(args.name, entry)
@@ -940,9 +944,9 @@ def cmd_evolve(argv: list[str]) -> int:
     out.ok("evolved %s → v%s" % (args.name, new_ver))
     if not was_pinned:
         journal.log("pin", args.name)   # as `boost pin` records it
-        out.info("pinned it so `boost update` keeps this revision; "
-                 "`boost unpin %s` lets the tap replace it" % args.name,
-                 wrap=True)
+        out.info("pinned it so `boost update` keeps this revision; to go "
+                 "back to the tap's copy, `boost unpin %s` then "
+                 "`boost reinstall %s`" % (args.name, args.name), wrap=True)
     return 0
 
 

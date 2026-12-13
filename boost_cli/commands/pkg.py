@@ -4123,6 +4123,13 @@ def _set_pin(name: str, pinned: bool) -> int:
     journal.log("pin" if pinned else "unpin", name)
     if pinned:
         out.ok("pinned %s at v%s — `boost update` will skip it" % (label, version))
+    elif integrity.locally_edited(kind, name, entry):
+        # `boost update` holds an edited item whether or not it is pinned
+        # (staleness.update_hold), so "updates apply again" would be false —
+        # an `evolve --apply` revision is exactly this. Named as update names it.
+        out.ok("unpinned %s (v%s) — its local edits still hold updates back; "
+               "`boost reinstall %s` discards them"
+               % (label, version, util.shell_arg(name)))
     else:
         out.ok("unpinned %s (v%s) — updates apply again" % (label, version))
     return 0
