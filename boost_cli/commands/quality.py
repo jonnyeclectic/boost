@@ -495,7 +495,11 @@ def _decay_rows(cwd: Path) -> list[dict]:
 
     Both scopes: a skill installed ``--local`` is read from the repo's copy
     and judged like any other, with ``scope`` saying which install a row is
-    (a name in both scopes is two rows)."""
+    (a name in both scopes is two rows).
+
+    A quarantined skill is no row: decay's remedy is `boost quarantine`, and
+    naming one that already has it sent the user to a command that answers
+    "already quarantined", while decay and health counted it as a candidate."""
     kws = _stack_keywords(cwd)
     last_by: dict = {}
     for e in journal.events():
@@ -505,6 +509,8 @@ def _decay_rows(cwd: Path) -> list[dict]:
     cutoff = datetime.now(UTC) - timedelta(days=30)
     rows = []
     for row in _iter_installed_rows():
+        if row.entry.get("quarantined"):
+            continue
         name = row.name
         meta, _ = _read_skill(row_dir(row))
         toks = {_norm_token(t) for t in re.split(r"[-_/\s]+", name)}
@@ -2344,8 +2350,15 @@ def cmd_decay(argv):
         print(json.dumps({"skills": rows}))
         return 0
     if not rows:
-        print(out.empty_state("no skills installed",
-                              hint="boost install <skill> to start"))
+        # Quarantined skills are no rows, so an install holding only those
+        # is not an empty one.
+        if _iter_installed_rows():
+            print(out.empty_state(
+                "no active skills — every installed skill is quarantined",
+                hint="see them with `boost quarantine --list`"))
+        else:
+            print(out.empty_state("no skills installed",
+                                  hint="boost install <skill> to start"))
         return 0
     rel_role = {"none": "danger", "low": "warn", "ok": "success"}
     verdicts = {"decay": out.role("decay candidate", "danger"),

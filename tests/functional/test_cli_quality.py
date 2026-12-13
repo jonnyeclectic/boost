@@ -14,7 +14,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -2705,6 +2705,50 @@ class TestDecay:
         assert data["skills"][0]["last_activity"] is None
         r = boost("decay")
         assert "never" in r.out
+
+    def test_a_quarantined_skill_is_not_a_candidate(self, boost, tapped,
+                                                    tmp_path, monkeypatch):
+        # decay's remedy is `boost quarantine <name>`, and running it on a
+        # skill already quarantined only answers "already quarantined": the
+        # row, the count, the hint and health's count all left it in.
+        empty = tmp_path / "empty-project"
+        empty.mkdir()
+        monkeypatch.chdir(empty)
+        boost("install", "brainstorming")
+        boost("install", "cowboy-coding")
+        boost("quarantine", "cowboy-coding")
+        # A month on: every journal row (installs and the quarantine) aged
+        # past the 30-day window, so both skills read as decay by recency.
+        old = (datetime.now(UTC) - timedelta(days=40)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        p = paths.pulse_path()
+        p.write_text("".join(
+            json.dumps({**json.loads(line), "ts": old}) + "\n"
+            for line in p.read_text(encoding="utf-8").splitlines()),
+            encoding="utf-8")
+        data = json.loads(boost("decay", "--json").out)
+        assert [(s["name"], s["verdict"]) for s in data["skills"]] == [
+            ("brainstorming", "decay")]
+        r = boost("decay")
+        assert "cowboy-coding" not in r.out
+        assert "1 decay candidate · 0 to review · 0 ok" in r.out
+        assert "isolate one with `boost quarantine <name>`" in r.out
+        health = json.loads(boost("health", "--json", expect=None).out)
+        assert health["decay"] == 1
+
+    def test_only_quarantined_skills_is_not_an_empty_install(
+            self, boost, tapped, tmp_path, monkeypatch):
+        empty = tmp_path / "empty-project"
+        empty.mkdir()
+        monkeypatch.chdir(empty)
+        boost("install", "cowboy-coding")
+        boost("quarantine", "cowboy-coding")
+        assert json.loads(boost("decay", "--json").out) == {"skills": []}
+        r = boost("decay")
+        assert r.out.splitlines() == [
+            "  ○ no active skills — every installed skill is quarantined",
+            "  → see them with `boost quarantine --list`"]
+        assert "cowboy-coding" in boost("quarantine", "--list").out
 
 
 # ── heal ─────────────────────────────────────────────────────────────────
