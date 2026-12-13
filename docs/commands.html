@@ -114,7 +114,7 @@
       <a class="cmd-link" href="#cmd-snapshot" data-search="snapshot save &amp; restore whole skill environments  --json -y, --yes {save,list,restore} label|id">snapshot</a>
       <a class="cmd-link" href="#cmd-export" data-search="export package skills as shareable zip/tar archives  -o, --output, --out out --zip --force name">export</a>
       <a class="cmd-link" href="#cmd-adapt" data-search="adapt render a skill as another framework&#x27;s agent source (crewai, agents sdk, langgraph) render a skill as another agent framework&#x27;s native source --to framework --model m -o, --output, --out file name">adapt</a>
-      <a class="cmd-link" href="#cmd-run" data-search="run adapt a skill, wire tools &amp; run it as a live agent adapt a skill, wire default tools &amp; run it as a live agent. running needs the openai agents sdk (`pip install &quot;openai-agents[litellm]&quot;`) and the model provider&#x27;s api key (anthropic_api_key for a bare model id); --print needs neither. --model m --print -o, --output, --out file name target">run</a>
+      <a class="cmd-link" href="#cmd-run" data-search="run adapt a skill, wire tools &amp; run it as a live agent adapt a skill, wire default tools &amp; run it as a live agent. running needs the model provider&#x27;s api key (anthropic_api_key for a bare model id) and the openai agents sdk in boost&#x27;s own python: `pipx inject boost-skill-cli &quot;openai-agents[litellm]&quot;` for a pipx install (without the sdk, boost run prints the command for any other install). --print needs neither. --model m --print -o, --output, --out file name target">run</a>
     </div>
     <div class="group" data-group="find">
       <div class="group-h">Find &amp; search</div>
@@ -411,11 +411,11 @@
           <div class="arg"><code>-o, --output, --out FILE</code><span>write to FILE instead of stdout</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-run" data-search="run adapt a skill, wire tools &amp; run it as a live agent adapt a skill, wire default tools &amp; run it as a live agent. running needs the openai agents sdk (`pip install &quot;openai-agents[litellm]&quot;`) and the model provider&#x27;s api key (anthropic_api_key for a bare model id); --print needs neither. --model m --print -o, --output, --out file name target">
+      <section class="cmd" id="cmd-run" data-search="run adapt a skill, wire tools &amp; run it as a live agent adapt a skill, wire default tools &amp; run it as a live agent. running needs the model provider&#x27;s api key (anthropic_api_key for a bare model id) and the openai agents sdk in boost&#x27;s own python: `pipx inject boost-skill-cli &quot;openai-agents[litellm]&quot;` for a pipx install (without the sdk, boost run prints the command for any other install). --print needs neither. --model m --print -o, --output, --out file name target">
         <h3><span class="cname">run</span><span class="gtag">pkg</span></h3>
         <p class="summary">Adapt a skill, wire tools &amp; run it as a live agent</p>
         <pre class="syn">boost run [--model M] [--print] [-o FILE] name [target]</pre>
-        <p class="desc">Adapt a skill, wire default tools &amp; run it as a live agent. Running needs the OpenAI Agents SDK (`pip install &quot;openai-agents[litellm]&quot;`) and the model provider&#x27;s API key (ANTHROPIC_API_KEY for a bare model id); --print needs neither.</p>
+        <p class="desc">Adapt a skill, wire default tools &amp; run it as a live agent. Running needs the model provider&#x27;s API key (ANTHROPIC_API_KEY for a bare model id) and the OpenAI Agents SDK in boost&#x27;s own Python: `pipx inject boost-skill-cli &quot;openai-agents[litellm]&quot;` for a pipx install (without the SDK, boost run prints the command for any other install). --print needs neither.</p>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>name</code><span>skill to run</span></div>

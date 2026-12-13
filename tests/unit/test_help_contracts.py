@@ -31,6 +31,8 @@ def _help(name: str, capsys) -> str:
 
 @pytest.mark.parametrize("name, phrase", [
     ("run", "openai-agents[litellm]"),
+    # pipx, the README's install route: a bare `pip install` misses its venv.
+    ("run", 'pipx inject boost-skill-cli "openai-agents[litellm]"'),
     ("run", "ANTHROPIC_API_KEY"),
     ("discover", "searches GitHub live"),
     ("conflict", "exits 1 when any conflict is found"),
@@ -63,3 +65,9 @@ def test_list_summary_names_every_kind():
     # installable; its row in `boost --help` still said "skills".
     summary = next(s for n, _g, _m, s in cli.COMMANDS if n == "list")
     assert summary == "List installed skills, rules and workflows"
+
+
+def test_run_help_names_no_bare_pip(sandbox, capsys):
+    # `pip install "openai-agents[litellm]"` lands in whichever Python owns the
+    # first pip on PATH, which under pipx or uv is not boost's.
+    assert 'pip install "openai-agents' not in _help("run", capsys)

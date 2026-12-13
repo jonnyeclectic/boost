@@ -5,9 +5,10 @@
 The last mile of `boost adapt`: adapt gives an agent a brain (instructions +
 model); this bolts on hands (a default read-only toolset) and executes it on
 boost's model, streaming the result. Opt-in like the rest of the AI surface —
-the OpenAI Agents SDK (`pip install "openai-agents[litellm]"`) and a provider
-key are needed to *run*; `--print` emits the runner script offline (zero deps),
-so the zero-dependency default holds.
+the OpenAI Agents SDK (``openai-agents[litellm]``, installed where boost itself
+runs: see :func:`selfupdate.add_package_command`) and a provider key are needed
+to *run*; `--print` emits the runner script offline (zero deps), so the
+zero-dependency default holds.
 
 Lives in its own module, not pkg.py, precisely because it does ``import agents``
 (the SDK): pkg.py binds the name ``agents`` to boost's own ``core.agents``, and
@@ -23,21 +24,29 @@ import tempfile
 from pathlib import Path
 
 from .. import cliparse
-from ..core import adapters, config, journal, paths, util
+from ..core import adapters, config, journal, paths, selfupdate, util
 from ..core import output as out
 from ..errors import BoostError
 from .pkg import _resolve_skill_source, _tilde
+
+#: What ``boost run`` imports to execute a skill. The ``litellm`` extra is what
+#: lets the runner call a non-OpenAI model, boost's default included.
+SDK_SPEC = "openai-agents[litellm]"
 
 
 def cmd_run(argv: list[str]) -> int:
     """boost run NAME [TARGET] [--model M] [--print] [-o FILE]"""
     ap = cliparse.parser(
         prog="boost run",
+        # The pipx line, named rather than detected: the command reference is
+        # generated from this text, and must not depend on the machine.
         description="Adapt a skill, wire default tools & run it as a live "
-                    "agent. Running needs the OpenAI Agents SDK "
-                    "(`pip install \"openai-agents[litellm]\"`) and the model "
-                    "provider's API key (ANTHROPIC_API_KEY for a bare model "
-                    "id); --print needs neither.")
+                    "agent. Running needs the model provider's API key "
+                    "(ANTHROPIC_API_KEY for a bare model id) and the OpenAI "
+                    "Agents SDK in boost's own Python: `%s` for a pipx "
+                    "install (without the SDK, boost run prints the command "
+                    "for any other install). --print needs neither."
+                    % selfupdate.add_package_command(SDK_SPEC, selfupdate.PIPX))
     ap.add_argument("name", type=util.nonempty_str, help="skill to run")
     ap.add_argument("target", type=util.nonempty_str, nargs="?",
                     help="file or directory for the agent to work on (default: .)")
@@ -81,10 +90,14 @@ def cmd_run(argv: list[str]) -> int:
             LitellmModel,
         )
     except ImportError as e:
+        # Only an install into boost's own environment satisfies the import
+        # above (and _execute runs the runner on sys.executable), so a bare
+        # `pip install` under pipx or uv fixes nothing.
         raise BoostError(
             "boost run needs the OpenAI Agents SDK to execute the agent",
-            hint='pip install "openai-agents[litellm]"  — or `boost run %s '
-                 '--print` to emit the runner without running it' % args.name) from e
+            hint="install it where boost runs: `%s` — or `boost run %s "
+                 "--print` to emit the runner without running it"
+                 % (selfupdate.add_package_command(SDK_SPEC), args.name)) from e
     return _execute(runner, display, model, args.target)  # pragma: no cover
 
 

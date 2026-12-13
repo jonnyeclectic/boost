@@ -69,6 +69,25 @@ def test_run_without_framework_degrades_cleanly(boost, installed):
     assert "--print" in blob                       # points at the offline path
 
 
+@pytest.mark.parametrize("method, want", [
+    ("pipx", 'pipx inject boost-skill-cli "openai-agents[litellm]"'),
+    ("pip", '/opt/py/bin/python3 -m pip install "openai-agents[litellm]"'),
+])
+def test_run_hint_installs_the_sdk_where_boost_runs(boost, installed,
+                                                    monkeypatch, method, want):
+    # The SDK is imported in boost's own interpreter, so only an install into
+    # that environment satisfies it. A bare `pip install` under pipx puts it
+    # in another Python, and boost run goes on failing.
+    from boost_cli.core import selfupdate
+    monkeypatch.setattr(selfupdate, "detect", lambda *a, **k: method)
+    monkeypatch.setattr(selfupdate.sys, "executable", "/opt/py/bin/python3")
+    r = boost("run", installed, expect=1)
+    blob = " ".join((r.out + r.err).split())
+    assert "`%s`" % want in blob
+    assert "`boost run %s --print`" % installed in blob
+    assert 'pip install "openai-agents' not in blob.replace(want, "")
+
+
 def test_run_qualified_name_does_not_say_invalid_skill_name(boost, rival_tap):
     # `run` shares pkg._resolve_skill_source with `adapt`; the qualifier
     # round-trip must work here too (docs/roadmap/items/
