@@ -938,7 +938,7 @@ def cmd_evolve(argv: list[str]) -> int:
     # update` holds it as a local edit anyway (staleness.update_hold), but
     # `--discard-edits` releases every edited item at once, and the pin keeps
     # this one out of that. So unpinning alone brings nothing back: the edit
-    # still holds it. The way back is both steps, as the line below says:
+    # still holds it. The way back is both steps, as _evolve_way_back says:
     # reinstall alone refuses a pinned skill whose tap has moved, and leaves
     # the pin in place when it does run.
     was_pinned = bool(entry.get("pinned"))
@@ -948,10 +948,26 @@ def cmd_evolve(argv: list[str]) -> int:
     out.ok("evolved %s → v%s" % (args.name, new_ver))
     if not was_pinned:
         journal.log("pin", args.name)   # as `boost pin` records it
-        out.info("pinned it so `boost update` keeps this revision; to go "
-                 "back to the tap's copy, `boost unpin %s` then "
-                 "`boost reinstall %s`" % (args.name, args.name), wrap=True)
+        out.info("pinned it so `boost update` keeps this revision; %s"
+                 % _evolve_way_back(args.name, entry), wrap=True)
     return 0
+
+
+def _evolve_way_back(name: str, entry: dict) -> str:
+    """How to get back the copy an evolved skill ``name`` was revised from.
+
+    A generated skill (``distill``/``infer``/``absorb --install``), one put
+    in the store by hand, or a local import whose source is gone has no
+    other copy: reinstall skips it (as kept in the store itself, or as a
+    source that is gone), so naming it would send the user to a step that
+    restores nothing. A
+    local or URL import comes back from its source, a tap skill from its tap.
+    """
+    if store.only_copy(name, entry):
+        return "the store holds its only copy, so there is no earlier one to restore"
+    origin = "its source's" if entry.get("tap") == "local" else "the tap's"
+    return ("to go back to %s copy, `boost unpin %s` then `boost reinstall %s`"
+            % (origin, name, name))
 
 
 def _evolve_ai(name: str, old: str, old_ver: str,

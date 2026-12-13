@@ -1113,6 +1113,58 @@ class TestEvolve:
         assert [e["subject"] for e in journal.events(action="pin")] == [
             "brainstorming"]
 
+    def test_apply_on_a_generated_skill_names_no_way_back(self, boost, tapped):
+        # Bug: a distilled skill's only copy is the store, yet the line sent
+        # the user to "the tap's copy" via `boost reinstall`, which answers
+        # "kept in the store itself ... skipped" and leaves the revision.
+        boost("distill", "brainstorming", "commit-messages", "--name",
+              "bc-merged", "--install")
+        r = boost("evolve", "bc-merged", "--apply", "--feedback", "cap ideas")
+        line = flat(r.out)
+        assert ("pinned it so `boost update` keeps this revision; the store "
+                "holds its only copy, so there is no earlier one to restore"
+                ) in line
+        assert "boost reinstall" not in line
+        assert "tap's copy" not in line
+
+    def test_apply_on_a_local_import_names_its_source_and_the_way_back_works(
+            self, boost, sandbox, tmp_path):
+        src = tmp_path / "local-skill"
+        src.mkdir()
+        (src / "SKILL.md").write_text(
+            "---\nname: local-skill\ndescription: d\nversion: 0.1.0\n---\n\n"
+            "# local-skill\n\n- Original rule.\n", encoding="utf-8")
+        boost("import", src)
+        r = boost("evolve", "local-skill", "--apply", "--feedback", "cap ideas")
+        assert ("pinned it so `boost update` keeps this revision; to go back "
+                "to its source's copy, `boost unpin local-skill` then "
+                "`boost reinstall local-skill`") in flat(r.out)
+        assert "tap's copy" not in flat(r.out)
+        # The two steps it names do bring the source's copy back.
+        boost("unpin", "local-skill")
+        boost("reinstall", "local-skill")
+        store_md = paths.store_dir() / "local-skill" / "SKILL.md"
+        assert store_md.read_text(encoding="utf-8") == (
+            src / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_apply_on_an_import_whose_source_is_gone_names_no_way_back(
+            self, boost, sandbox, tmp_path):
+        # Not self-sourced (the row still names the deleted dir), but the
+        # store is still the only copy: reinstall skips it as gone.
+        src = tmp_path / "gone-skill"
+        src.mkdir()
+        (src / "SKILL.md").write_text(
+            "---\nname: gone-skill\ndescription: d\nversion: 0.1.0\n---\n\n"
+            "# gone-skill\n\n- Original rule.\n", encoding="utf-8")
+        boost("import", src)
+        shutil.rmtree(src)
+        r = boost("evolve", "gone-skill", "--apply", "--feedback", "cap ideas")
+        line = flat(r.out)
+        assert ("pinned it so `boost update` keeps this revision; the store "
+                "holds its only copy, so there is no earlier one to restore"
+                ) in line
+        assert "boost reinstall" not in line
+
     def test_apply_on_an_already_pinned_skill_stays_quiet_about_it(
             self, boost, installed):
         boost("pin", "brainstorming")
