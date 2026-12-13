@@ -1603,12 +1603,22 @@ def cmd_home(argv):
                 and sys.stdout.isatty()):
             webbrowser.open(home)
         return 0
-    if not tap.url.startswith(("http://", "https://")):
-        out.info(_tilde(Path(tap.url) if rel == "." else Path(tap.url) / rel))
+    page = registry.web_url(tap.url)
+    if page is None:
+        if not registry.is_url(tap.url):
+            # A local tap: the directory it was tapped from.
+            out.info(_tilde(Path(tap.url) if rel == "." else Path(tap.url) / rel))
+            return 0
+        # SSH to a host with no page boost can name (an ssh-config alias, a
+        # self-hosted forge). Read as a path, the URL printed as
+        # `ssh:/host/o/r.git/skills/x` — neither a URL nor a file. The
+        # clone is a real copy of the item.
+        out.info(_tilde(tap.path if rel == "." else tap.path / rel))
+        out.dim("  no web page known for %s" % tap.url)
         return 0
     # GitHub serves a directory under /tree/ and a file under /blob/.
     view = "tree" if kind == "skill" else "blob"
-    url = tap.url.rstrip("/") + ("" if rel == "." else "/%s/HEAD/%s" % (view, rel))
+    url = page + ("" if rel == "." else "/%s/HEAD/%s" % (view, rel))
     out.info(url)
     if not args.print_only and sys.stdout.isatty():
         webbrowser.open(url)

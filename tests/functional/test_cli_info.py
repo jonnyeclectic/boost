@@ -1271,12 +1271,55 @@ class TestHome:
         assert "no skill named 'nope' in any tap" in r.err
 
     @staticmethod
-    def _github_url(tap_name):
+    def _github_url(tap_name, url="https://github.com/x/y"):
         cfg = json.loads(paths.config_path().read_text(encoding="utf-8"))
         for tap in cfg["taps"]:
             if tap["name"] == tap_name:
-                tap["url"] = "https://github.com/x/y"
+                tap["url"] = url
         paths.config_path().write_text(json.dumps(cfg), encoding="utf-8")
+
+    @staticmethod
+    def _only_tap():
+        from boost_cli.core import registry
+        (tap,) = registry.list_taps()
+        return tap
+
+    @pytest.mark.parametrize("url", [
+        "git@github.com:acme/skills.git",
+        "ssh://git@github.com/acme/skills.git",
+    ])
+    def test_a_github_ssh_tap_links_its_web_page(self, boost, installed,
+                                                 monkeypatch, url):
+        # `boost tap git@...` records the spec verbatim, and home read it as
+        # a path: `git@github.com:acme/skills.git/skills/brainstorming`, or
+        # `ssh:/git@github.com/...` once Path() collapsed the `//`.
+        self._github_url(self._only_tap().name, url)
+        opened = []
+        monkeypatch.setattr("boost_cli.commands.info.webbrowser.open",
+                            opened.append)
+        _force_tty(monkeypatch)
+        r = boost("home", "brainstorming")
+        assert r.out.splitlines() == [
+            "  https://github.com/acme/skills/tree/HEAD/skills/brainstorming"]
+        assert opened == [
+            "https://github.com/acme/skills/tree/HEAD/skills/brainstorming"]
+
+    def test_an_ssh_tap_on_another_host_shows_its_clone(self, boost, installed,
+                                                        monkeypatch):
+        # An ssh-config alias or a self-hosted forge: no page boost can name,
+        # so the clone is the copy to show, and nothing is opened.
+        tap = self._only_tap()
+        self._github_url(tap.name, "ssh://alias/org/repo.git")
+        opened = []
+        monkeypatch.setattr("boost_cli.commands.info.webbrowser.open",
+                            opened.append)
+        _force_tty(monkeypatch)
+        r = boost("home", "brainstorming")
+        assert r.out.splitlines() == [
+            "  " + paths.tilde(tap.path / "skills" / "brainstorming"),
+            "  no web page known for ssh://alias/org/repo.git"]
+        assert opened == []
+        assert "ssh:/alias" not in r.out
 
     def test_a_rule_links_its_file_not_its_directory(self, boost,
                                                      sibling_rules_tap):
