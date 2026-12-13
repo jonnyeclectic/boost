@@ -819,3 +819,222 @@ class TestSplice:
         tail = rag._encode_plist([[12, 1], [300, 2]], 9)
         assert rag._decode_plist(head + tail) == [[2, 1], [9, 3], [12, 1],
                                                   [300, 2]]
+
+
+#: Values either side of a varint's byte-width boundaries (127/128 is one byte
+#: to two, 16383/16384 is two to three), so a shift that moves an id across
+#: one changes the width of the gap that is re-encoded.
+_EDGES = (1, 2, 126, 127, 128, 129, 16383, 16384, 16385, 70000)
+
+
+def _remapped(plist, drops):
+    """Decode, drop, renumber, encode: what any splice must return."""
+    kept = []
+    for doc, tf in plist:
+        if any(s <= doc < e for s, e in drops):
+            continue
+        below = sum(e - s for s, e in drops if e <= doc)
+        kept.append([doc - below, tf])
+    if not kept:
+        return None
+    return rag._encode_plist(kept), len(kept), kept[-1][0]
+
+
+def _random_case(rnd):
+    """A posting list and dropped runs shaped like the ones `_carry` meets.
+
+    Runs come from boundary points paired off in order, so they are
+    disjoint, ascending and never adjacent, as `_dropped_ranges` makes them;
+    the points favour posting ids and their neighbours, so first-, last-
+    and single-id drops are common.
+    """
+    doc, plist = -1, []
+    for _ in range(rnd.randint(1, 60)):
+        doc += rnd.choice((1, 1, 2, 3, 50, *_EDGES)) if plist else rnd.choice(
+            (1, 0, *_EDGES)) + (doc < 0)
+        plist.append([doc, rnd.choice((1, 1, 3, *_EDGES))])
+    n = plist[-1][0] + rnd.randint(1, 3)
+    ids = [d for d, _ in plist]
+    pool = {0, n, *(rnd.randrange(n) for _ in range(3))}
+    for d in rnd.sample(ids, min(len(ids), 6)):
+        pool.update((d, d + 1, max(d - 1, 0)))
+    points = sorted(p for p in pool if 0 <= p <= n)
+    points = sorted(rnd.sample(points, rnd.randint(1, len(points)) // 2 * 2))
+    drops = list(zip(points[::2], points[1::2], strict=True))
+    return plist, drops
+
+
+class TestSpliceFastPath:
+    """`_splice` copies the kept stretches of a blob instead of walking it.
+
+    The byte walk it replaces stays as `_splice_walk`, the fallback for a
+    blob the fast path cannot trust, so it is also the oracle here: the same
+    bytes, the same df and the same last, for every input.
+    """
+
+    @pytest.fixture
+    def walks(self, monkeypatch):
+        """Every call `_splice` makes to the walk, still answered by it."""
+        calls = []
+        real = rag._splice_walk
+
+        def spy(*args):
+            calls.append(args)
+            return real(*args)
+
+        monkeypatch.setattr(rag, "_splice_walk", spy)
+        return calls
+
+    def test_matches_a_decode_over_random_cases(self, walks):
+        rnd = random.Random(15)  # noqa: S311  seeded test data, not a secret
+        cases = emptied = multi_byte = 0
+        for _ in range(4000):
+            plist, drops = _random_case(rnd)
+            if not drops:
+                continue
+            blob = rag._encode_plist(plist)
+            got = rag._splice(blob, len(plist), plist[-1][0], drops)
+            assert got == _remapped(plist, drops), (plist, drops)
+            cases += 1
+            emptied += got is None
+            multi_byte += any(b & 0x80 for b in blob)
+        # Every case took the fast path, and the corpus reaches the shapes
+        # it claims to: all-dropped terms and multi-byte varints.
+        assert not walks
+        assert cases > 3000
+        assert emptied > 50
+        assert multi_byte > 1000
+
+    def test_agrees_with_the_walk_byte_for_byte(self):
+        rnd = random.Random(16)  # noqa: S311  seeded test data, not a secret
+        walk = rag._splice_walk
+        for _ in range(3000):
+            plist, drops = _random_case(rnd)
+            if not drops:
+                continue
+            args = (rag._encode_plist(plist), len(plist), plist[-1][0], drops)
+            assert rag._splice(*args) == walk(*args), (plist, drops)
+
+    def test_drops_from_kept_sets_like_carry_makes_them(self, walks):
+        rnd = random.Random(17)  # noqa: S311  seeded test data, not a secret
+        for _ in range(2000):
+            n = rnd.randint(1, 400)
+            ids = sorted(rnd.sample(range(n), rnd.randint(1, min(n, 40))))
+            plist = [[d, rnd.choice(_EDGES)] for d in ids]
+            keep = sorted(rnd.sample(range(n), rnd.randint(0, n)))
+            drops = rag._dropped_ranges(keep, n)
+            if not drops:
+                continue
+            args = (rag._encode_plist(plist), len(plist), plist[-1][0], drops)
+            assert rag._splice(*args) == _remapped(plist, drops)
+        assert not walks
+
+    def test_no_drops_returns_the_blob_unchanged(self, walks):
+        blob = rag._encode_plist([[0, 1], [200, 128], [20000, 3]])
+        assert rag._splice(blob, 3, 20000, []) == (blob, 3, 20000)
+        assert not walks
+
+    def test_a_first_id_drop_shifts_every_id(self, walks):
+        blob = rag._encode_plist([[0, 1], [129, 2], [300, 128]])
+        got = rag._splice(blob, 3, 300, [(0, 2)])
+        # 129 -> 127 re-encodes a two-byte gap as one; 300 -> 298 keeps its
+        # gap of 171 and its tf of 128, both copied as they were.
+        assert got == (b"\x7f\x02\xab\x01\x80\x01", 2, 298)
+        assert not walks
+
+    def test_a_shift_across_the_two_to_three_byte_boundary(self, walks):
+        blob = rag._encode_plist([[16384, 1], [16390, 16384]])
+        assert blob == b"\x80\x80\x01\x01\x06\x80\x80\x01"
+        got = rag._splice(blob, 2, 16390, [(3, 4)])
+        assert got == (b"\xff\x7f\x01\x06\x80\x80\x01", 2, 16389)
+        assert not walks
+
+    def test_a_last_id_drop(self, walks):
+        blob = rag._encode_plist([[3, 1], [7, 1]])
+        assert rag._splice(blob, 2, 7, [(7, 8)]) == (b"\x03\x01", 1, 3)
+        assert rag._splice(blob, 2, 7, [(4, 8)]) == (b"\x03\x01", 1, 3)
+        assert not walks
+
+    def test_a_single_posting(self, walks):
+        blob = rag._encode_plist([[5, 9]])
+        assert rag._splice(blob, 1, 5, [(1, 3)]) == (b"\x03\x09", 1, 3)
+        assert rag._splice(blob, 1, 5, [(5, 6)]) is None
+        assert not walks
+
+    def test_every_posting_dropped(self, walks):
+        blob = rag._encode_plist([[1, 1], [2, 200], [9, 1]])
+        assert rag._splice(blob, 3, 9, [(0, 3), (9, 10)]) is None
+        assert rag._splice(blob, 3, 9, [(1, 10)]) is None
+        assert not walks
+
+    def test_runs_with_no_posting_in_them_still_shift(self, walks):
+        blob = rag._encode_plist([[0, 5], [10, 1], [20, 1], [30, 1]])
+        got = rag._splice(blob, 4, 30, [(2, 4), (12, 15), (31, 40)])
+        # 0 -> 0, 10 -> 8, 20 -> 15, 30 -> 25: gaps 0, 8, 7 and a copied 10.
+        assert got == (b"\x00\x05\x08\x01\x07\x01\x0a\x01", 4, 25)
+        assert not walks
+
+    def test_drops_both_sides_of_a_kept_stretch(self, walks):
+        plist = [[0, 1], [4, 2], [5, 300], [6, 1], [9, 1], [12, 7]]
+        blob = rag._encode_plist(plist)
+        got = rag._splice(blob, 6, 12, [(0, 1), (8, 10)])
+        assert got == (rag._encode_plist([[3, 2], [4, 300], [5, 1], [9, 7]]),
+                       4, 9)
+        assert not walks
+
+    def test_a_blob_that_fails_intact_takes_the_walk(self, walks):
+        # Three postings where the terms table says two: the walk counts
+        # what df says, which `_carry`'s `_intact` check then refuses.
+        blob = rag._encode_plist([[0, 1], [2, 1], [4, 1]])
+        got = rag._splice(blob, 2, 4, [(1, 2)])
+        assert got == (b"\x00\x01\x01\x01\x02\x01", 2, 3)
+        assert len(walks) == 1
+
+    def test_a_recorded_last_below_the_real_one_takes_the_walk(self, walks):
+        blob = rag._encode_plist([[0, 1], [3, 1], [9, 1]])
+        got = rag._splice(blob, 3, 3, [(1, 2)])
+        # The walk trusts `last` (3 -> 2); the blob's own last is 9 -> 8.
+        assert got == (b"\x00\x01\x02\x01\x06\x01", 3, 2)
+        assert len(walks) == 1
+
+    def test_a_recorded_last_past_the_real_one_takes_the_walk(self, walks):
+        with pytest.raises(ValueError, match="before its recorded last"):
+            rag._splice(rag._encode_plist([[0, 1]]), 1, 5, [(2, 3)])
+        assert len(walks) == 1
+
+    def test_a_non_canonical_varint_takes_the_walk(self, walks):
+        # `\x81\x00` spells 1 in two bytes. It sits in the stretch between
+        # two runs, which the walk re-encodes, so only the walk gives the
+        # bytes the walk always gave.
+        blob = b"\x00\x01\x02\x01\x02\x81\x00\x02\x01"
+        assert rag._decode_plist(blob) == [[0, 1], [2, 1], [4, 1], [6, 1]]
+        got = rag._splice(blob, 4, 6, [(1, 2), (5, 6)])
+        assert got == (b"\x00\x01\x01\x01\x02\x01\x01\x01", 4, 4)
+        assert len(walks) == 1
+
+    def test_a_non_canonical_last_varint_takes_the_walk(self, walks):
+        blob = rag._encode_plist([[0, 1], [3, 1]])[:-1] + b"\x81\x00"
+        assert rag._decode_plist(blob) == [[0, 1], [3, 1]]
+        rag._splice(blob, 2, 3, [(1, 2)])
+        assert len(walks) == 1
+
+    def test_non_canonical_blobs_match_the_walk(self):
+        rnd = random.Random(18)  # noqa: S311  seeded test data, not a secret
+        walk = rag._splice_walk
+        for _ in range(1500):
+            plist, drops = _random_case(rnd)
+            if not drops:
+                continue
+            # Respell one varint with a redundant zero group: same value,
+            # one byte longer, the shape no encoder writes.
+            blob = bytearray(rag._encode_plist(plist))
+            end = rnd.choice([i for i, b in enumerate(blob) if b < 0x80])
+            blob[end:end + 1] = bytes((blob[end] | 0x80, 0))
+            assert rag._decode_plist(bytes(blob)) == plist
+            args = (bytes(blob), len(plist), plist[-1][0], drops)
+            assert rag._splice(*args) == walk(*args), (plist, drops, end)
+
+    def test_an_empty_blob_takes_the_walk(self, walks):
+        with pytest.raises(ValueError, match="before its recorded last"):
+            rag._splice(b"", 0, 3, [(1, 2)])
+        assert len(walks) == 1
