@@ -370,6 +370,33 @@ class TestSimulate:
                 'implementation code - write the test …"') in flat(r.out)
         assert "fir\"" not in flat(r.out)
 
+    def test_a_step_hard_wrapped_in_the_markdown_prints_whole(
+            self, boost, sandbox, tmp_path):
+        # `boost simulate brainstorming` printed "follow: lay out the
+        # approaches in a message of their own, and have your" -- the step
+        # went on, on the next line, to say who picks.
+        d = tmp_path / "wrapped-steps"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: wrapped-steps\ndescription: Plans.\n---\n\n"
+            "# wrapped-steps\n\n"
+            "1. Lay out the approaches in a message of their own, and have "
+            "your\n   human partner pick one (see Lay out the approaches).\n"
+            "2. Write the design doc.\n"
+            "- Never commit funds, sign, or transact before the user has\n"
+            "  chosen a trust model. Then continue.\n", encoding="utf-8")
+        boost("import", d)
+        r = boost("simulate", "wrapped-steps")
+        lines = [ln.strip() for ln in r.out.split("\n")]
+        start = lines.index("With wrapped-steps active, Claude would:") + 1
+        assert lines[start:start + 3] == [
+            "• follow: lay out the approaches in a message of their own, and "
+            "have your human partner pick one (see Lay out the approaches)",
+            "• follow: write the design doc",
+            "• never commit funds, sign, or transact before the user has "
+            "chosen a trust model",
+        ]
+
 
 # ---------------------------------------------------------------- infer
 
