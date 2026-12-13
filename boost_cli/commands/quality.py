@@ -3144,6 +3144,19 @@ def _tap_provenance_rows():
             if tap.is_cloned]
 
 
+def _warn_unreadable_store() -> bool:
+    """Say once, on stderr, that the key store cannot be read; True if so.
+
+    Every answer `list`, `verify` and `remove` give comes from that store,
+    and a damaged one reads as empty — "none", "untrusted", "no trusted key
+    named" — with nothing saying why. stderr, so `--json` stays parseable.
+    """
+    err = provenance.store_error()
+    if err is not None:
+        out.warn(err, stream=sys.stderr, wrap=True)
+    return err is not None
+
+
 def cmd_trust(argv) -> int:
     """boost trust [list|add NAME KEY|remove NAME|verify [TAP]] [--json]"""
     p = cliparse.parser(
@@ -3209,7 +3222,13 @@ def cmd_trust(argv) -> int:
         if not args.name:
             p.error("trust remove requires a NAME",
                     hint="see the names with `boost trust list`")
+        unreadable = _warn_unreadable_store()
         if not provenance.remove_trusted_key(args.name):
+            if unreadable:
+                # The key may well be in there; "no trusted key named" would
+                # send the user looking for a typo.
+                raise BoostError("cannot read the trusted-key store, so key "
+                                 "%r was not removed" % args.name)
             raise BoostError("no trusted key named %r" % args.name)
         journal.log("trust", args.name, op="remove-key")
         if args.json:
@@ -3219,6 +3238,7 @@ def cmd_trust(argv) -> int:
         return 0
 
     if args.action == "verify":
+        _warn_unreadable_store()
         if args.name:
             tap = registry.get(args.name)
             if not tap.is_cloned:
@@ -3243,6 +3263,7 @@ def cmd_trust(argv) -> int:
         return 1 if any(r.status == provenance.INVALID for _n, r in results) else 0
 
     # list
+    _warn_unreadable_store()
     keys = provenance.trusted_keys()
     taps = _tap_provenance_rows()
     if args.json:

@@ -51,6 +51,60 @@ def test_trust_add_list_remove(boost, tmp_path, signer):
     assert "acme" not in boost("trust", "--json").out
 
 
+def _truncated_store(boost, signer):
+    """Trust acme and other, then cut the store mid-record. -> its path."""
+    boost("trust", "add", "acme", signer.public_key_text())
+    other = type(signer)(seed=b"\x09" * 32,
+                         key_id=bytes.fromhex("99aabbccddeeff00"))
+    boost("trust", "add", "other", other.public_key_text())
+    p = paths.trusted_keys_path()
+    p.write_text(p.read_text(encoding="utf-8")[:60], encoding="utf-8")
+    return p
+
+
+def test_an_unreadable_key_store_is_said_not_shown_as_empty(boost, signer):
+    # A truncated store reads as "no trusted keys"; `trust list` used to say
+    # "none — add one" and `--json` gave [], with nothing on any stream to
+    # say two keys were sitting in a file boost could not parse.
+    p = _truncated_store(boost, signer)
+    r = boost("trust")
+    err = " ".join(r.err.split())
+    # One warning line; the JSON parser's own wording sits between these.
+    assert err.startswith("! %s: invalid JSON (" % p)
+    assert err.endswith(") — boost reads it as no trusted keys, so no signed "
+                        "tap verifies; repair it, or re-add each key with "
+                        "`boost trust add <name> <key>` (the first add moves "
+                        "this file aside)")
+    assert err.count("invalid JSON") == 1
+    j = boost("trust", "--json")
+    assert json.loads(j.out)["trusted_keys"] == []           # shape kept
+    assert "%s: invalid JSON" % p in " ".join(j.err.split())
+    v = boost("trust", "verify")
+    assert " ".join(v.err.split()).count("%s: invalid JSON" % p) == 1
+    assert p.exists()                                        # nothing moved
+
+
+def test_remove_from_an_unreadable_key_store_says_it_cannot_read_it(
+        boost, signer):
+    # "no trusted key named 'other'" was false: the key is there, in a file
+    # boost could not read.
+    p = _truncated_store(boost, signer)
+    r = boost("trust", "remove", "other", expect=1)
+    err = " ".join(r.err.split())
+    assert "%s: invalid JSON" % p in err
+    assert err.endswith("Error: cannot read the trusted-key store, so key "
+                        "'other' was not removed")
+    assert "no trusted key named" not in r.err
+
+
+def test_a_readable_key_store_warns_nothing(boost, signer):
+    boost("trust", "add", "acme", signer.public_key_text())
+    assert boost("trust").err == ""
+    assert boost("trust", "verify").err == ""
+    assert "no trusted key named 'nope'" in boost(
+        "trust", "remove", "nope", expect=1).err
+
+
 def test_trust_add_refuses_a_key_already_trusted_under_another_name(
         boost, signer):
     boost("trust", "add", "acme", signer.public_key_text())
