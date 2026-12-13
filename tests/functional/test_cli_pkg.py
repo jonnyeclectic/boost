@@ -5655,6 +5655,29 @@ class TestBundlePresentLineState:
             "Installed 0 skills, 1 already present")
 
     @pytest.mark.parametrize("dry", [False, True])
+    @pytest.mark.parametrize("first, name", [
+        # an earlier line installs it, or pulls it in as a requirement
+        ("skill fixture-tap:brainstorming", "brainstorming"),
+        ("skill fixture-tap:jira-integration", "commit-messages")])
+    def test_a_commit_pin_on_an_item_this_run_installed(
+            self, boost, tapped, tmp_path, dry, first, name):
+        # Its row records the tap's HEAD as its commit; the catalogue entry
+        # the run held for it carries none, which read as "installed at no
+        # commit" with no command, on a row `boost pin --commit` would pin.
+        head = _head(paths.repos_dir() / "fixture-tap")
+        bf = self._bf(tmp_path, first,
+                      "skill fixture-tap:%s --commit-pin %s" % (name, head))
+        r = boost("bundle", "install", *(["--dry-run"] if dry else []), bf)
+        assert ("bf:2: %s: Boostfile commit-pins %s, installed copy is not "
+                "commit-pinned — kept as installed (`boost pin --commit %s`)"
+                % (name, head[:12], name)) in _flat(r.out)
+        assert "installed at" not in _flat(r.out)
+        if not dry:
+            assert _lock()[name]["commit"] == head
+            boost("pin", "--commit", name)
+            assert _lock()[name]["commit_pin"] == head
+
+    @pytest.mark.parametrize("dry", [False, True])
     def test_a_repeated_line_is_held_against_what_the_first_wrote(
             self, boost, tapped, tmp_path, dry):
         line = "skill fixture-tap:brainstorming --pin --tag team"

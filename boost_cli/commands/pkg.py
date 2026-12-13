@@ -3334,6 +3334,14 @@ def _held_tap(tname: str, turl: str, tat: str, where: str) -> str:
     return "ok"
 
 
+def _tap_head(tname: str) -> str:
+    """The commit an install from tap ``tname`` records now, or ""."""
+    try:
+        return gitutil.head_commit(registry.get(tname).path)
+    except BoostError:
+        return ""
+
+
 def _apply_line_state(spec: boostfile.SkillLine, kind: str, pbase,
                       where: str) -> bool:
     """Put a just-installed line's pins and tags on its lock row.
@@ -3441,6 +3449,9 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
     pbase, project = store.project_skills()
     have_project: dict[str, tuple[str, dict]] = {
         n: (lk.get("kind", "skill"), lk) for n, lk in project.items()}
+    # Names this run installed (or, dry, would): `here` holds their catalogue
+    # entries, which carry no `commit` for a `--commit-pin` to be held to.
+    ran: set[str] = set()
 
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -3576,6 +3587,10 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                 # pin may have been the user's call — with the command that
                 # applies each piece. Unscoped, `boost pin` refuses a name
                 # both locks hold, so the command names the scope then.
+                if sname in ran:
+                    # Install records the tap's HEAD as the row's commit —
+                    # what `boost pin --commit` would freeze.
+                    lk = {**lk, "commit": _tap_head(str(lk.get("tap") or ""))}
                 gaps = boostfile.state_drift(
                     spec, lk, kind=kind_here,
                     scope_flag="--local" if local
@@ -3653,6 +3668,7 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                 if dry_run and dep_kind == "rule":
                     would_rules.append(dep["name"])
                 here[dep["name"]] = (dep_kind, dep)
+                ran.add(dep["name"])
                 installed_kinds.add(dep_kind)
                 installed_n += 1
             if dry_run:
@@ -3677,6 +3693,7 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                 # As the run's row will read, so a repeated line is held
                 # against this one's pin and tags, not a bare catalogue entry.
                 here[sname] = (entry_kind, boostfile.line_applied(entry, spec))
+                ran.add(sname)
                 installed_kinds.add(entry_kind)
                 installed_n += 1
                 continue
@@ -3698,6 +3715,7 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
             if not _apply_line_state(spec, entry_kind, pbase, where):
                 drifted += 1
             here[sname] = (entry_kind, boostfile.line_applied(entry, spec))
+            ran.add(sname)
             installed_kinds.add(entry_kind)
             installed_n += 1
         else:
