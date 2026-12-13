@@ -703,6 +703,110 @@ class TestSparseLock:
         assert err.value.message == ("could not fetch skills/a from the repo "
                                      "tap: fatal: not a git repository")
 
+    TIMED_OUT = ("could not fetch skills/a from the repo tap: "
+                 "git sparse-checkout timed out after 300s")
+
+    def _killed(self, monkeypatch, lock, *, before=()):
+        """Stub `_exec` so each git in ``before`` returns as given and the
+        next one takes ``lock`` and is killed on run()'s timeout."""
+        calls: list = []
+        queue = list(before)
+
+        def fake(argv, **kw):
+            calls.append(argv)
+            if queue:
+                return subprocess.CompletedProcess(argv, *queue.pop(0))
+            lock.write_text("", encoding="utf-8")
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        monkeypatch.setattr(gitutil, "_exec", fake)
+        return calls
+
+    def test_a_timed_out_add_leaves_no_index_lock(self, monkeypatch, tmp_path):
+        # Killed on the timeout, git cannot remove the index.lock it took, and
+        # every later install from that tap failed on it until the user did.
+        repo = self._repo(tmp_path)
+        lock = repo / ".git" / "index.lock"
+        calls = self._killed(monkeypatch, lock)
+        with pytest.raises(BoostError) as err:
+            gitutil._sparse_add(repo, ["/skills/a/*"], "skills/a")
+        assert len(calls) == 1
+        assert not lock.exists()
+        assert err.value.message == self.TIMED_OUT
+        assert err.value.hint == gitutil.NETWORK_HINT
+
+    def test_a_timed_out_retry_leaves_no_index_lock(self, monkeypatch,
+                                                    tmp_path):
+        repo = self._repo(tmp_path)
+        lock = repo / ".git" / "index.lock"
+        calls = self._killed(monkeypatch, lock, before=[(128, "", self.BUSY)])
+        with pytest.raises(BoostError) as err:
+            gitutil._sparse_add(repo, ["/skills/a/*"], "skills/a")
+        assert len(calls) == 2
+        assert not lock.exists()
+        assert err.value.message == self.TIMED_OUT
+
+    def test_an_index_lock_there_before_the_add_is_left(self, monkeypatch,
+                                                        tmp_path):
+        repo = self._repo(tmp_path)
+        lock = repo / ".git" / "index.lock"
+        lock.write_text("held", encoding="utf-8")
+        self._killed(monkeypatch, lock)
+        with pytest.raises(BoostError) as err:
+            gitutil._sparse_add(repo, ["/skills/a/*"], "skills/a")
+        assert lock.exists(), "another git process's lock is not ours to drop"
+        assert err.value.message == self.TIMED_OUT
+
+    def test_a_failure_that_says_timed_out_leaves_the_index_lock(
+            self, monkeypatch, tmp_path):
+        # A git that exits on its own releases its locks, so one that is
+        # there afterwards is someone else's, whatever the error's words.
+        repo = self._repo(tmp_path)
+        lock = repo / ".git" / "index.lock"
+        said = ("fatal: unable to access 'https://x/': Connection timed out "
+                "after 300001 milliseconds")
+
+        def fake(argv, **_k):
+            lock.write_text("", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 128, "", said)
+        monkeypatch.setattr(gitutil, "_exec", fake)
+        with pytest.raises(BoostError):
+            gitutil._sparse_add(repo, ["/skills/a/*"], "skills/a")
+        assert lock.exists()
+
+    def test_a_timed_out_add_in_a_gitfile_clone_is_still_its_error(
+            self, monkeypatch, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+        monkeypatch.setattr(gitutil, "_sparse_list", lambda r: set())
+
+        def fake(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        monkeypatch.setattr(gitutil, "_exec", fake)
+        with pytest.raises(BoostError) as err:
+            gitutil._sparse_add(repo, ["/skills/a/*"], "skills/a")
+        assert err.value.message == self.TIMED_OUT
+
+    def test_against_real_git_a_timed_out_add_does_not_block_the_next(
+            self, monkeypatch, tmp_path):
+        src = _repo_with_asset(tmp_path / "src")
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(src), clone)
+        lock = clone / ".git" / "index.lock"
+        real = gitutil._exec
+
+        def once(argv, **kw):
+            if "sparse-checkout" not in argv:
+                return real(argv, **kw)
+            monkeypatch.setattr(gitutil, "_exec", real)
+            lock.write_text("", encoding="utf-8")
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        monkeypatch.setattr(gitutil, "_exec", once)
+        with pytest.raises(BoostError):
+            gitutil.materialize(clone, "skills/demo")
+        gitutil.materialize(clone, "skills/demo")
+        assert (clone / "skills" / "demo" / "scripts" / "run.js").exists()
+
     def test_against_real_git_a_leftover_lock_no_longer_blocks(self, tmp_path):
         src = _repo_with_asset(tmp_path / "src")
         clone = tmp_path / "c"
