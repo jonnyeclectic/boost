@@ -42,7 +42,6 @@ from ..core import output as out
 from ..core import rules as rules_mod
 from ..errors import BoostError
 from ._common import (
-    _iter_installed,
     _iter_installed_all,
     _not_installed_hint,
     _require_lock_integrity,
@@ -342,12 +341,14 @@ def _tap_signals(tap_name, cache):
     return cache[tap_name]
 
 
-def _upstream_reason(name, lk, tap_name, head):
-    """``staleness.upstream_reason`` for one installed skill, or ``None``.
+def _upstream_reason(row, tap_name, head):
+    """``staleness.upstream_reason`` for one installed skill row, or ``None``.
 
     Same signal-gathering order as ``cmd_outdated`` so the two commands can
-    never disagree about whether a skill is behind its tap.
+    never disagree about whether a skill is behind its tap — including which
+    copy's exec bits stand for the install: the repo's for a project row.
     """
+    name, lk = row.name, row.entry
     # Skills only, as in cmd_outdated: a same-named workflow is not this
     # skill's upstream.
     matches = [e for e in catalog.find_installed(name, lk)
@@ -365,63 +366,85 @@ def _upstream_reason(name, lk, tap_name, head):
         except BoostError:
             return None  # source checkout is gone; `verify` owns that finding
         exec_changed = store.source_exec_changed(
-            entry, lk, store.skill_store_dir(name))
+            entry, lk, row.dir if row.is_project
+            else store.skill_store_dir(name))
     return staleness.upstream_reason(installed_v, latest, lk.get("commit", ""),
                                      head, lk.get("sha256", ""), src_sha,
                                      exec_changed)
 
 
-def _installed_conflicts(names):
-    """A ``conflicts_of`` callable reading each installed skill's own copy.
+def _row_key(row) -> str:
+    """How `audit` names an installed skill row: a project row is labelled,
+    since the same name may also be installed at user scope."""
+    return row.name + (" (project)" if row.is_project else "")
 
-    Reads the store copy rather than the catalog on purpose: the audit is about
-    what is *installed*, which can be an older revision than the tap now
-    advertises.
+
+def _installed_conflicts(rows):
+    """A ``conflicts_of`` callable over row keys, reading each row's own copy.
+
+    Reads the installed copy (the store, or the repo's for a project row)
+    rather than the catalog on purpose: the audit is about what is
+    *installed*, which can be an older revision than the tap now advertises.
+    A ``conflicts:`` entry names a skill, so it answers with the key of every
+    row of that name — ``beta`` and ``beta (project)`` — and never with the
+    declaring skill's own other scope.
     """
-    cache: dict = {}
+    keys_of: dict[str, list[str]] = {}
+    for key, row in rows.items():
+        keys_of.setdefault(row.name, []).append(key)
 
-    def conflicts_of(name):
-        if name not in cache:
-            meta: dict = {}
-            # unreadable store copy: `verify` owns that finding, not this
-            with suppress(OSError, BoostError):
-                text = (store.skill_store_dir(name) / "SKILL.md").read_text(
-                    encoding="utf-8", errors="replace")
-                meta, _body = frontmatter.parse(text)
-            cache[name] = trustaudit.relation_list(meta, "conflicts")
-        return cache[name]
+    def conflicts_of(key):
+        row = rows[key]
+        meta: dict = {}
+        # unreadable copy: `verify` owns that finding, not this
+        with suppress(OSError, BoostError):
+            copy = (row.dir if row.is_project
+                    else store.skill_store_dir(row.name))
+            if copy is not None:
+                meta, _body = frontmatter.parse((copy / "SKILL.md").read_text(
+                    encoding="utf-8", errors="replace"))
+        return [k for peer in trustaudit.relation_list(meta, "conflicts")
+                if peer != row.name for k in keys_of.get(peer, ())]
 
     return conflicts_of
 
 
 def _trust_audit(as_json: bool) -> int:
-    """`boost audit --skills` — one trust-health answer for the installed set."""
-    installed = dict(_iter_installed())
+    """`boost audit --skills` — one trust-health answer for the installed set.
+
+    Both scopes, as the content scan walks them: a skill installed `--local`
+    is loaded from the repo, and leaving it out let a repo of unsigned
+    project skills read "all signed, current and conflict-free".
+    """
+    installed = {_row_key(r): r for r in integrity.installed_skills()}
     peers: dict = {}
     # Quarantine removes a skill's active links on purpose — pairing it as a
     # conflict source or target would report a finding `boost quarantine`
     # (its own documented remedy) can never clear. Non-quarantined skills are
     # still checked against a quarantined peer's *declared* conflicts via
     # `_installed_conflicts`, so only the pairing set is trimmed here.
-    active_names = [n for n, lk in installed.items() if not lk.get("quarantined")]
-    for name, peer in trustaudit.conflict_pairs(active_names,
-                                                _installed_conflicts(installed)):
-        peers.setdefault(name, []).append(peer)
+    active = [k for k, row in installed.items()
+              if not row.entry.get("quarantined")]
+    for key, peer in trustaudit.conflict_pairs(active,
+                                               _installed_conflicts(installed)):
+        peers.setdefault(key, []).append(peer)
 
     taps: dict = {}
     findings: dict = {}
-    for name, lk in sorted(installed.items()):
-        tap_name = str(lk.get("tap") or "local")
+    for key, row in sorted(installed.items()):
+        tap_name = str(row.entry.get("tap") or "local")
         is_local = tap_name == "local"
         status, age, head, pinned = ((None, None, "", False) if is_local
                                      else _tap_signals(tap_name, taps))
         rows = trustaudit.skill_findings(
             is_local=is_local, provenance_status=status, tap_age_days=age,
             upstream_reason=(None if is_local
-                             else _upstream_reason(name, lk, tap_name, head)),
-            conflicts_with=peers.get(name, ()), tap_pinned=pinned)
+                             else _upstream_reason(row, tap_name, head)),
+            conflicts_with=peers.get(key, ()), tap_pinned=pinned)
         if rows:
-            findings[name] = rows
+            # Which install a finding is about, for a script reading --json:
+            # the key says it in prose, this says it as a field.
+            findings[key] = [f | {"scope": row.scope} for f in rows]
 
     counts = trustaudit.count_severities(findings)
     rc = trustaudit.exit_code(counts)
