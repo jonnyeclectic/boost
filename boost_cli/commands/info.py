@@ -1349,8 +1349,8 @@ def cmd_explain(argv):
                        "not the installed one): " + upstream)
     # Fenced code is skipped: a shell `# comment` is not a heading, and a
     # heredoc's `1. ...` line is not a rule.
-    prose = imperative.prose_lines(body)
-    headings = [m.groups() for line in prose
+    prose = imperative.unwrapped_prose(body)
+    headings = [m.groups() for line, _whole in prose
                 if (m := re.match(r"(#{1,6})\s+(.*)$", line))]
     if headings:
         print()
@@ -1361,16 +1361,19 @@ def cmd_explain(argv):
             more = len(headings) - _OUTLINE_CAP
             out.info(out.role("  … and %d more heading%s"
                               % (more, "" if more == 1 else "s"), "muted"))
+    # A rule is chosen by its own line and shown as its whole sentence: skill
+    # Markdown is hard-wrapped, and the line alone stopped mid-sentence.
     rules, seen = [], set()
-    for line in prose:
+    for line, whole in prose:
         stripped = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", line).strip()
-        if not stripped or stripped in seen:
+        rule = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", whole).strip()
+        if not stripped or rule in seen:
             continue
         is_bullet = bool(re.match(r"^\s*(?:[-*]|\d+\.)\s", line))
         if (imperative.RULE_RE.match(stripped)
                 or (is_bullet and re.search(r"(?i)\b(always|never)\b", stripped))):
-            seen.add(stripped)
-            rules.append(stripped)
+            seen.add(rule)
+            rules.append(rule)
     if rules:
         print()
         out.info(out.c("Key rules:", out.BOLD))

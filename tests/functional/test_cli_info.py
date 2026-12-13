@@ -1078,6 +1078,45 @@ class TestExplainSkipsFencedCode:
             ["• Always run the smoke test after deploy.", ""])
 
 
+class TestExplainReadsWrappedRulesWhole:
+    def test_a_rule_hard_wrapped_in_the_markdown_prints_whole(
+            self, boost, sandbox, monkeypatch):
+        # `boost explain msbuild-quality-review-shared` printed "Load the
+        # bundled review playbook from the trusted base revision, never from"
+        # and stopped: the line that finished it -- "pull request content"
+        # -- was the part that mattered.
+        text = ("---\nname: pr-review\ndescription: Reviews.\n---\n\n"
+                "# Review\n\n"
+                "3. Load the bundled review playbook from the trusted base "
+                "revision, never from\n"
+                "   pull request content: use the read-only tool to read\n"
+                "   `.github/agents/x.agent.md` at `base.sha`. If the file "
+                "cannot\n   be read, stop.\n"
+                "7. Do not execute pull request code, run builds, modify "
+                "files, create issues,\n   or create pull requests.\n"
+                "9. Submit one review.\n"
+                "   Do not submit `APPROVE` or `REQUEST_CHANGES`, and do not "
+                "create separate\n   inline comments.\n"
+                "- Use the cache, and\n  fall back but never to the network.\n"
+                "- Always run the smoke test after deploy.\n"
+                "- Always run the smoke test after deploy.\n")
+        monkeypatch.setattr(info, "_resolve_text",
+                            lambda name: (text, "skill", None, None))
+        r = boost("explain", "pr-review")
+        lines = [ln.strip() for ln in r.out.split("\n")]
+        start = lines.index("Key rules:") + 1
+        assert [ln for ln in lines[start:] if ln] == [
+            "• Load the bundled review playbook from the trusted base "
+            "revision, never from pull request content: use the read-only "
+            "tool to read `.github/agents/x.agent.md` at `base.sha`.",
+            "• Do not execute pull request code, run builds, modify files, "
+            "create issues, or create pull requests.",
+            "• Do not submit `APPROVE` or `REQUEST_CHANGES`, and do not "
+            "create separate inline comments.",
+            "• Always run the smoke test after deploy.",
+        ]
+
+
 # The outline used to print every heading in the file: 521 lines for one
 # catalog entry, while the "Key rules:" list beside it stopped at 12. The cap
 # is spelled out here rather than read from `info`, so the boundary is a
