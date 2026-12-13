@@ -127,15 +127,28 @@ def key_warnings(meta: dict) -> list[str]:
     return notes
 
 
-def check(skill_dir: Path,
-          known: Collection[str] = ()) -> tuple[list[str], list[str]]:
+def clone_dirname(tap_name: str) -> str:
+    """The directory `git clone` makes for the tap called ``tap_name``.
+
+    A skill at the root of a tap's clone sits in ``owner__repo``, boost's own
+    name for the clone, which its author never chose. skills-ref, run on a
+    plain clone, compares the skill's ``name`` against ``repo``: the last
+    ``/`` segment of the tap name, which already has any ``.git`` dropped.
+    """
+    return tap_name.rsplit("/", 1)[-1]
+
+
+def check(skill_dir: Path, known: Collection[str] = (),
+          dirname: str | None = None) -> tuple[list[str], list[str]]:
     """``(violations, key warnings)`` for the skill in ``skill_dir``.
 
     Violations already in ``known`` (the errors lint found on its own) are
     left out, so one cause prints one line. A missing or unreadable SKILL.md,
     or a fence that never closes, gives nothing: lint reports those itself,
-    and there is no frontmatter to judge. The directory is named from the
-    absolute path, so `boost lint .` compares against the real name, not "".
+    and there is no frontmatter to judge. ``name`` is compared against
+    ``dirname`` when given (see :func:`clone_dirname`), else against the
+    directory named from the absolute path, so `boost lint .` compares
+    against the real name, not "".
     """
     try:
         text = (Path(skill_dir) / "SKILL.md").read_text(encoding="utf-8",
@@ -145,6 +158,7 @@ def check(skill_dir: Path,
     if frontmatter.unclosed(text):
         return [], []
     meta = frontmatter.parse(text)[0]
-    dirname = os.path.basename(os.path.abspath(skill_dir))
+    if dirname is None:
+        dirname = os.path.basename(os.path.abspath(skill_dir))
     return ([v for v in violations(meta, dirname) if v not in known],
             key_warnings(meta))

@@ -1975,6 +1975,9 @@ def cmd_lint(argv):
     # a note naming the skills below it. Only computed for such a path, so
     # linting a skill dir never walks anything.
     below: dict[Path, str] = {}
+    # A skill at a tap's clone root sits in boost's `owner__repo`; --spec
+    # judges its name against the repo's, as on a plain `git clone`.
+    spec_dirs: dict[Path, str] = {}
     if args.tap:
         tap = registry.get(args.tap)
         if not tap.is_cloned:
@@ -1982,6 +1985,7 @@ def cmd_lint(argv):
                             hint="run `boost update %s`" % util.shell_arg(tap.name))
         targets, skipped = catalog.lint_targets(
             catalog.load_tap(tap), tap.path, args.names or None)
+        spec_dirs[tap.path] = specrules.clone_dirname(tap.name)
     else:
         names = args.names or []
         path_names = [n for n in names if catalog.is_path_target(n)]
@@ -2029,7 +2033,8 @@ def cmd_lint(argv):
         if args.spec:
             # A real mismatch is a spec error now, so the note goes: it read
             # `boost lint .` as a directory called "".
-            more, warned = specrules.check(sdir, errors)
+            more, warned = specrules.check(sdir, errors,
+                                           spec_dirs.get(sdir))
             errors += more
             notes += warned
         mismatch = None if args.spec else util.name_dir_note(sdir)

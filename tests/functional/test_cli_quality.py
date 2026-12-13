@@ -1374,6 +1374,48 @@ class TestLint:
             "`tags` is not an Agent Skills field — a host that checks the "
             "spec rejects it"]
 
+    def _root_skill_github_tap(self, boost, tmp_path, name_line):
+        """A repo `pdf-tools` whose one skill is its root SKILL.md, held as a
+        GitHub tap is: config names it `owner/pdf-tools` and the clone sits at
+        `repos/owner__pdf-tools`. A local tap is named after its directory,
+        so the tap is moved into that shape by hand."""
+        src = self._authored(tmp_path, "pdf-tools", name_line)
+        git = ["git", "-C", str(src), "-c", "user.name=t",
+               "-c", "user.email=t@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "init"], check=True)
+        boost("tap", src)
+        cfg = config.load()
+        row = next(t for t in cfg["taps"] if t["name"] == "pdf-tools")
+        row["name"] = "owner/pdf-tools"
+        config.save(cfg)
+        (paths.repos_dir() / "pdf-tools").rename(
+            paths.repos_dir() / "owner__pdf-tools")
+        (paths.cache_dir() / "pdf-tools.json").rename(
+            paths.cache_dir() / "owner__pdf-tools.json")
+        return src
+
+    def test_spec_judges_a_root_skill_by_its_repo_not_the_clone_dir(
+            self, boost, sandbox, tmp_path):
+        # `owner__pdf-tools` is boost's directory, not the author's: a plain
+        # `git clone` makes `pdf-tools`, and skills-ref passes the skill there.
+        self._root_skill_github_tap(boost, tmp_path, "name: pdf-tools")
+        doc = json.loads(boost("lint", "--tap", "owner/pdf-tools", "--spec",
+                               "--json").out)
+        assert [(r["name"], r["errors"]) for r in doc["skills"]] == [
+            ("pdf-tools", [])]
+        assert doc["failed"] == 0
+
+    def test_spec_still_fails_a_root_skill_named_unlike_its_repo(
+            self, boost, sandbox, tmp_path):
+        self._root_skill_github_tap(boost, tmp_path, "name: other-name")
+        doc = json.loads(boost("lint", "--tap", "owner/pdf-tools", "--spec",
+                               "--json", expect=1).out)
+        assert [(r["name"], r["errors"]) for r in doc["skills"]] == [
+            ("other-name",
+             ["name 'other-name' must match its directory 'pdf-tools'"])]
+
     def test_spec_reports_one_cause_once(self, boost, sandbox, tmp_path):
         d = tmp_path / "no-desc"
         d.mkdir()

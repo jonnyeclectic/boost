@@ -257,6 +257,18 @@ class TestCheck:
         monkeypatch.chdir(d / "..")
         assert specrules.check(Path("pdf-tools/../pdf-tools")) == ([], [])
 
+    def test_an_explicit_dirname_replaces_the_directory_s_own(self, tmp_path):
+        # A tap's root skill sits in boost's `owner__repo` clone directory,
+        # a name its author never chose; the caller passes the repo's name.
+        d = write_skill(tmp_path, "owner__pdf-tools",
+                        "name: pdf-tools\ndescription: d\n")
+        assert specrules.check(d) == (
+            ["name 'pdf-tools' must match its directory 'owner__pdf-tools'"],
+            [])
+        assert specrules.check(d, dirname="pdf-tools") == ([], [])
+        assert specrules.check(d, dirname="other") == (
+            ["name 'pdf-tools' must match its directory 'other'"], [])
+
     def test_missing_skill_md_is_left_to_lint(self, tmp_path):
         assert specrules.check(tmp_path) == ([], [])
 
@@ -278,3 +290,14 @@ class TestCheck:
     def test_a_newline_in_a_name_is_a_bad_character(self):
         assert name_violations("a\nb") == [
             "name 'a\\nb' may use only a-z, 0-9 and '-', not '\\n'"]
+
+
+class TestCloneDirname:
+    @pytest.mark.parametrize(("tap", "want"), [
+        ("owner/pdf-tools", "pdf-tools"),
+        ("group/sub/pdf-tools", "pdf-tools"),
+        ("pdf-tools", "pdf-tools"),
+    ])
+    def test_is_the_last_segment_of_the_tap_name(self, tap, want):
+        # What `git clone` makes for the repo, not boost's `owner__repo`.
+        assert specrules.clone_dirname(tap) == want
