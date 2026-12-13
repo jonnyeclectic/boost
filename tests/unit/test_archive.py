@@ -571,6 +571,27 @@ class TestExtractSkillPackage:
         # with a name the part checks did not foresee.
         assert archive._outside(dest, parts) is outside
 
+    def test_the_join_check_refuses_what_the_name_checks_let_through(
+            self, monkeypatch):
+        # With the character refusals gone, `pdf/D:evil.md` passes every
+        # check on its parts. Onto a POSIX destination it is kept, so on a
+        # Windows one the join, where the drive replaces the destination, is
+        # the only thing left to refuse it.
+        monkeypatch.setattr(archive, "_NOT_IN_A_NAME", frozenset())
+        skill = zipfile.ZipInfo("pdf/SKILL.md")
+        evil = zipfile.ZipInfo("pdf/D:evil.md")
+        kept = archive._checked_entries([skill, evil], "pdf.skill",
+                                        PurePosixPath("/u/.boost-x"), "-")
+        assert kept == [(skill, ["pdf", "SKILL.md"]),
+                        (evil, ["pdf", "D:evil.md"])]
+        with pytest.raises(BoostError) as e:
+            archive._checked_entries([skill, evil], "pdf.skill",
+                                     PureWindowsPath("C:/u/.boost-x"), "-")
+        assert e.value.message == (
+            "pdf.skill is a skill package, but its entry pdf/D:evil.md is not "
+            "a plain path inside its folder — nothing was extracted")
+        assert e.value.hint is None
+
     @pytest.mark.parametrize("ftype, what", [
         (stat.S_IFLNK, "a symbolic link"),
         (stat.S_IFIFO, "not a regular file or folder"),

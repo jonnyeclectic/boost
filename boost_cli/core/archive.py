@@ -315,12 +315,13 @@ def _checked_entries(entries: list[zipfile.ZipInfo], shown: str, dest: Path,
 
 
 def _outside(dest: PurePath, parts: list[str]) -> bool:
-    """Whether ``parts`` joined onto ``dest`` land anywhere but inside it.
+    """Whether ``parts`` joined onto ``dest`` no longer sit under ``dest``.
 
-    The last word on a path before it is used, after the checks on each
-    part: ``joinpath`` lets an absolute or drive part replace everything
-    before it, so whatever a system makes of a name those checks did not
-    foresee, a path that leaves the extraction is never written.
+    A lexical comparison: it reads no disk and resolves nothing. What it
+    catches is the join itself, where ``joinpath`` lets an absolute part, or
+    one naming another drive, replace everything before it. A ``..`` part
+    still compares as inside and no link is followed; the checks on each
+    entry in :func:`_checked_entries` are what refuse those.
     """
     return not dest.joinpath(*parts).is_relative_to(dest)
 
