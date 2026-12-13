@@ -126,6 +126,30 @@ class TestDistill:
         assert entry["tap"] == "local"
         assert entry["version"] == "1.0.0"
 
+    def test_installed_merge_records_the_store_as_its_source(self, boost, tapped):
+        # Bug: the lock named the boost-gen-* tempdir distill had already
+        # deleted, so `boost reinstall` called the source gone, offered a
+        # `boost import <new path>` there was no path for, and exited 1.
+        boost("distill", "tdd-workflow", "commit-messages", "--name", "merged",
+              "--install")
+        lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+        assert lock["skills"]["merged"]["source_dir"] == str(
+            paths.store_dir() / "merged")
+        r = boost("reinstall", "merged")
+        assert ("merged is kept in the store itself, so there is nothing to "
+                "reinstall it from — skipped") in flat(r.out)
+        assert "is gone" not in r.err
+        r = boost("info", "merged")
+        assert "boost-gen-" not in r.out
+
+    def test_a_replaced_skill_records_the_store_as_its_source(
+            self, boost, installed):
+        boost("distill", "tdd-workflow", "commit-messages", "-o",
+              "brainstorming", "--install")
+        lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+        assert lock["skills"]["brainstorming"]["source_dir"] == str(
+            paths.store_dir() / "brainstorming")
+
     def test_install_replaces_an_existing_unpinned_skill_when_confirmed(
             self, boost, installed):
         # `installed` already put brainstorming on disk from the fixture tap —
@@ -688,6 +712,10 @@ class TestAbsorb:
         r = boost("absorb", "--history", f, "--install", "--yes")
         assert "unrecognized arguments" not in r.err
         assert "replaced absorbed-patterns" in r.out
+        # Generated over a generated skill: still its own source.
+        lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+        assert lock["skills"]["absorbed-patterns"]["source_dir"] == str(
+            paths.store_dir() / "absorbed-patterns")
 
     def test_stdout_journals_too(self, boost, sandbox, tmp_path):
         f = tmp_path / "h.jsonl"

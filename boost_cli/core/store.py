@@ -8148,6 +8148,26 @@ def existing_skill_owner(name: str) -> str | None:
     return existing.get("tap") if existing else None
 
 
+def record_self_sourced(name: str) -> bool:
+    """Record skill ``name``'s store dir as its source. False if no row.
+
+    For a skill whose only copy is the store: ``distill``/``infer``/``absorb
+    --install`` write the generation into a tempdir, install from it, and
+    delete it, so ``install_from_path`` recorded a path that was gone before
+    the command returned. ``boost reinstall`` then called the source missing
+    and offered a ``boost import <new path>`` there was no path for. The
+    store dir is what `boost sync` records for a skill put there by hand,
+    and :func:`integrity.self_sourced` reads it as one: reinstall says there
+    is nothing to reinstall from, and an edit is the skill changing rather
+    than drift from a copy.
+    """
+    sdir = str(skill_store_dir(name))
+
+    def point(row: dict) -> None:
+        row["source_dir"] = sdir
+    return lockfile.update_skill(name, point)
+
+
 def _check_store_removable(name: str) -> None:
     """Refuse a skill uninstall the store directory would stop halfway.
 

@@ -174,6 +174,10 @@ def _install_generated(name: str, text: str, yes: bool = False) -> bool:
         except BoostError as err:
             _save_generated_fallback(name, text, err.message)
             return False
+    # Outside the try: the skill is installed by now, so a failure here must
+    # not be reported as "not installed". The tempdir is gone, so the store
+    # copy is the only one, and the lock says so.
+    store.record_self_sourced(name)
     out.ok("%s %s → %s" % ("replaced" if owner else "installed", name, _tilde(res.dest)))
     if res.linked:
         out.info(out.role("linked into: %s" % ", ".join(res.linked), "muted"))
