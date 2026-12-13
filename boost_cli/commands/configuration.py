@@ -1218,6 +1218,44 @@ def _report_rc_plan(plan, install: bool, shell: str) -> None:
     out.dim("  re-run without --dry-run to apply", wrap=True)
 
 
+def _report_rc_applied(plan, install: bool, shell: str) -> None:
+    """Print what `--install`/`--uninstall` just did to an rc file."""
+    if not plan.changes:
+        out.ok("%s already %s — no change"
+               % (_tilde(plan.path),
+                  "wired for boost completions" if install
+                  else "free of boost completions"))
+        return
+    out.ok("%s boost completions %s %s"
+           % ("wired" if install else "removed",
+              "into" if install else "from", _tilde(plan.path)))
+    if install:
+        out.dim("  restart your shell (or run `exec %s`) to pick it up"
+                % shell, wrap=True)
+
+
+def _warn_bash_login_gap() -> None:
+    """Say so when bash login shells will not read the ~/.bashrc just wired.
+
+    The block still goes in ~/.bashrc, which every non-login bash reads; this
+    is for the login shells macOS terminals open, which read ~/.bash_profile
+    (or ~/.bash_login, or ~/.profile) instead and reach ~/.bashrc only if
+    that file sources it.
+    """
+    gap = complete.bash_login_gap()
+    if gap is None:
+        return
+    where = _tilde(gap.path)
+    out.warn(("%s does not source ~/.bashrc, so bash login shells will not "
+              "load these completions" % where) if gap.exists else
+             ("there is no %s to source ~/.bashrc, so bash login shells (what "
+              "macOS terminals open) will not load these completions" % where),
+             wrap=True)
+    # Four columns in: under the warning's text, which this line completes.
+    out.dim("    to load them there too, run `echo '%s' >> %s`"
+            % (gap.line, where), wrap=True)
+
+
 def _rc_plan_diff(plan) -> list[str]:
     """The +/- lines between a plan's before and after, for the dry run.
 
@@ -1276,20 +1314,13 @@ def cmd_completions(argv) -> int:
                 else complete.plan_uninstall)(detected)
         if args.dry_run:
             _report_rc_plan(plan, install=args.install, shell=detected)
-            return 0
-        complete.apply(plan)
-        if not plan.changes:
-            out.ok("%s already %s — no change"
-                   % (_tilde(plan.path),
-                      "wired for boost completions" if args.install
-                      else "free of boost completions"))
-            return 0
-        out.ok("%s boost completions %s %s"
-               % ("wired" if args.install else "removed",
-                  "into" if args.install else "from", _tilde(plan.path)))
-        if args.install:
-            out.dim("  restart your shell (or run `exec %s`) to pick it up"
-                    % detected, wrap=True)
+        else:
+            complete.apply(plan)
+            _report_rc_applied(plan, install=args.install, shell=detected)
+        # Every install path, the no-op one included: a repeat install is
+        # what someone runs when TAB still does nothing.
+        if args.install and detected == "bash":
+            _warn_bash_login_gap()
         return 0
 
     shell = detected if detected in ("bash", "zsh", "fish") else "bash"

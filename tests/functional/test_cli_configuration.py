@@ -1338,6 +1338,76 @@ class TestCompletionsInstall:
         assert "boost completions" not in (zd / ".zshrc").read_text(
             encoding="utf-8")
 
+    # bash login shells (what macOS terminals open) read ~/.bash_profile,
+    # ~/.bash_login or ~/.profile — the first that exists — and ~/.bashrc only
+    # if that file sources it. boost still writes ~/.bashrc, and says so.
+    _LOGIN_GAP = ("~/.bash_profile does not source ~/.bashrc, so bash login "
+                  "shells will not load these completions")
+    _LOGIN_FIX = ("to load them there too, run `echo '[ -f ~/.bashrc ] && "
+                  ". ~/.bashrc' >> ~/.bash_profile`")
+
+    @staticmethod
+    def _flat(text):
+        return " ".join(text.split())    # the warning wraps to the pane
+
+    def test_bash_warns_when_the_login_file_does_not_source_bashrc(
+            self, boost, sandbox):
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        r = boost("completions", "bash", "--install")
+        flat = self._flat(r.out)
+        assert "✓ wired boost completions into ~/.bashrc" in flat
+        assert "! " + self._LOGIN_GAP in flat
+        assert self._LOGIN_FIX in flat
+        assert (sandbox / ".bash_profile").read_text(encoding="utf-8") == \
+            "export A=1\n", "the warning names the fix; it does not apply it"
+
+    def test_profile_gets_the_line_only_bash_follows(self, boost, sandbox):
+        (sandbox / ".profile").write_text("export A=1\n", encoding="utf-8")
+        flat = self._flat(boost("completions", "bash", "--install").out)
+        assert ("~/.profile does not source ~/.bashrc, so bash login shells "
+                "will not load these completions") in flat
+        assert ("run `echo '[ -n \"$BASH_VERSION\" ] && [ -f ~/.bashrc ] && "
+                ". ~/.bashrc' >> ~/.profile`") in flat
+
+    def test_bash_says_nothing_more_when_the_login_file_sources_it(
+            self, boost, sandbox):
+        (sandbox / ".bash_profile").write_text(
+            "[ -f ~/.bashrc ] && . ~/.bashrc\n", encoding="utf-8")
+        r = boost("completions", "bash", "--install")
+        assert "login shells" not in r.out
+        assert "!" not in r.out
+
+    def test_a_fresh_home_warns_only_where_terminals_open_login_shells(
+            self, boost, sandbox):
+        flat = self._flat(boost("completions", "bash", "--install").out)
+        missing = ("! there is no ~/.bash_profile to source ~/.bashrc, so bash "
+                   "login shells (what macOS terminals open) will not load "
+                   "these completions")
+        assert (missing in flat) == (sys.platform == "darwin"), flat
+        assert (self._LOGIN_FIX in flat) == (sys.platform == "darwin"), flat
+
+    def test_the_dry_run_and_a_repeat_install_warn_too(self, boost, sandbox):
+        # A repeat install is what someone runs when TAB still does nothing.
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        dry = boost("completions", "bash", "--install", "--dry-run")
+        assert self._LOGIN_GAP in self._flat(dry.out)
+        assert not (sandbox / ".bashrc").exists()
+        boost("completions", "bash", "--install")
+        again = self._flat(boost("completions", "bash", "--install").out)
+        assert "already wired for boost completions" in again
+        assert self._LOGIN_GAP in again
+
+    def test_uninstall_and_zsh_do_not_warn(self, boost, sandbox):
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        boost("completions", "bash", "--install")
+        assert "login shells" not in boost("completions", "bash",
+                                           "--uninstall").out
+        assert "login shells" not in boost("completions", "zsh",
+                                           "--install").out
+
     def test_fish_has_no_one_shot_install_yet(self, boost, sandbox):
         r = boost("completions", "fish", "--install", expect=1)
         assert "no one-shot install for fish yet" in r.err

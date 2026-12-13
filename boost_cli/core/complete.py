@@ -766,6 +766,64 @@ def uninstall(shell: str) -> Path:
     return apply(plan_uninstall(shell))
 
 
+# bash as a *login* shell reads the first of these that exists and is readable,
+# and never ~/.bashrc unless that file sources it. macOS terminals open login
+# shells, so there a ~/.bashrc nothing sources is a file no new window reads —
+# and `--install` still writes ~/.bashrc, which every non-login bash does read.
+BASH_LOGIN_FILES = (".bash_profile", ".bash_login", ".profile")
+
+# The line that makes a login shell read ~/.bashrc too. ~/.profile gets it
+# behind a bash check: sh and dash login shells read that file as well, and
+# ~/.bashrc (boost's block included) is bash code.
+SOURCE_BASHRC = "[ -f ~/.bashrc ] && . ~/.bashrc"
+_SOURCE_BASHRC_SH = '[ -n "$BASH_VERSION" ] && ' + SOURCE_BASHRC
+
+
+@dataclass(frozen=True)
+class LoginGap:
+    """A bash login startup file that does not lead to ~/.bashrc.
+
+    ``exists`` is False when there is no login file at all and ``path`` is the
+    one to create (macOS only — see :func:`bash_login_gap`).
+    """
+    path: Path
+    exists: bool
+
+    @property
+    def line(self) -> str:
+        """The line to append to ``path`` so login shells read ~/.bashrc."""
+        return (_SOURCE_BASHRC_SH if self.path.name == ".profile"
+                else SOURCE_BASHRC)
+
+
+def _sources_bashrc(text: str) -> bool:
+    # A mention on any line that is not a comment: every usual spelling
+    # (`. ~/.bashrc`, `source "$HOME/.bashrc"`, an `if [ -f ... ]` block) names
+    # the file, and a commented-out one is the case worth catching.
+    return any(".bashrc" in line for line in text.splitlines()
+               if not line.lstrip().startswith("#"))
+
+
+def bash_login_gap(platform: str | None = None) -> LoginGap | None:
+    """The login file that keeps bash login shells from reading ~/.bashrc.
+
+    None when the first login file bash would read sources ~/.bashrc, or when
+    there is none and ``platform`` (default: this one) is not macOS — Linux
+    terminals open non-login shells, which read ~/.bashrc directly.
+    """
+    home = paths.home()
+    for name in BASH_LOGIN_FILES:
+        path = home / name
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue        # missing or unreadable: bash moves on too
+        return None if _sources_bashrc(text) else LoginGap(path, exists=True)
+    if (platform or sys.platform) == "darwin":
+        return LoginGap(home / BASH_LOGIN_FILES[0], exists=False)
+    return None
+
+
 def detect_shell() -> str:
     """The caller's shell from ``$SHELL``, basename only (e.g. "zsh")."""
     return Path(os.environ.get("SHELL", "")).name

@@ -9,6 +9,7 @@ into ~/.zshrc`` and a shell that never ran the block.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -97,3 +98,149 @@ def test_a_real_zsh_with_zdotdir_registers_the_completion(sandbox, zdotdir,
                          capture_output=True, text=True, env=env,
                          check=False, timeout=60)
     assert "comps=_boost" in res.stdout.splitlines(), (res.stdout, res.stderr)
+
+
+# ---------------------------------------------------------------- bash login
+
+# `boost completions bash --install` still writes ~/.bashrc — which file to
+# write is a product call — but a bash *login* shell reads the first of
+# ~/.bash_profile, ~/.bash_login, ~/.profile that exists, and never ~/.bashrc
+# unless that file sources it. macOS terminals open login shells, so there a
+# fresh HOME reads no ~/.bashrc at all. boost says so rather than letting
+# "✓ wired" stand for a block the next window will not run.
+
+SOURCES = "[ -f ~/.bashrc ] && . ~/.bashrc\n"
+
+
+class TestBashLoginGap:
+    @pytest.mark.parametrize("name", [".bash_profile", ".bash_login",
+                                      ".profile"])
+    def test_a_login_file_that_sources_bashrc_is_no_gap(self, sandbox, name):
+        (sandbox / name).write_text("export A=1\n" + SOURCES, encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") is None
+
+    @pytest.mark.parametrize("name", [".bash_profile", ".bash_login",
+                                      ".profile"])
+    def test_a_login_file_that_does_not_is_named(self, sandbox, name):
+        (sandbox / name).write_text("export A=1\n", encoding="utf-8")
+        assert complete.bash_login_gap(platform="linux") == \
+            complete.LoginGap(path=sandbox / name, exists=True)
+
+    def test_only_the_first_existing_file_counts(self, sandbox):
+        # bash stops at ~/.bash_profile, so a ~/.profile that sources
+        # ~/.bashrc is never read.
+        (sandbox / ".bash_profile").write_text("export A=1\n",
+                                               encoding="utf-8")
+        (sandbox / ".profile").write_text(SOURCES, encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=True)
+
+    def test_bash_login_comes_before_profile(self, sandbox):
+        (sandbox / ".bash_login").write_text(SOURCES, encoding="utf-8")
+        (sandbox / ".profile").write_text("export A=1\n", encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") is None
+
+    def test_a_commented_out_source_line_does_not_count(self, sandbox):
+        (sandbox / ".bash_profile").write_text("  # . ~/.bashrc\n",
+                                               encoding="utf-8")
+        assert complete.bash_login_gap(platform="linux") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=True)
+
+    @pytest.mark.parametrize("line", [
+        'source "$HOME/.bashrc"\n',
+        "if [ -f ~/.bashrc ]; then\n  . ~/.bashrc\nfi\n",
+        "[[ -r ~/.bashrc ]] && source ~/.bashrc  # interactive config\n",
+    ])
+    def test_the_usual_spellings_count(self, sandbox, line):
+        (sandbox / ".bash_profile").write_text(line, encoding="utf-8")
+        assert complete.bash_login_gap(platform="darwin") is None
+
+    def test_none_on_macos_names_the_file_to_create(self, sandbox):
+        assert complete.bash_login_gap(platform="darwin") == \
+            complete.LoginGap(path=sandbox / ".bash_profile", exists=False)
+
+    def test_none_elsewhere_is_no_gap(self, sandbox):
+        # Linux terminals open non-login shells, which read ~/.bashrc.
+        assert complete.bash_login_gap(platform="linux") is None
+
+    def test_the_platform_defaults_to_this_one(self, sandbox):
+        got = complete.bash_login_gap()
+        if sys.platform == "darwin":
+            assert got == complete.LoginGap(sandbox / ".bash_profile", False)
+        else:
+            assert got is None
+
+    @pytest.mark.skipif(sys.platform == "win32"
+                        or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                        reason="needs POSIX permissions, not root")
+    def test_an_unreadable_file_is_skipped_as_bash_skips_it(self, sandbox):
+        first = sandbox / ".bash_profile"
+        first.write_text("export A=1\n", encoding="utf-8")
+        first.chmod(0)
+        (sandbox / ".profile").write_text(SOURCES, encoding="utf-8")
+        try:
+            assert complete.bash_login_gap(platform="darwin") is None
+        finally:
+            first.chmod(0o644)
+
+    @pytest.mark.parametrize("name", [".bash_profile", ".bash_login"])
+    def test_a_bash_only_file_gets_the_plain_line(self, sandbox, name):
+        (sandbox / name).write_text("export A=1\n", encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap is not None
+        assert gap.line == "[ -f ~/.bashrc ] && . ~/.bashrc"
+
+    def test_a_missing_bash_profile_gets_the_plain_line(self, sandbox):
+        gap = complete.bash_login_gap(platform="darwin")
+        assert gap is not None
+        assert gap.line == "[ -f ~/.bashrc ] && . ~/.bashrc"
+
+    def test_profile_gets_a_line_only_bash_follows(self, sandbox):
+        # sh and dash read ~/.profile too, and ~/.bashrc is bash code.
+        (sandbox / ".profile").write_text("export A=1\n", encoding="utf-8")
+        gap = complete.bash_login_gap(platform="linux")
+        assert gap is not None
+        assert gap.line == \
+            '[ -n "$BASH_VERSION" ] && [ -f ~/.bashrc ] && . ~/.bashrc'
+
+
+_BASH = "/bin/bash"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not os.path.exists(_BASH),
+                    reason="needs a POSIX /bin/bash")
+@pytest.mark.parametrize("files", [
+    {},
+    {".bash_profile": "export A=1\n"},
+    {".bash_profile": SOURCES},
+    {".bash_login": SOURCES, ".profile": "export A=1\n"},
+    {".bash_profile": "export A=1\n", ".profile": SOURCES},
+    {".profile": SOURCES},
+    {".profile": "export A=1\n"},
+], ids=["none", "profile-no-source", "profile-sources", "login-sources",
+        "profile-shadows-dot-profile", "dot-profile-sources",
+        "dot-profile-no-source"])
+def test_the_gap_agrees_with_a_real_bash_login_shell(sandbox, tmp_path,
+                                                     files):
+    for name, text in files.items():
+        (sandbox / name).write_text(text, encoding="utf-8")
+    complete.install("bash")
+    _fake_boost(tmp_path / "bin", "bash")
+    env = {"PATH": "%s:/usr/bin:/bin" % (tmp_path / "bin"),
+           "HOME": str(sandbox), "BASH_SILENCE_DEPRECATION_WARNING": "1"}
+
+    def login_shell_loads():
+        res = subprocess.run([_BASH, "-l", "-i", "-c", "complete -p boost"],
+                             capture_output=True, text=True, env=env,
+                             check=False, timeout=60)
+        return "complete -F _boost_complete boost" in res.stdout.splitlines()
+
+    # "darwin": a terminal that opens login shells, which is what this runs.
+    gap = complete.bash_login_gap(platform="darwin")
+    assert (gap is None) == login_shell_loads(), gap
+    if gap is not None:
+        # ...and the line boost tells the user to add is one that works.
+        with gap.path.open("a", encoding="utf-8") as f:
+            f.write(gap.line + "\n")
+        assert login_shell_loads(), gap
+        assert complete.bash_login_gap(platform="darwin") is None
