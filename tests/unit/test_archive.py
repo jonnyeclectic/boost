@@ -504,10 +504,28 @@ class TestExtractSkillPackage:
         dest.mkdir()
         with pytest.raises(BoostError) as e:
             archive.extract_skill_package(src, dest, "pdf.skill")
+        # On Windows zipfile reads a backslash back as `/` (its os.sep), so
+        # `pdf/a\\..` arrives as `pdf/a/..`: refused all the same.
         assert e.value.message == (
             "pdf.skill is a skill package, but its entry %s is not a plain "
-            "path inside its folder — nothing was extracted" % bad)
+            "path inside its folder — nothing was extracted"
+            % bad.replace(os.sep, "/"))
         assert list(dest.iterdir()) == []
+
+    def test_an_ordinary_name_with_spaces_and_punctuation_extracts(
+            self, tmp_path):
+        # The refusals stop at what Windows cannot hold: a space, brackets,
+        # `#&'+,;=@` and non-ASCII letters are all file names everywhere.
+        names = ["My Notes (v2).md", "a#b&c'd+e,f;g=h@i.md", "résumé.md",
+                 "[draft] ~x~.md"]
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL)] + [
+            ("pdf/ref/" + n, n.encode()) for n in names])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        got = archive.extract_skill_package(src, dest, "pdf.skill")
+        assert sorted(p.name for p in (got / "ref").iterdir()) == sorted(names)
+        for n in names:
+            assert (got / "ref" / n).read_bytes() == n.encode()
 
     @pytest.mark.parametrize("code", [0x01, 0x09, 0x1f])
     def test_a_control_character_in_an_entry_refuses_it_all(self, tmp_path,
