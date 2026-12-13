@@ -14,6 +14,7 @@ import contextlib
 import errno
 import html
 import json
+import os
 import re
 import sys
 import unicodedata
@@ -821,6 +822,23 @@ def _safe_join_within(base, rel):
     return candidate
 
 
+def _inside_package_data(path: Path) -> str | None:
+    """``path`` resolved, when it lies inside boost's package data; else None.
+
+    :func:`builtin.shipped_path` already refuses a row that is absolute,
+    climbs with ``..`` or names a drive. This checks the resolved result too,
+    symlinks followed, so a request handler reads nothing outside the package
+    whatever a catalog row maps to. It is written as resolve-then-prefix
+    (``os.path.realpath`` and ``startswith``) because that is the shape
+    CodeQL's path-injection query recognises as a containment check.
+    """
+    root = os.path.realpath(builtin.skills_source_dir().parent)
+    real = os.path.realpath(path)
+    if real.startswith(root + os.sep):
+        return real
+    return None
+
+
 def _valid_link_part(value: str | None) -> bool:
     """False for a ``tap`` or ``path`` no catalogue row can hold.
 
@@ -872,8 +890,10 @@ def skill_text(name: str, tap: str | None = None,
         wheel = builtin.wheel_source(str(e.get("tap") or ""),
                                      str(e.get("skill_md") or ""))
         if wheel is not None:
-            if wheel.is_file():
-                return wheel.read_text(encoding="utf-8", errors="replace")
+            shipped = _inside_package_data(wheel)
+            if shipped is not None and os.path.isfile(shipped):
+                with open(shipped, encoding="utf-8", errors="replace") as fh:
+                    return fh.read()
             continue
         try:
             tap_base = registry.get(e["tap"]).path

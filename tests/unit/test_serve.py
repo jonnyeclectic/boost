@@ -518,6 +518,34 @@ class TestSkillTextTraversal:
                {"tap": "t", "skill_md": "SKILL.md"}])
         assert serve.skill_text("thing") == "good-body"
 
+    def test_a_wheel_read_outside_the_package_is_refused(self, monkeypatch, tmp_path):
+        # boost's own tap is read from package data until something installs
+        # from it. Whatever path a row maps to there, the read stays inside the
+        # package: the request handler never opens a file outside it.
+        store_dir, tap_dir, secret = self._layout(tmp_path)
+        _wire(monkeypatch, store_dir, tap_dir,
+              [{"tap": "boost/builtin", "skill_md": "skills/thing/SKILL.md"}])
+        monkeypatch.setattr(serve.builtin, "wheel_source", lambda tap, rel: secret)
+        assert secret.is_file()
+        assert serve.skill_text("thing") is None
+
+    def test_a_wheel_symlink_out_of_the_package_is_refused(self, monkeypatch, tmp_path):
+        store_dir, tap_dir, secret = self._layout(tmp_path)
+        link = tmp_path / "link.md"
+        os.symlink(secret, link)
+        _wire(monkeypatch, store_dir, tap_dir,
+              [{"tap": "boost/builtin", "skill_md": "skills/thing/SKILL.md"}])
+        monkeypatch.setattr(serve.builtin, "wheel_source", lambda tap, rel: link)
+        assert serve.skill_text("thing") is None
+
+    def test_a_shipped_skill_is_read_from_the_package(self, monkeypatch, tmp_path):
+        store_dir, tap_dir, _secret = self._layout(tmp_path)
+        shipped = serve.builtin.skills_source_dir() / "boost-find-and-install" / "SKILL.md"
+        _wire(monkeypatch, store_dir, tap_dir,
+              [{"tap": "boost/builtin", "skill_md": "skills/boost-find-and-install/SKILL.md"}])
+        monkeypatch.setattr(serve.builtin, "wheel_source", lambda tap, rel: shipped)
+        assert serve.skill_text("thing") == shipped.read_text(encoding="utf-8")
+
     def test_non_string_name_is_refused(self):
         assert serve._validated_skill_name(None) is None
         assert serve._validated_skill_name(b"brainstorming") is None
