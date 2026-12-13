@@ -114,12 +114,22 @@ def git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+class GitTimeout(BoostError):
+    """:func:`run` killed git on its timeout.
+
+    A git that exits on its own, failing or not, releases the locks it took;
+    a killed one cannot, so only this failure can leave a ``.lock`` behind.
+    A type rather than the wording, because a failure's own text can say
+    "timed out after" too: curl's connect timeout does.
+    """
+
+
 def run(args: list[str], cwd: Path | None = None, check: bool = True,
         timeout: int = 300) -> subprocess.CompletedProcess:
     """Run `git *args` with captured text output; return the CompletedProcess.
 
-    Raises BoostError if git is missing, on timeout, or (when `check`)
-    on nonzero exit.
+    Raises BoostError if git is missing, :class:`GitTimeout` on timeout, or
+    (when `check`) BoostError on nonzero exit.
     """
     require_git()
     try:
@@ -129,7 +139,7 @@ def run(args: list[str], cwd: Path | None = None, check: bool = True,
         )
     except subprocess.TimeoutExpired:
         name = _subcommand(args)
-        raise BoostError("git%s timed out after %ds"
+        raise GitTimeout("git%s timed out after %ds"
                          % (" " + name if name else "", timeout)) from None
     if check and proc.returncode != 0:
         name = _subcommand(args)
@@ -920,8 +930,10 @@ def _git_lock_busy(err: BoostError) -> bool:
     """True for git's "Unable to create '...sparse-checkout.lock': File exists".
 
     Only the sparse cone's lock: it is the one :func:`_sparse_add` may remove
-    on its own, under boost's lock on the same cone. Any other lock belongs to
-    whichever git command takes it, and is the user's to remove.
+    when it finds it, under boost's lock on the same cone. Any other lock it
+    finds belongs to whichever git command took it, and is the user's to
+    remove; ``index.lock`` is removed only when :func:`_sparse_add`'s own
+    git was killed holding it.
     """
     lock = git_lock_path(str(err))
     return lock is not None and lock.endswith("sparse-checkout.lock")
@@ -966,14 +978,24 @@ def _sparse_add(repo: Path, patterns: list[str], what: str) -> None:
 
     The cone is re-read inside the lock: the install that held it may have
     just added the very pattern this one is waiting to add.
+
+    The add also takes ``.git/index.lock``, and a git killed on :func:`run`'s
+    timeout — a stalled remote, while it fetches blobs — left it there: every
+    later install from that tap failed on "File exists" until the user
+    removed it. So an ``index.lock`` that was absent before the add is
+    removed when the add times out; one that was there before is another git
+    process's and is left alone, as :func:`unshallow` does with
+    ``shallow.lock``.
     """
     git_lock = repo / ".git" / "info" / "sparse-checkout.lock"
+    index_lock = repo / ".git" / "index.lock"
     with _sparse_guard(repo):
         have = _sparse_list(repo) or set()
         todo = [p for p in patterns if p not in have]
         if not todo:
             return
         argv = [*_RAW_PATHS, "-C", str(repo), "sparse-checkout", "add", *todo]
+        held = index_lock.exists()
         try:
             try:
                 run(argv)
@@ -986,6 +1008,12 @@ def _sparse_add(repo: Path, patterns: list[str], what: str) -> None:
                     git_lock.unlink(missing_ok=True)
                 run(argv)
         except BoostError as e:
+            if isinstance(e, GitTimeout) and not held:
+                # Suppressed: git may have died before taking it, a gitfile
+                # clone's `.git` is no directory, and the timeout is the
+                # error worth reporting.
+                with contextlib.suppress(OSError):
+                    index_lock.unlink()
             # The blobs live in the promisor remote, so this is the one step in
             # an install that can need the network — but say so only when the
             # error is a transport one: a local tap needs none, and blaming
@@ -1351,6 +1379,20 @@ def is_shallow(repo: Path) -> bool:
 #: Seconds :func:`unshallow` waits for history before giving the date up.
 UNSHALLOW_TIMEOUT = 60
 
+#: Clones whose :func:`unshallow` fetch timed out in this invocation.
+_stalled: set[Path] = set()
+
+
+def forget_stalled() -> None:
+    """Start a new invocation for :func:`unshallow`: try every clone again.
+
+    Called once per CLI command (``cli._dispatch``) and once per MCP tool
+    call (``mcp.Registry.call``), as :func:`lockfile.begin_invocation` is.
+    The MCP server is one long process, and without this one timeout would
+    stop that tap being deepened until it restarted, network or no.
+    """
+    _stalled.clear()
+
 
 def unshallow(repo: Path) -> bool:
     """Fetch the rest of a shallow clone's history, still without blobs.
@@ -1371,9 +1413,16 @@ def unshallow(repo: Path) -> bool:
     "Unable to create ... shallow.lock: File exists". So a lock this fetch
     created is removed when it dies; one that was there before is another
     git process's and is left alone.
+
+    Each skill installed asks again, so three skills from one stalled tap
+    waited the timeout three times. A clone whose fetch timed out is False
+    at once for the rest of the invocation (:func:`forget_stalled`); one
+    whose fetch failed fast is tried again, since that costs little.
     """
     if not is_shallow(repo):
         return True
+    if Path(repo) in _stalled:
+        return False
     lock = Path(repo) / ".git" / "shallow.lock"
     held = lock.exists()
     try:
@@ -1383,6 +1432,7 @@ def unshallow(repo: Path) -> bool:
     except BoostError:
         if not held:
             lock.unlink(missing_ok=True)
+        _stalled.add(Path(repo))
         return False
     return proc.returncode == 0 and not is_shallow(repo)
 

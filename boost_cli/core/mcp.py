@@ -97,9 +97,11 @@ class Registry:
         if handler is None:
             return None, False
         refuse_undeclared(name, self._specs[name]["inputSchema"], args)
-        # One tool call is one command to lock history; the server is not.
-        from . import lockfile
+        # One tool call is one command to lock history and to a stalled
+        # tap's fetch; the server is not.
+        from . import gitutil, lockfile
         lockfile.begin_invocation()
+        gitutil.forget_stalled()
         return handler(args)
 
 

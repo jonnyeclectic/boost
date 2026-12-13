@@ -194,6 +194,66 @@ class TestUnshallow:
         assert gitutil.unshallow(clone) is False
         assert lock.exists(), "another git process's lock is not ours to drop"
 
+    def _count(self, monkeypatch, outcome):
+        """Stub `run` to count fetches; each raises or returns ``outcome``."""
+        calls: list = []
+
+        def fake(args, **_k):
+            calls.append(args[1])
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        monkeypatch.setattr(gitutil, "run", fake)
+        return calls
+
+    def test_a_clone_that_timed_out_is_not_waited_on_again(
+            self, tap, tmp_path, monkeypatch):
+        # Measured: three skills from one stalled tap in one install waited
+        # the full timeout three times, once per skill.
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        calls = self._count(monkeypatch, gitutil.GitTimeout(
+            "git fetch timed out after 60s"))
+        assert gitutil.unshallow(clone) is False
+        assert gitutil.unshallow(clone) is False
+        assert gitutil.unshallow(clone) is False
+        assert calls == [str(clone)]
+
+    def test_a_fast_failure_is_tried_again(self, tap, tmp_path, monkeypatch):
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        calls = self._count(monkeypatch, subprocess.CompletedProcess(
+            [], 128, "", "fatal: unable to access"))
+        assert gitutil.unshallow(clone) is False
+        assert gitutil.unshallow(clone) is False
+        assert calls == [str(clone), str(clone)]
+
+    def test_another_clone_still_fetches(self, tap, tmp_path, monkeypatch):
+        stalled = _shallow_clone(tap, tmp_path / "stalled")
+        other = _shallow_clone(tap, tmp_path / "other")
+        calls = self._count(monkeypatch, gitutil.GitTimeout(
+            "git fetch timed out after 60s"))
+        gitutil.unshallow(stalled)
+        assert gitutil.unshallow(other) is False
+        assert calls == [str(stalled), str(other)]
+
+    def test_forgotten_at_the_next_invocation(self, tap, tmp_path, monkeypatch):
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        calls = self._count(monkeypatch, gitutil.GitTimeout(
+            "git fetch timed out after 60s"))
+        gitutil.unshallow(clone)
+        gitutil.forget_stalled()
+        gitutil.unshallow(clone)
+        assert calls == [str(clone), str(clone)]
+
+    def test_a_stalled_clone_deepened_since_is_complete(self, tap, tmp_path,
+                                                        monkeypatch):
+        clone = _shallow_clone(tap, tmp_path / "clone")
+        calls = self._count(monkeypatch, gitutil.GitTimeout(
+            "git fetch timed out after 60s"))
+        gitutil.unshallow(clone)
+        _git("fetch", "-q", "--unshallow", "origin", cwd=clone)
+        assert gitutil.unshallow(clone) is True
+        assert calls == [str(clone)]
+
     def test_the_fetch_stays_blobless(self, tap, tmp_path, monkeypatch):
         clone = _shallow_clone(tap, tmp_path / "clone")
         calls = []
@@ -346,3 +406,29 @@ class TestUnshallowNote:
     def test_a_complete_clone_never_gets_it(self, tap):
         # `fetch --unshallow` fails on a complete repository.
         assert gitutil.unshallow_note(tap, 0, 20) == ""
+
+
+class TestAStallIsForgottenPerInvocation:
+    """A stalled clone is skipped for the rest of one command, not for the
+    life of the process: the MCP server is one long process, and one timeout
+    would otherwise stop that tap being deepened until it restarted."""
+
+    def test_each_cli_command(self, sandbox, monkeypatch, tmp_path):
+        import boost_cli.commands.taps as taps_mod
+        from boost_cli import cli
+        gitutil._stalled.add(tmp_path / "clone")
+        seen = []
+        monkeypatch.setattr(taps_mod, "cmd_taps",
+                            lambda argv: seen.append(set(gitutil._stalled)))
+        assert cli._dispatch("taps", []) == 0
+        assert seen == [set()]
+
+    def test_each_mcp_tool_call(self, sandbox, tmp_path):
+        from boost_cli.core import mcp
+        reg = mcp.Registry()
+        seen = []
+        reg.register("probe", "reads the memo", {"type": "object"},
+                     lambda args: (seen.append(set(gitutil._stalled)), False))
+        gitutil._stalled.add(tmp_path / "clone")
+        reg.call("probe", {})
+        assert seen == [set()]
