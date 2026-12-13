@@ -5678,6 +5678,36 @@ class TestBundlePresentLineState:
             assert _lock()[name]["commit_pin"] == head
 
     @pytest.mark.parametrize("dry", [False, True])
+    def test_a_project_install_leaves_the_user_rows_commit(
+            self, boost, tapped, tmp_path, monkeypatch, dry):
+        # The user row predates the run, so its commit is the one it records,
+        # not the tap's HEAD: a --local line earlier in the file made the
+        # user line read "installed at <HEAD>" with no command, on a row that
+        # `boost pin --commit NAME --global` pins to what the line asks. (A
+        # requirement is not reached this way: one the user scope already
+        # holds is not pulled into the project.)
+        repo = tmp_path / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        boost("install", "brainstorming")
+        clone = paths.repos_dir() / "fixture-tap"
+        old = _head(clone)
+        _git(clone, "commit", "-q", "--allow-empty", "-m", "moved")
+        bf = self._bf(tmp_path, "skill fixture-tap:brainstorming --local",
+                      "skill fixture-tap:brainstorming --commit-pin " + old)
+        r = boost("bundle", "install", *(["--dry-run"] if dry else []), bf)
+        assert ("bf:2: brainstorming: Boostfile commit-pins %s, installed "
+                "copy is not commit-pinned — kept as installed (`boost pin "
+                "--commit brainstorming --global`)" % old[:12]) in _flat(r.out)
+        assert "installed at" not in _flat(r.out)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "%s 1 skill, 1 differs from the Boostfile"
+            % ("would install" if dry else "Installed"))
+        if not dry:
+            boost("pin", "--commit", "brainstorming", "--global")
+            assert _lock()["brainstorming"]["commit_pin"] == old
+
+    @pytest.mark.parametrize("dry", [False, True])
     def test_a_repeated_line_is_held_against_what_the_first_wrote(
             self, boost, tapped, tmp_path, dry):
         line = "skill fixture-tap:brainstorming --pin --tag team"
