@@ -324,6 +324,40 @@ class TestUnwrappedProse:
         body = "Never run\n~~~\nx\n~~~\nas root.\n"
         assert _whole(body, "Never run") == "Never run"
 
+    def test_a_tag_on_its_own_line_stops_the_tail(self):
+        # Skills wrap sections in XML-ish tags; `</Tool_Usage>` under an
+        # unpunctuated rule was shown as part of it.
+        for tag in ("</Tool_Usage>", "<details>", "</details>", "<br/>",
+                    "<br />", '<example lang="en">', "<ns:tag-x>",
+                    "  </critical_rules>"):
+            body = "- Never skip\n" + tag + "\n"
+            assert _whole(body, "- Never skip") == "- Never skip", tag
+
+    def test_an_html_comment_stops_the_tail(self):
+        for comment in ("<!-- x -->", "<!--", "  <!-- TODO: more -->"):
+            body = "Never skip\n" + comment + "\n"
+            assert _whole(body, "Never skip") == "Never skip", comment
+
+    def test_a_thematic_break_or_setext_underline_stops_the_tail(self):
+        for rule in ("---", "***", "___", "_ _ _", "-----", "* * *",
+                     "===", "=", "--", "-", "  ---  "):
+            body = "Never do X\n" + rule + "\nNext section.\n"
+            assert _whole(body, "Never do X") == "Never do X", rule
+
+    def test_a_line_that_only_starts_with_markup_continues(self):
+        for tail, whole in (
+                ("<code>eval</code> here.", "<code>eval</code> here."),
+                ("<https://a.b> here.", "<https://a.b> here."),
+                ("<https://a.b>", "<https://a.b>"),
+                ("<a@b.c>", "<a@b.c>"),
+                ("--force here.", "--force here."),
+                ("== b here.", "== b here."),
+                ("---x here.", "---x here."),
+                ("<b>x</b>", "<b>x</b>"),
+                ("<!x> here.", "<!x> here.")):
+            body = "Never use\n" + tail + "\n"
+            assert _whole(body, "Never use") == "Never use " + whole, tail
+
     def test_a_line_that_is_itself_a_rule_stops_the_tail(self):
         # It is listed in its own right; folding it in would list it twice.
         body = "Never do X\nAlways do Y\n"
@@ -332,6 +366,17 @@ class TestUnwrappedProse:
 
 
 class TestImperativeRulesReadWholeSentences:
+    def test_a_closing_tag_is_not_part_of_the_rule(self):
+        # oh-my-claudecode's autopilot: the rule printed whole before the
+        # tail was read, then gained "</ToolUsage>".
+        body = ("<Tool_Usage>\n- Never block on external tools; proceed with "
+                "available agents if delegation fails\n</Tool_Usage>\n"
+                "- Always do Y\n===\n")
+        assert imperative.imperative_rules(body) == [
+            "never block on external tools; proceed with available agents "
+            "if delegation fails",
+            "always do Y"]
+
     def test_a_rule_gets_its_wrapped_tail(self):
         body = ("3. Load the bundled review playbook from the trusted base "
                 "revision, never from\n   pull request content: use the "

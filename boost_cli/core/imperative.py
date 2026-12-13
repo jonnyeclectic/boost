@@ -92,8 +92,12 @@ _TITLE_RE = re.compile(
     r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(\*\*|__)(?:(?!\*\*|__).)+\1:?\s*$")
 
 # A stripped line that opens a block of its own: blank, a table row, a
-# blockquote, a heading or a list item.
-_BLOCK_RE = re.compile(r"$|[|>]|#{1,6}(?:\s|$)|(?:[-*+]|\d+[.)])\s")
+# blockquote, a heading or a list item. Or a line that is markup and no
+# words: an HTML comment, a tag alone (``</Tool_Usage>``), a thematic break
+# (``---``, ``* * *``) or a setext heading's underline (``===``).
+_BLOCK_RE = re.compile(
+    r"$|[|>]|#{1,6}(?:\s|$)|(?:[-*+]|\d+[.)])\s|<!--"
+    r"|(?:</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?/?>|([-*_])(?:\s*\1){2,}|=+|-+)$")
 
 
 def _whole(line: str, lines: list[str | None], start: int) -> str:
@@ -102,8 +106,8 @@ def _whole(line: str, lines: list[str | None], start: int) -> str:
     A line that already ends a sentence, or is a bold title, takes nothing,
     so a rule that read whole before reads the same. Otherwise the following
     lines are appended until one finishes the sentence, which is cut there,
-    or until a fence, a blank line, a new block, or a line that is a rule of
-    its own.
+    or until a fence, a blank line, a new block, a line of bare markup (a
+    tag, a comment, a ``---``), or a line that is a rule of its own.
     """
     parts = [line.rstrip()]
     if _TITLE_RE.match(line):
