@@ -116,6 +116,22 @@ class TestRejectedRepliesAreReported:
         r = boost("chat", "brainstorming ideas")
         assert "AI" in r.err and "heuristic fallback" in r.err
 
+    def test_json_reports_a_failed_ai_call_on_stderr_only(
+            self, boost, tapped, monkeypatch):
+        # Bug: `chat --json` printed the same bytes, and nothing on stderr,
+        # whether no AI was configured or a backend was tried and failed.
+        # stdout stays exactly the deliberate extractive answer.
+        from boost_cli.core import ai
+        no_ai = boost("chat", "--json", "brainstorming ideas")
+        assert no_ai.err == ""
+        monkeypatch.setattr(ai, "available", lambda: True)
+        monkeypatch.setattr(ai, "ask", lambda *a, **kw: None)
+        human = boost("chat", "brainstorming ideas")
+        r = boost("chat", "--json", "brainstorming ideas")
+        assert r.out == no_ai.out
+        assert "heuristic fallback" in r.err
+        assert r.err == human.err
+
 
 class TestLimit:
     def test_limit_bounds_the_candidates(self, boost, tapped):

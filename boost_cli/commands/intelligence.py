@@ -1581,6 +1581,11 @@ def cmd_chat(argv: list[str]) -> int:
             "grounded": reply.grounded,
             "skills": chat_engine.citations(reply.skills),
         }))
+        if reply.ai_failed:
+            # What _print_reply says, on stderr so stdout stays the JSON. A
+            # backend tried and failed otherwise gave the same bytes as one
+            # never configured, and a script could not tell them apart.
+            out.warn(ai.fallback_note(), wrap=True, stream=sys.stderr)
         return 0
 
     if question:
