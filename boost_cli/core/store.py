@@ -8008,7 +8008,8 @@ def install_from_path(src_dir: Path, name: str | None = None,
                       tap_label: str = "local",
                       only_agents: list[str] | None = None,
                       force: bool = False,
-                      remote: RemoteSource | None = None) -> InstallResult:
+                      remote: RemoteSource | None = None, *,
+                      package: Path | None = None) -> InstallResult:
     """Install directly from a local directory (used by `boost import`).
 
     ``remote`` names the clone ``src_dir`` sits in when the import came from a
@@ -8016,6 +8017,13 @@ def install_from_path(src_dir: Path, name: str | None = None,
     repo, never the temporary clone. Without it the directory is recorded
     absolute, so a relative ``boost import ./x`` can be reinstalled from
     anywhere rather than only from the directory it was imported in.
+
+    ``package`` names the skill package file ``src_dir`` was extracted from
+    (``archive.extracted_package``), a directory deleted when the import
+    returns. Recording it would leave a row `reinstall` calls "gone — moved
+    it?" with no way to follow the hint, so the row records the store copy
+    instead, the shape `boost sync` writes for a skill with no other copy
+    (``integrity.self_sourced``); the journal names the package file.
 
     Enforces the same pin, policy and capability gates as ``install``. It used
     to enforce none of them, so every local path in — ``import``, ``create
@@ -8106,6 +8114,7 @@ def install_from_path(src_dir: Path, name: str | None = None,
         "version": str(meta.get("version") or "0.0.0"),
         "tap": tap_label,
         "source_dir": (repo_path(remote, src_dir) if remote
+                       else str(dest) if package
                        else str(src_dir.absolute())),
         "source_url": remote.url if remote else "",
         "commit": remote.commit if remote else "",
@@ -8127,7 +8136,8 @@ def install_from_path(src_dir: Path, name: str | None = None,
         **({"refused_agents": refused} if (refused := unrecorded_agents(name, res))
            else {}),
     })
-    journal.log("import", name, source=remote.url if remote else str(src_dir))
+    journal.log("import", name, source=remote.url if remote
+                else str(package or src_dir))
     return res
 
 

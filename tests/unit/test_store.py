@@ -1421,6 +1421,35 @@ class TestImportProvenance:
         ev = journal.events(1)[0]
         assert (ev["action"], ev["source"]) == ("import", self.URL)
 
+    # ── install_from_path(package=...) ───────────────────────────────────
+    def test_a_package_import_records_the_store_copy_as_its_source(
+            self, sandbox, tmp_path):
+        # The extraction is deleted when the import returns; recording it
+        # left a row reinstall called "gone — moved it?" forever.
+        pkg = tmp_path / "alpha.skill"
+        src = self._skill(tmp_path / ".boost-x1y2z3w4", "alpha")
+        store.install_from_path(src, package=pkg)
+        e = lockfile.get_skill("alpha")
+        assert (e["tap"], e["source_dir"], e["source_url"], e["commit"]) == (
+            "local", str(store.skill_store_dir("alpha")), "", "")
+        assert integrity.self_sourced("alpha", e)
+        assert store.only_copy("alpha", e)
+
+    def test_the_journal_names_the_package_file(self, sandbox, tmp_path):
+        pkg = tmp_path / "alpha.skill"
+        store.install_from_path(self._skill(tmp_path / "x", "alpha"),
+                                package=pkg)
+        ev = journal.events(1)[0]
+        assert (ev["action"], ev["subject"], ev["source"]) == (
+            "import", "alpha", str(pkg))
+
+    def test_a_package_import_under_another_name_records_that_store_dir(
+            self, sandbox, tmp_path):
+        store.install_from_path(self._skill(tmp_path / "x", "alpha"),
+                                name="beta", package=tmp_path / "a.skill")
+        assert lockfile.get_skill("beta")["source_dir"] == str(
+            store.skill_store_dir("beta"))
+
     # ── replaced_tap ─────────────────────────────────────────────────────
     def test_replacing_a_tap_install_reports_the_tap_it_lost(self, sandbox, tmp_path):
         store.install_from_path(self._skill(tmp_path / "a"), tap_label="acme/repo")

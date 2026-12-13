@@ -3742,7 +3742,8 @@ def cmd_import(argv: list[str]) -> int:
         prog="boost import",
         description="Import skills from a GitHub URL or local path")
     ap.add_argument("source", type=util.nonempty_str, metavar="URL_OR_PATH",
-                    help="git URL (http(s)://, git@, ssh://) or a local directory")
+                    help="git URL (http(s)://, git@, ssh://), a local directory, "
+                         "or a .skill/.zip skill package")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--name", type=util.nonempty_str, metavar="N",
                        help="skill to pick when several are found (or a rename)")
@@ -3761,7 +3762,14 @@ def cmd_import(argv: list[str]) -> int:
     # A `file://` URL of this machine is its directory, as `boost tap` reads it.
     root = registry.local_path(args.source)
     if root.is_file():
-        raise _import_file_error(root, args.source)
+        if archive.skill_package(root) is None:
+            raise _import_file_error(root, args.source)
+        # A .skill/.zip skill package: one skill folder, extracted for the
+        # length of the import and recorded as the store copy.
+        with archive.extracted_package(root, args.source) as skill_dir:
+            return _import_root(skill_dir, args.name, args.all, only,
+                                args.source, package=root.absolute(),
+                                yes=args.yes)
     if not root.is_dir():
         raise BoostError("no such directory: %s" % args.source,
                         hint="pass a local path or a git URL")
@@ -3775,18 +3783,21 @@ def _import_file_error(path: Path, shown: str) -> BoostError:
     It said "no such directory" for a file that exists. An archive `boost
     export` wrote is named as one, with both ways back in: its Boostfile
     reinstalls each skill from its tap, an import records them as local. A
-    skill package (:func:`archive.skill_package`) is named as one too, with
-    the unzip and the import of the folder it holds.
+    skill package imports without reaching here; a zip that holds a skill in
+    any other shape (:func:`archive.skill_zip_tops`) names what it holds and
+    the unzip that makes it a directory import.
     """
     fmt = archive.export_archive_format(path)
-    folder = archive.skill_package(path) if fmt is None else None
-    if folder is not None:
+    tops = archive.skill_zip_tops(path) if fmt is None else None
+    if tops:
+        held = ", ".join(out.plain(t) for t in tops[:4])
+        if len(tops) > 4:
+            held += " and %d more" % (len(tops) - 4)
         return BoostError(
-            "%s is a skill package — boost import takes a directory or a git "
-            "URL" % shown,
-            hint="extract it (`%s`), then `boost import %s`"
-                 % (archive.extract_command(str(path), "zip"),
-                    util.shell_arg("DIR/" + folder)))
+            "%s is not a skill package — it holds %s at its top, not one "
+            "folder with SKILL.md directly in it" % (shown, held),
+            hint="extract it (`%s`), then `boost import DIR`"
+                 % archive.extract_command(str(path), "zip"))
     if fmt is None:
         return BoostError("%s is a file, not a directory" % shown,
                           hint="pass the skill's directory or a git URL")
@@ -3824,7 +3835,7 @@ def _warn_import(res: store.InstallResult, narrowed: bool) -> None:
 def _import_root(root: Path, name: str | None, do_all: bool,
                  only: list[str] | None, display: str,
                  remote: store.RemoteSource | None = None,
-                 yes: bool = False) -> int:
+                 yes: bool = False, package: Path | None = None) -> int:
     def replacing(dirs: list[tuple[Path, str | None]]) -> bool:
         """Ask before an import overwrites a skill that has no other copy."""
         only_copies = [n for d, r in dirs
@@ -3846,7 +3857,7 @@ def _import_root(root: Path, name: str | None, do_all: bool,
         if not replacing([(skill_dir, rename)]):
             return 1
         res = store.install_from_path(skill_dir, name=rename, only_agents=only,
-                                      remote=remote)
+                                      remote=remote, package=package)
         _report_result(res)
         _warn_import(res, only is not None)
         out.info("Imported %s; quality score %d/100" % (res.name, res.score))
@@ -3917,7 +3928,7 @@ def _import_root(root: Path, name: str | None, do_all: bool,
             try:
                 res = store.install_from_path(dir_of(e), name=rename,
                                               only_agents=only,
-                                              remote=remote)
+                                              remote=remote, package=package)
             except BoostError as err:
                 out.warn("%s: %s" % (e["name"], err.message))
                 refused += 1

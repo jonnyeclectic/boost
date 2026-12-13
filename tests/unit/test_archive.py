@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import stat
 import sys
 import tarfile
@@ -15,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from boost_cli.core import archive, util
+from boost_cli.core import archive, paths, util
+from boost_cli.errors import BoostError
 
 
 class TestResolveExportFormat:
@@ -349,3 +351,340 @@ class TestSkillPackage:
         got, stalled = _within(lambda: archive.skill_package(fifo), fifo)
         assert not stalled, "skill_package opened the FIFO"
         assert got is None
+
+
+def _pkg(path, members):
+    """A zip of ``members``: ``(name, data)`` or ``(name, data, mode)``.
+
+    ``mode`` is the full st_mode stored in the entry, as zip(1) and
+    package_skill.py store it; a name ending in ``/`` is a directory entry.
+    """
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data, *mode in members:
+            zi = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            if mode:
+                zi.external_attr = mode[0] << 16
+            zf.writestr(zi, data)
+    return path
+
+
+def _patch_central(path, offset, value, size):
+    """Overwrite a field of the first central-directory header of ``path``."""
+    raw = bytearray(path.read_bytes())
+    at = raw.index(b"PK\x01\x02") + offset
+    raw[at:at + size] = value.to_bytes(size, "little")
+    path.write_bytes(bytes(raw))
+    return path
+
+
+_SKILL = b"---\nname: pdf\ndescription: Use when testing.\n---\n\n# pdf\n"
+
+
+class TestSkillZipTops:
+    """What a zip that holds a skill, but not as a package, holds at its top."""
+
+    def test_several_skill_folders_are_listed_sorted(self, tmp_path):
+        p = _zip(tmp_path / "x.zip", ["pdf/SKILL.md", "docx/SKILL.md",
+                                      "__MACOSX/pdf/._SKILL.md"])
+        assert archive.skill_zip_tops(p) == ["docx", "pdf"]
+
+    def test_a_skill_with_no_folder_around_it(self, tmp_path):
+        p = _zip(tmp_path / "x.zip", ["SKILL.md", "ref/a.md", "ref/b.md"])
+        assert archive.skill_zip_tops(p) == ["SKILL.md", "ref"]
+
+    def test_a_repo_with_skills_deeper_down(self, tmp_path):
+        p = _zip(tmp_path / "x.zip", ["repo-main/README.md",
+                                      "repo-main/skills/pdf/SKILL.md"])
+        assert archive.skill_zip_tops(p) == ["repo-main"]
+
+    @pytest.mark.parametrize("members", [
+        ["pdf/SKILL.md", "pdf/ref.md"],             # a package: it imports
+        ["docs/README.md", "notes/NOT-SKILL.md"],   # no SKILL.md anywhere
+        ["docs/SKILL.md.bak", "x/SKILL.mdx"],
+        [],
+    ])
+    def test_anything_else_is_none(self, tmp_path, members):
+        assert archive.skill_zip_tops(_zip(tmp_path / "x.zip", members)) is None
+
+    def test_a_non_zip_is_none(self, tmp_path):
+        p = _tar(tmp_path / "x.tar.gz", ["a/SKILL.md", "b/SKILL.md"])
+        assert archive.skill_zip_tops(p) is None
+        assert archive.skill_zip_tops(tmp_path / "gone.zip") is None
+
+
+class TestExtractSkillPackage:
+    """Extraction refuses before it writes, and writes only what it checked."""
+
+    def test_the_folder_is_extracted_and_returned(self, tmp_path):
+        # The deep entry first: package_skill.py writes no directory
+        # entries, so each file's parents are made as it is written.
+        src = _pkg(tmp_path / "pdf.skill", [
+            ("pdf/ref/deep/forms.md", b"forms\n"),
+            ("pdf/SKILL.md", _SKILL),
+            ("pdf/ref/deep/more.md", b"more\n"),
+            ("__MACOSX/pdf/._SKILL.md", b"fork"),
+        ])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        got = archive.extract_skill_package(src, dest, "pdf.skill")
+        assert got == dest / "pdf"
+        assert (got / "SKILL.md").read_bytes() == _SKILL
+        assert (got / "ref" / "deep" / "forms.md").read_bytes() == b"forms\n"
+        assert (got / "ref" / "deep" / "more.md").read_bytes() == b"more\n"
+        # Finder's forks are not part of the skill.
+        assert sorted(p.name for p in dest.iterdir()) == ["pdf"]
+
+    def test_directory_entries_are_made_as_directories(self, tmp_path):
+        # zip(1) stores a directory's mode with its type bits; a writer that
+        # stores none leaves them zero. Both are directories.
+        src = _pkg(tmp_path / "pdf.zip", [
+            ("pdf/", b"", stat.S_IFDIR | 0o755), ("pdf/SKILL.md", _SKILL),
+            ("pdf/assets/", b""),
+        ])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        archive.extract_skill_package(src, dest, "pdf.zip")
+        assert (dest / "pdf" / "assets").is_dir()
+        assert sorted(p.name for p in (dest / "pdf").iterdir()) == [
+            "SKILL.md", "assets"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+    def test_an_executable_keeps_its_exec_bit_and_nothing_else_gains_one(
+            self, tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [
+            ("pdf/SKILL.md", _SKILL, stat.S_IFREG | 0o644),
+            ("pdf/run.sh", b"#!/bin/sh\n", stat.S_IFREG | 0o755),
+            ("pdf/setuid", b"x", stat.S_IFREG | 0o4777),
+            ("pdf/shared", b"x", stat.S_IFREG | 0o666),
+            ("pdf/group-x", b"x", stat.S_IFREG | 0o650),
+            ("pdf/plain", b"x"),          # no Unix mode stored at all
+        ])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        got = archive.extract_skill_package(src, dest, "pdf.skill")
+        modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in got.iterdir()}
+        assert modes == {"SKILL.md": 0o644, "run.sh": 0o755,
+                         "setuid": 0o755, "shared": 0o644, "group-x": 0o755,
+                         "plain": 0o644}
+
+    def test_a_second_entry_of_the_same_name_is_refused_not_written_over(
+            self, tmp_path):
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            src = _pkg(tmp_path / "pdf.skill", [
+                ("pdf/SKILL.md", _SKILL), ("pdf/SKILL.md", b"replaced\n")])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message.startswith("cannot extract pdf.skill: ")
+        assert (dest / "pdf" / "SKILL.md").read_bytes() == _SKILL
+
+    def test_a_file_that_is_not_a_package_is_refused(self, tmp_path):
+        src = _pkg(tmp_path / "two.zip", [("a/SKILL.md", _SKILL),
+                                          ("b/SKILL.md", _SKILL)])
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, tmp_path, "two.zip")
+        assert e.value.message == "two.zip is not a skill package"
+
+    @pytest.mark.parametrize("bad", [
+        "pdf/../../evil.md", "pdf/../pdf2/x.md", "pdf/./x.md", "pdf//x.md",
+        "pdf/a\\..\\..\\x.md", "pdf/..",
+    ])
+    def test_an_entry_that_is_not_a_plain_path_refuses_it_all(self, tmp_path,
+                                                             bad):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL),
+                                            (bad, b"x")])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message == (
+            "pdf.skill is a skill package, but its entry %s is not a plain "
+            "path inside its folder — nothing was extracted" % bad)
+        assert list(dest.iterdir()) == []
+
+    @pytest.mark.parametrize("ftype, what", [
+        (stat.S_IFLNK, "a symbolic link"),
+        (stat.S_IFIFO, "not a regular file or folder"),
+        (stat.S_IFCHR, "not a regular file or folder"),
+    ])
+    def test_a_link_or_device_entry_refuses_it_all(self, tmp_path, ftype,
+                                                   what):
+        src = _pkg(tmp_path / "pdf.skill", [
+            ("pdf/SKILL.md", _SKILL),
+            ("pdf/key", b"/Users/someone/.ssh/id_ed25519", ftype | 0o777),
+        ])
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message == (
+            "pdf.skill is a skill package, but its entry pdf/key is %s — "
+            "nothing was extracted" % what)
+        assert list(dest.iterdir()) == []
+
+    def test_the_entry_cap_holds_at_n_and_refuses_n_plus_one(
+            self, tmp_path, monkeypatch):
+        monkeypatch.setattr(archive, "MAX_PACKAGE_ENTRIES", 3)
+        ok = _pkg(tmp_path / "ok.skill", [
+            ("pdf/SKILL.md", _SKILL), ("pdf/a", b"a"),
+            ("__MACOSX/pdf/._a", b"f")])          # forks count: they are read
+        dest = tmp_path / "ok"
+        dest.mkdir()
+        archive.extract_skill_package(ok, dest, "ok.skill")
+        big = _pkg(tmp_path / "big.skill", [
+            ("pdf/SKILL.md", _SKILL), ("pdf/a", b"a"), ("pdf/b", b"b"),
+            ("__MACOSX/pdf/._a", b"f")])
+        out = tmp_path / "big"
+        out.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(big, out, "big.skill")
+        assert e.value.message == (
+            "big.skill is a skill package of 4 entries, over the 3 boost "
+            "extracts — nothing was extracted")
+        assert e.value.hint == (
+            "if you trust it, extract it yourself (`unzip big.skill -d DIR`), "
+            "then `boost import DIR/pdf`")
+        assert list(out.iterdir()) == []
+
+    def test_the_size_cap_holds_at_n_and_refuses_n_plus_one(
+            self, tmp_path, monkeypatch):
+        size = len(_SKILL) + 4
+        monkeypatch.setattr(archive, "MAX_PACKAGE_BYTES", size)
+        ok = _pkg(tmp_path / "ok.skill", [("pdf/SKILL.md", _SKILL),
+                                          ("pdf/a", b"abcd")])
+        dest = tmp_path / "ok"
+        dest.mkdir()
+        archive.extract_skill_package(ok, dest, "ok.skill")
+        big = _pkg(tmp_path / "big.skill", [("pdf/SKILL.md", _SKILL),
+                                            ("pdf/a", b"abcde")])
+        out = tmp_path / "big"
+        out.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(big, out, "big.skill")
+        assert e.value.message == (
+            "big.skill is a skill package of %s unpacked, over the %s boost "
+            "extracts — nothing was extracted"
+            % (util.human_size(size + 1), util.human_size(size)))
+        assert "`unzip big.skill -d DIR`" in e.value.hint
+        assert list(out.iterdir()) == []
+
+    def test_a_size_the_archive_understates_is_never_exceeded(self, tmp_path):
+        # The cap reads the sizes the archive declares. zipfile never yields
+        # more than that from an entry, and a stream longer than it declared
+        # fails its checksum, so the lie is refused rather than written.
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL * 50)])
+        _patch_central(src, 24, 10, 4)          # uncompressed size: 10 bytes
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message.startswith("cannot extract pdf.skill: ")
+        assert e.value.hint == (
+            "download it again; if it still fails, extract it yourself "
+            "(`unzip pdf.skill -d DIR`), then `boost import DIR/pdf`")
+        written = dest / "pdf" / "SKILL.md"
+        assert not written.exists() or written.stat().st_size <= 10
+
+    def test_an_encrypted_entry_is_refused_before_anything_is_written(
+            self, tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL),
+                                            ("pdf/b", b"b")])
+        _patch_central(src, 8, 0x1, 2)          # general-purpose bit 0
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message == (
+            "pdf.skill is a skill package, but its entry pdf/SKILL.md is "
+            "encrypted — nothing was extracted")
+        assert e.value.hint == (
+            "boost takes no passwords: extract it yourself (`unzip pdf.skill "
+            "-d DIR`), then `boost import DIR/pdf`")
+        assert list(dest.iterdir()) == []
+
+    def test_a_file_that_is_no_zip_at_all_says_to_download_it_again(
+            self, tmp_path):
+        src = tmp_path / "pdf.skill"
+        src.write_text("not a zip\n", encoding="utf-8")
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, tmp_path, "pdf.skill")
+        assert e.value.message == (
+            "cannot extract pdf.skill: File is not a zip file")
+        # No folder was read, so there is no `boost import DIR/<folder>`.
+        assert e.value.hint == "download it again"
+
+    def test_an_unsupported_compression_is_an_error_not_a_crash(self,
+                                                                 tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL)])
+        _patch_central(src, 10, 99, 2)          # compression method 99
+        dest = tmp_path / "out"
+        dest.mkdir()
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, dest, "pdf.skill")
+        assert e.value.message.startswith("cannot extract pdf.skill: ")
+
+    def test_a_path_in_the_messages_is_quoted_for_the_shell(self, tmp_path,
+                                                           monkeypatch):
+        monkeypatch.setattr(archive, "MAX_PACKAGE_ENTRIES", 1)
+        src = _pkg(tmp_path / "my pdf.skill", [("my pdf/SKILL.md", _SKILL),
+                                               ("my pdf/a", b"a")])
+        with pytest.raises(BoostError) as e:
+            archive.extract_skill_package(src, tmp_path, "my pdf.skill")
+        assert e.value.hint == (
+            "if you trust it, extract it yourself (`unzip %s -d DIR`), then "
+            "`boost import %s`" % (util.shell_arg("my pdf.skill"),
+                                    util.shell_arg("DIR/my pdf")))
+
+
+class TestExtractedPackage:
+    """The temporary home of an extraction: in the store, gone afterwards."""
+
+    def test_it_lives_in_the_store_as_a_staging_dir_and_is_removed(
+            self, sandbox, tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL)])
+        with archive.extracted_package(src, "pdf.skill") as got:
+            assert got.name == "pdf"
+            assert (got / "SKILL.md").read_bytes() == _SKILL
+            # `.boost-` + tempfile's 8-char token: the name
+            # store.stale_temps sweeps if a killed import leaves it.
+            assert got.parent.parent == paths.store_dir()
+            assert re.fullmatch(r"\.boost-[a-z0-9_]{8}", got.parent.name)
+        assert not got.parent.exists()
+        assert list(paths.store_dir().iterdir()) == []
+
+    def test_it_is_removed_when_the_block_raises(self, sandbox, tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL)])
+        with pytest.raises(RuntimeError), \
+                archive.extracted_package(src, "pdf.skill") as got:
+            raise RuntimeError("install refused")
+        assert not got.parent.exists()
+
+    def test_it_is_removed_when_extraction_refuses(self, sandbox, tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL),
+                                            ("pdf/../x", b"x")])
+        with pytest.raises(BoostError), \
+                archive.extracted_package(src, "pdf.skill"):
+            pass
+        assert list(paths.store_dir().iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0,
+                        reason="POSIX permissions; root ignores them")
+    def test_an_unwritable_store_is_a_boost_error(self, sandbox, tmp_path):
+        src = _pkg(tmp_path / "pdf.skill", [("pdf/SKILL.md", _SKILL)])
+        store = paths.store_dir()
+        store.mkdir(parents=True)
+        store.chmod(0o500)
+        try:
+            with pytest.raises(BoostError) as e, \
+                    archive.extracted_package(src, "pdf.skill"):
+                pass
+        finally:
+            store.chmod(0o700)
+        assert e.value.message == (
+            "cannot extract pdf.skill into %s (Permission denied): %s is not "
+            "writable" % (paths.tilde(store), paths.tilde(store)))
+        assert e.value.hint == "run `%s`, then re-run" % paths.chmod_command(
+            store)
+        assert list(store.iterdir()) == []

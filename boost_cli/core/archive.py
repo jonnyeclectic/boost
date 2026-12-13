@@ -5,19 +5,26 @@ import` is handed.
 
 Kept out of commands/pkg.py (thin CLI glue) so the mutation gate, which only
 targets boost_cli/core, covers the format-inference and member-normalization
-logic `boost export` depends on, and the sniffing that tells `boost import`
-what kind of file it was given.
+logic `boost export` depends on, the sniffing that tells `boost import` what
+kind of file it was given, and the guarded extraction of a skill package.
 """
 from __future__ import annotations
 
+import contextlib
 import io
+import os
+import shutil
 import stat
 import tarfile
+import tempfile
 import zipfile
+import zlib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
-from . import util
+from ..errors import BoostError
+from . import output, paths, util
 
 #: The manifest `boost export` writes first into every archive.
 BOOSTFILE = "Boostfile"
@@ -149,6 +156,18 @@ def _archive_format(f: IO[bytes]) -> str | None:
 FINDER_FORKS = "__MACOSX/"
 
 
+#: Caps on what `boost import` extracts from a skill package, so a hostile
+#: one cannot exhaust the disk. Generous against real skills — a package is
+#: one skill folder, typically tens of files and well under a megabyte — and
+#: monkeypatched low in the tests, because a limit nothing reaches is a limit
+#: nothing has tested. Entries count Finder's forks too: they are read.
+MAX_PACKAGE_ENTRIES = 5000
+MAX_PACKAGE_BYTES = 256 * 1024 * 1024
+
+#: General-purpose flag bit 0: the entry is encrypted.
+_ENCRYPTED = 0x1
+
+
 def skill_package(src: Path) -> str | None:
     """The folder a skill package at ``src`` holds, or None if it is not one.
 
@@ -162,13 +181,33 @@ def skill_package(src: Path) -> str | None:
     :func:`export_archive_format` is, and a path that is not a regular file
     is never opened.
     """
-    names = _zip_names(src)
+    return _package_root(_zip_names(src) or [])
+
+
+def _package_root(names: list[str]) -> str | None:
+    """:func:`skill_package` over a zip's entry names, Finder's forks gone."""
     if not names:
         return None
     top = names[0].split("/", 1)[0]
     if "%s/SKILL.md" % top not in names:
         return None
     return top if all(n.startswith(top + "/") for n in names) else None
+
+
+def skill_zip_tops(src: Path) -> list[str] | None:
+    """What sits at the top of a zip that holds a skill but is not a package.
+
+    Sorted top-level names, for the error `boost import` prints for a zip of
+    several skill folders, of a skill's files with no folder around them, or
+    of a whole repo. None when ``src`` is a skill package, holds no
+    ``SKILL.md`` at any depth, or is not a readable zip.
+    """
+    names = _zip_names(src)
+    if not names or _package_root(names) is not None:
+        return None
+    if not any(n.rsplit("/", 1)[-1] == "SKILL.md" for n in names):
+        return None
+    return sorted({n.split("/", 1)[0] for n in names})
 
 
 def _zip_names(src: Path) -> list[str] | None:
@@ -184,6 +223,146 @@ def _zip_names(src: Path) -> list[str] | None:
     except (OSError, EOFError, ValueError, zipfile.BadZipFile):
         return None
     return [n for n in names if not n.startswith(FINDER_FORKS)]
+
+
+def extract_skill_package(src: Path, dest: Path, shown: str) -> Path:
+    """Extract the skill package at ``src`` into ``dest``; return its folder.
+
+    ``dest`` is an empty directory boost made, and ``shown`` is how the user
+    named ``src``. Every entry is checked before anything is written
+    (:func:`_checked_entries`), and the archive never chooses a destination:
+    each path is joined from the parts checked there, so a ``..``, an
+    absolute name or a link refuses the whole package rather than being
+    rewritten, as ``ZipFile.extract`` quietly would. Finder's ``__MACOSX/``
+    forks are skipped. A file keeps an exec bit it was stored with, as unzip
+    would leave it, and nothing more: setuid and the like are not carried.
+
+    A damaged archive, an unsupported compression method, a stream that
+    fails its checksum — every way zipfile can refuse — is a
+    :class:`BoostError`, never a crash report.
+    """
+    folder: str | None = None
+    try:
+        with zipfile.ZipFile(src) as zf:
+            entries = zf.infolist()
+            folder = _package_root([e.filename for e in entries
+                                    if not e.filename.startswith(FINDER_FORKS)])
+            if folder is None:
+                raise BoostError("%s is not a skill package" % shown)
+            for entry, parts in _checked_entries(entries, folder, shown):
+                _write_entry(zf, entry, dest.joinpath(*parts))
+            return dest / folder
+    except (OSError, EOFError, ValueError, RuntimeError, zlib.error,
+            zipfile.BadZipFile) as exc:
+        again = ("; if it still fails, " + _by_hand(shown, folder)
+                 if folder else "")
+        raise BoostError("cannot extract %s: %s" % (shown, exc),
+                         hint="download it again" + again) from exc
+
+
+def _checked_entries(entries: list[zipfile.ZipInfo], folder: str,
+                     shown: str) -> list[tuple[zipfile.ZipInfo, list[str]]]:
+    """The entries of package ``shown`` to write, each with its path parts.
+
+    Raises naming the first entry that is not a plain relative path, a link
+    or other special file, or encrypted, and when the package is over
+    :data:`MAX_PACKAGE_ENTRIES` or :data:`MAX_PACKAGE_BYTES`. The size is the
+    one each entry declares: zipfile never yields more than that from an
+    entry, and a stream longer than it declared fails its checksum, so the
+    declared total bounds what is written.
+    """
+    if len(entries) > MAX_PACKAGE_ENTRIES:
+        raise _too_big(shown, folder, "%d entries" % len(entries),
+                       "%d" % MAX_PACKAGE_ENTRIES)
+    kept: list[tuple[zipfile.ZipInfo, list[str]]] = []
+    total = 0
+    for entry in entries:
+        name = entry.filename
+        if name.startswith(FINDER_FORKS):
+            continue
+        parts = name.removesuffix("/").split("/")
+        ftype = stat.S_IFMT(entry.external_attr >> 16)
+        if "\\" in name or any(p in ("", ".", "..") for p in parts):
+            raise _refused(shown, name, "is not a plain path inside its folder")
+        if ftype == stat.S_IFLNK:
+            raise _refused(shown, name, "is a symbolic link")
+        if ftype not in (0, stat.S_IFREG, stat.S_IFDIR):
+            raise _refused(shown, name, "is not a regular file or folder")
+        if entry.flag_bits & _ENCRYPTED:
+            raise _refused(shown, name, "is encrypted",
+                           hint="boost takes no passwords: "
+                                + _by_hand(shown, folder))
+        total += entry.file_size
+        kept.append((entry, parts))
+    if total > MAX_PACKAGE_BYTES:
+        raise _too_big(shown, folder, "%s unpacked" % util.human_size(total),
+                       util.human_size(MAX_PACKAGE_BYTES))
+    return kept
+
+
+def _write_entry(zf: zipfile.ZipFile, entry: zipfile.ZipInfo,
+                 target: Path) -> None:
+    """Write one checked entry of ``zf`` to ``target``, never over a file."""
+    if entry.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # "x": a second entry of the same name is an error, not an overwrite.
+    with zf.open(entry) as data, target.open("xb") as f:
+        shutil.copyfileobj(data, f)
+    os.chmod(target, 0o755 if entry.external_attr >> 16 & 0o111 else 0o644)
+
+
+def _refused(shown: str, name: str, why: str,
+             hint: str | None = None) -> BoostError:
+    """The error for an entry of package ``shown`` that refuses it all."""
+    return BoostError("%s is a skill package, but its entry %s %s — nothing "
+                      "was extracted" % (shown, output.plain(name), why),
+                      hint=hint)
+
+
+def _too_big(shown: str, folder: str, size: str, cap: str) -> BoostError:
+    """The error for a package over one of the caps."""
+    return BoostError("%s is a skill package of %s, over the %s boost "
+                      "extracts — nothing was extracted" % (shown, size, cap),
+                      hint="if you trust it, " + _by_hand(shown, folder))
+
+
+def _by_hand(shown: str, folder: str) -> str:
+    """The two steps that import package ``shown`` without boost extracting it."""
+    return "extract it yourself (`%s`), then `boost import %s`" % (
+        extract_command(shown, "zip"),
+        util.shell_arg("DIR/" + output.plain(folder)))
+
+
+@contextlib.contextmanager
+def extracted_package(src: Path, shown: str) -> Iterator[Path]:
+    """The skill package at ``src``, extracted for the length of the block.
+
+    Yields the folder it holds. The extraction sits in the skill store as a
+    ``.boost-XXXXXXXX`` staging dir: the same filesystem the import copies
+    into, a name every store scan skips, and the one
+    ``store.stale_temps`` sweeps if a killed import leaves it. It is removed
+    on the way out whether the extraction or the block succeeded or not, so
+    nothing may record its path — the caller records the store copy.
+    """
+    store = paths.store_dir()
+    try:
+        store.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(dir=store, prefix=util.TEMP_PREFIX))
+    except OSError as exc:
+        block = paths.refuses_writes(store)
+        raise BoostError(
+            "cannot extract %s into %s (%s)%s"
+            % (shown, paths.tilde(store), exc.strerror or exc,
+               ": " + paths.not_writable(store, block) if block else ""),
+            hint="%s, then re-run" % paths.write_remedy(block) if block
+            else None, wrap=True) from exc
+    try:
+        yield extract_skill_package(src, tmp, shown)
+    finally:
+        with contextlib.suppress(OSError):
+            util.rmtree(tmp)
 
 
 def extract_command(path: str, fmt: str) -> str:
