@@ -1292,6 +1292,92 @@ class TestLint:
         assert ("name 'other-name' differs from its directory 'mismatch'"
                 " — it installs as 'other-name'") in row["notes"]
 
+    #: A compatibility line long enough to break the spec's 500 limit.
+    _COMPAT = ("Needs Python 3.12 with pdfplumber installed. " * 12)[:539]
+
+    def _off_spec(self, root):
+        # The finding's fixture: lint passed it at 70/100 while
+        # `agentskills validate` rejected it five ways.
+        d = root / "my-tool"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: PDF--Tools_v2\ndescription: Extracts text and tables "
+            "from PDF files. Use when working with PDF documents.\n"
+            "compatibility: %s\nmetadata:\n  version: 2\n---\n# PDF tools\n\n"
+            "## Steps\n1. Run `scripts/extract.py`.\n" % self._COMPAT,
+            encoding="utf-8")
+        return d
+
+    def test_without_spec_the_output_is_unchanged(self, boost, sandbox,
+                                                  tmp_path):
+        d = self._off_spec(tmp_path)
+        r = boost("lint", str(d))
+        assert r.out.splitlines() == [
+            "  PDF--Tools_v2  70/100",
+            "    frontmatter missing `version`",
+            "    body is short (<200 chars)",
+            "    name 'PDF--Tools_v2' differs from its directory 'my-tool'"
+            " — it installs as 'PDF--Tools_v2'",
+            "  ✓ 1 skill passes lint (min 40)"]
+        row = json.loads(boost("lint", str(d), "--json").out)["skills"][0]
+        assert row["errors"] == []
+
+    def test_spec_fails_what_the_reference_validator_rejects(
+            self, boost, sandbox, tmp_path):
+        d = self._off_spec(tmp_path)
+        r = boost("lint", str(d), "--spec", expect=1)
+        assert r.out.splitlines() == [
+            "  PDF--Tools_v2  70/100",
+            "    error: name 'PDF--Tools_v2' must be lowercase",
+            "    error: name 'PDF--Tools_v2' must not contain consecutive"
+            " hyphens",
+            "    error: name 'PDF--Tools_v2' may use only a-z, 0-9 and '-',"
+            " not '_'",
+            "    error: name 'PDF--Tools_v2' must match its directory"
+            " 'my-tool'",
+            "    error: compatibility is 539 characters, over the limit of 500",
+            "    frontmatter missing `version`",
+            "    body is short (<200 chars)",
+            "  ! 1 of 1 skill below 40 or with errors"]
+        doc = json.loads(boost("lint", str(d), "--spec", "--json",
+                               expect=1).out)
+        assert doc["failed"] == 1
+        assert doc["skills"][0]["errors"] == [
+            "name 'PDF--Tools_v2' must be lowercase",
+            "name 'PDF--Tools_v2' must not contain consecutive hyphens",
+            "name 'PDF--Tools_v2' may use only a-z, 0-9 and '-', not '_'",
+            "name 'PDF--Tools_v2' must match its directory 'my-tool'",
+            "compatibility is 539 characters, over the limit of 500"]
+
+    def test_spec_passes_a_conforming_skill_and_notes_extra_keys(
+            self, boost, sandbox, tmp_path):
+        d = self._authored(tmp_path, "my-skill", "name: my-skill")
+        row = json.loads(boost("lint", str(d), "--spec", "--json").out)[
+            "skills"][0]
+        assert row["errors"] == []
+        # `version` is outside the spec: a note, never a failure.
+        assert row["notes"] == [
+            "`version` is not an Agent Skills field — the spec keeps it "
+            "under `metadata`, as `metadata.version`"]
+
+    def test_spec_reports_one_cause_once(self, boost, sandbox, tmp_path):
+        d = tmp_path / "no-desc"
+        d.mkdir()
+        (d / "SKILL.md").write_text("---\nname: no-desc\n---\n# T\n",
+                                    encoding="utf-8")
+        row = json.loads(boost("lint", str(d), "--spec", "--json",
+                               expect=1).out)["skills"][0]
+        assert row["errors"] == ["missing required field: description"]
+
+    def test_spec_judges_dot_by_the_real_directory(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        d = self._authored(tmp_path, "my-skill", "name: my-skill")
+        monkeypatch.chdir(d)
+        row = json.loads(boost("lint", ".", "--spec", "--json").out)[
+            "skills"][0]
+        assert row["errors"] == []
+        assert not any("directory" in n for n in row["notes"])
+
     def test_path_target_accepts_a_skill_md_file_directly(
             self, boost, sandbox, tmp_path):
         d = tmp_path / "my-skill"

@@ -46,6 +46,7 @@ from ..core import (
     registry,
     report,
     scopes,
+    specrules,
     staleness,
     store,
     usage,
@@ -1960,6 +1961,11 @@ def cmd_lint(argv):
     ap.add_argument("--tap", type=util.nonempty_str, metavar="TAP", help="lint every skill in a tap's clone")
     ap.add_argument("--min", type=util.score_int, default=40, dest="min_score", metavar="N",
                     help="minimum passing score, 0-100 (default 40)")
+    ap.add_argument("--spec", action="store_true",
+                    help="also fail what the Agent Skills spec rejects: name "
+                         "format, a name that differs from its directory, "
+                         "description over 1024 or compatibility over 500 "
+                         "chars; keys outside the spec are noted")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
 
@@ -2020,7 +2026,13 @@ def cmd_lint(argv):
         notes = [n for n in notes
                  if "missing `name`" not in n and "missing `description`" not in n
                  and n != "missing SKILL.md" and n != frontmatter.UNCLOSED_NOTE]
-        mismatch = util.name_dir_note(sdir)
+        if args.spec:
+            # A real mismatch is a spec error now, so the note goes: it read
+            # `boost lint .` as a directory called "".
+            more, warned = specrules.check(sdir, errors)
+            errors += more
+            notes += warned
+        mismatch = None if args.spec else util.name_dir_note(sdir)
         if mismatch and not errors:
             notes.append(mismatch)
         if sdir in below:

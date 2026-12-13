@@ -164,7 +164,7 @@
     <div class="group" data-group="chk">
       <div class="group-h">Health &amp; integrity</div>
       <a class="cmd-link" href="#cmd-doctor" data-search="doctor check installation health &amp; report issues  --json">doctor</a>
-      <a class="cmd-link" href="#cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --json name">lint</a>
+      <a class="cmd-link" href="#cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --spec --json name">lint</a>
       <a class="cmd-link" href="#cmd-audit" data-search="audit check installed skills against a safety blocklist check installed skills against a safety blocklist (scans skill.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole) --json --skills">audit</a>
       <a class="cmd-link" href="#cmd-verify" data-search="verify validate skill quality &amp; lock-file integrity validate skill quality &amp; lock-file integrity (exits 1 when any item fails) --json name">verify</a>
       <a class="cmd-link" href="#cmd-drift" data-search="drift detect installed skills diverging from source  --json name">drift</a>
@@ -882,10 +882,10 @@
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --json name">
+      <section class="cmd" id="cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --spec --json name">
         <h3><span class="cname">lint</span><span class="gtag">chk</span></h3>
         <p class="summary">Validate SKILL.md frontmatter &amp; quality</p>
-        <pre class="syn">boost lint [--tap TAP] [--min N] [--json] [NAME ...]</pre>
+        <pre class="syn">boost lint [--tap TAP] [--min N] [--spec] [--json] [NAME ...]</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>NAME</code><span>installed skill name(s), or a path to a skill directory / its SKILL.md</span></div>
@@ -894,6 +894,7 @@
         <div class="args">
           <div class="arg"><code>--tap TAP</code><span>lint every skill in a tap&#x27;s clone</span></div>
           <div class="arg"><code>--min N</code><span>minimum passing score, 0-100 (default 40)</span></div>
+          <div class="arg"><code>--spec</code><span>also fail what the Agent Skills spec rejects: name format, a name that differs from its directory, description over 1024 or compatibility over 500 chars; keys outside the spec are noted</span></div>
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
