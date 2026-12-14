@@ -425,6 +425,11 @@ def _render_trust_audit(installed, findings, counts, rc: int) -> int:
     return rc
 
 
+def _replaced_rows(replaced: list[tuple[str, Path]]) -> list[dict[str, str]]:
+    """The ``replaced_links`` value `verify` and `attest --verify` emit."""
+    return [{"agent": a, "path": paths.tilde(p)} for a, p in replaced]
+
+
 def cmd_verify(argv):
     ap = cliparse.parser(
         prog="boost verify",
@@ -482,12 +487,16 @@ def cmd_verify(argv):
         # An intact copy no agent is shown: the agent's link leads to another
         # skill's store dir, so it loads that skill under this name.
         wrong = store.misdirected_links(name) if kind == "skill" else []
+        # An intact copy no agent loads: the agent's entry is a directory,
+        # file or link of someone else's standing where boost's link was.
+        replaced = store.replaced_links(name, entry) if kind == "skill" else []
         row: dict[str, Any] = {
             "name": name, "kind": kind, "status": status,
             "scope": "user", "missing_fields": missing_fields,
             "commit_pin": commit_pin,
-            "passed": integrity.verification_passed(
-                status, missing_fields, commit_pin) and not wrong}
+            "passed": (integrity.verification_passed(
+                status, missing_fields, commit_pin)
+                and not wrong and not replaced)}
         if kind == "skill" and entry.get("submodules"):
             row["submodules"] = list(entry["submodules"])
         if kind == "skill" and entry.get("quarantined"):
@@ -495,6 +504,8 @@ def cmd_verify(argv):
         if wrong:
             row["misdirected_links"] = [
                 {"agent": a, "target": paths.tilde(t)} for a, t in wrong]
+        if replaced:
+            row["replaced_links"] = _replaced_rows(replaced)
         if kind == "rule":
             dupes = [(p, n) for r, p, n in duplicates if r == name]
             if dupes:
@@ -573,6 +584,8 @@ def cmd_verify(argv):
         bits.extend("linked for %s to %s — `boost heal` relinks it"
                     % (m["agent"], m["target"])
                     for m in r.get("misdirected_links", []))
+        bits.extend(store.replaced_note(m["agent"], m["path"])
+                    for m in r.get("replaced_links", []))
         bits.extend("block appears %d times in %s — `boost heal` keeps the "
                     "first" % (d["count"], d["path"])
                     for d in r.get("duplicate_blocks", []))
@@ -846,7 +859,18 @@ def cmd_attest(argv):
                                        integrity.STATUS_STRANDED,
                                        integrity.STATUS_OUTDATED)
             rec["journal"] = ev is not None
-            if not rec["sha_ok"]:
+            # The store copy attests nothing for an agent that loads something
+            # else in its place. Asked only once that copy passes, so a store
+            # edit is still reported as one.
+            replaced = (store.replaced_links(name, entry)
+                        if rec["sha_ok"] and kind == "skill"
+                        and scope == scopes.SCOPE_USER else [])
+            if replaced:
+                rec["sha_ok"] = False
+                rec["reason"] = "replaced"
+                rec["replaced_links"] = _replaced_rows(replaced)
+                failures += 1
+            elif not rec["sha_ok"]:
                 # A missing store dir / materialized artifact is not a content
                 # change — conflating the two sends the user hunting for
                 # tampering when the remedy is `boost heal`. Unreachable is a
@@ -887,7 +911,11 @@ def cmd_attest(argv):
     if args.verify:
         for r in records:
             if not r["sha_ok"]:
-                if r["reason"] == "unreachable":
+                if r["reason"] == "replaced":
+                    # Not the store-content line: the store copy is intact.
+                    msg = " · ".join(store.replaced_note(m["agent"], m["path"])
+                                     for m in r["replaced_links"])
+                elif r["reason"] == "unreachable":
                     # Not `boost sync`: it filters these rows out by design,
                     # so it is a guaranteed no-op. `doctor` is where
                     # `_mat_remedy` words the per-agent remedy correctly.
