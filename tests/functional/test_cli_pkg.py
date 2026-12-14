@@ -738,6 +738,32 @@ class TestSync:
         assert not os.path.lexists(paths.home() / ".claude" / "skills"
                                    / "stray-three")
 
+    def test_max_skills_previews_what_sync_records_one_by_one(
+            self, boost, installed):
+        # Beside brainstorming a cap of two has room for one stray. Both
+        # previews promised sa and sb, then the run refused sb.
+        for name in ("sa", "sb"):
+            mine = paths.store_dir() / name
+            mine.mkdir()
+            (mine / "SKILL.md").write_text(
+                "---\nname: %s\ndescription: A stray.\n---\n# s\n" % name,
+                encoding="utf-8")
+        boost("policy", "set", "max_skills", "2")
+        record = "would record sa, which boost did not install, and link it"
+        refused = ("sb was not recorded: policy blocks installing sb: "
+                   "max_skills limit (2) reached — inspect with `boost "
+                   "policy list`")
+        diff = _flat(boost("sync", "--diff").out)
+        assert record in diff and refused in diff
+        assert "would record sb" not in diff
+        # A refusal fails heal's preview as it fails the run.
+        heal = _flat(boost("heal", "--dry-run", expect=1).out)
+        assert record in heal and refused in heal
+        assert "would record sb" not in heal
+        r = boost("sync", expect=1)
+        assert "! " + refused in _flat(r.out)
+        assert "sa" in _lock() and "sb" not in _lock()
+
     def test_a_copy_of_a_vendor_skill_is_named_and_pruned_on_request(
             self, boost, installed):
         theirs = _vendor_skill("automate", "# automate\n")

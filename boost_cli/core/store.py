@@ -17,7 +17,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -10062,7 +10062,7 @@ def sync_preview(plan: dict[str, list]) -> list[str]:
             else:
                 lines.append("would leave %s unrecorded (no SKILL.md to record)"
                              % name)
-    lines += [adoption_preview(name) for name in plan.get("adoptable_store", [])]
+    lines += adoption_previews(plan.get("adoptable_store", []))
     repairs = [plan_missing_store(name) for name in plan.get("missing_store", [])]
     for kind, name in plan.get("missing_materializations", []):
         repair = plan_missing_materialization(kind, name)
@@ -10089,6 +10089,23 @@ def sync_preview(plan: dict[str, list]) -> list[str]:
     return lines
 
 
+def adoption_previews(names: Iterable[str]) -> list[str]:
+    """:func:`adoption_preview` for each of ``names``, in the run's order.
+
+    The run records them one by one, so ``max_skills`` weighs each against
+    the lock and the strays before it that the run records. Weighed against
+    the lock alone, two strays under a cap with room for one were both
+    promised, and the run then refused the second.
+    """
+    lines = []
+    ahead = 0
+    for name in names:
+        line, records = _adoption_preview(name, ahead)
+        lines.append(line)
+        ahead += records
+    return lines
+
+
 def adoption_preview(name: str) -> str:
     """What :func:`adopt_unrecorded` will do with ``name``, worded ahead of it.
 
@@ -10101,12 +10118,21 @@ def adoption_preview(name: str) -> str:
     policy refuses is the run's own refusal line, so no preview promises a
     record the run will not make.
     """
+    return _adoption_preview(name, 0)[0]
+
+
+def _adoption_preview(name: str, ahead: int) -> tuple[str, bool]:
+    """:func:`adoption_preview`'s line, and whether the run records ``name``.
+
+    ``ahead`` is :func:`adoption_refusal`'s: the strays the run records
+    before this one.
+    """
     try:
-        refused = adoption_refusal(name)
+        refused = adoption_refusal(name, ahead)
     except OSError as err:
-        return _not_recorded(name, err)
+        return _not_recorded(name, err), False
     if refused:
-        return refused
+        return refused, False
     linked, _unseen, narrowed = _adoption_scope(name)
     scope = scoped_agents({"only_agents": narrowed}, agents.linking_agents())
     blocked = _in_the_way(name, scope)
@@ -10133,7 +10159,7 @@ def adoption_preview(name: str) -> str:
         line += " (%s)" % "; ".join(
             "not into %s: %s is in the way" % (a, paths.tilde(p))
             for a, p in blocked.items())
-    return line
+    return line, True
 
 
 def recover_unrecorded(name: str) -> str | None:
@@ -10242,9 +10268,13 @@ def _not_recorded(name: str, err: OSError) -> str:
                paths.tilde(err.filename or skill_store_dir(name))))
 
 
-def adoption_refusal(name: str) -> str | None:
+def adoption_refusal(name: str, ahead: int = 0) -> str | None:
     """The line refusing to record ``name``'s store dir, when the install
     policy blocks it; None when it allows it.
+
+    ``ahead`` counts the strays a preview expects the run to record before
+    this one, which the lock does not hold yet; the run passes none, since
+    it has recorded them by then.
 
     An adoption records a skill and links it into every agent its scope takes
     in, which is what an install does, so it is weighed as
@@ -10265,7 +10295,7 @@ def adoption_refusal(name: str) -> str | None:
     meta, _body = frontmatter.parse(raw)
     violations = policy.check_install(
         _path_policy_entry(name, meta),
-        _count_others(lockfile.installed(), name))
+        _count_others(lockfile.installed(), name) + ahead)
     violations += policy.check_capabilities(meta, raw)
     if not violations:
         return None

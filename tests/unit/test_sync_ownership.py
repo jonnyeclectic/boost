@@ -1277,6 +1277,49 @@ class TestAdoption:
         assert store.adopt_unrecorded("pr-me")[0] == (
             "recorded pr-me as a local skill")
 
+    def test_max_skills_counts_the_strays_recorded_before_it(self, installed):
+        # The run records strays one by one, so under a cap of three beside
+        # brainstorming the first two fit and the third does not. Weighed
+        # against the lock alone, the preview promised to record all three.
+        for name in ("sa", "sb", "sc"):
+            _mine(name)
+        policy.save({**policy.load(), "max_skills": 3})
+        plan = store.sync_plan()
+        refused = ("sc was not recorded: policy blocks installing sc: "
+                   "max_skills limit (3) reached — inspect with `boost "
+                   "policy list`")
+        preview = store.sync_preview(plan)
+        assert preview == [
+            "would record sa, which boost did not install, and link it",
+            "would record sb, which boost did not install, and link it",
+            refused]
+        assert store.adoption_previews(["sa", "sb", "sc"]) == preview
+        assert store.sync_apply(plan) == [
+            *["recorded sa as a local skill"],
+            *["linked sa → %s" % a for a in LINKED],
+            *["recorded sb as a local skill"],
+            *["linked sb → %s" % a for a in LINKED],
+            refused]
+        assert lockfile.get_skill("sc") is None
+
+    def test_a_refused_stray_leaves_room_for_the_next(self, installed):
+        # Only a stray the run records raises the count: one the blocklist
+        # refuses is never recorded, so the one after it still fits.
+        _mine("sa")
+        _mine("sb")
+        policy.save({**policy.load(), "max_skills": 2,
+                     "blocked_skills": ["sa"]})
+        plan = store.sync_plan()
+        refused = ("sa was not recorded: policy blocks installing sa: skill "
+                   "'sa' is on the blocklist — inspect with `boost policy "
+                   "list`")
+        assert store.sync_preview(plan) == [
+            refused,
+            "would record sb, which boost did not install, and link it"]
+        assert store.sync_apply(plan) == [
+            refused, "recorded sb as a local skill"] + [
+            "linked sb → %s" % a for a in LINKED]
+
     @posix_modes
     def test_an_unreadable_skill_md_is_named_not_weighed(self, installed):
         # The policy reads SKILL.md before the record does, and must word a

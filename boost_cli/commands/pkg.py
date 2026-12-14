@@ -1851,6 +1851,11 @@ def cmd_sync(argv: list[str]) -> int:
             out.heading("unclaimed project skill dirs (%d)" % len(pplan["orphaned"]))
             for item in pplan["orphaned"]:
                 out.info(_tilde(item))
+        # Worded as one pass, since the run records them one by one and
+        # `max_skills` weighs each against the ones before it.
+        adoptions = dict(zip(plan["adoptable_store"],
+                             store.adoption_previews(plan["adoptable_store"]),
+                             strict=True))
         for key, label in _PLAN_LABELS:
             if not plan[key]:
                 continue
@@ -1889,7 +1894,7 @@ def cmd_sync(argv: list[str]) -> int:
                 elif key == "adoptable_store":
                     # The same per-skill line `heal --dry-run` prints: which
                     # agents the record keeps it to, and which it links.
-                    out.info(store.adoption_preview(item), wrap=True)
+                    out.info(adoptions[item], wrap=True)
                 elif key == "plugin_duplicates":
                     name, plugin_id, _path, how = item
                     out.info("%s — plugin %s (%s)" % (name, plugin_id, how))
