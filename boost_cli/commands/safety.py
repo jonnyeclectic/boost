@@ -42,7 +42,6 @@ from ..core import output as out
 from ..core import rules as rules_mod
 from ..errors import BoostError
 from ._common import (
-    _iter_installed,
     _iter_installed_all,
     _not_installed_hint,
     _require_lock_integrity,
@@ -117,6 +116,50 @@ def _audit_text(text: str) -> list[tuple[str, str, int, str]]:
             for (line_no, label), (sev, snip) in sorted(hits.items())]
 
 
+def _hits(text: str, part: str = "") -> list[installscan.Hit]:
+    """:func:`_audit_text` over one file, as ``installscan.Hit`` rows."""
+    return [installscan.Hit(severity, label, part, line_no, snippet)
+            for severity, label, line_no, snippet in _audit_text(text)]
+
+
+def _skill_copy(sdir: Path, base: Path | None) -> installscan.Copy:
+    """One skill directory, scanned: SKILL.md plus every scanned file under
+    it. A project copy is named from the repo (``.cursor/skills/<x>/``)."""
+    parts = []
+    for rel, f in installscan.skill_files(sdir):
+        try:
+            parts.append((rel, f.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    where = sdir
+    if base is not None:
+        with suppress(ValueError):
+            where = sdir.relative_to(base)
+    return installscan.Copy(
+        installscan.files_digest(parts), "",
+        "%s/" % paths.tilde(where), [h for rel, text in parts
+                                     for h in _hits(text, rel)])
+
+
+def _materialized_copy(kind: str, name: str, m: dict,
+                       expected: str | None) -> installscan.Copy | None:
+    """One materialization of a rule or workflow, scanned, or None when it
+    cannot be read. A CLAUDE.md-style file is scanned for this item's block.
+    ``expected`` is what boost writes for this row from the installed source
+    (``store.installed_row_texts``)."""
+    path = Path(m.get("path", ""))
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if m.get("mode") == rules_mod.MODE_CLAUDE:
+        text = rules_mod.read_block(text, name) or ""
+    return installscan.Copy(
+        installscan.materialized_digest(text, expected),
+        "%s %s" % (kind, path.name), "%s %s" % (kind, paths.tilde(path)),
+        _hits(text))
+
+
 def cmd_audit(argv):
     ap = cliparse.parser(
         prog="boost audit",
@@ -171,18 +214,23 @@ def cmd_audit(argv):
             if score < min_score:
                 add(name, "MED", "quality-below-policy", "SKILL.md",
                     "score %d < policy minimum %d" % (score, min_score))
-        for rel, f in installscan.skill_files(sdir):
-            try:
-                text = f.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for severity, label, line_no, snippet in _audit_text(text):
-                add(name, severity, label, "%s:%d" % (rel, line_no), snippet)
+        # Every copy an agent loads: a project skill is a real directory per
+        # agent, and a payload in `.cursor/skills/<x>` is what Cursor runs
+        # however clean the first copy is.
+        dirs = (integrity.project_skill_dirs(row.entry, row.base)
+                if row.is_project else [sdir])
+        for f in installscan.merge_copies(
+                [_skill_copy(d, row.base) for d in dirs]):
+            findings.setdefault(name, []).append(f)
 
     # Rules and workflows get the same content scan, over what is actually
     # materialized — the CLAUDE.md block or rendered command file is the text
-    # the agent loads. One materialization per item suffices (every agent gets
-    # the same content, rendered); quarantined items have no active artifacts.
+    # the agent loads. Every materialization, the workflow's skill copy too:
+    # each agent loads its own, and one edited copy is what that agent runs.
+    # A copy holding what boost writes for it from the installed source
+    # stands with the first (merge_copies); any other text, an edit or a
+    # version an update did not write over, is scanned as itself.
+    # Quarantined items have no active artifacts.
     mat_scanned = 0
     for kind, section in (("rule", lockfile.installed_rules()),
                           ("workflow", lockfile.installed_workflows())):
@@ -194,19 +242,13 @@ def cmd_audit(argv):
                                  pol.get("blocked_skills")):
                 add(name, "HIGH", "policy-blocked", "policy.json",
                     "%s is on the policy blocklist" % kind)
-            for m in entry.get("materializations") or []:
-                path = Path(m.get("path", ""))
-                try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                if m.get("mode") == rules_mod.MODE_CLAUDE:
-                    text = rules_mod.read_block(text, name) or ""
-                where = "%s %s" % (kind, path.name)
-                for severity, label, line_no, snippet in _audit_text(text):
-                    add(name, severity, label, "%s:%d" % (where, line_no),
-                        snippet)
-                break  # identical content per agent — one scan is the signal
+            expected = store.installed_row_texts(kind, name, entry)
+            copies = [c for m in entry.get("materializations") or []
+                      if (c := _materialized_copy(
+                          kind, name, m, expected.get(m.get("path", ""))))
+                      is not None]
+            for f in installscan.merge_copies(copies):
+                findings.setdefault(name, []).append(f)
 
     # Deterministic, worst-first order: the scan above appends findings in
     # pattern order (whichever regex happens to match first), so a HIGH could
@@ -306,12 +348,14 @@ def _tap_signals(tap_name, cache):
     return cache[tap_name]
 
 
-def _upstream_reason(name, lk, tap_name, head):
-    """``staleness.upstream_reason`` for one installed skill, or ``None``.
+def _upstream_reason(row, tap_name, head):
+    """``staleness.upstream_reason`` for one installed skill row, or ``None``.
 
     Same signal-gathering order as ``cmd_outdated`` so the two commands can
-    never disagree about whether a skill is behind its tap.
+    never disagree about whether a skill is behind its tap — including which
+    copy's exec bits stand for the install: the repo's for a project row.
     """
+    name, lk = row.name, row.entry
     # Skills only, as in cmd_outdated: a same-named workflow is not this
     # skill's upstream.
     matches = [e for e in catalog.find_installed(name, lk)
@@ -329,63 +373,85 @@ def _upstream_reason(name, lk, tap_name, head):
         except BoostError:
             return None  # source checkout is gone; `verify` owns that finding
         exec_changed = store.source_exec_changed(
-            entry, lk, store.skill_store_dir(name))
+            entry, lk, row.dir if row.is_project
+            else store.skill_store_dir(name))
     return staleness.upstream_reason(installed_v, latest, lk.get("commit", ""),
                                      head, lk.get("sha256", ""), src_sha,
                                      exec_changed)
 
 
-def _installed_conflicts(names):
-    """A ``conflicts_of`` callable reading each installed skill's own copy.
+def _row_key(row) -> str:
+    """How `audit` names an installed skill row: a project row is labelled,
+    since the same name may also be installed at user scope."""
+    return row.name + (" (project)" if row.is_project else "")
 
-    Reads the store copy rather than the catalog on purpose: the audit is about
-    what is *installed*, which can be an older revision than the tap now
-    advertises.
+
+def _installed_conflicts(rows):
+    """A ``conflicts_of`` callable over row keys, reading each row's own copy.
+
+    Reads the installed copy (the store, or the repo's for a project row)
+    rather than the catalog on purpose: the audit is about what is
+    *installed*, which can be an older revision than the tap now advertises.
+    A ``conflicts:`` entry names a skill, so it answers with the key of every
+    row of that name — ``beta`` and ``beta (project)`` — and never with the
+    declaring skill's own other scope.
     """
-    cache: dict = {}
+    keys_of: dict[str, list[str]] = {}
+    for key, row in rows.items():
+        keys_of.setdefault(row.name, []).append(key)
 
-    def conflicts_of(name):
-        if name not in cache:
-            meta: dict = {}
-            # unreadable store copy: `verify` owns that finding, not this
-            with suppress(OSError, BoostError):
-                text = (store.skill_store_dir(name) / "SKILL.md").read_text(
-                    encoding="utf-8", errors="replace")
-                meta, _body = frontmatter.parse(text)
-            cache[name] = trustaudit.relation_list(meta, "conflicts")
-        return cache[name]
+    def conflicts_of(key):
+        row = rows[key]
+        meta: dict = {}
+        # unreadable copy: `verify` owns that finding, not this
+        with suppress(OSError, BoostError):
+            copy = (row.dir if row.is_project
+                    else store.skill_store_dir(row.name))
+            if copy is not None:
+                meta, _body = frontmatter.parse((copy / "SKILL.md").read_text(
+                    encoding="utf-8", errors="replace"))
+        return [k for peer in trustaudit.relation_list(meta, "conflicts")
+                if peer != row.name for k in keys_of.get(peer, ())]
 
     return conflicts_of
 
 
 def _trust_audit(as_json: bool) -> int:
-    """`boost audit --skills` — one trust-health answer for the installed set."""
-    installed = dict(_iter_installed())
+    """`boost audit --skills` — one trust-health answer for the installed set.
+
+    Both scopes, as the content scan walks them: a skill installed `--local`
+    is loaded from the repo, and leaving it out let a repo of unsigned
+    project skills read "all signed, current and conflict-free".
+    """
+    installed = {_row_key(r): r for r in integrity.installed_skills()}
     peers: dict = {}
     # Quarantine removes a skill's active links on purpose — pairing it as a
     # conflict source or target would report a finding `boost quarantine`
     # (its own documented remedy) can never clear. Non-quarantined skills are
     # still checked against a quarantined peer's *declared* conflicts via
     # `_installed_conflicts`, so only the pairing set is trimmed here.
-    active_names = [n for n, lk in installed.items() if not lk.get("quarantined")]
-    for name, peer in trustaudit.conflict_pairs(active_names,
-                                                _installed_conflicts(installed)):
-        peers.setdefault(name, []).append(peer)
+    active = [k for k, row in installed.items()
+              if not row.entry.get("quarantined")]
+    for key, peer in trustaudit.conflict_pairs(active,
+                                               _installed_conflicts(installed)):
+        peers.setdefault(key, []).append(peer)
 
     taps: dict = {}
     findings: dict = {}
-    for name, lk in sorted(installed.items()):
-        tap_name = str(lk.get("tap") or "local")
+    for key, row in sorted(installed.items()):
+        tap_name = str(row.entry.get("tap") or "local")
         is_local = tap_name == "local"
         status, age, head, pinned = ((None, None, "", False) if is_local
                                      else _tap_signals(tap_name, taps))
         rows = trustaudit.skill_findings(
             is_local=is_local, provenance_status=status, tap_age_days=age,
             upstream_reason=(None if is_local
-                             else _upstream_reason(name, lk, tap_name, head)),
-            conflicts_with=peers.get(name, ()), tap_pinned=pinned)
+                             else _upstream_reason(row, tap_name, head)),
+            conflicts_with=peers.get(key, ()), tap_pinned=pinned)
         if rows:
-            findings[name] = rows
+            # Which install a finding is about, for a script reading --json:
+            # the key says it in prose, this says it as a field.
+            findings[key] = [f | {"scope": row.scope} for f in rows]
 
     counts = trustaudit.count_severities(findings)
     rc = trustaudit.exit_code(counts)
