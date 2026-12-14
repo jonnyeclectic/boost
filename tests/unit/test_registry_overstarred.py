@@ -89,6 +89,8 @@ class TestUserMarker:
             dest.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(gitutil, "clone_shallow", clone)
         monkeypatch.setattr(policy, "check_tap_signing", lambda path: [])
+        monkeypatch.setattr(policy, "tap_signing_verdict",
+                            lambda path, **_kw: ([], None))
 
     def _rows(self):
         return {t["name"]: t for t in config.load()["taps"]}

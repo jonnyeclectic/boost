@@ -75,6 +75,30 @@ def trusted_keys() -> list[dict]:
     return [k for k in data if isinstance(k, dict) and k.get("name") and k.get("key")]
 
 
+def store_error() -> str | None:
+    """Why the trusted-key store cannot be read, with its repair; ``None``
+    when it reads (or is simply absent).
+
+    :func:`trusted_keys` reads a damaged store as empty, which `boost trust`
+    then showed as "none" and `trust remove` as "no trusted key named …"
+    while the keys sat in a file boost could not parse. This is what lets
+    those commands say so instead. The repair differs by kind: corrupt bytes
+    are moved aside by the next ``trust add`` (:func:`_save`), but a file
+    that cannot be *read* is one :func:`jsonstate.save` refuses to write
+    over, so its repair is the read itself.
+    """
+    err = jsonstate.read_list(paths.trusted_keys_path())[1]
+    if err is None:
+        return None
+    if isinstance(err, jsonstate.Unreadable):
+        repair = jsonstate.read_remedy(err)
+    else:
+        repair = ("repair it, or re-add each key with `boost trust add <name> "
+                  "<key>` (the first add moves this file aside)")
+    return ("%s — boost reads it as no trusted keys, so no signed tap "
+            "verifies; %s" % (err, repair))
+
+
 def _save(keys: list[dict]) -> None:
     """Write the store, moving a corrupt one aside first.
 
