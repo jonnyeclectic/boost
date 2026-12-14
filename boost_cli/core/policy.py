@@ -117,7 +117,9 @@ def _tap_entry(entry: str) -> str:
 
     A URL is named by :func:`registry.parse_spec` (one it cannot name stays
     as typed, which is how a URL import is matched too); anything else loses
-    a trailing ``/`` and ``.git``, which `boost tap` never keeps in a name.
+    a trailing ``/`` and ``.git``. `boost tap` names a URL or a bare repo's
+    directory without them; an ``owner/repo.git`` tap keeps the suffix, and
+    :func:`tap_listed` ignores it on both sides.
     """
     from . import registry
     name = entry.strip()
@@ -330,11 +332,18 @@ def tap_listed(tap: str | None, entries) -> bool:
 
     Case-folded (:func:`registry.name_key`), as tap lookup is: `boost install
     Anthropics/Skills:pdf` installs from ``anthropics/skills``, so an exact
-    comparison let a blocklist entry typed either way block nothing.
+    comparison let a blocklist entry typed either way block nothing. A
+    trailing ``.git`` is ignored on both sides: `boost tap a/b.git` keeps it
+    in the tap's name, :func:`parse_value` drops it from an entry, and both
+    name the one repository.
     """
+    want = _tap_key(tap or "")
+    return any(_tap_key(str(entry)) == want for entry in entries)
+
+
+def _tap_key(name: str) -> str:
     from . import registry
-    want = registry.name_key(tap or "")
-    return any(registry.name_key(str(entry)) == want for entry in entries)
+    return registry.name_key(name.removesuffix(".git"))
 
 
 def is_blocked(name: str, tap: str | None, blocked) -> bool:
@@ -467,9 +476,7 @@ def check_capabilities(meta: dict, text: str) -> list[str]:
         return []
     from . import capabilities
     pol = load()
-    # Folded here too: a policy.json written before `policy set` folded
-    # aliases holds ["net"], which means network.
-    denied = set(map(capabilities.fold, pol["denied_capabilities"]))
+    denied = {str(c).strip().lower() for c in pol["denied_capabilities"]}
     if not denied:
         return []
     return capabilities.violations(

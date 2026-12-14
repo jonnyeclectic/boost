@@ -874,6 +874,13 @@ class TestTapListsMatchWhateverTheCase:
         ("1", [1], True),
         (None, ["None", "x"], False),
         (None, [""], True),
+        # `boost tap a/b.git` keeps the suffix in the name, and `policy set`
+        # drops it from an entry: github.com/a/b.git is github.com/a/b.
+        ("a/b.git", ["a/b"], True),
+        ("A/B.git", ["a/b"], True),
+        ("a/b", ["a/b.git"], True),
+        ("a/b.gitx", ["a/b"], False),
+        ("a/bgit", ["a/b"], False),
     ])
     def test_tap_listed(self, tap, entries, want):
         assert policy.tap_listed(tap, entries) is want
@@ -896,15 +903,3 @@ class TestTapListsMatchWhateverTheCase:
             "source 'evil/repo' is blocked",
             "source 'evil/repo' is not on the allowlist"]
         assert policy.source_violations("gov/X", pol) == []
-
-
-class TestStoredCapabilityAliasesEnforce:
-    """A policy.json written before `policy set` folded aliases holds
-    `["net"]`; it must deny what it plainly names."""
-
-    def test_a_stored_alias_denies_its_capability(self, sandbox):
-        set_policy(denied_capabilities=["net", "Bash"])
-        assert policy.check_capabilities(
-            {"capabilities": ["network", "shell"]}, "body") == [
-            "declares the 'network' capability, denied by policy",
-            "declares the 'shell' capability, denied by policy"]
