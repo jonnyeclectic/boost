@@ -89,13 +89,19 @@ def _raw(meta: dict):
     return str(val).split(",")
 
 
+def fold(item) -> str:
+    """The bucket ``item`` names: an alias folded, anything else as written.
+
+    Lower-cased and stripped, so ``" Bash "`` is ``shell``; a name outside
+    the vocabulary comes back as itself, for the caller to judge against
+    :data:`KNOWN`.
+    """
+    s = str(item).strip().lower()
+    return _ALIASES.get(s, s)
+
+
 def _normalize(items) -> set[str]:
-    out: set[str] = set()
-    for it in items:
-        s = str(it).strip().lower()
-        if s:
-            out.add(_ALIASES.get(s, s))
-    return out
+    return {name for name in map(fold, items) if name}
 
 
 def detect(text: str) -> set[str]:

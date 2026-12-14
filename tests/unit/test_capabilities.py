@@ -90,3 +90,11 @@ def test_a_declared_denied_cap_is_reported_once_not_twice():
 def test_allowed_capabilities_pass():
     v = caps.violations({"filesystem"}, {"network"}, {"shell"}, enforce_detected=True)
     assert v == []
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("net", "network"), (" BASH ", "shell"), ("fs", "filesystem"),
+    ("Network", "network"), ("netwrok", "netwrok"), ("", ""), (1, "1"),
+])
+def test_fold_names_the_bucket_an_alias_means(raw, want):
+    assert caps.fold(raw) == want

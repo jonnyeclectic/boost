@@ -492,12 +492,15 @@ def _refusal(entry: dict, counted: dict, *, force: bool, scope: str,
     against ``counted`` — the lock *plus* every skill this install has
     already taken. Weighing each skill against the lock alone passed all of
     them under ``max_skills: 2`` and refused three after the user agreed.
+    Then :func:`store.capability_refusal`: the run refused a skill that
+    declares a denied capability midway through a list the user agreed to.
     """
     try:
         store.check_existing(entry, force=force, scope=scope, base=base)
     except BoostError as err:
         return err.message
-    return store.policy_refusal(entry, counted)
+    return (store.policy_refusal(entry, counted)
+            or store.capability_refusal(entry))
 
 
 def expand_tap(tap: registry.Tap, *, force: bool = False,

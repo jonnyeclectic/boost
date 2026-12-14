@@ -215,13 +215,14 @@ def world(monkeypatch):
     """A catalog and empty locks; refusals all pass unless a test says so.
 
     ``policy`` maps a name to a refusal; ``cap`` refuses once the map the
-    policy is weighed against holds that many skills besides the one asked.
+    policy is weighed against holds that many skills besides the one asked;
+    ``caps`` maps a name to a ``denied_capabilities`` refusal.
     Every fake records its arguments, so a test can tell which lock was read
     and what each check was handed.
     """
     state = {"rows": [], "user": {}, "project": {}, "refuse": {},
              "policy": {}, "cap": None, "calls": [], "policy_calls": [],
-             "reads": []}
+             "reads": [], "caps": {}, "cap_calls": []}
     monkeypatch.setattr(catalog, "all_entries", lambda: state["rows"])
 
     def user():
@@ -250,6 +251,11 @@ def world(monkeypatch):
             return "max_skills limit (%d) reached" % state["cap"]
         return None
     monkeypatch.setattr(store, "policy_refusal", policy)
+
+    def capability(entry):
+        state["cap_calls"].append(entry["name"])
+        return state["caps"].get(entry["name"])
+    monkeypatch.setattr(store, "capability_refusal", capability)
     return state
 
 
@@ -426,6 +432,36 @@ def test_weigh_a_refused_dependency_is_dropped(world):
     assert kept == [root]
     assert skipped == [("dep", "policy blocks installing dep")]
     assert [c[0] for c in world["calls"]] == ["dep"]
+
+
+def test_expand_a_denied_capability_skips_that_skill_up_front(world):
+    # The run refused it in the middle, after the user agreed to the list.
+    world["rows"] = [_row("a"), _row("b")]
+    world["caps"] = {"a": "policy blocks installing a: declares the "
+                          "'network' capability, denied by policy"}
+    exp = installplan.expand_tap(Tap("o/r", "u"))
+    assert exp.skipped == [("a", world["caps"]["a"])]
+    assert _names(exp.entries) == ["b"]
+    assert world["cap_calls"] == ["a", "b"]
+
+
+def test_expand_the_install_policy_is_reported_before_a_capability(world):
+    world["rows"] = [_row("a")]
+    world["policy"] = {"a": "blocked by policy"}
+    world["caps"] = {"a": "denied capability"}
+    exp = installplan.expand_tap(Tap("o/r", "u"))
+    assert exp.skipped == [("a", "blocked by policy")]
+    assert world["cap_calls"] == []
+
+
+def test_weigh_a_dependency_denied_a_capability_is_dropped(world):
+    dep, root = _row("dep"), _row("root")
+    world["caps"] = {"dep": "policy blocks installing dep: declares the "
+                            "'shell' capability, denied by policy"}
+    kept, skipped = installplan.weigh([dep, root], checked=[root])
+    assert kept == [root]
+    assert skipped == [("dep", world["caps"]["dep"])]
+    assert world["cap_calls"] == ["dep"]
 
 
 def test_weigh_checked_entries_skip_check_existing_not_policy(world):
