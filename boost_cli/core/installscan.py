@@ -191,11 +191,13 @@ def as_lines(reports: list[Report]) -> list[str]:
 # item modified. Every copy is scanned now; the merge below is what keeps a
 # clean install's report exactly what one copy printed.
 
-#: The digest of a materialized copy still hashing to what boost recorded
-#: when it wrote it. A rule's CLAUDE.md block and its Cursor file are different
-#: text from one source, as is a Gemini TOML command, so comparing their own
-#: hashes would call a clean install two texts; collapsing every as-written
-#: copy into one is what lets the first stand for all of them.
+#: The digest of a materialized copy holding exactly what boost writes for its
+#: row from the installed source (``store.installed_row_texts``). A rule's
+#: CLAUDE.md block and its Cursor file are different text from one source, as
+#: is a Gemini TOML command, so comparing their own hashes would call a clean
+#: install two texts; collapsing the renderings of one source is what lets the
+#: first stand for all of them. Only that source: a copy an update did not
+#: write still matches its own row's old hash, and is scanned as itself.
 AS_INSTALLED = "as-installed"
 
 
@@ -228,11 +230,14 @@ def files_digest(parts: Sequence[tuple[str, str]]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def materialized_digest(text: str, recorded: str | None) -> str:
-    """A materialized copy's digest: :data:`AS_INSTALLED` while ``text`` still
-    hashes to the ``recorded`` sha256, else the text's own sha256."""
-    own = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return AS_INSTALLED if recorded and own == recorded else own
+def materialized_digest(text: str, expected: str | None) -> str:
+    """A materialized copy's digest: :data:`AS_INSTALLED` when ``text`` is
+    ``expected``, what boost writes for its row from the installed source,
+    else the text's own sha256. ``expected`` is None when that source is gone:
+    nothing then vouches for a copy, so each is read as its own text."""
+    if expected is not None and text == expected:
+        return AS_INSTALLED
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def merge_copies(copies: Sequence[Copy]) -> list[dict]:

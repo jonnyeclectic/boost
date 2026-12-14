@@ -7501,27 +7501,56 @@ def _expected_row_text(kind: str, name: str, entry: dict, m: dict,
                        raw: str) -> tuple[str, str | None]:
     """``(what boost writes for row m, what the row's file holds now)``.
 
-    The same text each install hashes: a rule's verbatim file or the stripped
-    body of its managed block (what `rules.read_block` reads back), and a
-    workflow's per-agent render. The second is None when it cannot be read.
+    The second is None when it cannot be read; the first is
+    :func:`row_render`.
     """
-    from . import frontmatter, rules, workflows
+    from . import rules
     try:
         on_disk: str | None = Path(m.get("path", "")).read_text(
             encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         on_disk = None
+    if (on_disk is not None and kind == "rule"
+            and m.get("mode") == rules.MODE_CLAUDE):
+        on_disk = rules.read_block(on_disk, name)
+    return row_render(kind, name, entry, m, raw), on_disk
+
+
+def row_render(kind: str, name: str, entry: dict, m: dict, raw: str) -> str:
+    """What boost writes for row ``m`` of rule/workflow ``name`` from ``raw``.
+
+    The same text each install hashes: a rule's verbatim file or the stripped
+    body of its managed block (what `rules.read_block` reads back), and a
+    workflow's per-agent render (Gemini's TOML, the skill copy's SKILL.md).
+    """
+    from . import frontmatter, rules, workflows
     if kind == "rule":
         if m.get("mode") == rules.MODE_CLAUDE:
             meta, body = frontmatter.parse(raw)
-            want = rules.render_claude_body(str(meta.get("name") or name),
+            return rules.render_claude_body(str(meta.get("name") or name),
                                             body).strip("\n")
-            return want, (rules.read_block(on_disk, name)
-                          if on_disk is not None else None)
-        return raw, on_disk
+        return raw
     slot = m.get("slot") or entry.get("slot") or workflows.slot_of(
         entry.get("source_file", ""), raw)
-    return workflows.render(m.get("agent"), slot, name, raw), on_disk
+    return workflows.render(m.get("agent"), slot, name, raw)
+
+
+def installed_row_texts(kind: str, name: str, entry: dict) -> dict[str, str]:
+    """What each row of rule/workflow ``name`` holds as boost wrote it from
+    the installed source, by the row's path; empty when that source is gone.
+
+    The installed source is :func:`_installed_raw`, the text whose sha256 the
+    lock recorded, never the tap's newer file. A row's own ``sha256`` cannot
+    stand in for this: a row an update did not write (its agent disabled, or
+    a reinstall narrowed to another ``--agent``) still hashes to the old
+    version it was written from, and passes that check holding text the
+    installed source no longer has.
+    """
+    raw = _installed_raw(entry)
+    if raw is None:
+        return {}
+    return {m["path"]: row_render(kind, name, entry, m, raw)
+            for m in entry.get("materializations") or () if m.get("path")}
 
 
 def _unhashed_rows(kind: str, entry: dict) -> list[dict]:

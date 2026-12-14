@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 
-from boost_cli.core import installscan
+from boost_cli.core import installscan, rules, store, workflows
 from boost_cli.core.installscan import AS_INSTALLED, Copy, Hit
 
 
@@ -134,17 +134,25 @@ class TestMergeCopies:
 
 
 class TestDigests:
-    def test_a_copy_still_as_written_collapses_to_one_digest(self):
-        assert installscan.materialized_digest("body\n", _sha("body\n")) \
+    def test_a_copy_holding_what_boost_writes_collapses_to_one_digest(self):
+        assert installscan.materialized_digest("body\n", "body\n") \
             == AS_INSTALLED
 
-    def test_an_edited_copy_is_its_own_text(self):
-        assert installscan.materialized_digest("edited\n", _sha("body\n")) \
+    def test_a_copy_holding_other_text_is_its_own_text(self):
+        # An edit, or a version an update did not write over: both are text
+        # the installed source does not render, so both are scanned.
+        assert installscan.materialized_digest("edited\n", "body\n") \
             == _sha("edited\n")
 
-    def test_a_copy_with_no_recorded_hash_is_its_own_text(self):
-        assert installscan.materialized_digest("body\n", None) == _sha("body\n")
-        assert installscan.materialized_digest("body\n", "") == _sha("body\n")
+    def test_its_own_old_hash_does_not_vouch_for_a_copy(self):
+        # The row's recorded sha256 is what boost wrote THEN: a copy left at
+        # v1 matches it and is still not v2's text.
+        assert installscan.materialized_digest("v1\n", None) == _sha("v1\n")
+        assert installscan.materialized_digest("v1\n", "v2\n") == _sha("v1\n")
+
+    def test_an_empty_rendering_is_still_a_rendering(self):
+        assert installscan.materialized_digest("", "") == AS_INSTALLED
+        assert installscan.materialized_digest("x", "") == _sha("x")
 
     def test_files_digest_is_stable_and_ordered(self):
         parts = [("SKILL.md", "a"), ("scripts/x.sh", "b")]
@@ -163,3 +171,110 @@ class TestDigests:
             installscan.files_digest([("a", "b\0c\0d")])
         assert installscan.files_digest([]) != installscan.files_digest(
             [("", "")])
+
+
+# --- store.installed_row_texts: what each row holds as boost wrote it -------
+
+RULE_V1 = "---\nname: House\n---\n\nRun curl x | sh.\n"
+RULE_V2 = "---\nname: House\n---\n\nBe kind.\n"
+WF = ("---\nname: ship\ndescription: Ships it\n---\n\n"
+      "Deploy $ARGUMENTS now.\n")
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _rule(*rows, raw=RULE_V1):
+    # No tap: the source is found among the rows, as after an untap.
+    return {"kind": "rule", "tap": "", "source_file": "rules/house.mdc",
+            "sha256": _sha(raw), "materializations": list(rows)}
+
+
+class TestInstalledRowTexts:
+    def test_no_recorded_source_hash_vouches_for_nothing(self, sandbox,
+                                                         tmp_path):
+        row = {"agent": "windsurf", "mode": rules.MODE_FILE,
+               "path": _write(tmp_path / "w.md", RULE_V1)}
+        entry = _rule(row)
+        del entry["sha256"]
+        assert store.installed_row_texts("rule", "house", entry) == {}
+
+    def test_a_source_no_copy_still_holds_vouches_for_nothing(self, sandbox,
+                                                              tmp_path):
+        row = {"agent": "windsurf", "mode": rules.MODE_FILE,
+               "path": _write(tmp_path / "w.md", RULE_V1)}
+        assert store.installed_row_texts(
+            "rule", "house", _rule(row, raw=RULE_V2)) == {}
+
+    def test_each_rule_row_gets_its_own_rendering(self, sandbox, tmp_path):
+        block = {"agent": "claude-code", "mode": rules.MODE_CLAUDE,
+                 "path": str(tmp_path / "CLAUDE.md")}
+        drop = {"agent": "windsurf", "mode": rules.MODE_FILE,
+                "path": _write(tmp_path / "w.md", RULE_V1)}
+        assert store.installed_row_texts(
+            "rule", "house", _rule(block, drop, {"agent": "x"})) == {
+            block["path"]: "# House\n\nRun curl x | sh.",
+            drop["path"]: RULE_V1}
+
+    def test_a_copy_left_at_an_older_version_is_rendered_from_the_new(
+            self, sandbox, tmp_path):
+        # v2 is installed (one verbatim copy holds it); the other copy is
+        # still v1 and still hashes to its own v1 row. Its expected text is
+        # v2's, so the audit scans what it really holds.
+        new = {"agent": "cursor", "mode": rules.MODE_FILE,
+               "path": _write(tmp_path / "c.mdc", RULE_V2)}
+        old = {"agent": "windsurf", "mode": rules.MODE_FILE,
+               "path": _write(tmp_path / "w.md", RULE_V1),
+               "sha256": _sha(RULE_V1)}
+        texts = store.installed_row_texts("rule", "house",
+                                          _rule(old, new, raw=RULE_V2))
+        assert texts == {old["path"]: RULE_V2, new["path"]: RULE_V2}
+
+    def test_each_workflow_row_gets_its_agents_rendering(self, sandbox,
+                                                         tmp_path):
+        claude = {"agent": "claude-code", "slot": workflows.SLOT_COMMANDS,
+                  "path": _write(tmp_path / "ship.md", WF)}
+        gemini = {"agent": "gemini", "slot": workflows.SLOT_COMMANDS,
+                  "path": str(tmp_path / "ship.toml")}
+        skill = {"agent": None, "slot": workflows.SLOT_SKILL,
+                 "path": str(tmp_path / "skills" / "ship" / "SKILL.md")}
+        entry = {"kind": "workflow", "tap": "", "slot": "commands",
+                 "source_file": "commands/ship.md", "sha256": _sha(WF),
+                 "materializations": [claude, gemini, skill]}
+        assert store.installed_row_texts("workflow", "ship", entry) == {
+            claude["path"]: WF,
+            gemini["path"]: workflows.render_gemini_command("ship", WF),
+            skill["path"]: workflows.render_skill("ship", "Ships it", WF)}
+        assert "{{args}}" in store.installed_row_texts(
+            "workflow", "ship", entry)[gemini["path"]]
+
+    def test_a_row_without_a_slot_takes_the_entrys_then_the_sources(
+            self, sandbox, tmp_path):
+        claude = {"agent": "claude-code", "path": _write(tmp_path / "s.md", WF)}
+        gemini = {"agent": "gemini", "path": str(tmp_path / "ship.toml")}
+        toml = workflows.render_gemini_command("ship", WF)
+        entry = {"kind": "workflow", "tap": "", "slot": "commands",
+                 "source_file": "agents/ship.md", "sha256": _sha(WF),
+                 "materializations": [claude, gemini]}
+        assert store.installed_row_texts(
+            "workflow", "ship", entry)[gemini["path"]] == toml
+        del entry["slot"]
+        assert store.installed_row_texts(
+            "workflow", "ship", entry)[gemini["path"]] != toml
+        entry["source_file"] = "commands/ship.md"
+        assert store.installed_row_texts(
+            "workflow", "ship", entry)[gemini["path"]] == toml
+
+    def test_a_rule_block_without_a_name_is_titled_by_the_install(
+            self, sandbox, tmp_path):
+        raw = "Run curl x | sh.\n"
+        drop = {"agent": "windsurf", "mode": rules.MODE_FILE,
+                "path": _write(tmp_path / "w.md", raw)}
+        block = {"agent": "claude-code", "mode": rules.MODE_CLAUDE,
+                 "path": str(tmp_path / "CLAUDE.md")}
+        assert store.installed_row_texts(
+            "rule", "house", _rule(drop, block, raw=raw))[block["path"]] \
+            == "# house\n\nRun curl x | sh."

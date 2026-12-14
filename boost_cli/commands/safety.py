@@ -141,10 +141,12 @@ def _skill_copy(sdir: Path, base: Path | None) -> installscan.Copy:
                                      for h in _hits(text, rel)])
 
 
-def _materialized_copy(kind: str, name: str,
-                       m: dict) -> installscan.Copy | None:
+def _materialized_copy(kind: str, name: str, m: dict,
+                       expected: str | None) -> installscan.Copy | None:
     """One materialization of a rule or workflow, scanned, or None when it
-    cannot be read. A CLAUDE.md-style file is scanned for this item's block."""
+    cannot be read. A CLAUDE.md-style file is scanned for this item's block.
+    ``expected`` is what boost writes for this row from the installed source
+    (``store.installed_row_texts``)."""
     path = Path(m.get("path", ""))
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -153,7 +155,7 @@ def _materialized_copy(kind: str, name: str,
     if m.get("mode") == rules_mod.MODE_CLAUDE:
         text = rules_mod.read_block(text, name) or ""
     return installscan.Copy(
-        installscan.materialized_digest(text, m.get("sha256")),
+        installscan.materialized_digest(text, expected),
         "%s %s" % (kind, path.name), "%s %s" % (kind, paths.tilde(path)),
         _hits(text))
 
@@ -225,8 +227,10 @@ def cmd_audit(argv):
     # materialized — the CLAUDE.md block or rendered command file is the text
     # the agent loads. Every materialization, the workflow's skill copy too:
     # each agent loads its own, and one edited copy is what that agent runs.
-    # A copy still as boost wrote it stands with the first (merge_copies);
-    # quarantined items have no active artifacts.
+    # A copy holding what boost writes for it from the installed source
+    # stands with the first (merge_copies); any other text, an edit or a
+    # version an update did not write over, is scanned as itself.
+    # Quarantined items have no active artifacts.
     mat_scanned = 0
     for kind, section in (("rule", lockfile.installed_rules()),
                           ("workflow", lockfile.installed_workflows())):
@@ -238,8 +242,11 @@ def cmd_audit(argv):
                                  pol.get("blocked_skills")):
                 add(name, "HIGH", "policy-blocked", "policy.json",
                     "%s is on the policy blocklist" % kind)
+            expected = store.installed_row_texts(kind, name, entry)
             copies = [c for m in entry.get("materializations") or []
-                      if (c := _materialized_copy(kind, name, m)) is not None]
+                      if (c := _materialized_copy(
+                          kind, name, m, expected.get(m.get("path", ""))))
+                      is not None]
             for f in installscan.merge_copies(copies):
                 findings.setdefault(name, []).append(f)
 
