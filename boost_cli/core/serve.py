@@ -878,10 +878,14 @@ def skill_text(name: str, tap: str | None = None,
     rec = lockfile.installed().get(trusted_name) if pinned else None
     if not pinned or (isinstance(rec, dict) and _row_is(
             rec.get("tap"), rec.get("source_dir"), tap, rel_dir)):
-        base = store.skill_store_dir(trusted_name)
-        fp = _safe_join_within(base, Path("SKILL.md"))
-        if fp is not None and _is_within(base, fp) and fp.is_file():
-            return fp.read_text(encoding="utf-8", errors="replace")
+        # Resolve-then-prefix, symlinks followed: a SKILL.md that links out
+        # of its skill's directory is not served. The directory itself may be
+        # a link (a skill under development), so the prefix is where it leads.
+        root = os.path.realpath(store.skill_store_dir(trusted_name))
+        real = os.path.realpath(os.path.join(root, "SKILL.md"))
+        if real.startswith(root + os.sep) and Path(real).is_file():
+            with open(real, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
     for e in catalog.find(trusted_name):
         if not _row_is(e.get("tap"), e.get("rel_dir"), tap, rel_dir):
             continue

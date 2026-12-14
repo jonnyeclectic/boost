@@ -500,6 +500,17 @@ class TestSkillTextTraversal:
         _wire(monkeypatch, store_dir, tap_dir, [])
         assert serve.skill_text("thing") is None
 
+    def test_a_store_dir_that_is_a_link_is_still_read(self, monkeypatch, tmp_path):
+        # A skill under development: the store entry links to the working copy.
+        _store_dir, tap_dir, _secret = self._layout(tmp_path)
+        dev = tmp_path / "dev" / "thing"
+        dev.mkdir(parents=True)
+        (dev / "SKILL.md").write_text("dev-body", encoding="utf-8")
+        link = tmp_path / "store" / "linked"
+        os.symlink(dev, link)
+        _wire(monkeypatch, link, tap_dir, [])
+        assert serve.skill_text("thing") == "dev-body"
+
     def test_refused_entry_does_not_stop_the_scan(self, monkeypatch, tmp_path):
         # the `continue` must keep scanning: a hostile first entry must not
         # shadow a legitimate later one (a `break` here would return None)
