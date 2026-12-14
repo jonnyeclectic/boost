@@ -14,7 +14,7 @@ import subprocess
 
 import pytest
 
-from boost_cli.core import policy
+from boost_cli.core import lockfile, policy
 
 
 def _tap_with(fixture_tap_src, tmp_path, name, frontmatter_extra="", body="Body.\n"):
@@ -250,3 +250,88 @@ def test_policy_check_matches_a_tap_entry_in_another_case(boost,
     boost("policy", "set", "blocked_taps", "NetSkill-Tap")
     res = boost("policy", "check", expect=1)
     assert "tap netskill-tap is blocked" in res.out + res.err
+
+
+# ── a preview says what the run will refuse ─────────────────────────────
+# The previews asked only the install policy, which has no capability
+# check: `install --dry-run` printed "would install" with rc 0 and the run
+# then refused, and `bundle install --dry-run` promised the same.
+
+NET_SHELL_REFUSAL = ("policy blocks installing net-fetcher: declares the "
+                     "'network' capability, denied by policy; declares the "
+                     "'shell' capability, denied by policy")
+
+
+@pytest.fixture()
+def net_fetcher(boost, fixture_tap_src, tmp_path):
+    """A tap shipping net-fetcher (declares net, bash), with both denied."""
+    boost("tap", _tap_with(fixture_tap_src, tmp_path, "net-fetcher",
+                           frontmatter_extra="version: 1.0.0\n"
+                                             "capabilities: [net, bash]\n"))
+    boost("policy", "set", "denied_capabilities", "network,shell")
+    return "net-fetcher-tap"
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def test_install_dry_run_refuses_a_denied_capability_as_the_run_does(
+        boost, net_fetcher):
+    dry = boost("install", "net-fetcher", "--dry-run", expect=1)
+    assert NET_SHELL_REFUSAL in _flat(dry.err)
+    assert "would install" not in dry.out
+    run = boost("install", "net-fetcher", expect=1)
+    assert NET_SHELL_REFUSAL in _flat(run.err)
+    assert ("relax it with `boost policy` (denied_capabilities), or install "
+            "a skill that needs less") in _flat(run.err)
+    assert boost("list").out.count("net-fetcher") == 0
+
+
+def test_a_rule_dry_run_refuses_a_denied_capability(boost, fixture_tap_src,
+                                                    tmp_path):
+    boost("tap", _tap_with_rule(fixture_tap_src, tmp_path, "shelly-rule",
+                                frontmatter_extra="capabilities: [shell]\n"))
+    boost("policy", "set", "denied_capabilities", "shell")
+    dry = boost("install", "shelly-rule", "--dry-run", expect=1)
+    assert ("policy blocks installing shelly-rule: declares the 'shell' "
+            "capability, denied by policy") in _flat(dry.err)
+
+
+def test_bundle_dry_run_counts_a_denied_capability_as_the_run_does(
+        boost, net_fetcher, tmp_path):
+    bf = tmp_path / "Bf1"
+    bf.write_text("skill %s:net-fetcher\n" % net_fetcher, encoding="utf-8")
+    dry = boost("bundle", "--dry-run", "install", bf, expect=1)
+    flat = _flat(dry.out + dry.err)
+    assert "net-fetcher: %s" % NET_SHELL_REFUSAL in flat
+    assert "would install 0 skills, 1 would fail" in flat
+    run = boost("bundle", "install", bf, expect=1)
+    assert NET_SHELL_REFUSAL in _flat(run.out + run.err)
+
+
+def test_a_bundle_dependency_denied_a_capability_is_counted(
+        boost, net_fetcher, fixture_tap_src, tmp_path):
+    boost("tap", _tap_with(fixture_tap_src, tmp_path, "needs-net",
+                           frontmatter_extra="requires: [net-fetcher]\n"))
+    bf = tmp_path / "Bf2"
+    bf.write_text("skill needs-net-tap:needs-net\n", encoding="utf-8")
+    dry = boost("bundle", "--dry-run", "install", bf, expect=1)
+    assert ("required skill net-fetcher would not be installed: %s"
+            % NET_SHELL_REFUSAL) in _flat(dry.out + dry.err)
+
+
+def test_install_of_a_tap_skips_a_denied_capability_before_it_asks(
+        boost, net_fetcher):
+    dry = boost("install", net_fetcher, "--dry-run")
+    flat = _flat(dry.out + dry.err)
+    assert "net-fetcher: skipped — %s" % NET_SHELL_REFUSAL in flat
+    listed = dry.out.split("to install", 1)[1].splitlines()[1]
+    assert "net-fetcher" not in listed
+    assert "brainstorming" in listed
+    run = boost("install", net_fetcher, "-y")
+    assert "net-fetcher: skipped — %s" % NET_SHELL_REFUSAL in _flat(
+        run.out + run.err)
+    installed = lockfile.installed()
+    assert "net-fetcher" not in installed
+    assert installed["brainstorming"]["tap"] == net_fetcher

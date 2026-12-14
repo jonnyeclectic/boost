@@ -3083,18 +3083,60 @@ def _enforce_capability_policy(name: str, source_md: Path) -> None:
     user's policy can refuse any of them for a capability they don't grant. A
     no-op unless the policy names a denied capability.
     """
+    why = _capability_violation(name, source_md)
+    if why:
+        raise BoostError(
+            why, hint="relax it with `boost policy` (denied_capabilities), or "
+                      "install a skill that needs less")
+
+
+def _capability_violation(name: str, source_md: Path) -> str | None:
+    """Why ``denied_capabilities`` refuses the item ``source_md`` holds, or
+    None — also None when the file cannot be read, as the run has it."""
     from . import frontmatter
     try:
         raw = source_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return
+        return None
     meta, _body = frontmatter.parse(raw)
     caps = policy.check_capabilities(meta, raw)
-    if caps:
-        raise BoostError(
-            "policy blocks installing %s: %s" % (name, "; ".join(caps)),
-            hint="relax it with `boost policy` (denied_capabilities), or "
-                 "install a skill that needs less")
+    if not caps:
+        return None
+    return "policy blocks installing %s: %s" % (name, "; ".join(caps))
+
+
+def _own_markdown(entry: dict) -> Path | None:
+    """The file an entry indexes, where it already is on disk, or None.
+
+    For a preview, so unlike :func:`source_file_for` it never clones a tap,
+    widens a sparse cone or reaches the network. boost's own items come from
+    the wheel until their tap is registered (:func:`builtin.wheel_source`);
+    a tap that is gone, or a file linking out of its clone, is None and left
+    to the run to refuse.
+    """
+    rel = str(entry.get("skill_md") or "")
+    wheel = builtin.wheel_source(str(entry.get("tap") or ""), rel)
+    if wheel is not None:
+        return wheel
+    try:
+        root = registry.get(str(entry.get("tap") or "")).path
+    except BoostError:
+        return None
+    path = root / rel
+    return None if catalog.escapes(root, path) else path
+
+
+def capability_refusal(entry: dict) -> str | None:
+    """The ``denied_capabilities`` refusal the run would raise for ``entry``.
+
+    The run checks capabilities on the item's own Markdown
+    (:func:`_enforce_capability_policy`), after the install policy, and every
+    preview asked only the policy: `install --dry-run` printed "would
+    install" with rc 0 and the run refused. Read off disk as it stands — an
+    item with nothing to read yet is None here, and the run decides.
+    """
+    path = _own_markdown(entry)
+    return None if path is None else _capability_violation(entry["name"], path)
 
 
 def _resolve_base(scope: str, base) -> Path | None:
@@ -3474,13 +3516,16 @@ def install_policy_refusal(entry: dict, *, scope: str = scopes.SCOPE_USER,
     For a preview: a project-scope skill counts the project lock, every other
     install the user lock — and a rule or workflow replaces an item only when
     ``existing`` (``check_existing``'s answer) records one, as the run says.
+    Then :func:`capability_refusal`, which the run asks next.
     """
     if entry.get("kind", "skill") != "skill":
-        return policy_refusal(entry, lockfile.installed(),
-                              replaces=existing is not None)
-    if scope == scopes.SCOPE_PROJECT:
-        return policy_refusal(entry, projectlock.installed(base))
-    return policy_refusal(entry, lockfile.installed())
+        why = policy_refusal(entry, lockfile.installed(),
+                             replaces=existing is not None)
+    elif scope == scopes.SCOPE_PROJECT:
+        why = policy_refusal(entry, projectlock.installed(base))
+    else:
+        why = policy_refusal(entry, lockfile.installed())
+    return why or capability_refusal(entry)
 
 
 def _count_others(installed: dict, name: str, *,
