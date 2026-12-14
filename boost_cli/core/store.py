@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import itertools
 import json
 import operator
 import os
+import re
 import shutil
 import stat
 import sys
@@ -6236,6 +6238,98 @@ def _taken_while_held(path: Path, content: str) -> bool:
     return path.is_symlink() or _file_sha(path) != _text_sha(content)
 
 
+_OWN_CHAR = re.compile(r"[^\r\n]")
+
+
+def _released_context_text(full_text: str | None, current: str, name: str,
+                           content: str) -> str:
+    """What releasing rule ``name`` writes over ``current``, a context file.
+
+    ``full_text`` is the whole file as quarantine found it. Best first:
+
+    1. The stashed file whole, when the text around the block is exactly
+       what quarantine left — byte-for-byte, wherever the block sat.
+    2. The block put back where it stood (:func:`_reinsert_block`), when
+       only boost's own blocks changed meanwhile: a sibling rule quarantined,
+       released, uninstalled or installed since. Each stash holds the file
+       at its own quarantine, so releasing in the order quarantined failed
+       the exact match every time.
+    3. merge_block's append. The user's own text changed, or the stash
+       predates ``full_text``, and a position inside their text is a guess.
+    """
+    from . import rules
+    if full_text is not None:
+        if rules.strip_block(full_text, name) == current:
+            return full_text
+        placed = _reinsert_block(full_text, current, name)
+        if placed is not None:
+            return placed
+    return rules.merge_block(current, name, content)
+
+
+def _strip_all_blocks(text: str) -> str:
+    """``text`` with every managed rule block taken out: the user's own."""
+    from . import rules
+    for n in rules.block_names(text):
+        text = rules.strip_block(text, n)
+    return text
+
+
+def _blank_blocks(text: str) -> tuple[str, dict[str, int]]:
+    """``text`` with every managed block blanked to line endings, and where
+    each rule's first block starts.
+
+    Blanked, the user's own characters keep their offsets and no line of a
+    block reads as theirs.
+    """
+    from . import rules
+    chars = list(text)
+    starts: dict[str, int] = {}
+    for n in rules.block_names(text):
+        for i, j in rules.block_spans(text, n):
+            chars[i:j] = "\n" * (j - i)
+            starts.setdefault(n, i)
+    return "".join(chars), starts
+
+
+def _reinsert_block(full_text: str, current: str, name: str) -> str | None:
+    """``current`` with rule ``name``'s block from ``full_text`` put back
+    before whatever followed it there, or None.
+
+    Only when the user's own text is unchanged (both files equal with every
+    block taken out). What followed is the first thing after the block in
+    ``full_text`` that ``current`` still holds: a sibling block, or the
+    user's text, found in ``current`` by how many of their characters come
+    before it. Nothing following means the block ended the file, which is
+    where an append puts it. The block goes in with the line endings that
+    followed it, and only if taking it out again gives ``current`` back.
+    """
+    from . import rules
+    span = rules.block_span(full_text, name)
+    if span is None or _strip_all_blocks(full_text) != _strip_all_blocks(current):
+        return None
+    start, end = span
+    held, held_at = _blank_blocks(full_text)
+    now, now_at = _blank_blocks(current)
+    first = _OWN_CHAR.search(held, end)
+    stop = first.start() if first else len(held)
+    kept = sorted((at, n) for n, at in held_at.items()
+                  if end <= at < stop and n in now_at)
+    if kept:
+        at = now_at[kept[0][1]]
+    else:
+        nth = len(_OWN_CHAR.findall(held, 0, stop))
+        theirs = next(itertools.islice(_OWN_CHAR.finditer(now), nth, None),
+                      None)
+        if theirs is None:
+            return None
+        at = theirs.start()
+    after = full_text[end:]
+    gap = after[:len(after) - len(after.lstrip("\r\n"))]
+    placed = current[:at] + full_text[start:end] + gap + current[at:]
+    return placed if rules.strip_block(placed, name) == current else None
+
+
 def release_materialized(kind: str, name: str, entry: dict,
                          skipped: list[str] | None = None,
                          foreign: list[str] | None = None,
@@ -6311,19 +6405,10 @@ def release_materialized(kind: str, name: str, entry: dict,
         path.parent.mkdir(parents=True, exist_ok=True)
         if m.get("mode") == rules.MODE_CLAUDE:
             current = util.read_user_text(path) if path.exists() else ""
-            full_text = m.get("full_text")
-            # Byte-for-byte only holds when the surrounding text is exactly
-            # what quarantine left behind — write the stashed file back
-            # whole, restoring the block at its original position instead of
-            # re-appending it. Any other surrounding text (the user edited
-            # the file, or the stash predates this field) falls back to
-            # merge_block's append.
-            if full_text is not None and rules.strip_block(full_text, name) == current:
-                util.write_user_file(path, full_text, base=entry.get("base"))
-            else:
-                util.write_user_file(
-                    path, rules.merge_block(current, name, content),
-                    base=entry.get("base"))
+            util.write_user_file(
+                path, _released_context_text(m.get("full_text"), current,
+                                             name, content),
+                base=entry.get("base"))
         else:
             util.atomic_write_text(path, content)
         if m.get("agent"):

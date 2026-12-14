@@ -742,6 +742,16 @@ def cmd_quarantine(argv):
     for other in _shadowed_kinds(name, kind):
         out.warn("a %s named %s is also installed — this quarantines the %s "
                  "only; the %s stays active" % (other, name, kind, other))
+    if kind == "skill":
+        # The same name installed --local is real directories in the repo,
+        # which every agent opened there keeps loading: say so, on the first
+        # quarantine and on a re-run alike.
+        base, proj = integrity.project_skills()
+        if name in proj:
+            out.warn("a project copy of %s in %s stays active — boost "
+                     "quarantine applies to user-scope skills; `boost "
+                     "uninstall %s --local` removes it"
+                     % (name, paths.tilde(base), name), wrap=True)
     if entry.get("quarantined"):
         # A quarantined entry whose artifacts are still on disk is an
         # interrupted quarantine (stash persisted, removal did not finish) —

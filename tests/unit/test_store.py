@@ -28,6 +28,7 @@ from boost_cli.core import (
     policy,
     projectlock,
     registry,
+    rules,
     scopes,
     store,
     util,
@@ -5465,6 +5466,104 @@ class TestMaterializedGovernance:
         assert "# added after quarantine" in text
         assert "Always write tests first." in text
 
+    # Each stash holds the file as it stood at that rule's own quarantine, so
+    # once boost changes a sibling block meanwhile (quarantines, uninstalls or
+    # restores it) the exact match fails. Release then appended the block
+    # below the user's own text, reordering their CLAUDE.md by release order.
+
+    _NOTES = "\n# My own notes\nKeep this line last.\n"
+
+    def _install_rules(self, tap, *names):
+        for n in names:
+            store.install(_rule_entry(tap, name=n, rel="rules/%s.mdc" % n))
+
+    def _append(self, text):
+        p = self._claude_md()
+        p.write_bytes(p.read_bytes() + text.encode("utf-8"))
+
+    def _quarantine(self, *names):
+        for n in names:
+            store.quarantine_materialized("rule", n, lockfile.get_rule(n))
+
+    def _release(self, *names):
+        for n in names:
+            store.release_materialized("rule", n, lockfile.get_rule(n))
+
+    @pytest.mark.parametrize("names", [
+        ("rule-a", "rule-b"), ("rule-a", "rule-b", "rule-c")])
+    def test_release_in_quarantine_order_restores_the_file(self, tap, names):
+        self._install_rules(tap, *names)
+        self._append(self._NOTES)
+        original = self._claude_md().read_bytes()
+        self._quarantine(*names)
+        self._release(*names)
+        assert self._claude_md().read_bytes() == original
+
+    @pytest.mark.parametrize("order", [
+        ("rule-a", "rule-b"), ("rule-b", "rule-a")])
+    def test_release_restores_an_interleaved_layout(self, tap, order):
+        # Rule, the user's text, rule, the user's text: each block goes back
+        # between the same two paragraphs, whichever is released first.
+        self._install_rules(tap, "rule-a")
+        self._append("\nnotes between the rules\n")
+        self._install_rules(tap, "rule-b")
+        self._append("\nnotes after both\n")
+        original = self._claude_md().read_bytes()
+        self._quarantine("rule-a", "rule-b")
+        self._release(*order)
+        assert self._claude_md().read_bytes() == original
+
+    def test_release_in_quarantine_order_keeps_crlf(self, tap):
+        self._install_rules(tap, "rule-a", "rule-b")
+        self._append(self._NOTES)
+        p = self._claude_md()
+        p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+        original = p.read_bytes()
+        self._quarantine("rule-a", "rule-b")
+        self._release("rule-a", "rule-b")
+        assert p.read_bytes() == original
+
+    def test_release_after_a_sibling_is_uninstalled(self, tap):
+        self._install_rules(tap, "rule-a", "rule-b")
+        self._append(self._NOTES)
+        original = self._claude_md().read_text(encoding="utf-8")
+        self._quarantine("rule-a")
+        store.uninstall("rule-b", kind="rule")
+        self._release("rule-a")
+        # What uninstalling rule-b alone would have left.
+        assert self._claude_md().read_text(encoding="utf-8") == (
+            rules.strip_block(original, "rule-b"))
+
+    def test_release_after_a_sibling_is_installed(self, tap):
+        self._install_rules(tap, "rule-a")
+        self._append(self._NOTES)
+        original = self._claude_md().read_text(encoding="utf-8")
+        self._quarantine("rule-a")
+        self._install_rules(tap, "rule-b")
+        held = self._claude_md().read_text(encoding="utf-8")
+        self._release("rule-a")
+        # rule-a back above the notes, rule-b where its install put it.
+        assert self._claude_md().read_text(encoding="utf-8") == (
+            rules.merge_block(original, "rule-b",
+                              rules.read_block(held, "rule-b")))
+
+    def test_a_user_edit_still_appends_after_a_sibling_changed(self, tap):
+        # The user's own text moved too, so a position inside it is a guess:
+        # the block is appended, exactly as merge_block appends it.
+        self._install_rules(tap, "rule-a", "rule-b")
+        self._append(self._NOTES)
+        self._quarantine("rule-a")
+        store.uninstall("rule-b", kind="rule")
+        self._append("A line written while rule-a was held.\n")
+        held = self._claude_md().read_text(encoding="utf-8")
+        content = next(m["content"] for m in
+                       lockfile.get_rule("rule-a")["quarantine_stash"]
+                       if m.get("mode") == rules.MODE_CLAUDE
+                       and m["path"] == str(self._claude_md()))
+        self._release("rule-a")
+        assert self._claude_md().read_text(encoding="utf-8") == (
+            rules.merge_block(held, "rule-a", content))
+
     def test_workflow_quarantine_removes_files_and_release_restores(self, tap):
         store.install(_workflow_entry(tap))
         lk = lockfile.get_workflow("ship-it")
@@ -5501,6 +5600,77 @@ class TestMaterializedGovernance:
         store.release_materialized(
             "workflow", "ship-it", lockfile.get_workflow("ship-it"))
         assert not gone.exists()
+
+
+class TestReinsertBlock:
+    """store._reinsert_block: a released rule's block back before what
+    followed it, or None for the caller's append."""
+
+    @staticmethod
+    def _file(*parts):
+        """A context file of rule blocks (single letters) and the user's
+        lines, laid out the way install and the user's appends make it."""
+        text = ""
+        for part in parts:
+            if len(part) == 1:
+                text = rules.merge_block(text, part, "# %s\n\nrule %s" % (
+                    part, part))
+            else:
+                text += "\n%s\n" % part if text else "%s\n" % part
+        return text
+
+    def test_the_users_text_before_a_later_sibling_is_the_anchor(self):
+        # a, notes, b: a goes back above the notes, not above b.
+        full = self._file("a", "notes", "b")
+        assert store._reinsert_block(
+            full, self._file("notes", "b"), "a") == full
+
+    def test_a_sibling_above_the_block_is_not_its_anchor(self):
+        full = self._file("b", "a", "notes")
+        assert store._reinsert_block(
+            full, self._file("b", "notes"), "a") == full
+
+    def test_the_nearest_following_sibling_is_the_anchor(self):
+        full = self._file("a", "b", "c", "notes")
+        assert store._reinsert_block(
+            full, self._file("b", "c", "notes"), "a") == full
+
+    def test_a_sibling_gone_from_the_file_is_passed_over(self):
+        full = self._file("a", "b", "c", "notes")
+        assert store._reinsert_block(
+            full, self._file("c", "notes"), "a") == self._file(
+                "a", "c", "notes")
+
+    def test_the_users_text_is_found_by_position_not_by_search(self):
+        # The same line twice: the block goes back before the second.
+        full = self._file("same line", "a", "same line")
+        assert store._reinsert_block(
+            full, self._file("same line", "same line"), "a") == full
+
+    def test_the_block_goes_in_at_the_start_of_an_indented_line(self):
+        full = self._file("a", "    indented notes")
+        assert store._reinsert_block(
+            full, self._file("    indented notes"), "a") == full
+
+    def test_nothing_following_the_block_is_none(self):
+        # It ended the file, which is where an append puts it.
+        assert store._reinsert_block(
+            self._file("notes", "a", "b"), self._file("notes"), "a") is None
+
+    def test_a_change_to_the_users_text_is_none(self):
+        assert store._reinsert_block(
+            self._file("a", "b", "notes"),
+            self._file("notes", "more notes"), "a") is None
+
+    def test_a_stash_without_the_block_is_none(self):
+        assert store._reinsert_block(
+            self._file("b", "notes"), self._file("notes"), "a") is None
+
+    def test_a_placement_that_does_not_strip_back_is_none(self):
+        # Two blank lines above the notes: the gap the block took with it is
+        # not the one before the notes now, so no single insert round-trips.
+        full = self._file("a", "b") + "\n\n# notes\n"
+        assert store._reinsert_block(full, "\n# notes\n", "a") is None
 
 
 class TestMaterializedIntegrity:
