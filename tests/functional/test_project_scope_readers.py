@@ -183,6 +183,56 @@ class TestInventory:
         assert data["skills"]["installed"] == 2
 
 
+class TestHealthJudgesProjectSkills:
+    """health said "● healthy" over a `--local` skill whose copies were gone,
+    while doctor, verify and drift all reported it: it counted project skills
+    in its skills line and judged only the user lock."""
+
+    @staticmethod
+    def _copies(repo, name):
+        entry = projectlock.get_skill(repo, name)
+        assert entry is not None
+        return [repo / m["path"] for m in entry["materializations"]]
+
+    @staticmethod
+    def _verdict(boost):
+        data = json.loads(boost("health", "--json").out)
+        return data["ok"], data["status"]
+
+    def _needs_attention(self, boost):
+        assert self._verdict(boost) == (False, "needs attention")
+        last = boost("health").out.rstrip().splitlines()[-1]
+        assert last == "  ● needs attention (run boost doctor)"
+
+    def test_every_copy_gone_needs_attention(self, boost, tapped, repo):
+        boost("install", "--local", "brainstorming")
+        assert self._verdict(boost) == (True, "healthy")
+        drift = json.loads(boost("health", "--json").out)["drift"]
+        for d in self._copies(repo, "brainstorming"):
+            shutil.rmtree(d)
+        self._needs_attention(boost)
+        # The drift row stays the user lock's, as it was.
+        assert json.loads(boost("health", "--json").out)["drift"] == drift
+
+    def test_one_agents_copy_gone_needs_attention(self, boost, tapped, repo):
+        boost("install", "--local", "brainstorming")
+        copies = self._copies(repo, "brainstorming")
+        assert len(copies) > 1
+        shutil.rmtree(copies[1])
+        self._needs_attention(boost)
+
+    def test_an_edit_beside_a_deleted_copy_needs_attention(self, boost, tapped,
+                                                           repo):
+        # `project_status` ranks the edit above the deleted sibling, so a
+        # verdict that asked it alone read "modified" and said healthy.
+        boost("install", "--local", "brainstorming")
+        copies = self._copies(repo, "brainstorming")
+        with (copies[0] / "SKILL.md").open("a", encoding="utf-8") as f:
+            f.write("\nedited\n")
+        shutil.rmtree(copies[1])
+        self._needs_attention(boost)
+
+
 class TestConflictAndImpact:
     def test_conflict_pairs_a_project_skill(self, boost, tapped, repo):
         boost("install", "tdd-workflow")

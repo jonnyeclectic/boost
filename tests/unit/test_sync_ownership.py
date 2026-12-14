@@ -28,6 +28,7 @@ from boost_cli.core import (
     integrity,
     lockfile,
     paths,
+    policy,
     registry,
     store,
 )
@@ -964,6 +965,36 @@ class TestPlanIssues:
         assert store.plan_issues({}) == 0
 
 
+class TestSyncRelinksADanglingLink:
+    """A dangling boost link where an installed skill's link goes is in both
+    ``missing_links`` and ``stale_links``. Sync linked it, then removed the
+    link it had just made as stale, printed both, and recorded the agent as
+    linked; only a second sync left a link there. Heal sweeps first."""
+
+    def test_one_sync_leaves_a_live_link(self, installed):
+        cursor = agents.linking_agents()["cursor"] / "brainstorming"
+        cursor.unlink()
+        cursor.symlink_to(paths.store_dir() / "gone")
+        # Live, and named for no installed skill: still swept.
+        ghost = _claude_link("ghost")
+        ghost.symlink_to(paths.store_dir() / "brainstorming")
+        plan = store.sync_plan()
+        assert plan["missing_links"] == [("brainstorming", "cursor")]
+        assert sorted(plan["stale_links"]) == sorted([str(cursor), str(ghost)])
+        actions = store.sync_apply(plan)
+        assert cursor.is_symlink(), actions
+        assert _leads_to(cursor, paths.store_dir() / "brainstorming")
+        assert not os.path.lexists(ghost)
+        fresh = store.sync_plan()
+        assert (fresh["missing_links"], fresh["stale_links"]) == ([], [])
+        assert lockfile.get_skill("brainstorming")["agents"] == LINKED
+        assert store.linked_agents("brainstorming") == LINKED
+        assert sorted(actions[:2]) == [
+            "removed stale link ~/.claude/skills/ghost",
+            "removed stale link ~/.cursor/skills/brainstorming"]
+        assert actions[2:] == ["linked brainstorming → cursor"]
+
+
 class TestSyncPlanKeepsAnAdoptedSkillsLink:
     def test_a_hand_made_link_to_an_adoptable_skill_is_not_stale(self, installed):
         mine = _mine("pr-me")
@@ -1201,6 +1232,109 @@ class TestAdoption:
         assert line == ("brainstorming was not recorded: "
                         "~/.agents/skills/brainstorming/secret.txt is unreadable "
                         "— make it readable, then re-run `boost sync`")
+
+    def test_a_name_the_policy_blocks_is_neither_recorded_nor_linked(
+            self, installed):
+        # `install` of the same dir refuses it; following doctor's remedy
+        # linked it into every agent with no word about the blocklist.
+        _mine("stray-three")
+        policy.save({**policy.load(), "blocked_skills": ["stray-three"]})
+        before = _links()
+        plan = store.sync_plan()
+        line = ("stray-three was not recorded: policy blocks installing "
+                "stray-three: skill 'stray-three' is on the blocklist — "
+                "inspect with `boost policy list`")
+        assert store.sync_preview(plan) == [line]
+        assert store.sync_apply(plan) == [line]
+        assert store.is_unrepaired(line)
+        assert lockfile.get_skill("stray-three") is None
+        assert _links() == before
+        assert (paths.store_dir() / "stray-three" / "SKILL.md").is_file()
+
+    def test_a_denied_capability_is_refused_as_install_refuses_it(
+            self, installed):
+        _mine("stray-net", "---\nname: stray-net\ncapabilities: [network]\n"
+                           "---\n# s\n")
+        policy.save({**policy.load(), "denied_capabilities": ["network"]})
+        line = ("stray-net was not recorded: policy blocks installing "
+                "stray-net: declares the 'network' capability, denied by "
+                "policy — inspect with `boost policy list`")
+        assert store.adoption_preview("stray-net") == line
+        assert store.adopt_unrecorded("stray-net") == [line]
+        assert lockfile.get_skill("stray-net") is None
+
+    def test_max_skills_weighs_the_skills_already_recorded(self, installed):
+        # brainstorming is recorded, so a cap of one is reached and two is not.
+        _mine("pr-me")
+        policy.save({**policy.load(), "max_skills": 1})
+        assert store.adopt_unrecorded("pr-me") == [
+            "pr-me was not recorded: policy blocks installing pr-me: "
+            "max_skills limit (1) reached — inspect with `boost policy list`"]
+        assert lockfile.get_skill("pr-me") is None
+        policy.save({**policy.load(), "max_skills": 2})
+        assert store.adoption_preview("pr-me") == (
+            "would record pr-me, which boost did not install, and link it")
+        assert store.adopt_unrecorded("pr-me")[0] == (
+            "recorded pr-me as a local skill")
+
+    def test_max_skills_counts_the_strays_recorded_before_it(self, installed):
+        # The run records strays one by one, so under a cap of three beside
+        # brainstorming the first two fit and the third does not. Weighed
+        # against the lock alone, the preview promised to record all three.
+        for name in ("sa", "sb", "sc"):
+            _mine(name)
+        policy.save({**policy.load(), "max_skills": 3})
+        plan = store.sync_plan()
+        refused = ("sc was not recorded: policy blocks installing sc: "
+                   "max_skills limit (3) reached — inspect with `boost "
+                   "policy list`")
+        preview = store.sync_preview(plan)
+        assert preview == [
+            "would record sa, which boost did not install, and link it",
+            "would record sb, which boost did not install, and link it",
+            refused]
+        assert store.adoption_previews(["sa", "sb", "sc"]) == preview
+        assert store.sync_apply(plan) == [
+            *["recorded sa as a local skill"],
+            *["linked sa → %s" % a for a in LINKED],
+            *["recorded sb as a local skill"],
+            *["linked sb → %s" % a for a in LINKED],
+            refused]
+        assert lockfile.get_skill("sc") is None
+
+    def test_a_refused_stray_leaves_room_for_the_next(self, installed):
+        # Only a stray the run records raises the count: one the blocklist
+        # refuses is never recorded, so the one after it still fits.
+        _mine("sa")
+        _mine("sb")
+        policy.save({**policy.load(), "max_skills": 2,
+                     "blocked_skills": ["sa"]})
+        plan = store.sync_plan()
+        refused = ("sa was not recorded: policy blocks installing sa: skill "
+                   "'sa' is on the blocklist — inspect with `boost policy "
+                   "list`")
+        assert store.sync_preview(plan) == [
+            refused,
+            "would record sb, which boost did not install, and link it"]
+        assert store.sync_apply(plan) == [
+            refused, "recorded sb as a local skill"] + [
+            "linked sb → %s" % a for a in LINKED]
+
+    @posix_modes
+    def test_an_unreadable_skill_md_is_named_not_weighed(self, installed):
+        # The policy reads SKILL.md before the record does, and must word a
+        # file it may not read as the record did.
+        md = _mine("pr-me") / "SKILL.md"
+        md.chmod(0)
+        try:
+            preview = store.adoption_preview("pr-me")
+            lines = store.adopt_unrecorded("pr-me")
+        finally:
+            md.chmod(0o644)
+        line = ("pr-me was not recorded: ~/.agents/skills/pr-me/SKILL.md is "
+                "unreadable — make it readable, then re-run `boost sync`")
+        assert (preview, lines) == (line, [line])
+        assert lockfile.get_skill("pr-me") is None
 
     def test_is_journaled_as_an_adoption(self, installed):
         _mine("pr-me")
