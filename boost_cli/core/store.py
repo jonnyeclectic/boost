@@ -1890,6 +1890,34 @@ def misdirected_links(name: str) -> list[tuple[str, Path]]:
             if (wrong := misdirected(name, adir / name)) is not None]
 
 
+def replaced_links(name: str, entry: dict) -> list[tuple[str, Path]]:
+    """``(agent, path)`` for each linking agent in ``entry``'s scope whose
+    entry for ``name`` is there but does not resolve into the store.
+
+    That entry is what the agent loads, and it is not the copy the lock
+    attests: a real directory, a file, or the user's own link elsewhere.
+    `verify` and `attest --verify` graded only the store copy, so a link
+    swapped for an edited directory passed both while Claude Code loaded the
+    edit. :func:`resolves_into_store` follows the whole chain, so a link
+    through another agent's dir into the store is fine; one into another
+    skill's store dir is :func:`misdirected`'s. ``os.path.exists`` follows the
+    link, so a dangling one, which loads nothing, is not counted here.
+    A native-store agent is not asked: boost never links there.
+    """
+    return [(agent, adir / name)
+            for agent, adir in scoped_agents(entry,
+                                             agents.linking_agents()).items()
+            if os.path.exists(adir / name)  # noqa: FURB141
+            and not resolves_into_store(adir / name)]
+
+
+def replaced_note(agent: str, where: str) -> str:
+    """What `verify` and `attest --verify` say for one :func:`replaced_links`
+    row, ``where`` already tilde'd; the remedy is `boost doctor`'s."""
+    return ("replaced for %s — it loads %s, not the attested copy; move or "
+            "delete it, then run `boost sync`" % (agent, where))
+
+
 def out_of_scope_agents(name: str, entry: dict,
                         linking: dict[str, Path]) -> list[str]:
     """The agents in ``linking`` holding a boost link for ``name`` outside

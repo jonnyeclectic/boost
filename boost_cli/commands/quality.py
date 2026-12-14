@@ -2256,6 +2256,10 @@ def cmd_fingerprint(argv):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
 
+    # A missing or corrupt lock reads as an empty one, so the digest came out
+    # as a real measurement of an install with nothing in it. `health` keeps
+    # its own `lock` row and still calls `_fingerprint` directly.
+    _require_lock_integrity()
     digest, comps, incomplete = _fingerprint()
     if args.json:
         print(json.dumps({"fingerprint": digest, "short": digest[:16],
