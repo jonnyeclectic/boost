@@ -10097,8 +10097,16 @@ def adoption_preview(name: str) -> str:
     link is kept to those, and saying only "and link it" read as a promise of
     every agent. An agent boost already links it into needs nothing, so a
     link is promised only into the agents left over; one whose link something
-    else is in the way of is named, since the run leaves it unlinked.
+    else is in the way of is named, since the run leaves it unlinked. One the
+    policy refuses is the run's own refusal line, so no preview promises a
+    record the run will not make.
     """
+    try:
+        refused = adoption_refusal(name)
+    except OSError as err:
+        return _not_recorded(name, err)
+    if refused:
+        return refused
     linked, _unseen, narrowed = _adoption_scope(name)
     scope = scoped_agents({"only_agents": narrowed}, agents.linking_agents())
     blocked = _in_the_way(name, scope)
@@ -10177,16 +10185,20 @@ def adopt_unrecorded(name: str) -> list[str]:
     A skill the lock has recorded since the plan was made is not recorded
     again: something installed it in the meantime, and that record wins. One
     holding a file boost may not read is not recorded, and says so, so the
-    rest of the sync still runs.
+    rest of the sync still runs. Nor is one the install policy refuses
+    (:func:`adoption_refusal`), which is named with the policy's reason.
     """
     if lockfile.get_skill(name) is not None:
         return []
     if (wf := workflow_copy_evidence(name)) is not None:
         return [_workflow_copy_refusal(name, wf)]
     try:
-        how = _record_unrecorded(name, "adopt")
+        refused = adoption_refusal(name)
+        how = None if refused else _record_unrecorded(name, "adopt")
     except OSError as err:
         return [_not_recorded(name, err)]
+    if refused:
+        return [refused]
     entry = lockfile.get_skill(name)
     if how is None or entry is None:
         return []
@@ -10228,6 +10240,38 @@ def _not_recorded(name: str, err: OSError) -> str:
     return ("%s%s%s is unreadable — make it readable, then re-run `boost sync`"
             % (name, _NOT_RECORDED_MARK,
                paths.tilde(err.filename or skill_store_dir(name))))
+
+
+def adoption_refusal(name: str) -> str | None:
+    """The line refusing to record ``name``'s store dir, when the install
+    policy blocks it; None when it allows it.
+
+    An adoption records a skill and links it into every agent its scope takes
+    in, which is what an install does, so it is weighed as
+    :func:`install_from_path` weighs a local skill: :func:`policy.check_install`
+    (the blocklist, ``pin_only``, ``max_skills``, ...), then
+    ``denied_capabilities``. Without it `boost sync`, the remedy doctor names
+    for a skill added by hand, recorded and linked a name `boost install`
+    refuses. The dir is left where it is.
+
+    None when the dir holds no ``SKILL.md``: the record answers that. An
+    ``OSError`` reading it reaches the caller, which words it.
+    """
+    from . import frontmatter
+    md = skill_store_dir(name) / "SKILL.md"
+    if not os.path.isfile(md):  # noqa: FURB146
+        return None
+    raw = md.read_text(encoding="utf-8", errors="replace")
+    meta, _body = frontmatter.parse(raw)
+    violations = policy.check_install(
+        _path_policy_entry(name, meta),
+        _count_others(lockfile.installed(), name))
+    violations += policy.check_capabilities(meta, raw)
+    if not violations:
+        return None
+    return ("%s%spolicy blocks installing %s: %s — inspect with `boost "
+            "policy list`" % (name, _NOT_RECORDED_MARK, name,
+                              "; ".join(violations)))
 
 
 def _in_the_way(name: str, scope: dict[str, Path]) -> dict[str, Path]:

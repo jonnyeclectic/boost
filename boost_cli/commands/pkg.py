@@ -2020,6 +2020,14 @@ def cmd_sync(argv: list[str]) -> int:
         return rc
     for a in actions:
         (out.warn if store.is_unrepaired(a) else out.ok)(a)
+    # A skill added by hand that sync just recorded is linked into every
+    # agent its scope takes in, so it gets the scans `boost install` prints:
+    # following doctor's remedy linked one in silence that `audit` called HIGH.
+    for name in plan["adoptable_store"]:
+        if lockfile.get_skill(name) is not None:
+            res = store.InstallResult(name=name, dest=store.skill_store_dir(name))
+            _warn_injection(res)
+            _warn_secrets(res)
     for line in kept:
         out.warn(line, wrap=True)
     if lock_bad:

@@ -28,6 +28,7 @@ from boost_cli.core import (
     integrity,
     lockfile,
     paths,
+    policy,
     registry,
     store,
 )
@@ -1231,6 +1232,66 @@ class TestAdoption:
         assert line == ("brainstorming was not recorded: "
                         "~/.agents/skills/brainstorming/secret.txt is unreadable "
                         "— make it readable, then re-run `boost sync`")
+
+    def test_a_name_the_policy_blocks_is_neither_recorded_nor_linked(
+            self, installed):
+        # `install` of the same dir refuses it; following doctor's remedy
+        # linked it into every agent with no word about the blocklist.
+        _mine("stray-three")
+        policy.save({**policy.load(), "blocked_skills": ["stray-three"]})
+        before = _links()
+        plan = store.sync_plan()
+        line = ("stray-three was not recorded: policy blocks installing "
+                "stray-three: skill 'stray-three' is on the blocklist — "
+                "inspect with `boost policy list`")
+        assert store.sync_preview(plan) == [line]
+        assert store.sync_apply(plan) == [line]
+        assert store.is_unrepaired(line)
+        assert lockfile.get_skill("stray-three") is None
+        assert _links() == before
+        assert (paths.store_dir() / "stray-three" / "SKILL.md").is_file()
+
+    def test_a_denied_capability_is_refused_as_install_refuses_it(
+            self, installed):
+        _mine("stray-net", "---\nname: stray-net\ncapabilities: [network]\n"
+                           "---\n# s\n")
+        policy.save({**policy.load(), "denied_capabilities": ["network"]})
+        line = ("stray-net was not recorded: policy blocks installing "
+                "stray-net: declares the 'network' capability, denied by "
+                "policy — inspect with `boost policy list`")
+        assert store.adoption_preview("stray-net") == line
+        assert store.adopt_unrecorded("stray-net") == [line]
+        assert lockfile.get_skill("stray-net") is None
+
+    def test_max_skills_weighs_the_skills_already_recorded(self, installed):
+        # brainstorming is recorded, so a cap of one is reached and two is not.
+        _mine("pr-me")
+        policy.save({**policy.load(), "max_skills": 1})
+        assert store.adopt_unrecorded("pr-me") == [
+            "pr-me was not recorded: policy blocks installing pr-me: "
+            "max_skills limit (1) reached — inspect with `boost policy list`"]
+        assert lockfile.get_skill("pr-me") is None
+        policy.save({**policy.load(), "max_skills": 2})
+        assert store.adoption_preview("pr-me") == (
+            "would record pr-me, which boost did not install, and link it")
+        assert store.adopt_unrecorded("pr-me")[0] == (
+            "recorded pr-me as a local skill")
+
+    @posix_modes
+    def test_an_unreadable_skill_md_is_named_not_weighed(self, installed):
+        # The policy reads SKILL.md before the record does, and must word a
+        # file it may not read as the record did.
+        md = _mine("pr-me") / "SKILL.md"
+        md.chmod(0)
+        try:
+            preview = store.adoption_preview("pr-me")
+            lines = store.adopt_unrecorded("pr-me")
+        finally:
+            md.chmod(0o644)
+        line = ("pr-me was not recorded: ~/.agents/skills/pr-me/SKILL.md is "
+                "unreadable — make it readable, then re-run `boost sync`")
+        assert (preview, lines) == (line, [line])
+        assert lockfile.get_skill("pr-me") is None
 
     def test_is_journaled_as_an_adoption(self, installed):
         _mine("pr-me")
