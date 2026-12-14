@@ -2879,6 +2879,47 @@ class TestConflict:
         r = boost("conflict", expect=1)
         assert "using the heuristic fallback" in " ".join(r.out.split())
 
+    @pytest.mark.parametrize("reply, why", [
+        ("I cannot tell", "not 'none' or a list of pair numbers"),
+        ("9", "pair 9 is out of range 1-1"),
+    ])
+    def test_an_unusable_ai_reply_warns(self, boost, tapped, monkeypatch,
+                                        reply, why):
+        # Previously silent: a reply that is not a verdict was read as "the AI
+        # rejected every pair", and the output gave no sign it was ever asked.
+        boost("install", "tdd-workflow", "cowboy-coding")
+        monkeypatch.delenv("BOOST_NO_AI")
+        monkeypatch.setattr("boost_cli.core.ai.available", lambda: True)
+        monkeypatch.setattr("boost_cli.core.ai.has_cli", lambda: True)
+        monkeypatch.setattr("boost_cli.core.ai.ask", lambda *a, **k: reply)
+        r = boost("conflict", expect=1)
+        assert "(heuristic)" in r.out
+        assert "(ai-confirmed)" not in r.out
+        assert "2 conflict pairs found" in r.out
+        assert ("AI reply was not usable (%s) — see ~/.boost/logs/boost.log "
+                "— using the heuristic fallback" % why) in " ".join(r.out.split())
+
+    def test_a_partly_out_of_range_reply_confirms_nothing(
+            self, boost, tapped, monkeypatch):
+        boost("install", "tdd-workflow", "cowboy-coding")
+        monkeypatch.delenv("BOOST_NO_AI")
+        monkeypatch.setattr("boost_cli.core.ai.available", lambda: True)
+        monkeypatch.setattr("boost_cli.core.ai.ask", lambda *a, **k: "1, 9")
+        r = boost("conflict", "--json", expect=1)
+        assert [p["kind"] for p in json.loads(r.out)["pairs"]] == [
+            "declared", "heuristic"]
+
+    def test_a_none_reply_is_a_verdict_not_a_failure(self, boost, tapped,
+                                                     monkeypatch):
+        boost("install", "tdd-workflow", "cowboy-coding")
+        monkeypatch.delenv("BOOST_NO_AI")
+        monkeypatch.setattr("boost_cli.core.ai.available", lambda: True)
+        monkeypatch.setattr("boost_cli.core.ai.ask", lambda *a, **k: "none")
+        r = boost("conflict", expect=1)
+        assert "(heuristic)" in r.out
+        assert "2 conflict pairs found" in r.out
+        assert "using the heuristic fallback" not in " ".join(r.out.split())
+
 
 # ── changelog ────────────────────────────────────────────────────────────
 

@@ -764,3 +764,65 @@ class TestAuthoredSkill:
         assert ai.authored_skill(reply, "x") is None
         assert ai.unavailable_reason() == (
             "reply was not usable (%s) — see ~/.boost/logs/boost.log" % why)
+
+
+class TestPairVerdict:
+    """`boost conflict` asks which numbered pairs are real, and gets prose."""
+
+    def test_no_reply_is_none_and_notes_nothing(self, ai_on):
+        # A failed call already recorded its own cause; overwriting it with
+        # "reply was not usable" would hide an expired login or a timeout.
+        assert ai.pair_verdict(None, 3) is None
+        assert ai.pair_verdict("", 3) is None
+        assert ai._last_failure is None
+
+    @pytest.mark.parametrize("reply, picks", [
+        ("none", set()),
+        ("  None\n", set()),
+        ("'none'", set()),
+        (" 'none' ", set()),
+        ("none.", set()),
+        ("1", {1}),
+        ("3", {3}),
+        ("1, 3", {1, 3}),
+        ("3,1,3", {1, 3}),
+        ("1 2", {1, 2}),
+        ("\n2.\n", {2}),
+        ("' 1, 3 '", {1, 3}),
+    ])
+    def test_a_well_formed_reply_is_a_verdict(self, ai_on, reply, picks):
+        assert ai.pair_verdict(reply, 3) == picks
+        assert ai._last_failure is None
+
+    @pytest.mark.parametrize("reply, why", [
+        ("I cannot tell", "not 'none' or a list of pair numbers"),
+        ("none of them", "not 'none' or a list of pair numbers"),
+        ("Pairs 1 and 2", "not 'none' or a list of pair numbers"),
+        ("1, 2, none", "not 'none' or a list of pair numbers"),
+        ("-1", "not 'none' or a list of pair numbers"),
+        (",", "not 'none' or a list of pair numbers"),
+        ("1,", "not 'none' or a list of pair numbers"),
+        ("1X", "not 'none' or a list of pair numbers"),
+        ("9", "pair 9 is out of range 1-3"),
+        ("4", "pair 4 is out of range 1-3"),
+        ("0", "pair 0 is out of range 1-3"),
+        ("1, 9", "pair 9 is out of range 1-3"),
+        ("7, 2, 8", "pair 7 is out of range 1-3"),
+    ])
+    def test_anything_else_is_unusable(self, ai_on, monkeypatch, reply, why):
+        # Read as "rejected everything", garbage and an off-by-n number passed
+        # silently; "1, 9" even confirmed pair 1 on a reply that is half wrong.
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
+        assert ai.pair_verdict(reply, 3) is None
+        assert ai.unavailable_reason() == (
+            "reply was not usable (%s) — see ~/.boost/logs/boost.log" % why)
+
+    @pytest.mark.parametrize("reply, why", [
+        ("I cannot tell", "not 'none' or a list of pair numbers"),
+        ("1, 9", "pair 9 is out of range 1-3"),
+    ])
+    def test_the_log_keeps_the_reply_it_rejected(self, ai_log, reply, why):
+        # The note points at the log; the log is where the reply itself is.
+        assert ai.pair_verdict(reply, 3) is None
+        assert ai_log.messages == ["ai: AI reply unusable (%s): %r"
+                                   % (why, reply)]
