@@ -58,6 +58,8 @@ class TestPurl:
         "ssh://git@github.com/Anthropics/Skills",
         "https://user:secret@github.com/Anthropics/Skills/",
         "http://GitHub.com/anthropics/skills",
+        "https://github.com:443/Anthropics/Skills",
+        "ssh://git@github.com:22/Anthropics/Skills.git",
     ])
     def test_every_spelling_of_a_github_remote_is_the_same_purl(self, url):
         assert sbom.purl(_skill(url=url)) == (

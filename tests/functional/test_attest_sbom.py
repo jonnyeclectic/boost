@@ -253,6 +253,19 @@ class TestSPDX:
                 "pkg:generic/fixture-tap@%s#skills/tdd-workflow" % commit)}
 
 
+class TestScope:
+    def test_a_rule_installed_local_is_project_scoped(self, boost, sandbox):
+        lockfile.write({"skills": {}, "workflows": {}, "rules": {
+            "house-style": {"kind": "rule", "tap": "o/r", "commit": COMMIT,
+                            "tap_url": "https://github.com/o/r",
+                            "source_file": "rules/house.mdc",
+                            "scope": "project", "base": "/nowhere/repo"}}})
+        doc = json.loads(boost("attest", "--sbom", "cyclonedx").out)
+        [comp] = doc["components"]
+        assert comp["bom-ref"] == "boost:rule:project:house-style"
+        assert {"name": "boost:scope", "value": "project"} in comp["properties"]
+
+
 class TestOutputFile:
     def test_o_writes_the_document_and_says_where(self, boost, seeded,
                                                   monkeypatch):

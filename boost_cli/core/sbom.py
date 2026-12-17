@@ -146,8 +146,11 @@ def _remote(url: str | None) -> _Remote | None:
 
 
 def _github(remote: _Remote | None) -> tuple[str, str] | None:
-    """``(owner, repo)`` as spelled, when ``remote`` is on github.com."""
-    if remote is None or remote.host != "github.com":
+    """``(owner, repo)`` as spelled, when ``remote`` is on github.com.
+
+    On any port: ``ssh://git@github.com:22/o/r`` is the same repository.
+    """
+    if remote is None or remote.host.partition(":")[0] != "github.com":
         return None
     owner, _, repo = remote.path.partition("/")
     return (owner, repo) if owner and repo and "/" not in repo else None
