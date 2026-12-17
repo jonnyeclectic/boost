@@ -358,9 +358,15 @@ def _entry_names(entry: str, tap: str) -> bool:
     GitHub owner or repo name, so no entry that names a real tap changes
     meaning. An owner holds no slash: ``/*``, ``a/b/*``, a URL kept as typed
     (``https://h/*``) and every other glob shape still match only themselves.
+
+    The wildcard names taps, so it never matches a URL. A URL import that
+    :func:`store.url_source_name` cannot name (a control character, a name
+    over 255 bytes) is matched as the URL itself, and ``https:/*`` reads as
+    the owner ``https:``: it admitted every such URL to the allowlist.
     """
+    from . import registry
     owner, _, rest = entry.partition("/")
-    if owner and rest == "*":
+    if owner and rest == "*" and not registry.is_url(tap):
         return tap.startswith(owner + "/")
     return entry == tap
 

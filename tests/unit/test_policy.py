@@ -931,11 +931,23 @@ class TestOwnerWildcard:
         ("acme/skills", ["acme/sk*"], False),
         ("acme/skills", ["*/skills"], False),
         ("acme/*", ["acme/*"], True),
-        # An owner holds no slash, so a longer prefix is no wildcard either:
-        # not a path, and not a URL a hand-edited policy.json kept as typed,
-        # which would admit a source url_source_name could not name.
+        # An owner holds no slash, so a longer prefix is no wildcard either.
         ("a/b/c", ["a/b/*"], False),
         ("https://h/a\x01/b", ["https://h/*"], False),
+        # A URL url_source_name could not name (a control character, a name
+        # over 255 bytes) is matched as itself. A single-slash scheme reads
+        # as an owner, and `https:/*` admitted every such URL; the wildcard
+        # names taps, so it never applies to a URL.
+        ("https://h/a\x01/b", ["https:/*"], False),
+        ("https://h/" + "o" * 200 + "/" + "r" * 100, ["https:/*"], False),
+        ("HTTPS://h/a\x01/b", ["https:/*"], False),
+        ("http://h/a\x01/b", ["http:/*"], False),
+        ("ssh://h/a\x01/b", ["ssh:/*"], False),
+        ("git@h:a/b\x01/c", ["git@h:a/*"], False),
+        # Not every such owner holds a colon.
+        ("git@h/a\x01/b", ["git@h/*"], False),
+        # An exact entry still names the URL it spells, as before.
+        ("https://h/a\x01/b", ["https://h/a\x01/b"], True),
     ])
     def test_tap_listed(self, tap, entries, want):
         assert policy.tap_listed(tap, entries) is want
@@ -980,6 +992,16 @@ class TestOwnerWildcard:
         pol = set_policy(allowed_taps=["acme/*"])
         assert policy.source_violations("acmecorp/skills", pol) == [
             "source 'acmecorp/skills' is not on the allowlist"]
+
+    def test_a_url_kept_as_typed_is_not_matched_by_its_scheme(self, sandbox,
+                                                              tmp_path):
+        from boost_cli.core import store
+        url = "https://git.example.test/%s/%s" % ("o" * 200, "r" * 100)
+        name = store.url_source_name(url)
+        assert name == url  # over 255 bytes: no tap name, so kept as typed
+        set_policy(allowed_taps=["https:/*"])
+        assert policy.check_source(name, tmp_path) == [
+            "source %r is not on the allowlist" % url]
 
     @pytest.mark.parametrize("key", ["blocked_taps", "allowed_taps"])
     @pytest.mark.parametrize("raw, want", [
