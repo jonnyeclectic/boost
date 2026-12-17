@@ -16,16 +16,19 @@ misses, and asks git exactly as before; nothing here can go stale, because
 nothing remembered can change. `gitutil.head_commit`'s "never cached" rule
 stands: HEAD is not what is remembered.
 
-Only git's own successful answer is stored, and only where git's answer is
-a function of the SHA alone (:meth:`CommitDays._key`). Everywhere else --
-no git on PATH, a ``GIT_DIR`` pointing git somewhere else, a clone another
-user owns, a HEAD only git can read -- git is asked, as it always was.
+Only git's own successful answer is stored, only when that answer names the
+commit it dated and it is the SHA read from files, and only where git's
+answer is a function of the SHA alone (:meth:`CommitDays._key`). Everywhere
+else -- no git on PATH, a ``GIT_DIR`` pointing git somewhere else, a ``.git``
+git would walk past to an enclosing repository, a clone another user owns, a
+HEAD only git can read -- git is asked, as it always was.
 """
 from __future__ import annotations
 
 import contextlib
 import json
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -37,10 +40,29 @@ from . import gitutil, jsonstate, paths, util
 #: wrong day to every later run.
 _ELSEWHERE = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
+#: What ``--date=short`` prints. Only this is remembered: anything git puts
+#: before the format (``log.showSignature``'s verdict, which depends on the
+#: keyring) is returned as before but is not the commit's to remember.
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
 
 def memo_path() -> Path:
     """Where the memo lives; in ``paths.INTERNAL_CACHE_FILES``."""
     return paths.cache_dir() / "commit_dates.json"
+
+
+def _accepted(repo: Path) -> bool:
+    """True when git would take ``repo/.git`` as a repository.
+
+    git's own test (``is_git_directory``) is a valid HEAD plus searchable
+    ``objects`` and ``refs`` directories. Where either is missing it walks up
+    and answers about whatever repository encloses the clone -- a dotfiles
+    repo at $HOME -- or fails, and the caller prints the catalogue's
+    timestamp. A day remembered for the clone's SHA must answer for neither.
+    """
+    git_dir = repo / ".git"
+    return all(os.access(git_dir / part, os.X_OK)
+               for part in ("objects", "refs"))
 
 
 def _owned(repo: Path) -> bool:
@@ -71,11 +93,11 @@ class CommitDays:
 
     def __init__(self, memo: dict | None = None) -> None:
         # Only a SHA-1 key can equal a HEAD read from files, and only a
-        # non-empty string is something git printed: anything else in a
+        # short date is something this memo stores: anything else in a
         # hand-edited or half-written file is a miss, never a hit.
         self._memo = {sha: day for sha, day in (memo or {}).items()
                       if gitutil._SHA1.fullmatch(sha)
-                      and isinstance(day, str) and day}
+                      and isinstance(day, str) and _DAY.fullmatch(day)}
         self._added = False
         #: The key :meth:`day` read for each clone, for :meth:`save` to reuse.
         self._heads: dict[Path, str] = {}
@@ -89,7 +111,7 @@ class CommitDays:
 
     def _key(self, repo: Path) -> str:
         """The SHA ``repo``'s day may be remembered under, or "" for none."""
-        if not self._usable or not _owned(repo):
+        if not self._usable or not _owned(repo) or not _accepted(repo):
             return ""
         return gitutil._head_from_files(repo)
 
@@ -99,6 +121,12 @@ class CommitDays:
         None where git exits non-zero or prints nothing, as before. Raises
         what `gitutil.run` raises (no git on PATH, a timeout); a hit never
         does, because no git means no hit.
+
+        A miss asks for the commit's hash on a last line of its own and
+        returns what is above it, which is byte for byte what
+        ``--format=%cd`` printed. The day is stored only when that hash is
+        the SHA read from files: git may have answered about an enclosing
+        repository, or HEAD may have moved in between.
         """
         sha = self._heads[repo] = self._key(repo)
         hit = self._memo.get(sha)
@@ -106,9 +134,11 @@ class CommitDays:
             return hit
         # --date=short --format=%cd == %cs, but works on git < 2.21 too
         proc = gitutil.run(["-C", str(repo), "log", "-1", "--date=short",
-                            "--format=%cd"], check=False)
-        day = proc.stdout.strip() if proc.returncode == 0 else ""
-        if sha and day:
+                            "--format=%cd%n%H"], check=False)
+        out = proc.stdout.strip() if proc.returncode == 0 else ""
+        above, _, dated = out.rpartition("\n")
+        day = above.strip()
+        if sha and dated == sha and _DAY.fullmatch(day):
             self._memo[sha] = day
             self._added = True
         return day or None

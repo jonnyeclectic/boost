@@ -102,7 +102,7 @@ class TestMiss:
         days = commitdates.CommitDays.load()
         assert days.day(repo) == "2020-01-01"
         assert calls == [["-C", str(repo), "log", "-1", "--date=short",
-                          "--format=%cd"]]
+                          "--format=%cd%n%H"]]
         days.save([repo])
         assert commitdates.memo_path().read_text(encoding="utf-8") == (
             '{"%s": "2020-01-01"}' % sha)
@@ -228,7 +228,9 @@ class TestCorruptMemo:
         days.save([repo])
         assert _stored() == {gitutil.head_commit(repo): "2020-01-01"}
 
-    @pytest.mark.parametrize("value", [5, None, "", ["2020-01-01"]])
+    @pytest.mark.parametrize("value", [5, None, "", ["2020-01-01"],
+                                       "not a day", "2020-1-1",
+                                       "No signature\n2020-01-01"])
     def test_an_entry_that_is_not_a_day_is_not_a_hit(self, repo, value):
         sha = gitutil.head_commit(repo)
         _seed({sha: value})
@@ -333,6 +335,131 @@ class TestWhereGitMustAnswer:
         assert len(calls) == 1
         days.save([repo])
         assert _stored() == {sha: SENTINEL}         # nothing new stored
+
+
+#: Committer time of the enclosing repo's commit: 2001-09-09, UTC.
+OUTER = 1000000000
+
+
+@pytest.fixture()
+def nested(sandbox, tmp_path):
+    """A clone dated 2020-01-01 inside a repo whose commit is 2001-09-09.
+
+    Where git does not accept ``clone/.git`` as a repository it walks up,
+    and `git -C clone log` then answers about ``outer`` -- a dotfiles repo
+    at $HOME, say.
+    """
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _git(outer, "init", "-q")
+    _git(outer, "config", "user.email", "t@boost.test")
+    _git(outer, "config", "user.name", "T")
+    _git(outer, "commit", "-q", "--allow-empty", "-m", "outer", when=OUTER)
+    clone = outer / "clone"
+    clone.mkdir()
+    _git(clone, "init", "-q")
+    _git(clone, "config", "user.email", "t@boost.test")
+    _git(clone, "config", "user.name", "T")
+    _commit(clone, OLD)
+    return clone
+
+
+def _unaccept(clone, part):
+    """Make ``clone/.git`` something git does not accept as a repository,
+    keeping its HEAD readable from files; returns the undo."""
+    git_dir = clone / ".git"
+    if part == "refs":
+        _git(clone, "pack-refs", "--all")      # HEAD still reads, from here
+    aside = clone.parent / ("aside-" + part)
+    (git_dir / part).rename(aside)
+    return lambda: aside.rename(git_dir / part)
+
+
+def _answering(monkeypatch, stdout, rc=0):
+    """`git log` prints ``stdout``; every other git call is real."""
+    real = gitutil.run
+
+    def fake(args, *a, **k):
+        if "log" in args:
+            return subprocess.CompletedProcess(args, rc, stdout, "")
+        return real(args, *a, **k)
+    monkeypatch.setattr(gitutil, "run", fake)
+
+
+class TestTheAnswerIsAboutTheClone:
+    """git's answer is remembered only when it names the commit `_key` read."""
+
+    @pytest.mark.parametrize("part", ["objects", "refs"])
+    def test_a_clone_git_walks_past_is_not_remembered_under_its_sha(
+            self, nested, part):
+        sha = gitutil.head_commit(nested)
+        undo = _unaccept(nested, part)
+        assert gitutil._head_from_files(nested) == sha    # still reads
+        days = commitdates.CommitDays.load()
+        assert days.day(nested) == "2001-09-09"       # the outer repo's, as before
+        days.save([nested])
+        assert not commitdates.memo_path().exists()
+        undo()
+        days = commitdates.CommitDays.load()
+        assert days.day(nested) == "2020-01-01"       # its own, once repaired
+        days.save([nested])
+        assert _stored() == {sha: "2020-01-01"}
+
+    @pytest.mark.parametrize("part", ["objects", "refs"])
+    def test_a_remembered_day_does_not_answer_for_a_clone_git_walks_past(
+            self, nested, part):
+        _seed({gitutil.head_commit(nested): SENTINEL})
+        _unaccept(nested, part)
+        assert commitdates.CommitDays.load().day(nested) == "2001-09-09"
+
+    def test_a_remembered_day_does_not_answer_for_a_clone_git_refuses(
+            self, repo, tmp_path, monkeypatch):
+        # Nothing above to walk into: git fails, and the caller prints the
+        # catalogue's own timestamp, as before.
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        _seed({gitutil.head_commit(repo): SENTINEL})
+        _unaccept(repo, "objects")
+        assert commitdates.CommitDays.load().day(repo) is None
+
+    def test_an_answer_about_another_commit_is_returned_not_stored(
+            self, repo, monkeypatch):
+        # HEAD moved between reading it and asking git, or git answered
+        # about some other repository: the day is printed, as before, but
+        # it is not this SHA's to remember.
+        _answering(monkeypatch, "2001-09-09\n%s\n" % ("f" * 40))
+        days = commitdates.CommitDays.load()
+        assert days.day(repo) == "2001-09-09"
+        days.save([repo])
+        assert not commitdates.memo_path().exists()
+
+    def test_an_answer_naming_the_commit_is_stored(self, repo, monkeypatch):
+        sha = gitutil.head_commit(repo)
+        _answering(monkeypatch, "2001-09-09\n%s\n" % sha)
+        days = commitdates.CommitDays.load()
+        assert days.day(repo) == "2001-09-09"
+        days.save([repo])
+        assert _stored() == {sha: "2001-09-09"}
+
+    def test_lines_git_prints_before_the_format_are_returned_not_stored(
+            self, repo, monkeypatch):
+        # log.showSignature prints a verdict ahead of the format; the old
+        # `--format=%cd` returned it too, and it depends on the keyring,
+        # not the commit.
+        sha = gitutil.head_commit(repo)
+        _answering(monkeypatch, "No signature\n2020-01-01\n%s\n" % sha)
+        days = commitdates.CommitDays.load()
+        assert days.day(repo) == "No signature\n2020-01-01"
+        days.save([repo])
+        assert not commitdates.memo_path().exists()
+
+    def test_a_failed_answer_naming_the_commit_is_not_stored(
+            self, repo, monkeypatch):
+        sha = gitutil.head_commit(repo)
+        _answering(monkeypatch, "2020-01-01\n%s\n" % sha, rc=1)
+        days = commitdates.CommitDays.load()
+        assert days.day(repo) is None
+        days.save([repo])
+        assert not commitdates.memo_path().exists()
 
 
 class TestOwned:
