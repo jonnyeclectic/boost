@@ -9,6 +9,7 @@ the assertions pin the scoring math and every fallback branch.
 """
 from __future__ import annotations
 
+import gc
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import sys
 import time
 import types
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 import pytest
@@ -2490,6 +2492,145 @@ class TestPostingsBlobLayout:
         # A v9 store's postings rows are not blobs; only the bump keeps the
         # v10 reader from being handed one.
         assert rag.INDEX_VERSION >= 10
+
+
+class TestBuildAllocationsSpareTheCollector:
+    """A full build makes ~17M postings in one burst (52,023 docs on a
+    471-tap install), and the cyclic collector walked every live container
+    each time a generation filled. None of them can be in a cycle, so the
+    walks found nothing to free and cost seconds of the build.
+    """
+
+    DOCS: ClassVar[list[dict]] = [
+        {"n": "a", "t": "x/y", "f": "a/SKILL.md", "k": "skill", "c": 0,
+         "l": 2, "snip": "sa", "tf": {"foo": 1, "bar": 1}},
+        {"n": "b", "t": "x/y", "f": "b.mdc", "k": "rule", "c": 0,
+         "l": 2, "snip": "sb", "tf": {"foo": 2}},
+    ]
+
+    def test_postings_are_handed_on_as_tuples(self, sandbox, monkeypatch):
+        # A tuple of two ints is one the collector stops tracking; a list
+        # never is. `_encode_plist` and `_merged_rows` only index into them.
+        got = {}
+        real = rag._write_postings
+
+        def spy(postings, carried=None):
+            got.update(postings)
+            return real(postings, carried)
+
+        monkeypatch.setattr(rag, "_write_postings", spy)
+        rag._save(self.DOCS, {})
+        assert got == {"foo": [(0, 1), (1, 2)], "bar": [(0, 1)]}
+        # and the store reads back exactly as before
+        assert rag.read_postings(["foo", "bar"]) == {
+            "foo": [[0, 1], [1, 2]], "bar": [[0, 1]]}
+
+    @staticmethod
+    def _spy(monkeypatch, save_raises=False):
+        """Record whether the collector ran while docs were made and saved."""
+        seen = {}
+        real_make, real_save = rag._make_docs, rag._save
+
+        def make(*a, **k):
+            seen["make"] = gc.isenabled()
+            return real_make(*a, **k)
+
+        def save(*a, **k):
+            seen["save"] = gc.isenabled()
+            if save_raises:
+                raise RuntimeError("save failed")
+            return real_save(*a, **k)
+
+        monkeypatch.setattr(rag, "_make_docs", make)
+        monkeypatch.setattr(rag, "_save", save)
+        return seen
+
+    def test_the_collector_is_paused_while_docs_are_made_and_saved(
+            self, corpus, monkeypatch):
+        _root, entries = corpus
+        seen = self._spy(monkeypatch)
+        assert gc.isenabled()
+        stats = rag.build(entries=entries, force=True)
+        assert seen == {"make": False, "save": False}
+        assert gc.isenabled()
+        assert stats["docs"] == 2
+
+    def test_the_collector_comes_back_when_the_save_fails(
+            self, corpus, monkeypatch):
+        _root, entries = corpus
+        seen = self._spy(monkeypatch, save_raises=True)
+        with pytest.raises(RuntimeError, match="save failed"):
+            rag.build(entries=entries, force=True)
+        assert seen == {"make": False, "save": False}
+        assert gc.isenabled()
+
+    def test_a_collector_already_off_is_left_off(self, corpus, monkeypatch):
+        # Re-enabling it would undo whatever the caller paused it for.
+        _root, entries = corpus
+        seen = self._spy(monkeypatch)
+        gc.disable()
+        try:
+            rag.build(entries=entries, force=True)
+            assert not gc.isenabled()
+        finally:
+            gc.enable()
+        assert seen == {"make": False, "save": False}
+
+
+def _encode_by_loop(plist, prev=0):
+    """`_encode_plist` before its one-byte fast path, verbatim: the reference."""
+    out = bytearray()
+    for doc, tf in plist:
+        if doc < prev:
+            raise ValueError("posting doc ids must ascend: %d after %d"
+                             % (doc, prev))
+        for v in (doc - prev, tf):
+            while v >= 0x80:
+                out.append((v & 0x7F) | 0x80)
+                v >>= 7
+            out.append(v)
+        prev = doc
+    return bytes(out)
+
+
+class TestEncodePlistFastPath:
+    """A posting whose gap and tf both fit one byte skips the varint loop.
+
+    90% of gaps and 99.99% of tfs on a real store do, so that is nearly every
+    posting. The bytes must be the loop's exactly, or every blob written
+    after the change decodes to other doc ids.
+    """
+
+    @pytest.mark.parametrize(("plist", "prev"), [
+        ([], 0), ([(0, 1)], 0), ([(127, 127)], 0), ([(128, 1)], 0),
+        ([(1, 128)], 0), ([(127, 128)], 0), ([(128, 127)], 0),
+        ([(0, 0)], 0), ([(5, 1), (5, 1)], 0), ([(200, 1)], 73),
+        ([(200, 1)], 72), ([(10, 2**20), (2**31, 1)], 9),
+        ([(0, 1), (127, 1), (255, 1), (256, 127), (16640, 128)], 0),
+    ])
+    def test_matches_the_loop_at_every_boundary(self, plist, prev):
+        assert rag._encode_plist(plist, prev) == _encode_by_loop(plist, prev)
+
+    def test_matches_the_loop_on_generated_lists(self):
+        import random
+        rng = random.Random(4242)  # noqa: S311  seeded test data, not a secret
+        for _ in range(500):
+            prev = rng.choice((0, 0, rng.randrange(1, 300)))
+            doc, plist = prev, []
+            for _ in range(rng.randrange(0, 60)):
+                doc += rng.choice((0, 1, 2, 126, 127, 128, 129, 300, 16384))
+                plist.append((doc, rng.choice((1, 2, 127, 128, 255, 70000))))
+            assert rag._encode_plist(plist, prev) == _encode_by_loop(
+                plist, prev), (plist, prev)
+
+    def test_a_descending_id_is_refused_with_both_ids(self):
+        with pytest.raises(ValueError,
+                           match=r"^posting doc ids must ascend: 4 after 5$"):
+            rag._encode_plist([(5, 1), (4, 1)])
+        # and against the blob it continues, too
+        with pytest.raises(ValueError,
+                           match=r"^posting doc ids must ascend: 9 after 10$"):
+            rag._encode_plist([(9, 1)], 10)
 
 
 class TestConcurrentPostingsBuildsDoNotDestroyEachOther:

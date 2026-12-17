@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import array
 import contextlib
+import gc
 import hashlib
 import json
 import math
@@ -31,7 +32,7 @@ import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
@@ -988,6 +989,28 @@ def _reuse(old: dict, keep_safe: set
     return _carry(old, keep_safe) or (None, None)
 
 
+@contextlib.contextmanager
+def _collector_paused() -> Iterator[None]:
+    """Run the block with Python's cyclic garbage collector off.
+
+    Making and saving the documents of a full build allocates tens of
+    millions of containers that all stay alive (a per-document term-count
+    dict, ~17M postings on a 471-tap install), and none of them can be in a
+    reference cycle. Each time a generation filled, the collector walked
+    every one of them and freed nothing. Reference counting still frees
+    everything that is dropped. The previous state comes back on every way
+    out, and a collector already off stays off: it is one switch for the
+    whole process, and the `boost mcp` server builds inside a long-lived one.
+    """
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was:
+            gc.enable()
+
+
 def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     """(Re)build the full-content index, reusing unchanged taps.
 
@@ -1030,10 +1053,11 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
         kept = []
     fresh = [e for e in entries
              if e["tap"].replace("/", "__") not in reused_safe]
-    docs = kept + _make_docs(fresh, tap_paths)
-
-    saved = _save(docs, commits, stamps, formats,
-                  carried=None if carried is None else (len(kept), carried))
+    with _collector_paused():
+        docs = kept + _make_docs(fresh, tap_paths)
+        saved = _save(docs, commits, stamps, formats,
+                      carried=None if carried is None
+                      else (len(kept), carried))
     reindexed = sorted({e["tap"] for e in fresh})
     # `reindexed` names taps by their real name ("owner/repo"); `reused_safe`
     # is keyed by the safe name ("owner__repo") that `_tap_commits` uses to
@@ -1092,15 +1116,24 @@ def _encode_plist(plist: Sequence[Sequence[int]], prev: int = 0) -> bytes:
     so it is refused rather than silently corrupting every later doc id.
     """
     out = bytearray()
+    append = out.append
     for doc, tf in plist:
-        if doc < prev:
+        gap = doc - prev
+        if gap < 0:
             raise ValueError("posting doc ids must ascend: %d after %d"
                              % (doc, prev))
-        for v in (doc - prev, tf):
-            while v >= 0x80:
-                out.append((v & 0x7F) | 0x80)
-                v >>= 7
-            out.append(v)
+        if gap < 0x80 and tf < 0x80:
+            # Each is its own one-byte varint. Most postings land here (see
+            # the share of gaps and tfs under 128 above), and skip building
+            # a tuple and looping over it.
+            append(gap)
+            append(tf)
+        else:
+            for v in (gap, tf):
+                while v >= 0x80:
+                    append((v & 0x7F) | 0x80)
+                    v >>= 7
+                append(v)
         prev = doc
     return bytes(out)
 
@@ -1129,7 +1162,7 @@ def _decode_plist(blob: bytes) -> list[list[int]]:
     return out
 
 
-def _write_postings(postings: dict[str, list[list[int]]],
+def _write_postings(postings: Mapping[str, Sequence[Sequence[int]]],
                     carried: dict[str, Carried] | None = None) -> None:
     """Persist the term -> [(doc, tf)] map to SQLite, replacing any existing one.
 
@@ -1193,7 +1226,7 @@ def _write_postings(postings: dict[str, list[list[int]]],
     tmp.replace(final)          # atomic swap, same as the JSON half
 
 
-def _merged_rows(postings: dict[str, list[list[int]]],
+def _merged_rows(postings: Mapping[str, Sequence[Sequence[int]]],
                  carried: dict[str, Carried]
                  ) -> Iterator[tuple[str, int, bytes, int]]:
     """``(term, df, blob, last_doc)`` for every term, carried ones first.
@@ -1215,7 +1248,7 @@ def _merged_rows(postings: dict[str, list[list[int]]],
 
 
 def _fill_postings(con: sqlite3.Connection,
-                   postings: dict[str, list[list[int]]],
+                   postings: Mapping[str, Sequence[Sequence[int]]],
                    carried: dict[str, Carried] | None = None) -> None:
     """Create and fill the postings schema on an empty connection.
 
@@ -1423,7 +1456,9 @@ def _save(docs: list[dict], commits: dict[str, str],
     have replaced it, and this build's JSON half would then describe another
     build's postings.
     """
-    postings: dict[str, list[list[int]]] = defaultdict(list)
+    # Tuples, not lists: the collector stops tracking a tuple that holds only
+    # ints, and a full build makes ~17M of these.
+    postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
     meta_docs: list[dict] = []
     total_len = 0
     metadata_only = 0
@@ -1432,7 +1467,7 @@ def _save(docs: list[dict], commits: dict[str, str],
     for doc_id, d in enumerate(docs):
         if doc_id >= first_new:
             for term, tf in d["tf"].items():
-                postings[term].append([doc_id, tf])
+                postings[term].append((doc_id, tf))
         total_len += d["l"]
         # `.get`, because a document reused from the previous index carries
         # whatever it was written with, and a hand-built one (several tests)
