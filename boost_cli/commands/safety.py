@@ -16,7 +16,7 @@ import time
 from contextlib import suppress
 from itertools import chain
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from .. import cliparse
 from ..core import (
@@ -24,6 +24,7 @@ from ..core import (
     frontmatter,
     gitutil,
     injectscan,
+    installplan,
     installscan,
     integrity,
     journal,
@@ -122,23 +123,38 @@ def _hits(text: str, part: str = "") -> list[installscan.Hit]:
             for severity, label, line_no, snippet in _audit_text(text)]
 
 
+def _read_parts(files: list[tuple[str, Path]],
+                strict: bool = False) -> list[tuple[str, str]]:
+    """``(relative path, text)`` for each file. An unreadable file is skipped,
+    or, with ``strict``, refused: a file someone asked to have scanned and
+    that could not be read must not count as clean."""
+    parts = []
+    for rel, f in files:
+        try:
+            parts.append((rel, f.read_text(encoding="utf-8", errors="replace")))
+        except OSError as e:
+            if strict:
+                raise BoostError("cannot read %s: %s"
+                                 % (paths.tilde(f), e.strerror or e)) from e
+    return parts
+
+
+def _parts_copy(parts: list[tuple[str, str]], located: str) -> installscan.Copy:
+    """Files read from one directory, scanned, as one copy named ``located``."""
+    return installscan.Copy(
+        installscan.files_digest(parts), "", located,
+        [h for rel, text in parts for h in _hits(text, rel)])
+
+
 def _skill_copy(sdir: Path, base: Path | None) -> installscan.Copy:
     """One skill directory, scanned: SKILL.md plus every scanned file under
     it. A project copy is named from the repo (``.cursor/skills/<x>/``)."""
-    parts = []
-    for rel, f in installscan.skill_files(sdir):
-        try:
-            parts.append((rel, f.read_text(encoding="utf-8", errors="replace")))
-        except OSError:
-            continue
+    parts = _read_parts(installscan.skill_files(sdir))
     where = sdir
     if base is not None:
         with suppress(ValueError):
             where = sdir.relative_to(base)
-    return installscan.Copy(
-        installscan.files_digest(parts), "",
-        "%s/" % paths.tilde(where), [h for rel, text in parts
-                                     for h in _hits(text, rel)])
+    return _parts_copy(parts, "%s/" % paths.tilde(where))
 
 
 def _materialized_copy(kind: str, name: str, m: dict,
@@ -160,26 +176,17 @@ def _materialized_copy(kind: str, name: str, m: dict,
         _hits(text))
 
 
-def cmd_audit(argv):
-    ap = cliparse.parser(
-        prog="boost audit",
-        description="Check installed skills against a safety blocklist "
-                     "(scans SKILL.md plus %s files under each skill; "
-                     "materialized rules/workflows are scanned whole)"
-                     % "/".join(sorted(installscan.SCAN_SUFFIXES)))
-    ap.add_argument("--json", action="store_true", help="machine-readable output")
-    ap.add_argument("--skills", action="store_true",
-                    help="trust/staleness report for installed skills instead "
-                         "of the content scan")
-    args = ap.parse_args(argv)
+class _AuditScan(NamedTuple):
+    """What one audit read: findings by item, and how many of each kind."""
+    findings: dict
+    skills: int          # skill directories scanned
+    materialized: int    # single files: materialized rules/workflows, sources
+    missing_store: list[str]
+    missing_project: list[str]
 
-    # Both paths walk the lock; over a broken one they scanned nothing and
-    # reported a clean audit.
-    _require_lock_integrity()
-    if args.skills:
-        return _trust_audit(args.json)
 
-    pol = policy.load()
+def _scan_installed(pol: dict) -> _AuditScan:
+    """Every installed item, both scopes, every copy an agent loads."""
     # Both scopes: a skill installed `--local` is loaded by the agent from
     # the repo's copy, so that copy is what gets scanned.
     installed = integrity.installed_skills()
@@ -250,6 +257,137 @@ def cmd_audit(argv):
             for f in installscan.merge_copies(copies):
                 findings.setdefault(name, []).append(f)
 
+    missing_n = len(missing_store) + len(missing_project)
+    return _AuditScan(findings, len(installed) - missing_n, mat_scanned,
+                      missing_store, missing_project)
+
+
+def _local_copy(target: str, local: Path) -> tuple[installscan.Copy, Path | None]:
+    """A local file or directory TARGET, read and scanned, and the skill
+    directory it is (None for a single file)."""
+    root, files = installscan.target_files(local)
+    if not root.exists():
+        raise BoostError("no such file or directory: %s" % target,
+                         hint="pass a skill directory, a file, or a catalog "
+                              "name (`tap:name` picks the tap)")
+    if not files:
+        # Nothing read is not "scanned and clean".
+        raise BoostError(
+            "nothing to scan in %s: no SKILL.md and no %s file"
+            % (target, "/".join(sorted(installscan.SCAN_SUFFIXES))),
+            hint="pass the skill directory, or name the file itself")
+    parts = _read_parts(files, strict=True)
+    if root.is_dir():
+        return _parts_copy(parts, "%s/" % paths.tilde(root)), root
+    return _parts_copy(parts, paths.tilde(root)), None
+
+
+def _catalog_copy(entry: dict) -> tuple[installscan.Copy, Path | None]:
+    """A catalog entry's source in its tap, scanned, and its skill directory
+    (None for a rule or workflow, which is one file).
+
+    A skill comes through ``store.source_dir_for``: a tap clone holds Markdown
+    only, and the scripts beside SKILL.md are on disk once that has widened
+    the checkout. A rule or workflow is its raw source file, the text install
+    scans."""
+    kind = entry.get("kind") or catalog.KIND_SKILL
+    if kind == catalog.KIND_SKILL:
+        sdir = store.source_dir_for(entry)
+        parts = _read_parts(installscan.skill_files(sdir), strict=True)
+        return _parts_copy(parts, "%s/" % paths.tilde(sdir)), sdir
+    src = store.source_file_for(entry)
+    text = _read_parts([("", src)], strict=True)[0][1]
+    return installscan.Copy(
+        installscan.files_digest([("", text)]), "%s %s" % (kind, src.name),
+        "%s %s" % (kind, paths.tilde(src)), _hits(text)), None
+
+
+def _scan_targets(targets: list[str], path: str | None,
+                  pol: dict) -> _AuditScan:
+    """Each TARGET, scanned where it is: nothing is installed or written.
+
+    A catalog item gets the checks an installed row gets: the blocklist,
+    which names catalog items, and the content scan. A skill directory, from
+    the catalog or local, is also held to the policy's minimum score.
+    """
+    findings: dict = {}
+    skills = materialized = 0
+    min_score = int(pol.get("min_quality_score") or 0)
+    for target in dict.fromkeys(targets):
+        found = findings.setdefault(target, [])
+        local = installscan.local_target(target)
+        if local is not None:
+            copy, sdir = _local_copy(target, local)
+        else:
+            entry = catalog.resolve_one(installplan.normalize_spec(target),
+                                        path=path)
+            kind = entry.get("kind") or catalog.KIND_SKILL
+            if policy.is_blocked(entry["name"], entry.get("tap"),
+                                 pol.get("blocked_skills")):
+                found.append({"severity": "HIGH", "label": "policy-blocked",
+                              "file": "policy.json",
+                              "snippet": "%s is on the policy blocklist"
+                                         % kind})
+            copy, sdir = _catalog_copy(entry)
+        if sdir is None:
+            materialized += 1
+        else:
+            skills += 1
+            if min_score > 0 and (sdir / installscan.SKILL_MD).is_file():
+                score, _n = util.score_skill(sdir)
+                if score < min_score:
+                    found.append({
+                        "severity": "MED", "label": "quality-below-policy",
+                        "file": "SKILL.md",
+                        "snippet": "score %d < policy minimum %d"
+                                   % (score, min_score)})
+        found.extend(installscan.merge_copies([copy]))
+    return _AuditScan({k: v for k, v in findings.items() if v},
+                      skills, materialized, [], [])
+
+
+def cmd_audit(argv):
+    ap = cliparse.parser(
+        prog="boost audit",
+        description="Check installed skills against a safety blocklist "
+                     "(scans SKILL.md plus %s files under each skill; "
+                     "materialized rules/workflows are scanned whole), "
+                     "or check a TARGET before it is installed"
+                     % "/".join(sorted(installscan.SCAN_SUFFIXES)))
+    ap.add_argument("targets", nargs="*", metavar="TARGET",
+                    type=util.nonempty_str,
+                    help="scan this instead of what is installed, and "
+                         "install nothing: a catalog item (NAME, or "
+                         "TAP:NAME to pick the tap) or a local skill "
+                         "directory or file")
+    ap.add_argument("--path", type=util.nonempty_str, metavar="P",
+                    default=None,
+                    help="pick which copy of a TARGET name to scan when one "
+                         "registry ships it more than once; may be a "
+                         "trailing path segment")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--skills", action="store_true",
+                    help="trust/staleness report for installed skills instead "
+                         "of the content scan")
+    args = ap.parse_args(argv)
+    if args.skills and args.targets:
+        ap.error("--skills reports on the installed set; it takes no TARGET")
+    if args.path and not args.targets:
+        ap.error("--path picks a copy of a TARGET name; pass one")
+
+    if not args.targets:
+        # Both paths walk the lock; over a broken one they scanned nothing
+        # and reported a clean audit. A TARGET is read from its tap or disk.
+        _require_lock_integrity()
+    if args.skills:
+        return _trust_audit(args.json)
+
+    pol = policy.load()
+    scan = (_scan_targets(args.targets, args.path, pol) if args.targets
+            else _scan_installed(pol))
+    findings = scan.findings
+    missing_store, missing_project = scan.missing_store, scan.missing_project
+
     # Deterministic, worst-first order: the scan above appends findings in
     # pattern order (whichever regex happens to match first), so a HIGH could
     # print after a LOW purely by pattern-list position. `--skills` already
@@ -263,11 +401,10 @@ def cmd_audit(argv):
         for f in fs:
             counts[f["severity"]] += 1
 
-    missing_n = len(missing_store) + len(missing_project)
-    scanned = len(installed) - missing_n + mat_scanned
+    scanned = scan.skills + scan.materialized
     if args.json:
-        print(json.dumps({"skills_scanned": len(installed) - missing_n,
-                          "materialized_scanned": mat_scanned,
+        print(json.dumps({"skills_scanned": scan.skills,
+                          "materialized_scanned": scan.materialized,
                           "missing_store": sorted(missing_store),
                           "missing_project": sorted(missing_project),
                           "findings": findings, "counts": counts}))

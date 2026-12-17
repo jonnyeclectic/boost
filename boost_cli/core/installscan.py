@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -102,6 +103,47 @@ def skill_files(sdir: Path) -> list[tuple[str, Path]]:
               if p.is_file() and p.suffix in SCAN_SUFFIXES
               and p.name != SKILL_MD]
     return [(p.relative_to(sdir).as_posix(), p) for p in files]
+
+
+#: How a TARGET spelled as a relative path starts (``.hidden`` is a name).
+#: ``.`` and ``..`` alone need no entry: they always exist.
+_PATH_SPELLINGS = ("./", "../", ".\\", "..\\", "~")
+
+
+def local_target(target: str) -> Path | None:
+    """The file or directory a ``boost audit`` TARGET names on disk, or None
+    when it names a catalog item.
+
+    A target that exists on disk is that path, and so is one spelled as a
+    path (absolute, or starting ``./``, ``../`` or ``~``) whether or not
+    anything is there, so a mistyped path is reported as a missing path rather
+    than as a missing skill. Everything else is for the catalog: ``name``,
+    ``tap:name``, ``owner/repo:name`` and a namespaced workflow such as
+    ``frontend/test``. That is narrower than ``catalog.is_path_target``,
+    which calls anything with a ``/`` a path.
+    """
+    p = Path(target)
+    with suppress(RuntimeError):   # `~nobody/x`: no such user to expand
+        p = p.expanduser()
+    if p.exists() or p.is_absolute() or target.startswith(_PATH_SPELLINGS):
+        return p
+    return None
+
+
+def target_files(p: Path) -> tuple[Path, list[tuple[str, Path]]]:
+    """``(root, files)`` an audit of the local path ``p`` reads.
+
+    A directory is read as a skill (:func:`skill_files`), and so is the
+    directory of a ``SKILL.md`` named directly, since its scripts are part of
+    what an agent runs. Any other file is read alone, whatever its suffix: it
+    was named, so it is not a vendored data file. ``files`` is empty when
+    nothing is there to read.
+    """
+    if p.is_file() and p.name == SKILL_MD:
+        p = p.parent
+    if p.is_file():
+        return p, [(p.name, p)]
+    return p, skill_files(p)
 
 
 def content_label(res: InstallResult, paths=()) -> str:
