@@ -492,6 +492,61 @@ def locally_edited(kind: str, name: str, entry: dict, base=None) -> bool:
             return True
     return False
 
+
+def prune_copy_state(kind: str, name: str, entry: dict, base=None) -> str:
+    """Whether every installed copy of ``name`` is provably what boost wrote.
+
+    The question `boost update --prune` asks before uninstalling an item its
+    tap dropped, and the opposite polarity of :func:`locally_edited`: there a
+    missing copy or a row with no digest is "no evidence of an edit", here it
+    is no proof of an unedited one, so it answers
+    :data:`staleness.COPY_UNVERIFIABLE`. A skill is :func:`status` (or
+    :func:`project_status` under ``base``). For a rule or workflow, every
+    file present at a recorded path must hash to its row's digest, whether or
+    not boost still writes that agent, because uninstall removes them all; a
+    CLAUDE.md row is judged by each block of ``name`` in it, and a damaged
+    block, which uninstall refuses to strip, counts as edited. A file already
+    gone holds nothing to lose. An edit anywhere outranks a copy that cannot
+    be checked, so the reason given is the stronger one.
+    """
+    import hashlib
+
+    from . import rules, staleness
+    if kind == "skill":
+        state = (project_status(entry, base) if base is not None
+                 else status(name, entry))
+        return {STATUS_OK: staleness.COPY_UNMODIFIED,
+                STATUS_MODIFIED: staleness.COPY_MODIFIED}.get(
+                    state, staleness.COPY_UNVERIFIABLE)
+    checked = unverified = 0
+    for m in entry.get("materializations") or []:
+        try:
+            text = Path(m.get("path", "")).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except UnicodeDecodeError:
+            return staleness.COPY_MODIFIED
+        except OSError:
+            unverified += 1
+            continue
+        bodies = [text]
+        if m.get("mode") == rules.MODE_CLAUDE:
+            try:
+                rules.require_well_formed(text, name)
+            except BoostError:
+                return staleness.COPY_MODIFIED
+            bodies = rules.block_bodies(text, name)
+        recorded = m.get("sha256")
+        for body in bodies:
+            if not recorded:
+                unverified += 1
+            elif hashlib.sha256(body.encode("utf-8")).hexdigest() != recorded:
+                return staleness.COPY_MODIFIED
+            else:
+                checked += 1
+    return (staleness.COPY_UNMODIFIED if checked and not unverified
+            else staleness.COPY_UNVERIFIABLE)
+
 def project_status(entry: dict, base) -> str:
     """Classify a project-scoped skill's integrity against its per-repo lock.
 
