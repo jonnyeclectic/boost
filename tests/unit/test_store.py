@@ -1421,6 +1421,35 @@ class TestImportProvenance:
         ev = journal.events(1)[0]
         assert (ev["action"], ev["source"]) == ("import", self.URL)
 
+    # ── install_from_path(package=...) ───────────────────────────────────
+    def test_a_package_import_records_the_store_copy_as_its_source(
+            self, sandbox, tmp_path):
+        # The extraction is deleted when the import returns; recording it
+        # left a row reinstall called "gone — moved it?" forever.
+        pkg = tmp_path / "alpha.skill"
+        src = self._skill(tmp_path / ".boost-x1y2z3w4", "alpha")
+        store.install_from_path(src, package=pkg)
+        e = lockfile.get_skill("alpha")
+        assert (e["tap"], e["source_dir"], e["source_url"], e["commit"]) == (
+            "local", str(store.skill_store_dir("alpha")), "", "")
+        assert integrity.self_sourced("alpha", e)
+        assert store.only_copy("alpha", e)
+
+    def test_the_journal_names_the_package_file(self, sandbox, tmp_path):
+        pkg = tmp_path / "alpha.skill"
+        store.install_from_path(self._skill(tmp_path / "x", "alpha"),
+                                package=pkg)
+        ev = journal.events(1)[0]
+        assert (ev["action"], ev["subject"], ev["source"]) == (
+            "import", "alpha", str(pkg))
+
+    def test_a_package_import_under_another_name_records_that_store_dir(
+            self, sandbox, tmp_path):
+        store.install_from_path(self._skill(tmp_path / "x", "alpha"),
+                                name="beta", package=tmp_path / "a.skill")
+        assert lockfile.get_skill("beta")["source_dir"] == str(
+            store.skill_store_dir("beta"))
+
     # ── replaced_tap ─────────────────────────────────────────────────────
     def test_replacing_a_tap_install_reports_the_tap_it_lost(self, sandbox, tmp_path):
         store.install_from_path(self._skill(tmp_path / "a"), tap_label="acme/repo")
@@ -1631,6 +1660,38 @@ class TestExistingSkillOwner:
         store.install_from_path(src)
         store.uninstall("transient")
         assert store.existing_skill_owner("transient") is None
+
+
+class TestRecordSelfSourced:
+    """A skill generated into a tempdir has no source once the tempdir goes:
+    distill/infer/absorb --install record the store dir instead, the row
+    `boost sync` writes for a skill put in the store by hand."""
+
+    def _install_from_tempdir(self, tmp_path):
+        src = tmp_path / "boost-gen-xyz" / "made-here"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text(
+            "---\nname: made-here\nversion: 1.0.0\n---\n\nBody\n",
+            encoding="utf-8")
+        store.install_from_path(src, name="made-here", tap_label="local")
+        shutil.rmtree(src.parent)
+        return lockfile.get_skill("made-here")
+
+    def test_points_the_row_at_the_store_dir(self, sandbox, tmp_path):
+        before = self._install_from_tempdir(tmp_path)
+        assert not integrity.self_sourced("made-here", before)
+        assert store.record_self_sourced("made-here") is True
+        after = lockfile.get_skill("made-here")
+        assert after["source_dir"] == str(paths.store_dir() / "made-here")
+        assert integrity.self_sourced("made-here", after)
+        assert store.only_copy("made-here", after)
+        # Only the source moves: the digest, dates and tap are the install's.
+        assert {k: v for k, v in after.items() if k != "source_dir"} == {
+            k: v for k, v in before.items() if k != "source_dir"}
+
+    def test_a_missing_row_is_not_created(self, sandbox):
+        assert store.record_self_sourced("nobody-home") is False
+        assert lockfile.get_skill("nobody-home") is None
 
 
 class TestUninstall:

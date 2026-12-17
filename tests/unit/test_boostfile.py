@@ -189,6 +189,123 @@ class TestRecordedSource:
         assert boostfile.recorded_source([]) == ("", "")
 
 
+
+class TestStateDrift:
+    """A line whose skill is already installed: what it asks of the row
+    (``--pin``, ``--commit-pin``, ``--tag``) that the row does not carry, each
+    with the one command that puts it there. `bundle install` dropped all three
+    and reported a clean reproduction."""
+
+    OTHER = "fedcba9876543210fedcba9876543210fedcba98"
+
+    def drift(self, rest, entry, **kw):
+        return boostfile.state_drift(boostfile.parse_skill("t:n", rest),
+                                     entry, **kw)
+
+    def test_a_line_asking_nothing_never_drifts(self):
+        assert self.drift("", {}) == []
+
+    def test_a_pin_the_row_lacks(self):
+        assert self.drift("--pin", {"pinned": False}) == [
+            ("Boostfile pins it, installed copy is not pinned", "boost pin n")]
+        assert self.drift("--pin", {}) == [
+            ("Boostfile pins it, installed copy is not pinned", "boost pin n")]
+
+    def test_a_pin_the_row_has(self):
+        assert self.drift("--pin", {"pinned": True}) == []
+
+    def test_the_scope_flag_rides_on_the_pin_commands(self):
+        assert self.drift("--pin --local", {}, scope_flag="--local") == [
+            ("Boostfile pins it, installed copy is not pinned",
+             "boost pin n --local")]
+        assert self.drift("--commit-pin %s" % SHA, {"commit": SHA},
+                          scope_flag="--global") == [
+            ("Boostfile commit-pins %s, installed copy is not commit-pinned"
+             % SHA[:12], "boost pin --commit n --global")]
+
+    def test_a_row_holding_more_than_the_line_is_not_drift(self):
+        # The line states a floor: a pin or a tag the user added since is
+        # theirs, and a line that does not mention it does not take it away.
+        row = {"pinned": True, "commit_pin": SHA, "commit": SHA,
+               "tags": ["a", "b"]}
+        assert self.drift("", row) == []
+        assert self.drift("--tag a", row) == []
+
+    def test_a_commit_pin_the_installed_commit_can_take(self):
+        assert self.drift("--commit-pin %s" % SHA, {"commit": SHA}) == [
+            ("Boostfile commit-pins %s, installed copy is not commit-pinned"
+             % SHA[:12], "boost pin --commit n")]
+
+    def test_a_commit_pin_already_held(self):
+        assert self.drift("--commit-pin %s" % SHA,
+                          {"commit": SHA, "commit_pin": SHA}) == []
+
+    def test_a_row_commit_pinned_elsewhere_says_where(self):
+        assert self.drift("--commit-pin %s" % SHA,
+                          {"commit": SHA, "commit_pin": self.OTHER}) == [
+            ("Boostfile commit-pins %s, installed copy is commit-pinned at %s"
+             % (SHA[:12], self.OTHER[:12]), "boost pin --commit n")]
+
+    def test_a_commit_pin_naming_another_commit_has_no_command(self):
+        # `boost pin --commit` freezes the commit installed, which is not the
+        # one the line names; no command reaches it short of a reinstall.
+        assert self.drift("--commit-pin %s" % SHA, {"commit": self.OTHER}) == [
+            ("installed at %s, Boostfile commit-pins %s"
+             % (self.OTHER[:12], SHA[:12]), "")]
+        assert self.drift("--commit-pin %s" % SHA, {}) == [
+            ("installed at no commit, Boostfile commit-pins %s" % SHA[:12],
+             "")]
+
+    def test_only_the_missing_tags_are_named(self):
+        assert self.drift("--tag a --tag b --tag c", {"tags": ["b"]}) == [
+            ("Boostfile tags it #a #c, installed copy does not carry them",
+             "boost tag n +a +c")]
+        assert self.drift("--tag team", {"tags": None}) == [
+            ("Boostfile tags it #team, installed copy does not carry it",
+             "boost tag n +team")]
+
+    def test_tags_are_not_held_against_a_rule_or_workflow(self):
+        # `boost tag` refuses anything but a skill, so the command it would
+        # name could not run.
+        for kind in ("rule", "workflow"):
+            assert self.drift("--tag a", {}, kind=kind) == []
+        assert self.drift("--tag a --pin", {}, kind="rule") == [
+            ("Boostfile pins it, installed copy is not pinned", "boost pin n")]
+
+    def test_every_gap_in_line_order(self):
+        assert self.drift("--pin --commit-pin %s --tag a" % SHA,
+                          {"commit": SHA}) == [
+            ("Boostfile pins it, installed copy is not pinned", "boost pin n"),
+            ("Boostfile commit-pins %s, installed copy is not commit-pinned"
+             % SHA[:12], "boost pin --commit n"),
+            ("Boostfile tags it #a, installed copy does not carry it",
+             "boost tag n +a")]
+
+
+class TestLineApplied:
+    """The row a line leaves behind once it installs its skill, so a second
+    line naming the same skill is held against what the first one wrote."""
+
+    def test_the_line_state_lands_on_a_copy(self):
+        entry = {"tap": "t", "tags": ["b"]}
+        line = boostfile.parse_skill(
+            "t:n", "--pin --commit-pin %s --tag a" % SHA)
+        assert boostfile.line_applied(entry, line) == {
+            "tap": "t", "pinned": True, "commit_pin": SHA, "tags": ["a", "b"]}
+        assert entry == {"tap": "t", "tags": ["b"]}
+
+    def test_a_line_asking_nothing_changes_nothing(self):
+        entry = {"tap": "t", "pinned": False}
+        assert boostfile.line_applied(entry, boostfile.parse_skill("t:n")) \
+            == {"tap": "t", "pinned": False}
+
+    def test_then_the_same_line_no_longer_drifts(self):
+        line = boostfile.parse_skill("t:n", "--pin --commit-pin %s --tag a"
+                                     % SHA)
+        row = boostfile.line_applied({"commit": SHA}, line)
+        assert boostfile.state_drift(line, row) == []
+
+
 def test_the_grammar_constant_names_every_option():
     for opt in ("--at", "--local", "--agent", "--pin", "--commit-pin", "--tag"):
         assert opt in boostfile.GRAMMAR

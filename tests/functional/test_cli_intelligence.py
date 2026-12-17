@@ -103,7 +103,12 @@ class TestDistill:
         boost("distill", "brainstorming", "commit-messages", "-o", "combo")
         text = (tmp_path / "combo" / "SKILL.md").read_text(encoding="utf-8")
         assert frontmatter.parse(text)[0]["name"] == "combo"
-        assert text.count("## Rules") == 1      # exact-duplicate line dropped
+        # Both sources' `## Rules` heading survives: a heading is structure,
+        # and dropping the second left its rules under the wrong section.
+        # Prose dedupe is pinned in tests/unit/test_distill_merge.py.
+        _, second = text.split("## From commit-messages", 1)
+        assert text.count("## Rules") == 2
+        assert "## Rules" in second
         # Each source's own fenced example is structural, not a duplicate
         # heading — its opening/closing fences must both survive, balanced.
         assert text.count("```text") == 2
@@ -120,6 +125,30 @@ class TestDistill:
         entry = lock["skills"]["tdd-workflow-distilled"]
         assert entry["tap"] == "local"
         assert entry["version"] == "1.0.0"
+
+    def test_installed_merge_records_the_store_as_its_source(self, boost, tapped):
+        # Bug: the lock named the boost-gen-* tempdir distill had already
+        # deleted, so `boost reinstall` called the source gone, offered a
+        # `boost import <new path>` there was no path for, and exited 1.
+        boost("distill", "tdd-workflow", "commit-messages", "--name", "merged",
+              "--install")
+        lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+        assert lock["skills"]["merged"]["source_dir"] == str(
+            paths.store_dir() / "merged")
+        r = boost("reinstall", "merged")
+        assert ("merged is kept in the store itself, so there is nothing to "
+                "reinstall it from — skipped") in flat(r.out)
+        assert "is gone" not in r.err
+        r = boost("info", "merged")
+        assert "boost-gen-" not in r.out
+
+    def test_a_replaced_skill_records_the_store_as_its_source(
+            self, boost, installed):
+        boost("distill", "tdd-workflow", "commit-messages", "-o",
+              "brainstorming", "--install")
+        lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+        assert lock["skills"]["brainstorming"]["source_dir"] == str(
+            paths.store_dir() / "brainstorming")
 
     def test_install_replaces_an_existing_unpinned_skill_when_confirmed(
             self, boost, installed):
@@ -369,6 +398,33 @@ class TestSimulate:
                 'implementing any feature or bugfix, before writing '
                 'implementation code - write the test …"') in flat(r.out)
         assert "fir\"" not in flat(r.out)
+
+    def test_a_step_hard_wrapped_in_the_markdown_prints_whole(
+            self, boost, sandbox, tmp_path):
+        # `boost simulate brainstorming` printed "follow: lay out the
+        # approaches in a message of their own, and have your" -- the step
+        # went on, on the next line, to say who picks.
+        d = tmp_path / "wrapped-steps"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: wrapped-steps\ndescription: Plans.\n---\n\n"
+            "# wrapped-steps\n\n"
+            "1. Lay out the approaches in a message of their own, and have "
+            "your\n   human partner pick one (see Lay out the approaches).\n"
+            "2. Write the design doc.\n"
+            "- Never commit funds, sign, or transact before the user has\n"
+            "  chosen a trust model. Then continue.\n", encoding="utf-8")
+        boost("import", d)
+        r = boost("simulate", "wrapped-steps")
+        lines = [ln.strip() for ln in r.out.split("\n")]
+        start = lines.index("With wrapped-steps active, Claude would:") + 1
+        assert lines[start:start + 3] == [
+            "• follow: lay out the approaches in a message of their own, and "
+            "have your human partner pick one (see Lay out the approaches)",
+            "• follow: write the design doc",
+            "• never commit funds, sign, or transact before the user has "
+            "chosen a trust model",
+        ]
 
 
 # ---------------------------------------------------------------- infer
@@ -683,6 +739,10 @@ class TestAbsorb:
         r = boost("absorb", "--history", f, "--install", "--yes")
         assert "unrecognized arguments" not in r.err
         assert "replaced absorbed-patterns" in r.out
+        # Generated over a generated skill: still its own source.
+        lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+        assert lock["skills"]["absorbed-patterns"]["source_dir"] == str(
+            paths.store_dir() / "absorbed-patterns")
 
     def test_stdout_journals_too(self, boost, sandbox, tmp_path):
         f = tmp_path / "h.jsonl"
@@ -703,6 +763,96 @@ class TestAbsorb:
         r = boost("absorb", "--history", f)
         assert "- AI absorbed rule." in r.out
         assert FALLBACK not in flat(r.out)
+
+
+# Prompts whose meaning sits in punctuation and case: a path, a flag in
+# backticks, a version number. Each one is typed three times.
+_PATH_RULE = ("Never edit data/registries.json by hand, regenerate it with "
+              "build_registries.py instead")
+_FLAG_RULE = "Don't use `git push --force` on main: it rewrites history"
+_VERSION_RULE = "Target Python 3.12 or newer in every new module"
+
+
+def _punctuated_history(tmp_path):
+    f = tmp_path / "punct.jsonl"
+    f.write_text("\n".join(_display_line(t) for t in
+                           [_PATH_RULE, _FLAG_RULE, _VERSION_RULE] * 3) + "\n",
+                 encoding="utf-8")
+    return f
+
+
+class TestAbsorbKeepsWhatWasTyped:
+    """Bug: absorb split on every `.` and wrote the lowercased, punctuation-
+    stripped key as the rule — `Never edit data registries.` and `Json by
+    hand regenerate it with build registries.` from one instruction."""
+
+    def test_rules_are_the_sentences_as_typed(self, boost, sandbox, tmp_path):
+        r = boost("absorb", "--history", _punctuated_history(tmp_path))
+        assert ("- Never edit data/registries.json by hand, regenerate it with "
+                "build_registries.py instead. (seen 3x)") in r.out
+        assert ("- Don't use `git push --force` on main: it rewrites "
+                "history. (seen 3x)") in r.out
+        assert "- Target Python 3.12 or newer in every new module. (seen 3x)" in r.out
+        assert "Never edit data registries" not in r.out
+        assert "Json by hand" not in r.out
+
+    def test_the_ai_is_given_the_sentences_as_typed(
+            self, boost, sandbox, tmp_path, monkeypatch, ai_on):
+        from boost_cli.core import ai
+        ai_on()
+        prompts = []
+
+        def ask_author(prompt, **_kw):
+            prompts.append(prompt)
+
+        monkeypatch.setattr(ai, "ask_author", ask_author)
+        boost("absorb", "--history", _punctuated_history(tmp_path))
+        assert len(prompts) == 1
+        assert "- (seen 3x) %s\n" % _PATH_RULE in prompts[0]
+        assert "- (seen 3x) %s\n" % _FLAG_RULE in prompts[0]
+        assert "never edit data registries" not in prompts[0]
+
+    def test_repeats_differing_in_case_and_punctuation_count_as_one(
+            self, sandbox, tmp_path):
+        # Counted on the normalised key, written as the most common spelling;
+        # a run of terminators is not carried into the rule.
+        from boost_cli.commands import intelligence
+        f = tmp_path / "h.jsonl"
+        f.write_text("\n".join(_display_line(t) for t in [
+            "always run make lint first!!", "Always run `make lint` first",
+            "Always run `make lint` first.", "  Always   run `make lint` first  ",
+            "Stop and ask before deleting files!!",
+            "Stop and ask before deleting files?!",
+            "Stop and ask before deleting files...",
+        ]) + "\n", encoding="utf-8")
+        assert intelligence._recurring_patterns([f], 5) == [
+            ("Always run `make lint` first", 4),
+            ("Stop and ask before deleting files", 3)]
+
+    def test_lowercase_prompts_are_unchanged(self, boost, sandbox, tmp_path):
+        # Only the first letter is raised; the rest is left as typed.
+        f = tmp_path / "h.jsonl"
+        f.write_text("\n".join([_display_line(
+            "use pytest fixtures, not setUp in TestCase classes")] * 3) + "\n",
+            encoding="utf-8")
+        r = boost("absorb", "--history", f)
+        assert ("- Use pytest fixtures, not setUp in TestCase classes. "
+                "(seen 3x)") in r.out
+
+    def test_control_bytes_reach_neither_the_rule_nor_the_table(
+            self, boost, sandbox, tmp_path):
+        # The key had no room for an escape byte; the typed text does, and it
+        # is printed, written into SKILL.md and handed to the AI. It goes
+        # through out.plain like any other text boost did not author.
+        f = tmp_path / "h.jsonl"
+        f.write_text("\n".join([_display_line(
+            "Always run \x1b[31mred\x1b[0m checks before you commit")] * 3)
+            + "\n", encoding="utf-8")
+        r = boost("absorb", "--history", f)
+        assert "\x1b" not in r.out
+        assert "\x1b" not in r.err
+        assert ("- Always run [31mred[0m checks before you commit. "
+                "(seen 3x)") in r.out
 
 
 # ---------------------------------------------------------------- evolve
@@ -982,10 +1132,65 @@ class TestEvolve:
     def test_apply_pins_the_revision_and_says_so(self, boost, installed):
         r = boost("evolve", "brainstorming", "--apply", "--feedback", "cap ideas")
         assert self._lock_entry()["pinned"] is True
-        assert ("pinned it so `boost update` keeps this revision; "
-                "`boost unpin brainstorming` lets the tap replace it") in flat(r.out)
+        # Not "`boost unpin` lets the tap replace it": once unpinned, the
+        # revision is still a local edit, and `boost update` holds that too.
+        assert ("pinned it so `boost update` keeps this revision; to go back "
+                "to the tap's copy, `boost unpin brainstorming` then "
+                "`boost reinstall brainstorming`") in flat(r.out)
         assert [e["subject"] for e in journal.events(action="pin")] == [
             "brainstorming"]
+
+    def test_apply_on_a_generated_skill_names_no_way_back(self, boost, tapped):
+        # Bug: a distilled skill's only copy is the store, yet the line sent
+        # the user to "the tap's copy" via `boost reinstall`, which answers
+        # "kept in the store itself ... skipped" and leaves the revision.
+        boost("distill", "brainstorming", "commit-messages", "--name",
+              "bc-merged", "--install")
+        r = boost("evolve", "bc-merged", "--apply", "--feedback", "cap ideas")
+        line = flat(r.out)
+        assert ("pinned it so `boost update` keeps this revision; the store "
+                "holds its only copy, so there is no earlier one to restore"
+                ) in line
+        assert "boost reinstall" not in line
+        assert "tap's copy" not in line
+
+    def test_apply_on_a_local_import_names_its_source_and_the_way_back_works(
+            self, boost, sandbox, tmp_path):
+        src = tmp_path / "local-skill"
+        src.mkdir()
+        (src / "SKILL.md").write_text(
+            "---\nname: local-skill\ndescription: d\nversion: 0.1.0\n---\n\n"
+            "# local-skill\n\n- Original rule.\n", encoding="utf-8")
+        boost("import", src)
+        r = boost("evolve", "local-skill", "--apply", "--feedback", "cap ideas")
+        assert ("pinned it so `boost update` keeps this revision; to go back "
+                "to its source's copy, `boost unpin local-skill` then "
+                "`boost reinstall local-skill`") in flat(r.out)
+        assert "tap's copy" not in flat(r.out)
+        # The two steps it names do bring the source's copy back.
+        boost("unpin", "local-skill")
+        boost("reinstall", "local-skill")
+        store_md = paths.store_dir() / "local-skill" / "SKILL.md"
+        assert store_md.read_text(encoding="utf-8") == (
+            src / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_apply_on_an_import_whose_source_is_gone_names_no_way_back(
+            self, boost, sandbox, tmp_path):
+        # Not self-sourced (the row still names the deleted dir), but the
+        # store is still the only copy: reinstall skips it as gone.
+        src = tmp_path / "gone-skill"
+        src.mkdir()
+        (src / "SKILL.md").write_text(
+            "---\nname: gone-skill\ndescription: d\nversion: 0.1.0\n---\n\n"
+            "# gone-skill\n\n- Original rule.\n", encoding="utf-8")
+        boost("import", src)
+        shutil.rmtree(src)
+        r = boost("evolve", "gone-skill", "--apply", "--feedback", "cap ideas")
+        line = flat(r.out)
+        assert ("pinned it so `boost update` keeps this revision; the store "
+                "holds its only copy, so there is no earlier one to restore"
+                ) in line
+        assert "boost reinstall" not in line
 
     def test_apply_on_an_already_pinned_skill_stays_quiet_about_it(
             self, boost, installed):
@@ -1018,6 +1223,43 @@ class TestEvolve:
         r = boost("outdated")
         assert "1.4.1 (pinned)" in r.out
         assert "pinned and quarantined items stay put" in r.out
+
+    def test_the_way_back_it_prints_restores_the_tap_copy(
+            self, boost, fixture_tap_src, tmp_path):
+        tap = tmp_path / "moving-tap"
+        shutil.copytree(fixture_tap_src, tap)
+        boost("tap", tap)
+        boost("install", "brainstorming")
+        boost("evolve", "brainstorming", "--apply", "--feedback", "cap ideas")
+        md = tap / "skills" / "brainstorming" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nupstream edit\n",
+                      encoding="utf-8")
+        _git(tap, "commit", "-aqm", "move brainstorming")
+        boost("update")
+
+        # Unpinning alone is not enough, and says so.
+        r = boost("unpin", "brainstorming")
+        assert ("unpinned brainstorming (v1.4.1) — its local edits still "
+                "hold updates back; `boost reinstall brainstorming` discards "
+                "them") in flat(r.out)
+        assert "updates apply again" not in r.out
+        r = boost("update")
+        assert "brainstorming has local edits — update skipped" in flat(r.out)
+
+        boost("reinstall", "brainstorming")
+        text = (paths.store_dir() / "brainstorming" / "SKILL.md").read_text(
+            encoding="utf-8")
+        assert "upstream edit" in text
+        assert "- cap ideas." not in text
+        assert self._lock_entry()["pinned"] is False
+        assert self._lock_entry()["version"] == "1.4.0"
+
+    def test_unpinning_an_unedited_revision_still_says_updates_apply(
+            self, boost, installed):
+        boost("pin", "brainstorming")
+        r = boost("unpin", "brainstorming")
+        assert "unpinned brainstorming (v1.4.0) — updates apply again" in r.out
+        assert "local edits" not in r.out
 
     def test_info_after_apply_is_ahead_not_an_update(self, boost, installed):
         boost("evolve", "brainstorming", "--apply", "--feedback", "cap ideas")

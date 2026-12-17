@@ -174,6 +174,10 @@ def _install_generated(name: str, text: str, yes: bool = False) -> bool:
         except BoostError as err:
             _save_generated_fallback(name, text, err.message)
             return False
+    # Outside the try: the skill is installed by now, so a failure here must
+    # not be reported as "not installed". The tempdir is gone, so the store
+    # copy is the only one, and the lock says so.
+    store.record_self_sourced(name)
     out.ok("%s %s → %s" % ("replaced" if owner else "installed", name, _tilde(res.dest)))
     if res.linked:
         out.info(out.role("linked into: %s" % ", ".join(res.linked), "muted"))
@@ -289,16 +293,23 @@ def _distill_ai(new: str, sources: list[dict]) -> str | None:
 _FENCE_RE = re.compile(r"^`{3,}")
 _STRUCTURAL_LINES = frozenset({"```", "---", "}", ");"})
 _TABLE_RULE_RE = re.compile(r"^-{3,}$|^[\s:|-]*\|[\s:|-]*$")
+# A Markdown heading (one to six #s, then whitespace) or any table row.
+_OUTLINE_RE = re.compile(r"^#{1,6}\s|^\|")
 
 
 def _is_structural_line(key: str) -> bool:
-    """Pure-syntax lines that must survive a dedupe pass unconditionally.
+    """Lines that must survive a dedupe pass unconditionally.
 
     A closing fence, a lone brace/paren, an hr, or a table separator row
     repeats verbatim across sources by construction, not by accident —
-    deduping them corrupts the merged document's structure.
+    deduping them corrupts the merged document's structure. So do headings
+    and table rows: two skills that both open with ``## Overview`` or share
+    a ``| Excuse | Reality |`` header each need theirs, or the second one's
+    text runs on under the previous heading and its table keeps a separator
+    row with no header, which Markdown no longer reads as a table.
     """
-    return key in _STRUCTURAL_LINES or bool(_TABLE_RULE_RE.match(key))
+    return (key in _STRUCTURAL_LINES or bool(_TABLE_RULE_RE.match(key))
+            or bool(_OUTLINE_RE.match(key)))
 
 
 def _distill_merge(new: str, sources: list[dict]) -> str:
@@ -712,7 +723,16 @@ def cmd_absorb(argv: list[str]) -> int:
 
 
 def _recurring_patterns(files: list[Path], limit: int) -> list[tuple[str, int]]:
+    """The ``limit`` most repeated sentences, as ``(sentence, times seen)``.
+
+    Repeats are counted on a normalised key, so a change of case or
+    punctuation is still the same request. What comes back is the spelling
+    typed most often under that key: the key drops the dots, slashes and
+    backticks that carry a path's or a flag's meaning, and the sentence is
+    what absorb writes as a standing rule.
+    """
     counts: Counter = Counter()
+    spellings: dict[str, Counter] = {}
     for f in files:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -724,13 +744,14 @@ def _recurring_patterns(files: list[Path], limit: int) -> list[tuple[str, int]]:
             except json.JSONDecodeError:
                 continue
             for text in _user_texts(obj):
-                for sent in _norm_sentences(text):
-                    counts[sent] += 1
+                for key, typed in _sentences(text):
+                    counts[key] += 1
+                    spellings.setdefault(key, Counter())[typed] += 1
     hits = [(s, n) for s, n in counts.items()
             if n >= 3 and 4 <= len(s.split()) <= 30
             and len(s) >= 15 and s not in _TRIVIAL]
     hits.sort(key=lambda x: (-x[1], x[0]))
-    return hits[:limit]
+    return [(spellings[s].most_common(1)[0][0], n) for s, n in hits[:limit]]
 
 
 _PASTE_PLACEHOLDER = re.compile(
@@ -787,13 +808,27 @@ def _user_texts(obj) -> list[str]:
     return []
 
 
-def _norm_sentences(text: str) -> list[str]:
+# A sentence ends at a line break or at a terminator followed by whitespace,
+# never at the dot inside `registries.json` or `3.12`.
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
+
+
+def _sentences(text: str) -> list[tuple[str, str]]:
+    """``(key, as typed)`` for each sentence of ``text``.
+
+    The key is lowercased with punctuation turned to spaces, for counting.
+    The typed form loses only control bytes (:func:`out.plain`: it is
+    printed, written into SKILL.md and handed to the AI), runs of whitespace
+    and any trailing run of terminators, since the rule absorb writes ends in
+    its own ``.``.
+    """
     sents = []
-    for chunk in re.split(r"[.!?\n]+", text):
-        s = re.sub(r"[^a-z0-9\s']", " ", chunk.lower())
-        s = re.sub(r"\s+", " ", s).strip()
-        if s:
-            sents.append(s)
+    for chunk in _SENTENCE_END.split(text):
+        key = re.sub(r"[^a-z0-9\s']", " ", chunk.lower())
+        key = re.sub(r"\s+", " ", key).strip()
+        if key:
+            typed = re.sub(r"\s+", " ", out.plain(chunk)).strip()
+            sents.append((key, typed.rstrip(".!?").rstrip()))
     return sents
 
 
@@ -819,7 +854,9 @@ def _absorb_template(name: str, patterns: list[tuple[str, int]]) -> str:
             "These requests came up repeatedly in chat history (%d recurring "
             "patterns). Treat them as standing instructions:" % len(patterns),
             ""]
-    body += ["- %s %s" % (p.capitalize() + ".", "(seen %dx)" % n)
+    # The first letter only: str.capitalize() lowercases the rest, which
+    # would turn `setUp` into `setup` and `README.md` into `readme.md`.
+    body += ["- %s. (seen %dx)" % (p[:1].upper() + p[1:], n)
              for p, n in patterns]
     return frontmatter.dump(meta) + "\n\n" + "\n".join(body) + "\n"
 
@@ -897,9 +934,13 @@ def cmd_evolve(argv: list[str]) -> int:
     # a local edit, and the lock keeps the digest of the tap copy it came from.
     entry["updated_at"] = util.now_iso()
     entry["version"] = new_ver
-    # Pinned, because this revision exists nowhere but the store: once the
-    # tap moves, `boost update` sees a source whose bytes differ from the
-    # lock's and reinstalls over it with a plain "refreshed" line.
+    # Pinned, because this revision exists nowhere but the store. `boost
+    # update` holds it as a local edit anyway (staleness.update_hold), but
+    # `--discard-edits` releases every edited item at once, and the pin keeps
+    # this one out of that. So unpinning alone brings nothing back: the edit
+    # still holds it. The way back is both steps, as _evolve_way_back says:
+    # reinstall alone refuses a pinned skill whose tap has moved, and leaves
+    # the pin in place when it does run.
     was_pinned = bool(entry.get("pinned"))
     entry["pinned"] = True
     lockfile.set_skill(args.name, entry)
@@ -907,10 +948,26 @@ def cmd_evolve(argv: list[str]) -> int:
     out.ok("evolved %s → v%s" % (args.name, new_ver))
     if not was_pinned:
         journal.log("pin", args.name)   # as `boost pin` records it
-        out.info("pinned it so `boost update` keeps this revision; "
-                 "`boost unpin %s` lets the tap replace it" % args.name,
-                 wrap=True)
+        out.info("pinned it so `boost update` keeps this revision; %s"
+                 % _evolve_way_back(args.name, entry), wrap=True)
     return 0
+
+
+def _evolve_way_back(name: str, entry: dict) -> str:
+    """How to get back the copy an evolved skill ``name`` was revised from.
+
+    A generated skill (``distill``/``infer``/``absorb --install``), one put
+    in the store by hand, or a local import whose source is gone has no
+    other copy: reinstall skips it (as kept in the store itself, or as a
+    source that is gone), so naming it would send the user to a step that
+    restores nothing. A
+    local or URL import comes back from its source, a tap skill from its tap.
+    """
+    if store.only_copy(name, entry):
+        return "the store holds its only copy, so there is no earlier one to restore"
+    origin = "its source's" if entry.get("tap") == "local" else "the tap's"
+    return ("to go back to %s copy, `boost unpin %s` then `boost reinstall %s`"
+            % (origin, name, name))
 
 
 def _evolve_ai(name: str, old: str, old_ver: str,
@@ -1540,6 +1597,11 @@ def cmd_chat(argv: list[str]) -> int:
             "grounded": reply.grounded,
             "skills": chat_engine.citations(reply.skills),
         }))
+        if reply.ai_failed:
+            # What _print_reply says, on stderr so stdout stays the JSON. A
+            # backend tried and failed otherwise gave the same bytes as one
+            # never configured, and a script could not tell them apart.
+            out.warn(ai.fallback_note(), wrap=True, stream=sys.stderr)
         return 0
 
     if question:

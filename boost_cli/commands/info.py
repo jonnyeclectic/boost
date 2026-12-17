@@ -1349,8 +1349,8 @@ def cmd_explain(argv):
                        "not the installed one): " + upstream)
     # Fenced code is skipped: a shell `# comment` is not a heading, and a
     # heredoc's `1. ...` line is not a rule.
-    prose = imperative.prose_lines(body)
-    headings = [m.groups() for line in prose
+    prose = imperative.unwrapped_prose(body)
+    headings = [m.groups() for line, _whole in prose
                 if (m := re.match(r"(#{1,6})\s+(.*)$", line))]
     if headings:
         print()
@@ -1361,16 +1361,19 @@ def cmd_explain(argv):
             more = len(headings) - _OUTLINE_CAP
             out.info(out.role("  … and %d more heading%s"
                               % (more, "" if more == 1 else "s"), "muted"))
+    # A rule is chosen by its own line and shown as its whole sentence: skill
+    # Markdown is hard-wrapped, and the line alone stopped mid-sentence.
     rules, seen = [], set()
-    for line in prose:
+    for line, whole in prose:
         stripped = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", line).strip()
-        if not stripped or stripped in seen:
+        rule = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", whole).strip()
+        if not stripped or rule in seen:
             continue
         is_bullet = bool(re.match(r"^\s*(?:[-*]|\d+\.)\s", line))
         if (imperative.RULE_RE.match(stripped)
                 or (is_bullet and re.search(r"(?i)\b(always|never)\b", stripped))):
-            seen.add(stripped)
-            rules.append(stripped)
+            seen.add(rule)
+            rules.append(rule)
     if rules:
         print()
         out.info(out.c("Key rules:", out.BOLD))
@@ -1603,12 +1606,27 @@ def cmd_home(argv):
                 and sys.stdout.isatty()):
             webbrowser.open(home)
         return 0
-    if not tap.url.startswith(("http://", "https://")):
-        out.info(_tilde(Path(tap.url) if rel == "." else Path(tap.url) / rel))
+    page = registry.web_url(tap.url)
+    if page is None:
+        if not registry.is_url(tap.url):
+            # A local tap: the directory it was tapped from.
+            out.info(_tilde(Path(tap.url) if rel == "." else Path(tap.url) / rel))
+            return 0
+        # SSH to a host with no page boost can name (an ssh-config alias, a
+        # self-hosted forge). Read as a path, the URL printed as
+        # `ssh:/host/o/r.git/skills/x` — neither a URL nor a file. The
+        # clone is the nearest copy, but a sparse one: it holds the item's
+        # Markdown, not the scripts/ or assets/ beside it until an install
+        # fetches them.
+        out.info(_tilde(tap.path if rel == "." else tap.path / rel))
+        # The path is the answer and the note is chrome: on stdout the note
+        # made `boost home X --print` two lines for one answer.
+        out.info(out.role("no web page known for %s" % tap.url, "muted",
+                          stream=sys.stderr), stream=sys.stderr)
         return 0
     # GitHub serves a directory under /tree/ and a file under /blob/.
     view = "tree" if kind == "skill" else "blob"
-    url = tap.url.rstrip("/") + ("" if rel == "." else "/%s/HEAD/%s" % (view, rel))
+    url = page + ("" if rel == "." else "/%s/HEAD/%s" % (view, rel))
     out.info(url)
     if not args.print_only and sys.stdout.isatty():
         webbrowser.open(url)

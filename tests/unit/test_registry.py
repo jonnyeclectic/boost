@@ -155,6 +155,63 @@ class TestParseSpec:
         assert registry.parse_spec(bare.as_uri()) == ("fx", str(bare.resolve()))
 
 
+class TestWebUrl:
+    """`web_url`: the page `boost home` opens for a tap's repository.
+
+    `parse_spec` stores a `git@` or `ssh://` spec verbatim as the tap's url,
+    and `home` used to read anything that was not http(s) as a filesystem
+    path — `ssh:/git@github.com/o/r.git/skills/x`, neither a URL nor a path.
+    """
+
+    @pytest.mark.parametrize("url, page", [
+        # http(s) is its own page, as `home` always printed it.
+        ("https://github.com/o/r", "https://github.com/o/r"),
+        ("https://github.com/o/r/", "https://github.com/o/r"),
+        ("http://forge.example/o/r", "http://forge.example/o/r"),
+        # A GitHub clone URL is the page without its `.git`: `boost tap
+        # https://github.com/o/r.git` records it verbatim, and the item
+        # link came out as `https://github.com/o/r.git/tree/HEAD/...`.
+        ("https://github.com/Acme/Skills.git", "https://github.com/Acme/Skills"),
+        ("https://github.com/o/r.git/", "https://github.com/o/r"),
+        ("https://GitHub.com/o/r.git", "https://GitHub.com/o/r"),
+        ("https://github.com/o/my.github.io.git",
+         "https://github.com/o/my.github.io"),
+        # Another host's web layout is not boost's to guess: as tapped.
+        ("https://forge.example/o/r.git", "https://forge.example/o/r.git"),
+        ("https://github.com.evil.example/o/r.git",
+         "https://github.com.evil.example/o/r.git"),
+        # GitHub over SSH: the same repository's https page, case kept.
+        ("git@github.com:Acme/Skills.git", "https://github.com/Acme/Skills"),
+        ("git@github.com:acme/skills", "https://github.com/acme/skills"),
+        ("ssh://git@github.com/Acme/Skills.git",
+         "https://github.com/Acme/Skills"),
+        ("ssh://github.com/o/r", "https://github.com/o/r"),
+        ("ssh://git@GitHub.com:22/o/r.git/", "https://github.com/o/r"),
+        ("git@github.com:/o/r.git", "https://github.com/o/r"),
+        # Only the suffix: `my.github.io` is a repository name.
+        ("git@github.com:o/my.github.io.git",
+         "https://github.com/o/my.github.io"),
+    ])
+    def test_a_page_boost_knows(self, url, page):
+        assert registry.web_url(url) == page
+
+    @pytest.mark.parametrize("url", [
+        "ssh://alias/org/repo.git",            # an ssh-config host alias
+        "git@github-work:org/repo.git",
+        "git@gitlab.example.com:o/r.git",      # a self-hosted forge
+        "git@github.com.evil.example:o/r",     # the host must match exactly
+        "ssh://git@notgithub.com/o/r",
+        "git://github.com/o/r",                # not an SSH transport
+        "git@github.com:o",                    # not owner/repo
+        "git@github.com:o/r/extra",
+        "ssh://git@github.com/",
+        "/srv/taps/mine",                      # a local tap
+        "relative/dir",
+    ])
+    def test_no_page_known(self, url):
+        assert registry.web_url(url) is None
+
+
 class TestPlanSpecs:
     """`tap --dry-run` previews via this, and `add_many` clones from it."""
 

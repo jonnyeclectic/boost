@@ -14,8 +14,10 @@ import contextlib
 import errno
 import html
 import json
+import os
 import re
 import sys
+import unicodedata
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -176,6 +178,10 @@ def catalog_rows() -> list:
         "description": e.get("description") or "",
         "version": str(e.get("version", "0.0.0")),
         "tap": str(e.get("tap") or ""),
+        # With the tap, what a `/skill/` link needs to name this row rather
+        # than the name: one name ships from dozens of taps, and several times
+        # from one tap when it mirrors a copy per agent.
+        "rel_dir": str(e.get("rel_dir") or ""),
         "kind": str(e.get("kind") or "skill"),
         "curated": bool(e.get("curated")),
         "installed": is_installed(e, installed),
@@ -517,6 +523,13 @@ function paintRails(){
   });
   el('rails').innerHTML=out.join('');
 }
+function skillHref(r){
+  var p=new URLSearchParams();
+  if(r.tap)p.set('tap',r.tap);
+  if(r.rel_dir)p.set('path',r.rel_dir);
+  var q=p.toString();
+  return esc('/skill/'+encodeURIComponent(r.name)+(q?'?'+q:''));
+}
 function paintRows(){
   el('meta').textContent=S.matched===S.total
     ? S.total.toLocaleString()+' items'
@@ -530,7 +543,7 @@ function paintRows(){
   }
   el('rows').innerHTML=S.rows.map(function(r){
     var nm=r.kind==='skill'
-      ? '<a href="/skill/'+encodeURIComponent(r.name)+'">'+esc(r.name)+'</a>'
+      ? '<a href="'+skillHref(r)+'">'+esc(r.name)+'</a>'
       : esc(r.name);
     var tags=r.tags.filter(function(t){return t.indexOf('tap:')!==0}).slice(0,6)
       .map(function(t){return '<span class="tg" data-tag="'+esc(t)+'">'+esc(t)+'</span>'}).join('');
@@ -809,23 +822,82 @@ def _safe_join_within(base, rel):
     return candidate
 
 
-def skill_text(name: str) -> str | None:
-    """SKILL.md text for an installed skill, else from a tap. None if unknown."""
+def _inside_package_data(path: Path) -> str | None:
+    """``path`` resolved, when it lies inside boost's package data; else None.
+
+    :func:`builtin.shipped_path` already refuses a row that is absolute,
+    climbs with ``..`` or names a drive. This checks the resolved result too,
+    symlinks followed, so a request handler reads nothing outside the package
+    whatever a catalog row maps to. It is written as resolve-then-prefix
+    (``os.path.realpath`` and ``startswith``) because that is the shape
+    CodeQL's path-injection query recognises as a containment check.
+    """
+    root = os.path.realpath(builtin.skills_source_dir().parent)
+    real = os.path.realpath(path)
+    if real.startswith(root + os.sep):
+        return real
+    return None
+
+
+def _valid_link_part(value: str | None) -> bool:
+    """False for a ``tap`` or ``path`` no catalogue row can hold.
+
+    Neither is ever joined onto a filesystem path — both are only compared
+    against catalogue values, and the per-row checks in :func:`skill_text` are
+    what keep a read inside its tap. This refuses the shapes that can only be
+    an attempt (absolute, a ``..`` segment, a control character) before the
+    catalogue is read, so they cannot reach a lookup or a message.
+    """
+    if value is None:
+        return True
+    if value.startswith("/") or ".." in value.split("/"):
+        return False
+    return not any(unicodedata.category(c) == "Cc" for c in value)
+
+
+def _row_is(row_tap, row_dir, tap: str | None, rel_dir: str | None) -> bool:
+    """True when a row sits where a link asked: each half given must match."""
+    return ((tap is None or row_tap == tap)
+            and (rel_dir is None or row_dir == rel_dir))
+
+
+def skill_text(name: str, tap: str | None = None,
+               rel_dir: str | None = None) -> str | None:
+    """SKILL.md text for an installed skill, else from a tap. None if unknown.
+
+    ``tap`` and ``rel_dir`` name one catalogue row, as a row's link does. The
+    installed copy then answers only when the lock installed that row, and a
+    tap file only from that row: one name ships from dozens of taps, and a
+    link that named only the name showed one copy whichever row was clicked.
+    With neither, the answer is the installed copy, else the first row.
+    """
     trusted_name = _validated_skill_name(name)
     if trusted_name is None:
         return None
-    base = store.skill_store_dir(trusted_name)
-    fp = _safe_join_within(base, Path("SKILL.md"))
-    if fp is not None and _is_within(base, fp) and fp.is_file():
-        return fp.read_text(encoding="utf-8", errors="replace")
+    pinned = tap is not None or rel_dir is not None
+    rec = lockfile.installed().get(trusted_name) if pinned else None
+    if not pinned or (isinstance(rec, dict) and _row_is(
+            rec.get("tap"), rec.get("source_dir"), tap, rel_dir)):
+        # Resolve-then-prefix, symlinks followed: a SKILL.md that links out
+        # of its skill's directory is not served. The directory itself may be
+        # a link (a skill under development), so the prefix is where it leads.
+        root = os.path.realpath(store.skill_store_dir(trusted_name))
+        real = os.path.realpath(os.path.join(root, "SKILL.md"))
+        if real.startswith(root + os.sep) and Path(real).is_file():
+            with open(real, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
     for e in catalog.find(trusted_name):
+        if not _row_is(e.get("tap"), e.get("rel_dir"), tap, rel_dir):
+            continue
         # boost's own items, read from the wheel until one is installed:
         # `find` describes them from there without registering the tap.
         wheel = builtin.wheel_source(str(e.get("tap") or ""),
                                      str(e.get("skill_md") or ""))
         if wheel is not None:
-            if wheel.is_file():
-                return wheel.read_text(encoding="utf-8", errors="replace")
+            shipped = _inside_package_data(wheel)
+            if shipped is not None and os.path.isfile(shipped):
+                with open(shipped, encoding="utf-8", errors="replace") as fh:
+                    return fh.read()
             continue
         try:
             tap_base = registry.get(e["tap"]).path
@@ -871,8 +943,9 @@ def route(path: str) -> tuple[int, str, bytes]:
 
     Mirrors the historical dispatch exactly: ``/`` and ``/index.html`` serve the
     HTML page; ``/catalog.json`` and ``/installed.json`` the JSON views; a
-    ``/skill/<name>`` path the raw SKILL.md (404 for an invalid or unknown name);
-    anything else a JSON ``not found``.
+    ``/skill/<name>`` path the raw SKILL.md (404 for an invalid or unknown name),
+    of the one row ``?tap=<tap>&path=<rel_dir>`` names when the link carries
+    them; anything else a JSON ``not found``.
 
     Nothing the caller sent comes back out of the invalid-name branch. ``path``
     is unquoted above, so the segment after ``/skill/`` is arbitrary bytes of
@@ -907,14 +980,25 @@ def route(path: str) -> tuple[int, str, bytes]:
         if not SKILL_NAME_RE.fullmatch(name):
             return (404, "application/json",
                     _json_body({"error": "invalid skill name"}))
-        text = skill_text(name)
+        # A row's link carries its tap and directory (`skillHref` in the
+        # page). parse_qs never yields an empty list, and drops a blank value.
+        params = urllib.parse.parse_qs(query)
+        tap = params["tap"][0] if "tap" in params else None
+        rel_dir = params["path"][0] if "path" in params else None
+        if not (_valid_link_part(tap) and _valid_link_part(rel_dir)):
+            return (404, "application/json",
+                    _json_body({"error": "invalid skill link"}))
+        text = skill_text(name, tap=tap, rel_dir=rel_dir)
         if text is None:
             # Safe to name here, and worth naming: this branch is reachable
             # only for a name that already matched SKILL_NAME_RE, whose charset
             # is [A-Za-z0-9._-] — nothing in it can close a tag or a quote. It
             # is also the message that tells a typo from a not-installed skill.
+            # The tap and path are not named: neither has a charset to lean on.
+            pinned = tap is not None or rel_dir is not None
+            where = " at the requested tap and path" if pinned else ""
             return (404, "application/json",
-                    _json_body({"error": "no skill named %r" % name}))
+                    _json_body({"error": "no skill named %r%s" % (name, where)}))
         return 200, "text/plain; charset=utf-8", text.encode()
     return 404, "application/json", _json_body({"error": "not found"})
 

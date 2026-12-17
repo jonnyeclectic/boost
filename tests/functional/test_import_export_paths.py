@@ -12,7 +12,9 @@ Each class is one finding from the sweep, reproduced on main first:
 - `import <export archive>` said "no such directory" for a file that exists,
   and `bundle install <archive>` said to save it as UTF-8;
 - `reinstall` of a moved local skill named no way back, and the import that
-  re-points it declined off a TTY without saying what it asked.
+  re-points it declined off a TTY without saying what it asked;
+- `import <skill package>` (a `.skill`/`.zip` skill-creator or Claude.ai
+  hands out) said "is a file, not a directory" and named no way in.
 """
 from __future__ import annotations
 
@@ -24,11 +26,12 @@ import shutil
 import sys
 import tarfile
 import threading
+import warnings
 import zipfile
 
 import pytest
 
-from boost_cli.core import paths
+from boost_cli.core import journal, paths, util
 
 
 def _lock():
@@ -461,3 +464,213 @@ class TestMovedLocalSource:
             monkeypatch.delenv("BOOST_ASSUME_YES")
         r = boost(*args)
         assert "only copy" not in r.err + r.out
+
+
+# ── (f) a skill package: the .skill/.zip skill-creator and Claude.ai hand out
+
+def _package(tmp_path, name="pdf", archive_name="pdf.skill"):
+    """A package as skill-creator's package_skill.py writes one."""
+    src = _skill(tmp_path / "src", name, name)
+    (src / "scripts").mkdir()
+    (src / "scripts" / "fill.py").write_text("print('fill')\n", encoding="utf-8")
+    dest = tmp_path / archive_name
+    with zipfile.ZipFile(str(dest), "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in sorted(src.rglob("*")):
+            if f.is_file():
+                zf.write(f, f.relative_to(src.parent).as_posix())
+    return dest
+
+
+def _package_zip(path, members):
+    """A zip of ``(name, data)`` members, for shapes _package cannot make."""
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in members:
+            zf.writestr(name, data)
+    return path
+
+
+def _leftovers():
+    """The `.boost-` staging dirs an import left in the store."""
+    return sorted(p.name for p in paths.store_dir().iterdir()
+                  if p.name.startswith(".boost-"))
+
+
+def _skills_in_store():
+    return sorted(p.name for p in paths.store_dir().iterdir()
+                  if not p.name.startswith("."))
+
+
+class TestImportASkillPackage:
+    @pytest.mark.parametrize("archive_name", ["pdf.skill", "pdf.zip"])
+    def test_a_package_imports_into_every_agent(self, boost, sandbox,
+                                                 tmp_path, monkeypatch,
+                                                 archive_name):
+        _package(tmp_path, archive_name=archive_name)
+        monkeypatch.chdir(tmp_path)
+        r = boost("import", archive_name)
+        assert "Imported pdf; quality score" in r.out
+        store = paths.store_dir() / "pdf"
+        assert (store / "scripts" / "fill.py").read_text(
+            encoding="utf-8") == "print('fill')\n"
+        assert os.path.realpath(sandbox / ".claude" / "skills" / "pdf") == (
+            os.path.realpath(store))
+        assert _skills_in_store() == ["pdf"]
+        assert _leftovers() == []
+
+    def test_the_lock_records_the_store_copy_as_the_source(
+            self, boost, sandbox, tmp_path):
+        # The extraction is deleted when the import returns, so recording it
+        # left a row `reinstall` called "gone — moved it?" forever. The store
+        # copy is the one copy boost can read again, as for a skill `boost
+        # sync` adopts; the package file is named in the journal.
+        pkg = _package(tmp_path)
+        boost("import", pkg)
+        row = _lock()["pdf"]
+        assert row["tap"] == "local"
+        assert row["source_dir"] == str(paths.store_dir() / "pdf")
+        assert row["source_url"] == ""
+        (event,) = journal.events(action="import")
+        assert event["subject"] == "pdf"
+        assert event["source"] == str(pkg)
+        assert ".boost-" not in json.dumps(row) + json.dumps(event)
+
+    def test_a_relative_package_path_is_journalled_absolute(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        _package(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        boost("import", "./pdf.skill")
+        (event,) = journal.events(action="import")
+        assert event["source"] == str(tmp_path / "pdf.skill")
+
+    def test_reinstall_info_verify_and_doctor_read_the_row(self, boost,
+                                                           sandbox, tmp_path):
+        boost("import", _package(tmp_path))
+        r = boost("reinstall", "pdf")
+        assert ("pdf is kept in the store itself, so there is nothing to "
+                "reinstall it from — skipped") in _flat(r.out)
+        assert "is gone" not in r.err
+        info = _flat(boost("info", "pdf").out)
+        assert "source %s" % paths.tilde(paths.store_dir() / "pdf") in info
+        assert "OK" in boost("verify", "pdf").out
+        assert "pdf" not in boost("doctor", expect=None).err
+
+    def test_a_second_import_asks_before_replacing_the_only_copy(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        pkg = _package(tmp_path)
+        boost("import", pkg)
+        monkeypatch.delenv("BOOST_ASSUME_YES")
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        r = boost("import", pkg, expect=1)
+        assert _flat(r.err) == (
+            "! the store holds the only copy of pdf, and importing "
+            "replaces it for good")
+        assert "cancelled" in r.out
+        assert _leftovers() == []
+        r = boost("import", pkg, "-y")
+        assert "Imported pdf" in r.out
+
+    def test_name_renames_it(self, boost, sandbox, tmp_path):
+        boost("import", _package(tmp_path), "--name", "my-pdf")
+        assert sorted(_lock()) == ["my-pdf"]
+        assert _lock()["my-pdf"]["source_dir"] == str(
+            paths.store_dir() / "my-pdf")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+    def test_an_executable_script_stays_executable(self, boost, sandbox,
+                                                   tmp_path):
+        pkg = _package(tmp_path)
+        script = tmp_path / "src" / "pdf" / "scripts" / "run.sh"
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        script.chmod(0o755)
+        with zipfile.ZipFile(str(pkg), "a") as zf:
+            zf.write(script, "pdf/scripts/run.sh")
+        boost("import", pkg)
+        got = paths.store_dir() / "pdf" / "scripts" / "run.sh"
+        assert os.access(got, os.X_OK)
+        assert _lock()["pdf"]["exec"] == ["scripts/run.sh"]
+
+    def test_a_refused_package_installs_nothing_and_leaves_nothing(
+            self, boost, sandbox, tmp_path):
+        pkg = _package_zip(tmp_path / "evil.skill", [
+            ("pdf/SKILL.md", "---\nname: pdf\ndescription: x.\n---\n"),
+            ("pdf/../../escaped.md", "x")])
+        r = boost("import", pkg, expect=1)
+        assert ("is a skill package, but its entry pdf/../../escaped.md is "
+                "not a plain path inside its folder") in _flat(r.err)
+        assert not paths.lockfile_path().exists() or "pdf" not in _lock()
+        assert _skills_in_store() == []
+        assert _leftovers() == []
+        assert not (tmp_path.parent / "escaped.md").exists()
+
+    def test_a_file_url_gets_a_hint_unzip_can_follow(self, boost, sandbox,
+                                                      tmp_path):
+        # A second entry of one name: refused while extracting, with the
+        # unzip that imports it by hand. It named the `file://` URL as
+        # typed, a path unzip cannot open.
+        pkg = tmp_path / "dup.skill"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)   # "Duplicate name"
+            _package_zip(pkg, [
+                ("pdf/SKILL.md", "---\nname: pdf\ndescription: x.\n---\n"),
+                ("pdf/a.md", "one"), ("pdf/a.md", "two")])
+        r = boost("import", pkg.as_uri(), expect=1)
+        err = _flat(r.err)
+        assert "cannot extract %s: " % pkg.as_uri() in err
+        assert ("extract it yourself (`unzip %s -d DIR`), then `boost import "
+                "DIR/pdf`" % util.shell_arg(str(pkg))) in err
+        assert "unzip file:" not in err
+        assert _skills_in_store() == []
+        assert _leftovers() == []
+
+    def test_a_policy_refusal_leaves_no_extraction_behind(
+            self, boost, sandbox, tmp_path):
+        boost("policy", "set", "max_skills", "0")
+        r = boost("import", _package(tmp_path), expect=1)
+        assert "policy blocks installing pdf" in r.err
+        assert _skills_in_store() == []
+        assert _leftovers() == []
+
+    def test_a_zip_of_several_skills_names_what_it_holds(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        _package_zip(tmp_path / "skills.zip", [
+            ("pdf/SKILL.md", "x"), ("docx/SKILL.md", "x")])
+        _package_zip(tmp_path / "flat.zip", [("SKILL.md", "x"),
+                                             ("ref.md", "x")])
+        _package_zip(tmp_path / "repo-main.zip", [
+            ("repo-main/skills/pdf/SKILL.md", "x")])
+        monkeypatch.chdir(tmp_path)
+        for f, tops in (("skills.zip", "docx, pdf"),
+                        ("flat.zip", "SKILL.md, ref.md"),
+                        ("repo-main.zip", "repo-main")):
+            r = boost("import", f, expect=1)
+            assert r.err == (
+                "Error: %s is not a skill package — it holds %s at its top, "
+                "not one folder with SKILL.md directly in it\n"
+                "  hint: extract it (`unzip %s -d DIR`), then "
+                "`boost import DIR`\n" % (f, tops, f))
+
+    def test_a_long_top_level_is_cut_short(self, boost, sandbox, tmp_path,
+                                           monkeypatch):
+        _package_zip(tmp_path / "many.zip", [
+            ("s%d/SKILL.md" % i, "x") for i in range(7)])
+        monkeypatch.chdir(tmp_path)
+        r = boost("import", "many.zip", expect=1)
+        assert "it holds s0, s1, s2, s3 and 3 more at its top" in r.err
+
+    def test_a_zip_with_no_skill_in_it_is_still_a_file(self, boost, sandbox,
+                                                       tmp_path, monkeypatch):
+        _package_zip(tmp_path / "docs.zip", [("docs/README.md", "x")])
+        monkeypatch.chdir(tmp_path)
+        r = boost("import", "docs.zip", expect=1)
+        assert r.err == (
+            "Error: docs.zip is a file, not a directory\n"
+            "  hint: pass the skill's directory or a git URL\n")
+
+    def test_the_unzip_route_still_works(self, boost, sandbox, tmp_path):
+        pkg = _package(tmp_path)
+        d = tmp_path / "DIR"
+        with zipfile.ZipFile(str(pkg)) as zf:
+            zf.extractall(d)   # noqa: S202 — the archive this test wrote
+        r = boost("import", d / "pdf")
+        assert "Imported pdf" in r.out
+        assert _lock()["pdf"]["source_dir"] == str(d / "pdf")

@@ -29,12 +29,16 @@ class Rule(NamedTuple):
     """One curated detection pattern applied per line of scanned text.
 
     ``id`` is stable for callers/tests to key on; ``severity`` is one
-    of "high", "medium", or "low".
+    of "high", "medium", or "low". ``gate``, when set, is a cheap pattern
+    every match of ``pattern`` contains: a line the gate does not match is
+    never searched with ``pattern``. It must be a necessary condition, or
+    the rule silently stops reporting.
     """
     id: str
     severity: str
     pattern: re.Pattern[str]
     description: str
+    gate: re.Pattern[str] | None = None
 
 
 class Finding(NamedTuple):
@@ -73,6 +77,27 @@ _SHELL = _DIR + r"\b(?:sh|bash|zsh|dash|ksh)\b"
 _INTERP = (_ENV + _DIR + r"(?:sh|bash|zsh|dash|ksh|python[23]?|node|ruby|"
            r"perl)\b")
 _FETCH = r"(?:curl|wget)\b"
+# Each alternative of curl-pipe-shell contains one of these three as a
+# contiguous piece, so a line holding none of them cannot match the rule.
+# Both the rule and its gate are built from them, which keeps that true by
+# construction. The gate exists because _DIR opens alternatives 2 and 3 with
+# no literal before it: re tries it at every offset, and on a base64 line
+# every "+" passes its lookbehind and walks the "/" segments to the end of
+# the blob. That is quadratic: a 2.5M-character data-URI line in
+# openshift-docs held an install silent for over half an hour.
+#
+# Rules run per line, not over whole text: scan_text hands every rule one
+# splitlines() line, after _benign_joiners_removed, and the gate and the
+# pattern search that same string. Only HTML_COMMENT_DIRECTIVE sees whole
+# text, and it has no gate. The gate would hold over whole text too: each of
+# its alternatives is searched at the same offset of the same string with the
+# same flags (_rx) as the piece of the rule it copies, so where `\s*` after
+# `$(` or `<(` crosses a line break for the rule, it crosses it for the gate.
+# Whitespace splitlines() does not break on (\t, \x1f, \xa0) stays inside one
+# line for both.
+_FETCH_THEN_PIPE = r"\b(?:curl|wget|fetch)\b[^\n|]*\|"
+_SUBSHELL_FETCH = r"(?:\$\(|`)\s*" + _FETCH
+_PROCSUB_FETCH = r"<\(\s*" + _FETCH
 
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that
 # cries wolf gets ignored. Grouped by the three attack shapes the card names.
@@ -113,12 +138,14 @@ RULES: tuple = (
          "reads a credential store, likely to exfiltrate"),
     # ── risky shell smuggled into instructions ───────────────────────────
     Rule("curl-pipe-shell", "high",
-         _rx(r"\b(?:curl|wget|fetch)\b[^\n|]*\|\s*" + _SUDO + _INTERP
-             + r"|" + _SUDO + _SHELL + r"(?:\s+-\S+){0,4}\s+[\"']?(?:\$\(|`)\s*"
-             + _FETCH
+         _rx(_FETCH_THEN_PIPE + r"\s*" + _SUDO + _INTERP
+             + r"|" + _SUDO + _SHELL + r"(?:\s+-\S+){0,4}\s+[\"']?"
+             + _SUBSHELL_FETCH
              + r"|(?:" + _SUDO + _SHELL + r"|\bsource|(?<!\S)\.)"
-             + r"(?:\s+-\S+){0,4}\s+(?:<\s*)?<\(\s*" + _FETCH),
-         "pipes a downloaded script straight into a shell"),
+             + r"(?:\s+-\S+){0,4}\s+(?:<\s*)?" + _PROCSUB_FETCH),
+         "pipes a downloaded script straight into a shell",
+         gate=_rx(_FETCH_THEN_PIPE + r"|" + _SUBSHELL_FETCH + r"|"
+                  + _PROCSUB_FETCH)),
     Rule("base64-pipe-shell", "high",
          # `--decode` and a pipe anywhere later on the line are the spellings
          # `boost audit`'s own row caught before it deferred to this rule.
@@ -275,7 +302,8 @@ def scan_text(text: str) -> list[Finding]:
             Finding(rule.id, rule.severity, lineno,
                     raw.strip()[:200], rule.description)
             for rule in RULES
-            if rule.pattern.search(line)
+            if (rule.gate is None or rule.gate.search(line))
+            and rule.pattern.search(line)
         )
     # Comments are scanned over the whole text, not per line — see
     # HTML_COMMENT_DIRECTIVE. Reported at the line the comment OPENS on, which

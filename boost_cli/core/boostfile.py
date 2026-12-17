@@ -125,6 +125,72 @@ def parse_skill(spec: str, rest: str = "") -> SkillLine:
     return line
 
 
+
+def state_drift(line: SkillLine, entry: Mapping, *, kind: str = "skill",
+                scope_flag: str = "") -> list[tuple[str, str]]:
+    """What ``line`` asks of installed row ``entry`` that the row lacks.
+
+    ``(problem, command)`` per missing piece, in the line's option order:
+    ``--pin``, ``--commit-pin``, then the ``--tag`` values the row does not
+    carry. ``command`` is the `boost` invocation that applies it, or "" when
+    none can — `boost pin --commit` freezes the commit *installed*, so a line
+    naming another commit is reached only by a reinstall. ``scope_flag``
+    (``--local`` / ``--global``) rides on the pin commands, which refuse an
+    unscoped name both locks hold. Tags are held against a skill only:
+    `boost tag` refuses a rule or workflow, so its command could not run.
+
+    A row holding *more* than the line asks — pinned, or carrying another
+    tag — is not drift: the line is a floor, and what the user added since is
+    theirs.
+    """
+    gaps: list[tuple[str, str]] = []
+    flag = " " + scope_flag if scope_flag else ""
+    if line.pin and not entry.get("pinned"):
+        gaps.append(("Boostfile pins it, installed copy is not pinned",
+                     "boost pin %s%s" % (line.name, flag)))
+    want = line.commit_pin
+    held = str(entry.get("commit_pin") or "")
+    if want and held != want:
+        commit = str(entry.get("commit") or "")
+        if commit == want:
+            gaps.append((
+                "Boostfile commit-pins %s, installed copy is %s"
+                % (want[:12], "commit-pinned at %s" % held[:12] if held
+                   else "not commit-pinned"),
+                "boost pin --commit %s%s" % (line.name, flag)))
+        else:
+            gaps.append(("installed at %s, Boostfile commit-pins %s"
+                         % (commit[:12] or "no commit", want[:12]), ""))
+    have = entry.get("tags") or ()
+    missing = [t for t in line.tags if t not in have]
+    if missing and kind == "skill":
+        gaps.append((
+            "Boostfile tags it %s, installed copy does not carry %s"
+            % (" ".join("#" + t for t in missing),
+               "it" if len(missing) == 1 else "them"),
+            "boost tag %s %s" % (line.name,
+                                 " ".join("+" + t for t in missing))))
+    return gaps
+
+
+def line_applied(entry: Mapping, line: SkillLine) -> dict:
+    """A copy of ``entry`` carrying the pin, commit pin and tags ``line`` asks.
+
+    The row a line leaves behind once it installs its skill, so a later line
+    naming the same skill is held against what this one wrote rather than
+    against a catalogue entry that never carries a pin or a tag.
+    """
+    row = dict(entry)
+    if line.pin:
+        row["pinned"] = True
+    if line.commit_pin:
+        row["commit_pin"] = line.commit_pin
+    if line.tags:
+        row["tags"] = lockfile.apply_tag_mods(
+            list(row.get("tags") or []), ["+" + t for t in line.tags])[0]
+    return row
+
+
 def render_tap(name: str, url: str, pin: str = "") -> str:
     """A ``tap`` line; ``pin`` adds ``--at`` so the clone lands where it was."""
     text = ("tap %s %s" % (name, url)).rstrip()

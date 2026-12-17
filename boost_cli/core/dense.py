@@ -24,7 +24,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from ..errors import BoostError
-from . import catalog, embed, paths, util
+from . import catalog, embed, paths
 from .rag import Hit, chunk, entry_key, read_body
 
 # 3 -- `chunks.digest` carries each row's entry content digest, which is what
@@ -645,40 +645,14 @@ def install_extra() -> str:
     because the wrong manager is not a style problem: under pipx, `pip install`
     lands the extra in some other Python, and boost goes on without it.
 
-    Double quotes around the requirement, as README and docs/semantic-search.md
-    print it: they stop the glob in every POSIX shell and PowerShell, and
-    cmd.exe strips them where it would pass single quotes through to pip. A
-    *path* (the interpreter, a checkout's editable target) is a different
-    case — see :func:`_shell_word`.
-
-    The same holds for every manager :func:`selfupdate.detect` can name: a uv
-    tool venv has no pip at all, so it is reinstalled with the extra; a
-    ``uv pip`` install is told ``uv pip install --python <this python>``; a pip
-    install is told ``<this python> -m pip``, never a bare ``pip`` that can
-    belong to another interpreter (as :func:`selfupdate.upgrade_command`
-    does); and a source checkout installs its *own* extra, editable, rather
-    than a PyPI copy beside it. Only an install nobody recorded falls back to
-    a plain ``pip install``.
+    The switch over install methods is :func:`selfupdate.add_package_command`,
+    shared with every other requirement boost imports in its own interpreter
+    (``boost run``'s Agents SDK). For the extra it reinstalls a uv tool *with*
+    it, since the venv has no pip, and installs a source checkout's own extra,
+    editable, rather than a PyPI copy beside it.
     """
     from . import selfupdate
-    method = selfupdate.detect()
-    if method == selfupdate.PIPX:
-        return 'pipx inject %s "%s"' % (selfupdate.DIST, EXTRA_SPEC)
-    if method == selfupdate.UV_TOOL:
-        return 'uv tool install "%s"' % EXTRA_SPEC
-    if method == selfupdate.PIP:
-        return '%s -m pip install "%s"' % (_shell_word(sys.executable),
-                                           EXTRA_SPEC)
-    if method == selfupdate.UV_PIP:
-        # A `uv pip install`ed boost: its venv may have no pip to run.
-        return 'uv pip install --python %s "%s"' % (_shell_word(sys.executable),
-                                                    EXTRA_SPEC)
-    if method == selfupdate.GIT:
-        extra = EXTRA_SPEC[len(selfupdate.DIST):]
-        return '%s -m pip install -e %s' % (
-            _shell_word(sys.executable),
-            _shell_word("%s%s" % (paths.repo_root(), extra), always=True))
-    return 'pip install "%s"' % EXTRA_SPEC
+    return selfupdate.add_package_command(EXTRA_SPEC)
 
 
 def relocate_extra() -> str | None:
@@ -753,20 +727,6 @@ def _move_python() -> str:
         return ("`boost self-update --python %s` moves boost there and keeps "
                 "the extra" % py)
     return selfupdate.move_hint(method, py)
-
-
-def _shell_word(word: str, always: bool = False) -> str:
-    """``word`` (a path) as one shell word.
-
-    POSIX gets ``shlex.quote``: quoting only on whitespace left an apostrophe
-    in the interpreter path (``/x/o'brien/venv/bin/python``) as an unmatched
-    quote, and double quotes still expand a ``$`` or backtick in a checkout
-    path. Windows keeps double quotes, as :func:`util.shell_arg` does — when
-    the word has whitespace, or ``always`` for one that carries ``[rag]``.
-    """
-    if always and sys.platform == "win32":
-        return '"%s"' % word
-    return util.shell_arg(word)
 
 
 # Why dense retrieval isn't serving, keyed by the `reason` status() returns.

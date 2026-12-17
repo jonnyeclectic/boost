@@ -328,8 +328,9 @@ def _dispatch(name: str, argv: list[str], soft: bool = False) -> int:
         out.err("command %s is not implemented yet" % name)
         return 3
     # Imported here, not at the top: `boost --help` stays free of it.
-    from .core import lockfile
+    from .core import gitutil, lockfile
     lockfile.begin_invocation()
+    gitutil.forget_stalled()
     rc = func(argv)
     return int(rc or 0)
 

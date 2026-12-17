@@ -99,6 +99,24 @@ class TestHasGitAndRun:
             gitutil.run(["fetch"], timeout=7)
         assert ei.value.message == "git fetch timed out after 7s"
 
+    def test_a_timeout_is_told_apart_from_a_failure(self, monkeypatch):
+        """Only a killed git can leave its lock behind, and a failure's own
+        text can say "timed out after" (curl's connect timeout does), so the
+        caller needs the kind, not the wording."""
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="git", timeout=7)
+        monkeypatch.setattr("boost_cli.core.gitutil._exec", boom)
+        with pytest.raises(gitutil.GitTimeout):
+            gitutil.run(["fetch"], timeout=7)
+        monkeypatch.setattr(
+            "boost_cli.core.gitutil._exec",
+            lambda *a, **k: FakeProc(rc=128, stderr=(
+                "fatal: unable to access 'https://x/': Connection timed out "
+                "after 300001 milliseconds")))
+        with pytest.raises(BoostError) as ei:
+            gitutil.run(["fetch"])
+        assert not isinstance(ei.value, gitutil.GitTimeout)
+
     def test_has_git_queries_the_git_binary_by_name(self, monkeypatch):
         seen = []
         monkeypatch.setattr("boost_cli.core.gitutil.shutil.which",

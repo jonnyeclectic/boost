@@ -3334,6 +3334,14 @@ def _held_tap(tname: str, turl: str, tat: str, where: str) -> str:
     return "ok"
 
 
+def _tap_head(tname: str) -> str:
+    """The commit an install from tap ``tname`` records now, or ""."""
+    try:
+        return gitutil.head_commit(registry.get(tname).path)
+    except BoostError:
+        return ""
+
+
 def _apply_line_state(spec: boostfile.SkillLine, kind: str, pbase,
                       where: str) -> bool:
     """Put a just-installed line's pins and tags on its lock row.
@@ -3441,6 +3449,11 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
     pbase, project = store.project_skills()
     have_project: dict[str, tuple[str, dict]] = {
         n: (lk.get("kind", "skill"), lk) for n, lk in project.items()}
+    # (local, name) of what this run installed (or, dry, would): `here` holds
+    # their catalogue entries, which carry no `commit` for a `--commit-pin` to
+    # be held to. Keyed by scope, as `here` is: a project install says nothing
+    # about the commit the user row records.
+    ran: set[tuple[bool, str]] = set()
 
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -3569,6 +3582,28 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                         for field, have, want in drift)), wrap=True)
                     drifted += 1
                     continue
+                # The same contract holds the line's pin, commit pin and tags:
+                # dropping them reported a clean reproduction of a file whose
+                # `--pin` never landed, so `boost update` moved the skill.
+                # Said, counted and kept, as tap/version drift is — clearing a
+                # pin may have been the user's call — with the command that
+                # applies each piece. Unscoped, `boost pin` refuses a name
+                # both locks hold, so the command names the scope then.
+                if (local, sname) in ran:
+                    # Install records the tap's HEAD as the row's commit —
+                    # what `boost pin --commit` would freeze.
+                    lk = {**lk, "commit": _tap_head(str(lk.get("tap") or ""))}
+                gaps = boostfile.state_drift(
+                    spec, lk, kind=kind_here,
+                    scope_flag="--local" if local
+                    else "--global" if sname in have_project else "")
+                for problem, cmd in gaps:
+                    out.warn("%s: %s: %s — kept as installed%s"
+                             % (where, sname, problem,
+                                " (`%s`)" % cmd if cmd else ""), wrap=True)
+                if gaps:
+                    drifted += 1
+                    continue
                 if kind_here != "skill":
                     out.info("%s is already installed as a %s — skipped"
                              % (sname, kind_here))
@@ -3635,6 +3670,7 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                 if dry_run and dep_kind == "rule":
                     would_rules.append(dep["name"])
                 here[dep["name"]] = (dep_kind, dep)
+                ran.add((local, dep["name"]))
                 installed_kinds.add(dep_kind)
                 installed_n += 1
             if dry_run:
@@ -3656,7 +3692,10 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                             " at project scope" if local else ""))
                 if entry_kind == "rule":
                     would_rules.append(sname)
-                here[sname] = (entry_kind, entry)
+                # As the run's row will read, so a repeated line is held
+                # against this one's pin and tags, not a bare catalogue entry.
+                here[sname] = (entry_kind, boostfile.line_applied(entry, spec))
+                ran.add((local, sname))
                 installed_kinds.add(entry_kind)
                 installed_n += 1
                 continue
@@ -3677,7 +3716,8 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
             _warn_unwritable(res)
             if not _apply_line_state(spec, entry_kind, pbase, where):
                 drifted += 1
-            here[sname] = (entry_kind, entry)
+            here[sname] = (entry_kind, boostfile.line_applied(entry, spec))
+            ran.add((local, sname))
             installed_kinds.add(entry_kind)
             installed_n += 1
         else:
@@ -3742,7 +3782,8 @@ def cmd_import(argv: list[str]) -> int:
         prog="boost import",
         description="Import skills from a GitHub URL or local path")
     ap.add_argument("source", type=util.nonempty_str, metavar="URL_OR_PATH",
-                    help="git URL (http(s)://, git@, ssh://) or a local directory")
+                    help="git URL (http(s)://, git@, ssh://), a local directory, "
+                         "or a .skill/.zip skill package")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--name", type=util.nonempty_str, metavar="N",
                        help="skill to pick when several are found (or a rename)")
@@ -3761,7 +3802,14 @@ def cmd_import(argv: list[str]) -> int:
     # A `file://` URL of this machine is its directory, as `boost tap` reads it.
     root = registry.local_path(args.source)
     if root.is_file():
-        raise _import_file_error(root, args.source)
+        if archive.skill_package(root) is None:
+            raise _import_file_error(root, args.source)
+        # A .skill/.zip skill package: one skill folder, extracted for the
+        # length of the import and recorded as the store copy.
+        with archive.extracted_package(root, args.source) as skill_dir:
+            return _import_root(skill_dir, args.name, args.all, only,
+                                args.source, package=root.absolute(),
+                                yes=args.yes)
     if not root.is_dir():
         raise BoostError("no such directory: %s" % args.source,
                         hint="pass a local path or a git URL")
@@ -3774,9 +3822,22 @@ def _import_file_error(path: Path, shown: str) -> BoostError:
 
     It said "no such directory" for a file that exists. An archive `boost
     export` wrote is named as one, with both ways back in: its Boostfile
-    reinstalls each skill from its tap, an import records them as local.
+    reinstalls each skill from its tap, an import records them as local. A
+    skill package imports without reaching here; a zip that holds a skill in
+    any other shape (:func:`archive.skill_zip_tops`) names what it holds and
+    the unzip that makes it a directory import.
     """
     fmt = archive.export_archive_format(path)
+    tops = archive.skill_zip_tops(path) if fmt is None else None
+    if tops:
+        held = ", ".join(out.plain(t) for t in tops[:4])
+        if len(tops) > 4:
+            held += " and %d more" % (len(tops) - 4)
+        return BoostError(
+            "%s is not a skill package — it holds %s at its top, not one "
+            "folder with SKILL.md directly in it" % (shown, held),
+            hint="extract it (`%s`), then `boost import DIR`"
+                 % archive.extract_command(str(path), "zip"))
     if fmt is None:
         return BoostError("%s is a file, not a directory" % shown,
                           hint="pass the skill's directory or a git URL")
@@ -3814,7 +3875,7 @@ def _warn_import(res: store.InstallResult, narrowed: bool) -> None:
 def _import_root(root: Path, name: str | None, do_all: bool,
                  only: list[str] | None, display: str,
                  remote: store.RemoteSource | None = None,
-                 yes: bool = False) -> int:
+                 yes: bool = False, package: Path | None = None) -> int:
     def replacing(dirs: list[tuple[Path, str | None]]) -> bool:
         """Ask before an import overwrites a skill that has no other copy."""
         only_copies = [n for d, r in dirs
@@ -3836,7 +3897,7 @@ def _import_root(root: Path, name: str | None, do_all: bool,
         if not replacing([(skill_dir, rename)]):
             return 1
         res = store.install_from_path(skill_dir, name=rename, only_agents=only,
-                                      remote=remote)
+                                      remote=remote, package=package)
         _report_result(res)
         _warn_import(res, only is not None)
         out.info("Imported %s; quality score %d/100" % (res.name, res.score))
@@ -3907,7 +3968,7 @@ def _import_root(root: Path, name: str | None, do_all: bool,
             try:
                 res = store.install_from_path(dir_of(e), name=rename,
                                               only_agents=only,
-                                              remote=remote)
+                                              remote=remote, package=package)
             except BoostError as err:
                 out.warn("%s: %s" % (e["name"], err.message))
                 refused += 1
@@ -4123,6 +4184,13 @@ def _set_pin(name: str, pinned: bool) -> int:
     journal.log("pin" if pinned else "unpin", name)
     if pinned:
         out.ok("pinned %s at v%s — `boost update` will skip it" % (label, version))
+    elif integrity.locally_edited(kind, name, entry):
+        # `boost update` holds an edited item whether or not it is pinned
+        # (staleness.update_hold), so "updates apply again" would be false —
+        # an `evolve --apply` revision is exactly this. Named as update names it.
+        out.ok("unpinned %s (v%s) — its local edits still hold updates back; "
+               "`boost reinstall %s` discards them"
+               % (label, version, util.shell_arg(name)))
     else:
         out.ok("unpinned %s (v%s) — updates apply again" % (label, version))
     return 0
