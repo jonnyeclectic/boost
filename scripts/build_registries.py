@@ -914,6 +914,7 @@ SKILLS = [
     ("AvdLee/SwiftUI-Agent-Skill", "ui", "SwiftUI expert skill by Antoine van der Lee: writing, reviewing and refactoring SwiftUI for iOS and macOS, plus a skill that refreshes it against Apple's deprecations (2 skills)", 2, "high"),
     ("coderabbitai/skills", "devops", "Official CodeRabbit: CLI code reviews and autofix of PR review threads, as skills and subagents (2 skills, 2 workflows)", 4, "high"),
     ("parallel-web/parallel-agent-skills", "ai", "Official Parallel: web search and extraction, deep research, entity discovery, bulk enrichment, monitoring, and migrating from Exa, Tavily or Firecrawl (15 skills, 1 workflow)", 16, "high"),
+    ("healthvietnam/healthvietnam.com", "general", "Evidence-based clinical QA research, lab result interpretation, WHO Asia-Pacific nutrition, maternal wellness, and SEA health navigation (5 skills, 1 rule)", 6, "high"),
 ]
 
 # --- rules (Cursor .mdc / .cursorrules / Windsurf) --------------------------

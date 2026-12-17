@@ -1,8 +1,8 @@
 {
   "generated_note": "Curated skill/rule/workflow registries for boost. est_items are research estimates; verify by tapping. list_only repos are index/awesome lists that link out.",
-  "count": 686,
-  "est_items_total": 55743,
-  "est_items_scannable": 49605,
+  "count": 687,
+  "est_items_total": 55749,
+  "est_items_scannable": 49611,
   "registries": [
     {
       "name": "Aaronontheweb/dotnet-cursor-rules",
@@ -2703,6 +2703,17 @@
       "category": "infra",
       "focus": "Official HashiCorp: Terraform provider authoring, testing and style, Vault, Packer",
       "est_items": 20,
+      "confidence": "high",
+      "list_only": false,
+      "curated": false
+    },
+    {
+      "name": "healthvietnam/healthvietnam.com",
+      "url": "https://github.com/healthvietnam/healthvietnam.com",
+      "type": "skill",
+      "category": "general",
+      "focus": "Evidence-based clinical QA research, lab result interpretation, WHO Asia-Pacific nutrition, maternal wellness, and SEA health navigation (5 skills, 1 rule)",
+      "est_items": 6,
       "confidence": "high",
       "list_only": false,
       "curated": false
