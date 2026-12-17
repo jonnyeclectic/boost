@@ -1,0 +1,351 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""Functional tests: `boost update --prune`.
+
+A tap that drops an item between two updates used to leave a warning that
+repeated on every run. `--prune` uninstalls the ones whose every copy is
+still what boost wrote, and names the reason it keeps each of the rest.
+Without the flag, `boost update` must say and do exactly what it did before.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from boost_cli.core import paths
+from boost_cli.errors import BoostError
+
+SKILL = "brainstorming"
+RULE = "house-style"
+WORKFLOW = "ship-it"
+
+
+def _git(tap_dir, *args):
+    subprocess.run(["git", "-C", str(tap_dir), *args], check=True,
+                   capture_output=True)
+
+
+def _lock():
+    return json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+
+
+def _write_lock(lock):
+    paths.lockfile_path().write_text(json.dumps(lock), encoding="utf-8")
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _shas(text):
+    """The tap summary line names two commits; the rest is fixed text."""
+    return re.sub(r"[0-9a-f]{7} → [0-9a-f]{7}", "OLD → NEW", text)
+
+
+@pytest.fixture
+def tap(boost, fixture_tap_src, tmp_path):
+    """A tap named `tap` shipping one skill, one rule and one workflow, all
+    three installed. Returns the tap's working tree."""
+    tap_dir = tmp_path / "tap"
+    shutil.copytree(fixture_tap_src, tap_dir)
+    (tap_dir / "rules").mkdir()
+    (tap_dir / "rules" / "house.mdc").write_text(
+        "---\nname: house-style\nversion: 1.0.0\n---\n\nUse tabs.\n",
+        encoding="utf-8")
+    (tap_dir / "commands").mkdir()
+    (tap_dir / "commands" / "ship-it.md").write_text(
+        "---\ndescription: Ship it\n---\nShip the change.\n", encoding="utf-8")
+    _git(tap_dir, "add", "-A")
+    _git(tap_dir, "commit", "-qm", "rule and workflow")
+    boost("tap", tap_dir)
+    for name in (SKILL, RULE, WORKFLOW):
+        boost("install", name)
+    return tap_dir
+
+
+def _drop(tap_dir, *rel):
+    """Upstream deletes ``rel`` (default: all three items) and commits."""
+    _git(tap_dir, "rm", "-rq", *(rel or ("skills/brainstorming",
+                                         "rules/house.mdc",
+                                         "commands/ship-it.md")))
+    _git(tap_dir, "commit", "-qm", "drop")
+
+
+def _materialization(kind, name, agent):
+    rows = _lock()[kind][name]["materializations"]
+    return next(m for m in rows if m.get("agent") == agent)
+
+
+# What `boost update` printed for this scenario before `--prune` existed,
+# taken from the base tree (aa6b5c1c) run as a subprocess on the same steps.
+BASE_REMOVED_OUTPUT = (
+    "  ✓ tap: OLD → NEW\n"
+    "  ! brainstorming is no longer in tap tap — leaving as-is\n"
+    "  ! rule house-style is no longer in tap tap — leaving as-is\n"
+    "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
+    "  ✓ everything up to date\n")
+
+
+class TestDefaultPathUnchanged:
+    def test_update_without_prune_says_and_does_what_it_did(self, boost, tap):
+        _drop(tap)
+        before = _lock()
+        r = boost("update")
+        assert (_shas(r.out), r.err, r.rc) == (BASE_REMOVED_OUTPUT, "", 0)
+        after = _lock()
+        for kind, name in (("skills", SKILL), ("rules", RULE),
+                           ("workflows", WORKFLOW)):
+            assert after[kind][name] == before[kind][name]
+        assert (paths.store_dir() / SKILL / "SKILL.md").is_file()
+        assert (paths.home() / ".claude" / "commands" / "ship-it.md").is_file()
+
+    def test_prune_with_nothing_removed_matches_a_plain_update(self, boost,
+                                                               tap):
+        plain = boost("update")
+        pruned = boost("update", "--prune")
+        assert (pruned.out, pruned.err, pruned.rc) == (plain.out, plain.err,
+                                                       plain.rc)
+
+    def test_bare_json_keeps_its_usage_error(self, boost):
+        r = boost("update", "--json", expect=2)
+        assert "--json is only supported with --shards" in r.err
+
+
+class TestUsage:
+    @pytest.mark.parametrize("argv", [("--prune", "--json"),
+                                      ("--prune", "--json", "--shards")])
+    def test_prune_has_no_json(self, boost, argv):
+        r = boost("update", *argv, expect=2)
+        assert "--prune has no --json output; run it without --json" in r.err
+        assert "only supported with --shards" not in r.err
+
+    def test_prune_refuses_shards(self, boost):
+        r = boost("update", "--prune", "--shards", expect=2)
+        assert ("--prune removes installed items, which --shards leaves "
+                "alone") in r.err
+
+    def test_prune_refuses_taps_only(self, boost):
+        r = boost("update", "--prune", "--taps-only", expect=2)
+        assert ("--prune removes installed items, which --taps-only leaves "
+                "alone") in r.err
+
+
+class TestPrune:
+    def test_a_dropped_item_of_each_kind_is_uninstalled(self, boost, tap):
+        _drop(tap)
+        r = boost("update", "--prune")
+        assert (_shas(r.out), r.err, r.rc) == (
+            "  ✓ tap: OLD → NEW\n"
+            "  ✓ pruned brainstorming — no longer in tap tap\n"
+            "  ✓ pruned rule house-style — no longer in tap tap\n"
+            "  ✓ pruned workflow ship-it — no longer in tap tap\n", "", 0)
+        lock = _lock()
+        assert SKILL not in lock["skills"]
+        assert RULE not in lock.get("rules", {})
+        assert WORKFLOW not in lock.get("workflows", {})
+        assert not (paths.store_dir() / SKILL).exists()
+        assert not (paths.home() / ".claude" / "skills" / SKILL).exists()
+        assert not (paths.home() / ".claude" / "commands"
+                    / "ship-it.md").exists()
+        # boost created CLAUDE.md for the rule's block, so it goes with it.
+        assert not (paths.home() / ".claude" / "CLAUDE.md").exists()
+        # The warning that repeated on every run is gone with them.
+        again = boost("update")
+        assert "no longer in tap" not in again.out
+        assert again.out.endswith("  ✓ everything up to date\n")
+
+    def test_only_the_named_tap_is_pruned(self, boost, tap, fixture_tap_src,
+                                          tmp_path):
+        other = tmp_path / "other"
+        shutil.copytree(fixture_tap_src, other)
+        boost("tap", other)
+        _drop(tap)
+        r = boost("update", "other", "--prune")
+        assert "pruned" not in r.out
+        assert SKILL in _lock()["skills"]
+
+    def test_a_declined_prompt_removes_nothing(self, boost, tap, monkeypatch):
+        monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+        _drop(tap)
+        r = boost("update", "--prune")
+        said = _flat(r.out)
+        assert "pass -y or set BOOST_ASSUME_YES=1 to skip this prompt" in said
+        assert ("nothing pruned; `boost update --prune --yes` removes "
+                "brainstorming, rule house-style, workflow ship-it") in said
+        assert "pruned brainstorming" not in said
+        assert r.rc == 0
+        assert SKILL in _lock()["skills"]
+        r = boost("update", "--prune", "--yes")
+        assert "pruned brainstorming — no longer in tap tap" in r.out
+        assert SKILL not in _lock()["skills"]
+
+    def test_the_prompt_names_what_goes(self, boost, tap, monkeypatch):
+        from boost_cli.core import output
+        monkeypatch.delenv("BOOST_ASSUME_YES", raising=False)
+        asked = []
+        monkeypatch.setattr(output, "confirm",
+                            lambda prompt, **kw: asked.append(prompt) or True)
+        _drop(tap)
+        boost("update", "--prune")
+        assert asked == ["uninstall 3 items their taps no longer ship, every "
+                         "copy unmodified: brainstorming, rule house-style, "
+                         "workflow ship-it?"]
+        assert SKILL not in _lock()["skills"]
+
+    def test_a_failed_uninstall_is_named_and_fails_the_run(self, boost, tap,
+                                                           monkeypatch):
+        from boost_cli.core import store
+
+        def refuse(name, **kw):
+            raise BoostError("the store is read-only")
+        monkeypatch.setattr(store, "uninstall", refuse)
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune", expect=1)
+        assert ("brainstorming: not pruned — the store is read-only"
+                in r.out)
+
+    def test_a_file_uninstall_keeps_is_named(self, boost, tap, monkeypatch):
+        from boost_cli.core import store
+        monkeypatch.setattr(store, "uninstall", lambda name, **kw: {
+            "name": name, "kind": "workflow", "unlinked": [],
+            "kept": [str(paths.home() / ".claude" / "commands" / "x.md")]})
+        _drop(tap, "commands/ship-it.md")
+        r = boost("update", "--prune")
+        said = _flat(r.out)
+        assert "pruned workflow ship-it — no longer in tap tap" in said
+        assert ("left ~/.claude/commands/x.md in place: it was edited since "
+                "boost wrote it") in said
+
+    def test_a_dependent_is_named_before_the_removal(self, boost, tap,
+                                                     monkeypatch):
+        from boost_cli.core import prereq
+        monkeypatch.setattr(prereq, "required_by",
+                            lambda names, **kw: {SKILL: ["planner"]})
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune")
+        assert ("brainstorming is required by planner, which stays installed "
+                "without it") in _flat(r.out)
+
+
+class TestKept:
+    """One test per reason an item the tap dropped is not pruned."""
+
+    def test_pinned(self, boost, tap):
+        boost("pin", SKILL)
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune")
+        assert ("brainstorming is no longer in tap tap — not pruned: it is "
+                "pinned; `boost unpin brainstorming` lets `boost update "
+                "--prune` remove it") in _flat(r.out)
+        assert SKILL in _lock()["skills"]
+
+    def test_quarantined(self, boost, tap):
+        boost("quarantine", SKILL)
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune")
+        assert ("brainstorming is no longer in tap tap — not pruned: it is "
+                "quarantined; `boost uninstall brainstorming` removes it"
+                ) in _flat(r.out)
+        assert SKILL in _lock()["skills"]
+
+    def test_an_edited_skill(self, boost, tap):
+        md = paths.store_dir() / SKILL / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nmine\n",
+                      encoding="utf-8")
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune")
+        assert ("brainstorming is no longer in tap tap — not pruned: its copy "
+                "has local edits; `boost uninstall brainstorming` removes it "
+                "anyway") in _flat(r.out)
+        assert md.read_text(encoding="utf-8").endswith("\nmine\n")
+
+    def test_an_edited_rule(self, boost, tap):
+        path = Path(_materialization("rules", RULE, "cursor")["path"])
+        path.write_text(path.read_text(encoding="utf-8") + "\nmine\n",
+                        encoding="utf-8")
+        _drop(tap, "rules/house.mdc")
+        r = boost("update", "--prune")
+        assert ("rule house-style is no longer in tap tap — not pruned: its "
+                "copy has local edits; `boost uninstall house-style` removes "
+                "it anyway") in _flat(r.out)
+        assert RULE in _lock()["rules"]
+
+    def test_an_edited_workflow(self, boost, tap):
+        cmd = paths.home() / ".claude" / "commands" / "ship-it.md"
+        cmd.write_text(cmd.read_text(encoding="utf-8") + "mine\n",
+                       encoding="utf-8")
+        _drop(tap, "commands/ship-it.md")
+        r = boost("update", "--prune")
+        assert ("workflow ship-it is no longer in tap tap — not pruned: its "
+                "copy has local edits; `boost uninstall ship-it` removes it "
+                "anyway") in _flat(r.out)
+        assert cmd.is_file()
+
+    def test_a_row_without_a_digest(self, boost, tap):
+        lock = _lock()
+        del lock["skills"][SKILL]["sha256"]
+        _write_lock(lock)
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune")
+        assert ("brainstorming is no longer in tap tap — not pruned: boost "
+                "cannot confirm its copy is unmodified; `boost uninstall "
+                "brainstorming` removes it") in _flat(r.out)
+        assert (paths.store_dir() / SKILL).is_dir()
+
+    def test_its_file_is_still_in_the_tap(self, boost, tap):
+        # Upstream renamed it in the frontmatter: the catalogue has no row
+        # called brainstorming, and the SKILL.md it came from is still there.
+        md = tap / "skills" / "brainstorming" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8").replace(
+            "name: brainstorming", "name: ideation"), encoding="utf-8")
+        _git(tap, "commit", "-aqm", "rename")
+        r = boost("update", "--prune")
+        assert ("brainstorming is no longer in tap tap — not pruned: the file "
+                "it was installed from is still in the tap, so it may only "
+                "have been renamed; `boost uninstall brainstorming` removes "
+                "it") in _flat(r.out)
+        assert SKILL in _lock()["skills"]
+
+    def test_a_repo_skill(self, boost, tap, tmp_path, monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("uninstall", SKILL)
+        boost("install", SKILL, "--local")
+        _drop(tap, "skills/brainstorming")
+        r = boost("update", "--prune")
+        assert ("brainstorming (project) is no longer in tap tap — not "
+                "pruned: it is installed in a repo; `boost uninstall --local "
+                "brainstorming` there removes it") in _flat(r.out)
+        assert "pruned brainstorming" not in r.out
+
+    def test_a_repo_rule(self, boost, tap, tmp_path, monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("uninstall", RULE)
+        boost("install", RULE, "--scope", "project")
+        _drop(tap, "rules/house.mdc")
+        r = boost("update", "--prune")
+        assert ("rule house-style is no longer in tap tap — not pruned: it is "
+                "installed in a repo; `boost uninstall house-style` removes "
+                "it") in _flat(r.out)
+        assert (repo / ".cursor" / "rules" / "house-style.mdc").is_file()
+
+    def test_a_renamed_workflow_keeps_its_own_message(self, boost, tap):
+        # The tap still ships the file, catalogued under a new name: that is
+        # `renamed_message`'s case, never a prune candidate.
+        lock = _lock()
+        lock["workflows"]["ship-it.old"] = lock["workflows"].pop(WORKFLOW)
+        _write_lock(lock)
+        r = boost("update", "--prune")
+        said = _flat(r.out)
+        assert ("workflow ship-it.old is catalogued as ship-it by tap tap now "
+                "— leaving as-is") in said
+        assert "pruned" not in said
+        assert "ship-it.old" in _lock()["workflows"]
