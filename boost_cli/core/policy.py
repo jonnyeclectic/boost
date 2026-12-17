@@ -341,9 +341,28 @@ def tap_listed(tap: str | None, entries) -> bool:
     trailing ``.git`` is ignored on both sides: `boost tap a/b.git` keeps it
     in the tap's name, :func:`parse_value` drops it from an entry, and both
     name the one repository.
+
+    An entry ``owner/*`` names every tap of that owner (:func:`_entry_names`):
+    compared exactly, ``allowed_taps acme/*`` refused acme's own taps and
+    ``blocked_taps acme/*`` blocked nothing.
     """
     want = _tap_key(tap or "")
-    return any(_tap_key(str(entry)) == want for entry in entries)
+    return any(_entry_names(_tap_key(str(entry)), want) for entry in entries)
+
+
+def _entry_names(entry: str, tap: str) -> bool:
+    """Whether the folded list ``entry`` names the folded tap name ``tap``.
+
+    ``owner/*`` matches every tap whose name starts ``owner/`` — the slash
+    included, so ``acme/*`` is not ``acmecorp/x``. `*` cannot occur in a
+    GitHub owner or repo name, so no entry that names a real tap changes
+    meaning. An owner holds no slash: ``/*``, ``a/b/*``, a URL kept as typed
+    (``https://h/*``) and every other glob shape still match only themselves.
+    """
+    owner, _, rest = entry.partition("/")
+    if owner and rest == "*":
+        return tap.startswith(owner + "/")
+    return entry == tap
 
 
 def _tap_key(name: str) -> str:
