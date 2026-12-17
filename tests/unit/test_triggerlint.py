@@ -1,0 +1,327 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""`boost lint --triggers`: descriptions that give an agent nothing to pick on.
+
+An agent decides whether to load a skill from its listing text alone — the
+``description``, with ``when_to_use`` appended — and a quarter of catalogue
+descriptions say what a skill is but never when to use it. These pin each of
+the four notes `triggerlint.notes` gives, on both sides of every boundary,
+and the cases it stays quiet on.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from boost_cli.core import listing, triggerlint
+
+#: Nine content words, a when-clause and nothing pushy: no notes.
+GOOD = ("Extract text and tables from PDF files. Use when the user asks to "
+        "read or fill a PDF form.")
+NO_WHEN = 'no when-clause ("Use when ...") — an agent may never pick it'
+
+
+def meta(**fields) -> dict:
+    """A frontmatter, with ``fields`` laid over it (``_`` -> ``-`` except
+    in ``when_to_use``, which Claude Code spells with underscores)."""
+    out: dict = {"name": "pdf-tools", "description": GOOD}
+    out.update({(k if k == "when_to_use" else k.replace("_", "-")): v
+                for k, v in fields.items()})
+    return out
+
+
+def note(kind: str, text: str) -> dict:
+    return {"kind": kind, "note": text}
+
+
+def filler(n: int) -> str:
+    """Exactly ``n`` characters of plain words, no space at either end."""
+    s = ("parse pdf tables " * 200)[:n]
+    return s[:-1] + "x" if s.endswith(" ") else s
+
+
+def notes(**fields) -> list[dict]:
+    return triggerlint.notes(meta(**fields), "pdf-tools")
+
+
+class TestQuiet:
+    def test_a_good_description_has_no_notes(self):
+        assert notes() == []
+
+    def test_a_missing_description_is_left_to_lint(self):
+        # lint already errors "missing required field: description".
+        m = meta()
+        del m["description"]
+        assert triggerlint.notes(m, "pdf-tools") == []
+
+    @pytest.mark.parametrize("value", [42, {"text": "x"}, ["a"], "   "])
+    def test_a_non_string_or_blank_description_is_left_to_lint(self, value):
+        assert notes(description=value) == []
+
+    def test_a_skill_hidden_from_the_model_gets_no_notes(self):
+        # `disable-model-invocation: true` keeps the description out of the
+        # listing, so nothing routes on it.
+        assert notes(description="PDF tools",
+                     disable_model_invocation=True) == []
+
+    def test_only_a_real_true_hides_it(self):
+        # A quoted "true" is a string; listing.cost does not read it as true.
+        assert notes(description="PDF tools",
+                     disable_model_invocation="true") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description only repeats the name — "
+                 "say what it does")]
+
+
+class TestWhenClause:
+    PLAIN = "Extract text and tables from PDF files, then fill PDF forms."
+
+    def test_no_clause_is_noted(self):
+        assert notes(description=self.PLAIN) == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
+
+    @pytest.mark.parametrize("clause", [
+        "Use when reading them.", "Whenever a form arrives.",
+        "Use this to read them.", "Use it for invoices.", "Use for invoices.",
+        "Use if invoices arrive.", "Ask if the user sends one.",
+        "Triggers on invoice uploads.", "Use\n  when reading them.",
+        "USE THIS TO READ THEM."])
+    def test_each_clause_form_counts(self, clause):
+        assert notes(description=self.PLAIN + " " + clause) == []
+
+    @pytest.mark.parametrize("text", [
+        "Documents the user model.", "Helps reuse to cut builds.",
+        "The usefulness of forms.", "Somewhen soon.", "Use those for forms."])
+    def test_near_misses_do_not_count(self, text):
+        assert notes(description=self.PLAIN + " " + text) == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
+
+    def test_when_to_use_is_a_clause_whatever_its_wording(self):
+        assert notes(description=self.PLAIN,
+                     when_to_use="Reading invoices or filling forms") == []
+
+    @pytest.mark.parametrize("value", [42, {"a": "b"}, "  "])
+    def test_a_non_string_or_blank_when_to_use_is_no_clause(self, value):
+        assert notes(description=self.PLAIN, when_to_use=value) == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
+
+
+def _cut(at: int) -> dict:
+    return note(triggerlint.WHEN_CUT,
+                "when-clause starts at character %d, past the %d Claude "
+                "Code shows — move it earlier"
+                % (at, listing.CAP))
+
+
+class TestWhenClauseCut:
+    def test_cap_is_claude_codes(self):
+        assert listing.CAP == 1536
+
+    def test_a_clause_starting_just_inside_the_cap_is_shown(self):
+        # "when" starts at offset CAP - 1: the last character shown.
+        assert notes(description=filler(listing.CAP - 2)
+                     + " when the user asks") == []
+
+    def test_a_clause_starting_at_the_cap_is_cut(self):
+        assert notes(description=filler(listing.CAP - 1)
+                     + " when the user asks") == [_cut(listing.CAP + 1)]
+
+    def test_when_to_use_just_inside_the_cap_is_shown(self):
+        # joined = description + " " + when_to_use, as listing.cost builds it.
+        assert notes(description=filler(listing.CAP - 2),
+                     when_to_use="Reading invoices") == []
+
+    def test_when_to_use_past_the_cap_is_cut(self):
+        assert notes(description=filler(listing.CAP - 1),
+                     when_to_use="Reading invoices") == [
+            _cut(listing.CAP + 1)]
+
+    def test_the_earliest_clause_decides(self):
+        # A clause early in the description is shown, whatever comes after.
+        assert notes(description="Use when reading. " + filler(listing.CAP),
+                     when_to_use="Reading invoices") == []
+
+
+class TestThinDescription:
+    def test_a_description_that_only_repeats_the_name(self):
+        for desc in ("PDF Tools", "pdf-tools.", "pdf_tools", "  Pdf   tools! "):
+            assert notes(description=desc) == [
+                note(triggerlint.NO_WHEN, NO_WHEN),
+                note(triggerlint.THIN, "description only repeats the name — "
+                     "say what it does")], desc
+
+    def test_the_name_is_read_before_the_directory(self):
+        # Both ways round, in a directory named otherwise: `name` decides.
+        assert triggerlint.notes(meta(description="PDF Tools"),
+                                 "other-dir") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description only repeats the name — "
+                 "say what it does")]
+        assert triggerlint.notes(meta(description="Other Dir"),
+                                 "other-dir") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description has 2 content words, fewer "
+                 "than 8 — say more about what it does")]
+
+    def test_the_name_falls_back_to_the_directory(self):
+        m = meta(description="My Tool")
+        del m["name"]
+        assert triggerlint.notes(m, "my-tool") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description only repeats the name — "
+                 "say what it does")]
+
+    def test_seven_content_words_is_thin(self):
+        # use/when/the/to/a/or are function words; seven remain.
+        desc = "Use when the user asks to read a PDF or scanned invoice form."
+        assert notes(description=desc) == [
+            note(triggerlint.THIN, "description has 7 content words, fewer than 8 — "
+                 "say more about what it does")]
+
+    def test_eight_content_words_is_not(self):
+        desc = ("Use when the user asks to read a PDF or scanned invoice "
+                "form quickly.")
+        assert notes(description=desc) == []
+
+    def test_one_content_word_is_singular(self):
+        assert notes(description="Use when converting.") == [
+            note(triggerlint.THIN, "description has 1 content word, fewer than 8 — "
+                 "say more about what it does")]
+
+    def test_hyphens_split_words_and_apostrophes_do_not(self):
+        assert triggerlint.content_words("test-driven user's don\u2019t") == [
+            "test", "driven", "user's", "don\u2019t"]
+        # red, green, refactor, test, driven, loop, user's, asks: eight.
+        assert notes(description="Red-green-refactor test-driven loop. Use "
+                     "when the user's asks") == []
+
+    def test_when_to_use_words_join_the_count(self):
+        # reads, pdfs + invoices, receipts, scanned, forms, tax: seven.
+        assert notes(description="Reads PDFs.",
+                     when_to_use="Invoices, receipts, scanned forms, tax") == [
+            note(triggerlint.THIN, "description has 7 content words, fewer than 8 — "
+                 "say more about what it does")]
+
+    def test_when_to_use_words_count(self):
+        assert notes(description="Reads PDFs.",
+                     when_to_use="Invoices, receipts, scanned forms, tax "
+                     "returns or statements") == []
+
+    def test_the_stopword_list(self):
+        # Every one, spelled out: a word dropped from the set is a word
+        # counted, and this is the test that notices.
+        assert triggerlint.content_words(
+            "A an the and or but nor of to for in on at by with from into as "
+            "is are was were be been it its this that these those you your "
+            "we our they their I me my use uses used using when whenever if "
+            "then than so do does can could will would should may might must "
+            "not no any all every each some via PDFs") == ["pdfs"]
+        assert len(triggerlint.STOPWORDS) == 67
+
+
+class TestSelectionPushing:
+    @staticmethod
+    def pushy(phrase: str) -> dict:
+        return note(triggerlint.PUSHY,
+                    '"%s" asks to be picked for every request — say when it '
+                    'applies instead' % phrase)
+
+    @pytest.mark.parametrize("text, phrase", [
+        ("Always use this when reading PDFs.", "Always use this"),
+        ("You MUST use it before editing.", "MUST use it"),
+        ("You must\n  use this when editing.", "must use this"),
+        ("Use this skill first when editing.", "Use this skill first"),
+        ("Use it first when editing.", "Use it first"),
+        ("Use when editing, for any task.", "for any task"),
+        ("Use when editing, for every request.", "for every request"),
+        ("Use when editing, for all tasks.", "for all tasks"),
+        ("Use when editing, before any response.", "before any response"),
+        ("Use when starting any conversation.", "starting any conversation"),
+    ])
+    def test_each_pushing_phrase(self, text, phrase):
+        assert notes(description=GOOD + " " + text) == [self.pushy(phrase)]
+
+    @pytest.mark.parametrize("text", [
+        "Use when editing, for any task involving forms.",
+        "Use when editing, for any request that names a PDF.",
+        "Use when editing, for every task with a scanned page.",
+        "It is always useful when editing.",
+        "You must use those first.",
+        "Use this firstly when editing.",
+    ])
+    def test_scoped_or_unrelated_phrasing_is_not_pushing(self, text):
+        assert notes(description=GOOD + " " + text) == []
+
+    def test_one_note_for_the_first_phrase(self):
+        assert notes(description=GOOD + " Always use this, for any task.") \
+            == [self.pushy("Always use this")]
+
+
+class TestOrder:
+    def test_every_kind_at_once_in_a_fixed_order(self):
+        assert notes(description="You must use it.") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description has 0 content words, fewer than 8 — "
+                 "say more about what it does"),
+            note(triggerlint.PUSHY, '"must use it" asks to be picked for '
+                 'every request — say when it applies instead')]
+
+    def test_kinds_are_distinct_slugs(self):
+        assert [triggerlint.NO_WHEN, triggerlint.WHEN_CUT, triggerlint.THIN,
+                triggerlint.PUSHY] == ["no-when-clause", "when-clause-cut",
+                                       "thin-description",
+                                       "selection-pushing"]
+        assert triggerlint.MIN_CONTENT_WORDS == 8
+
+
+class TestCheck:
+    def _write(self, root: Path, dirname: str, text: str) -> Path:
+        d = root / dirname
+        d.mkdir()
+        (d / "SKILL.md").write_text(text, encoding="utf-8")
+        return d
+
+    def test_reads_the_skill_md(self, tmp_path):
+        d = self._write(tmp_path, "my-tool",
+                        "---\ndescription: My Tool\n---\n# T\n")
+        assert triggerlint.check(d) == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description only repeats the name — "
+                 "say what it does")]
+
+    def test_folded_yaml_keeps_its_clause(self, tmp_path):
+        d = self._write(tmp_path, "pdf-tools",
+                        "---\nname: pdf-tools\ndescription: Extract text and "
+                        "tables from PDF files.\n  Use when the user asks to "
+                        "read a form.\n---\n# T\n")
+        assert triggerlint.check(d) == []
+
+    def test_undecodable_bytes_are_replaced_not_fatal(self, tmp_path):
+        d = tmp_path / "pdf-tools"
+        d.mkdir()
+        (d / "SKILL.md").write_bytes(b"---\nname: pdf-tools\ndescription: "
+                                     b"Reads \xff PDF files\n---\n# T\n")
+        assert triggerlint.check(d) == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description has 3 content words, fewer than 8 — "
+                 "say more about what it does")]
+
+    def test_a_missing_skill_md_gives_nothing(self, tmp_path):
+        assert triggerlint.check(tmp_path) == []
+
+    def test_an_unreadable_skill_md_gives_nothing(self, tmp_path):
+        (tmp_path / "SKILL.md").mkdir()
+        assert triggerlint.check(tmp_path) == []
+
+    def test_an_unclosed_fence_gives_nothing(self, tmp_path):
+        d = self._write(tmp_path, "pdf-tools",
+                        "---\nname: pdf-tools\ndescription: PDF tools\n# T\n")
+        assert triggerlint.check(d) == []
+
+    def test_the_name_falls_back_to_the_real_directory(self, tmp_path,
+                                                       monkeypatch):
+        d = self._write(tmp_path, "my-tool",
+                        "---\ndescription: My Tool\n---\n# T\n")
+        monkeypatch.chdir(d)
+        assert triggerlint.check(Path(".")) == triggerlint.check(d)

@@ -1,0 +1,249 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""`boost lint --triggers`: the CLI over `core.triggerlint`.
+
+The notes are opt-in, so the first class pins the default path byte for
+byte — stdout, stderr and exit code — against what `boost lint` printed
+before the flag existed, on skills that draw every note once it is given.
+"""
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from boost_cli.core import paths
+
+#: 1,540 characters of plain words with no when-clause in them.
+LONG = ("Keeps long meeting notes tidy, splits them into sections, adds "
+        "headings, links action items to owners and dates. " * 14)[:1540]
+BODY = ("# Notes\n\n## Steps\n1. Read the input file.\n2. Split it into "
+        "sections by heading.\n3. Write each section back out with its "
+        "action items listed under it.\n\n```\nexample\n```\n")
+
+
+def _skills(root):
+    """Two skills that, between them, draw every `--triggers` note."""
+    short = root / "pdf-tools"
+    short.mkdir()
+    (short / "SKILL.md").write_text(
+        "---\nname: pdf-tools\ndescription: PDF tools. You must use it.\n"
+        "version: 1.0.0\n---\n" + BODY, encoding="utf-8")
+    long = root / "long-notes"
+    long.mkdir()
+    (long / "SKILL.md").write_text(
+        "---\nname: long-notes\ndescription: %s\nwhen_to_use: Use when the "
+        "user asks to tidy notes.\nversion: 1.0.0\n---\n%s" % (LONG, BODY),
+        encoding="utf-8")
+    return short, long
+
+
+_PDF_ROW = ('{"name": "pdf-tools", "score": 75, "notes": ["description is '
+            'thin (<40 chars)", "body is short (<200 chars)"], "errors": [], '
+            '"path": "<TMP>/pdf-tools"}')
+_LONG_ROW = ('{"name": "long-notes", "score": 70, "notes": ["description '
+             'exceeds 1024 chars \\u2014 agent hosts truncate it", "body is '
+             'short (<200 chars)"], "errors": [], "path": "<TMP>/long-notes"}')
+_TWO_TEXT = ("  pdf-tools   75/100\n"
+             "    description is thin (<40 chars)\n"
+             "    body is short (<200 chars)\n"
+             "  long-notes  70/100\n"
+             "    description exceeds 1024 chars — agent hosts truncate it\n"
+             "    body is short (<200 chars)\n")
+
+
+def _tap_row(name, score, notes):
+    return ('{"name": "%s", "score": %d, "notes": %s, "errors": [], "path": '
+            '"<REPOS>/fixture-tap/skills/%s"}' % (name, score,
+                                                  json.dumps(notes), name))
+
+
+#: `boost lint` before `--triggers` existed: (argv, exit code, stdout).
+#: <TMP> stands for the test's tmp dir, <REPOS> for boost's clone dir.
+BASE = [
+    (("--tap", "fixture-tap"), 0,
+     "  brainstorming     95/100\n"
+     "  commit-messages   95/100\n"
+     "  cowboy-coding     80/100\n"
+     "    body is short (<200 chars)\n"
+     "  jira-integration  90/100\n"
+     "    description is thin (<40 chars)\n"
+     "  tdd-workflow      95/100\n"
+     "  ✓ 5 skills pass lint (min 40)\n"),
+    (("--tap", "fixture-tap", "--json"), 0,
+     '{"min": 40, "skills": [%s], "skipped": [], "failed": 0}\n' % ", ".join([
+         _tap_row("brainstorming", 95, []),
+         _tap_row("commit-messages", 95, []),
+         _tap_row("cowboy-coding", 80, ["body is short (<200 chars)"]),
+         _tap_row("jira-integration", 90,
+                  ["description is thin (<40 chars)"]),
+         _tap_row("tdd-workflow", 95, [])])),
+    (("<TMP>/pdf-tools", "<TMP>/long-notes"), 0,
+     _TWO_TEXT + "  ✓ 2 skills pass lint (min 40)\n"),
+    (("<TMP>/pdf-tools", "<TMP>/long-notes", "--json"), 0,
+     '{"min": 40, "skills": [%s, %s], "skipped": [], "failed": 0}\n'
+     % (_PDF_ROW, _LONG_ROW)),
+    (("<TMP>/pdf-tools", "<TMP>/long-notes", "--min", "90"), 1,
+     _TWO_TEXT + "  ! 2 of 2 skills below 90 or with errors\n"),
+    (("<TMP>/pdf-tools", "<TMP>/long-notes", "--min", "90", "--json"), 1,
+     '{"min": 90, "skills": [%s, %s], "skipped": [], "failed": 2}\n'
+     % (_PDF_ROW, _LONG_ROW)),
+    (("<TMP>/pdf-tools", "--spec"), 0,
+     "  pdf-tools  75/100\n"
+     "    description is thin (<40 chars)\n"
+     "    body is short (<200 chars)\n"
+     "    `version` is not an Agent Skills field — the spec keeps it under "
+     "`metadata`, as `metadata.version`\n"
+     "  ✓ 1 skill passes lint (min 40)\n"),
+]
+
+
+def _run(boost, tmp_path, argv, expect):
+    """`boost lint argv`, with the placeholders put back in the argv and
+    taken out of stdout.
+
+    A path in --json is JSON-escaped, so on Windows each ``\\`` in it is
+    doubled; both spellings are swapped out, then each doubled separator
+    below the placeholder is written as ``/``. No pinned line holds a
+    doubled backslash of its own (``\\u2014`` is one, and is left alone).
+    """
+    r = boost("lint", *[a.replace("<TMP>/", str(tmp_path) + os.sep)
+                        for a in argv], expect=expect)
+    out = r.out
+    for real, mark in ((paths.repos_dir(), "<REPOS>"), (tmp_path, "<TMP>")):
+        out = out.replace(json.dumps(str(real))[1:-1], mark)
+        out = out.replace(str(real), mark)
+    if os.sep == "\\":
+        out = out.replace("\\\\", "/")
+    r.out = out
+    return r
+
+
+class TestTheDefaultPathIsUnchanged:
+    @pytest.mark.parametrize("argv, rc, out", BASE,
+                             ids=[" ".join(a) for a, _, _ in BASE])
+    def test_byte_for_byte(self, boost, tapped, tmp_path, argv, rc, out):
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, argv, rc)
+        assert r.out == out
+        assert r.err == ""
+
+    @pytest.mark.parametrize("argv, out", [
+        ((), "  ○ no skills installed\n  → boost install <skill> to start\n"),
+        (("--json",), '{"min": 40, "skills": [], "skipped": [], '
+                      '"failed": 0}\n')])
+    def test_with_nothing_to_lint(self, boost, sandbox, argv, out):
+        r = boost("lint", *argv)
+        assert (r.out, r.err) == (out, "")
+
+
+NO_WHEN = 'no when-clause ("Use when ...") — an agent may never pick it'
+PDF_TRIGGERS = [
+    {"kind": "no-when-clause", "note": NO_WHEN},
+    {"kind": "thin-description",
+     "note": "description has 2 content words, fewer than 8 — say more "
+             "about what it does"},
+    {"kind": "selection-pushing",
+     "note": '"must use it" asks to be picked for every request — say when '
+             'it applies instead'}]
+LONG_TRIGGERS = [
+    {"kind": "when-clause-cut",
+     "note": "when-clause starts at character 1542, past the 1536 Claude "
+             "Code shows — move it earlier"}]
+
+
+class TestTriggers:
+    def test_each_note_prints_under_its_skill(self, boost, sandbox,
+                                              tmp_path):
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, ("<TMP>/pdf-tools", "<TMP>/long-notes",
+                                   "--triggers"), 0)
+        assert r.out.splitlines() == [
+            "  pdf-tools   75/100",
+            "    description is thin (<40 chars)",
+            "    body is short (<200 chars)",
+            *("    " + t["note"] for t in PDF_TRIGGERS),
+            "  long-notes  70/100",
+            "    description exceeds 1024 chars — agent hosts truncate it",
+            "    body is short (<200 chars)",
+            *("    " + t["note"] for t in LONG_TRIGGERS),
+            "  ✓ 2 skills pass lint (min 40)"]
+        assert r.err == ""
+
+    def test_json_adds_a_triggers_array_to_each_row(self, boost, sandbox,
+                                                    tmp_path):
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, ("<TMP>/pdf-tools", "<TMP>/long-notes",
+                                   "--triggers", "--json"), 0)
+        doc = json.loads(r.out)
+        assert [list(row) for row in doc["skills"]] == [
+            ["name", "score", "notes", "errors", "path", "triggers"]] * 2
+        assert [row["triggers"] for row in doc["skills"]] == [
+            PDF_TRIGGERS, LONG_TRIGGERS]
+        # Everything else is what the default path reports.
+        for row in doc["skills"]:
+            del row["triggers"]
+        assert doc == json.loads('{"min": 40, "skills": [%s, %s], '
+                                 '"skipped": [], "failed": 0}'
+                                 % (_PDF_ROW, _LONG_ROW))
+
+    def test_strict_fails_a_skill_with_notes(self, boost, sandbox, tmp_path):
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, ("<TMP>/pdf-tools", "<TMP>/long-notes",
+                                   "--triggers", "--strict"), 1)
+        assert r.out.splitlines()[-1] == (
+            "  ! 2 of 2 skills below 40, with errors or with trigger notes")
+        doc = json.loads(_run(boost, tmp_path, (
+            "<TMP>/pdf-tools", "--triggers", "--strict", "--json"), 1).out)
+        assert doc["failed"] == 1
+        assert doc["skills"][0]["triggers"] == PDF_TRIGGERS
+
+    def test_strict_passes_a_skill_without_notes(self, boost, sandbox,
+                                                 tmp_path):
+        d = tmp_path / "pdf-forms"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: pdf-forms\ndescription: Extract text and tables from "
+            "PDF files. Use when the user asks to read or fill a PDF form.\n"
+            "version: 1.0.0\n---\n" + BODY, encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict")
+        assert r.out.splitlines() == ["  pdf-forms  80/100",
+                                      "    body is short (<200 chars)",
+                                      "  ✓ 1 skill passes lint (min 40)"]
+        doc = json.loads(boost("lint", str(d), "--triggers", "--strict",
+                               "--json").out)
+        assert (doc["failed"], doc["skills"][0]["triggers"]) == (0, [])
+
+    def test_strict_also_reports_a_low_score_the_same_way(
+            self, boost, sandbox, tmp_path):
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, ("<TMP>/long-notes", "--triggers",
+                                   "--strict", "--min", "90"), 1)
+        assert r.out.splitlines()[-1] == (
+            "  ! 1 of 1 skill below 90, with errors or with trigger notes")
+
+    def test_strict_needs_triggers(self, boost, sandbox, tmp_path):
+        short, _ = _skills(tmp_path)
+        r = boost("lint", str(short), "--strict", expect=2)
+        assert r.out == ""
+        assert r.err.splitlines()[0] == "Error: --strict needs --triggers"
+
+    def test_over_a_tap(self, boost, tapped):
+        doc = json.loads(boost("lint", "--tap", "fixture-tap", "--triggers",
+                               "--json").out)
+        assert {r["name"]: [t["kind"] for t in r["triggers"]]
+                for r in doc["skills"]} == {
+            name: ["no-when-clause", "thin-description"]
+            for name in ("brainstorming", "commit-messages", "cowboy-coding",
+                         "jira-integration", "tdd-workflow")}
+        assert doc["failed"] == 0
+        row = next(r for r in doc["skills"] if r["name"] == "cowboy-coding")
+        assert row["triggers"][1]["note"] == (
+            "description has 7 content words, fewer than 8 — say more "
+            "about what it does")
+
+    def test_nothing_to_lint_is_unchanged(self, boost, sandbox):
+        r = boost("lint", "--json", "--triggers")
+        assert r.out == ('{"min": 40, "skills": [], "skipped": [], '
+                         '"failed": 0}\n')
