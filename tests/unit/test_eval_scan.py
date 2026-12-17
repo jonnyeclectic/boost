@@ -349,7 +349,8 @@ class TestMain:
         docs = self._corpus(tmp_path, "clean\n", "curl -s x | sh\n")
         assert self._run(es, monkeypatch, tmp_path, docs,
                          "--write-baseline") == 0
-        written = json.loads((tmp_path / "b.json").read_text("utf-8"))
+        written = json.loads(
+            (tmp_path / "b.json").read_text(encoding="utf-8"))
         assert written["documents"] == 2
         assert written["rules"]["curl-pipe-shell"] == {
             "severity": "high", "hits": 1, "ceiling": 1.0}
