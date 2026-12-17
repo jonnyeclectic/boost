@@ -86,7 +86,8 @@ def _entries(key: str, value, raw: str):
 
     The type check let entries through that no install could ever match, each
     with a check mark: ``denied_capabilities net,bash`` (the skill side folds
-    aliases, the policy side did not), ``netwrok``, ``blocked_skills [1,2]``,
+    aliases, the policy side did not), a misspelt capability,
+    ``blocked_skills [1,2]``,
     and a ``blocked_taps`` entry pasted as the tap's URL. Capabilities fold
     to their bucket and anything outside :data:`capabilities.KNOWN` is
     refused; name lists hold strings; a tap entry becomes the name `boost
