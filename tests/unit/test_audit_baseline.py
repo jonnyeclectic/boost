@@ -130,6 +130,31 @@ class TestStamp:
             "policy-blocked", "a", "blocked")
         assert found["a"][0]["fingerprint"] != found["b"][0]["fingerprint"]
 
+    def test_a_policy_finding_is_named_by_its_item_not_its_file(self):
+        # Every rule's block is in ~/.claude/CLAUDE.md, so two blocked rules'
+        # findings share the file and the snippet: accepting one must not
+        # accept the other. A content hit there keeps its file.
+        claude = "~/.claude/CLAUDE.md"
+        blocked = "rule is on the policy blocklist"
+        a = dict(_finding("HIGH", "policy-blocked", claude, blocked, 0),
+                 item="rule:a")
+        b = dict(_finding("HIGH", "policy-blocked", claude, blocked, 0),
+                 item="rule:b")
+        hit = _finding("HIGH", "remote-exec", claude, "curl x | sh", 4)
+        found = {"a": [a, hit], "b": [b]}
+        installscan.stamp_fingerprints(found)
+        fp = installscan.fingerprint
+        assert a["fingerprint"] == fp("policy-blocked", "rule:a", blocked)
+        assert b["fingerprint"] == fp("policy-blocked", "rule:b", blocked)
+        assert hit["fingerprint"] == fp("remote-exec", claude, "curl x | sh")
+        assert [g["file"] for g in json.loads(installscan.baseline_text(
+            found))["findings"]] == ["rule:a", "rule:b", claude]
+
+    def test_an_item_is_its_kind_and_name(self):
+        assert installscan.policy_item("rule", "terse") == "rule:terse"
+        assert installscan.policy_item("skill", "x (project)") == \
+            "skill:x (project)"
+
 
 class TestBaselineFile:
     def _found(self):

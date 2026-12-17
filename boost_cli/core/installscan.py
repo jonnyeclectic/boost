@@ -355,7 +355,11 @@ def _hit_key(h: Hit) -> tuple[str, str, str, str]:
 # audit then fails only on one it does not hold. A fingerprint is the label,
 # the file and the snippet with its whitespace normalised: not the line, so a
 # moved line is the same finding, and a path that is relative to the repo or
-# to ``~``, so the same finding hashes the same on another machine.
+# to ``~``, so the same finding hashes the same on another machine. A policy
+# finding on an installed item is about the item, not a place in a file, so
+# its "file" is the item (:func:`policy_item`): every rule's block is in
+# ~/.claude/CLAUDE.md, and keyed by that file, accepting one blocked rule
+# accepted every rule blocked after it.
 
 #: The baseline format `boost audit --update-baseline` writes.
 BASELINE_VERSION = 1
@@ -374,11 +378,18 @@ def fingerprint(label: str, file: str, snippet: str) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def policy_item(kind: str, name: str) -> str:
+    """The ``item`` a policy finding on an installed item carries: its kind
+    and name, which name it on any machine and whichever agent holds it."""
+    return "%s:%s" % (kind, name)
+
+
 def _baseline_file(name: str, f: dict) -> str:
-    """The file a finding is fingerprinted by: where it is, or, for one with
-    nothing on disk (an item the policy blocks before it exists), its item,
+    """The file a finding is fingerprinted by: its ``item`` when it has one
+    (a policy finding, which several items can place in one shared file),
+    else where it is, else, for one with nothing on disk, its item's name,
     so two items' findings never share a fingerprint."""
-    return f["at"] or name
+    return f.get("item") or f["at"] or name
 
 
 def stamp_fingerprints(findings: dict[str, list[dict]]) -> None:

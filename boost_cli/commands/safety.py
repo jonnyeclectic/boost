@@ -200,7 +200,8 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
 
     ``located`` gives each finding its ``at`` and ``line``
     (``installscan.merge_located``), for SARIF and the baseline; a finding
-    that is not in a file's text is placed at its item's main file."""
+    that is not in a file's text is placed at its item's main file, and
+    carries the ``item`` it is about, since that file can be shared."""
     # Both scopes: a skill installed `--local` is loaded by the agent from
     # the repo's copy, so that copy is what gets scanned.
     installed = integrity.installed_skills()
@@ -208,11 +209,11 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
     missing_store: list[str] = []
     missing_project: list[str] = []   # project rows with no copy in the repo
 
-    def add(name, severity, label, where, snippet, at):
+    def add(name, kind, severity, label, where, snippet, at):
         f = {"severity": severity, "label": label, "file": where,
              "snippet": snippet}
         if located:
-            f.update(at=at, line=0)
+            f.update(at=at, line=0, item=installscan.policy_item(kind, name))
         findings.setdefault(name, []).append(f)
 
     merge = installscan.merge_located if located else installscan.merge_copies
@@ -226,7 +227,7 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
               else _skill_where(sdir, row.base) + installscan.SKILL_MD)
         if policy.is_blocked(row.name, row.entry.get("tap"),
                              pol.get("blocked_skills")):
-            add(name, "HIGH", "policy-blocked", "policy.json",
+            add(name, "skill", "HIGH", "policy-blocked", "policy.json",
                 "skill is on the policy blocklist", at)
         if sdir is None:
             # Nothing to scan is not the same fact as "scanned and clean" —
@@ -238,7 +239,7 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
         if min_score > 0:
             score, _n = util.score_skill(sdir)
             if score < min_score:
-                add(name, "MED", "quality-below-policy", "SKILL.md",
+                add(name, "skill", "MED", "quality-below-policy", "SKILL.md",
                     "score %d < policy minimum %d" % (score, min_score), at)
         # Every copy an agent loads: a project skill is a real directory per
         # agent, and a payload in `.cursor/skills/<x>` is what Cursor runs
@@ -267,7 +268,7 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
                                  pol.get("blocked_skills")):
                 first = next((m["path"] for m in entry.get(
                     "materializations") or [] if m.get("path")), "")
-                add(name, "HIGH", "policy-blocked", "policy.json",
+                add(name, kind, "HIGH", "policy-blocked", "policy.json",
                     "%s is on the policy blocklist" % kind,
                     paths.tilde(first) if first else "")
             expected = store.installed_row_texts(kind, name, entry)
