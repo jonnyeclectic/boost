@@ -1982,7 +1982,10 @@ def cmd_lint(argv):
                     help="with --triggers, fail a skill that has trigger "
                          "notes")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
-    args = ap.parse_args(argv)
+    # `--t` and `--s` were unique prefixes of --tap and --spec before
+    # --triggers and --strict existed; they keep meaning those.
+    args = ap.parse_args(cliparse.keep_abbrevs(
+        argv, {"--t": "--tap", "--s": "--spec"}))
     if args.strict and not args.triggers:
         ap.error("--strict needs --triggers")
 

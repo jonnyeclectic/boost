@@ -59,26 +59,38 @@ def _tap_row(name, score, notes):
                                                   json.dumps(notes), name))
 
 
+_TAP_TEXT = ("  brainstorming     95/100\n"
+             "  commit-messages   95/100\n"
+             "  cowboy-coding     80/100\n"
+             "    body is short (<200 chars)\n"
+             "  jira-integration  90/100\n"
+             "    description is thin (<40 chars)\n"
+             "  tdd-workflow      95/100\n"
+             "  ✓ 5 skills pass lint (min 40)\n")
+_TAP_JSON = ('{"min": 40, "skills": [%s], "skipped": [], "failed": 0}\n'
+             % ", ".join([
+                 _tap_row("brainstorming", 95, []),
+                 _tap_row("commit-messages", 95, []),
+                 _tap_row("cowboy-coding", 80, ["body is short (<200 chars)"]),
+                 _tap_row("jira-integration", 90,
+                          ["description is thin (<40 chars)"]),
+                 _tap_row("tdd-workflow", 95, [])]))
+_SPEC_TEXT = ("  pdf-tools  75/100\n"
+              "    description is thin (<40 chars)\n"
+              "    body is short (<200 chars)\n"
+              "    `version` is not an Agent Skills field — the spec keeps it "
+              "under `metadata`, as `metadata.version`\n"
+              "  ✓ 1 skill passes lint (min 40)\n")
+
 #: `boost lint` before `--triggers` existed: (argv, exit code, stdout).
 #: <TMP> stands for the test's tmp dir, <REPOS> for boost's clone dir.
+#: `--t` and `--s` were unique prefixes of `--tap` and `--spec` then, and
+#: argparse accepts a unique prefix, so they are pinned as well.
 BASE = [
-    (("--tap", "fixture-tap"), 0,
-     "  brainstorming     95/100\n"
-     "  commit-messages   95/100\n"
-     "  cowboy-coding     80/100\n"
-     "    body is short (<200 chars)\n"
-     "  jira-integration  90/100\n"
-     "    description is thin (<40 chars)\n"
-     "  tdd-workflow      95/100\n"
-     "  ✓ 5 skills pass lint (min 40)\n"),
-    (("--tap", "fixture-tap", "--json"), 0,
-     '{"min": 40, "skills": [%s], "skipped": [], "failed": 0}\n' % ", ".join([
-         _tap_row("brainstorming", 95, []),
-         _tap_row("commit-messages", 95, []),
-         _tap_row("cowboy-coding", 80, ["body is short (<200 chars)"]),
-         _tap_row("jira-integration", 90,
-                  ["description is thin (<40 chars)"]),
-         _tap_row("tdd-workflow", 95, [])])),
+    (("--tap", "fixture-tap"), 0, _TAP_TEXT),
+    (("--t", "fixture-tap"), 0, _TAP_TEXT),
+    (("--tap", "fixture-tap", "--json"), 0, _TAP_JSON),
+    (("--t=fixture-tap", "--json"), 0, _TAP_JSON),
     (("<TMP>/pdf-tools", "<TMP>/long-notes"), 0,
      _TWO_TEXT + "  ✓ 2 skills pass lint (min 40)\n"),
     (("<TMP>/pdf-tools", "<TMP>/long-notes", "--json"), 0,
@@ -89,13 +101,8 @@ BASE = [
     (("<TMP>/pdf-tools", "<TMP>/long-notes", "--min", "90", "--json"), 1,
      '{"min": 90, "skills": [%s, %s], "skipped": [], "failed": 2}\n'
      % (_PDF_ROW, _LONG_ROW)),
-    (("<TMP>/pdf-tools", "--spec"), 0,
-     "  pdf-tools  75/100\n"
-     "    description is thin (<40 chars)\n"
-     "    body is short (<200 chars)\n"
-     "    `version` is not an Agent Skills field — the spec keeps it under "
-     "`metadata`, as `metadata.version`\n"
-     "  ✓ 1 skill passes lint (min 40)\n"),
+    (("<TMP>/pdf-tools", "--spec"), 0, _SPEC_TEXT),
+    (("<TMP>/pdf-tools", "--s"), 0, _SPEC_TEXT),
 ]
 
 
@@ -128,6 +135,18 @@ class TestTheDefaultPathIsUnchanged:
         r = _run(boost, tmp_path, argv, rc)
         assert r.out == out
         assert r.err == ""
+
+    @pytest.mark.parametrize("argv, err", [
+        (("--s=1",), "Error: argument --spec: ignored explicit argument '1'"),
+        (("--t=",), "Error: argument --tap: must not be empty"),
+        (("--min", "--t"), "Error: argument --min: expected one argument"),
+    ])
+    def test_a_prefix_misused_names_the_option_it_always_did(
+            self, boost, sandbox, argv, err):
+        # The usage line under it lists the new flags; the error does not
+        # change.
+        r = boost("lint", *argv, expect=2)
+        assert (r.out, r.err.splitlines()[0]) == ("", err)
 
     @pytest.mark.parametrize("argv, out", [
         ((), "  ○ no skills installed\n  → boost install <skill> to start\n"),
