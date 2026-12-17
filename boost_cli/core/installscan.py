@@ -24,9 +24,11 @@ import hashlib
 import json
 from collections.abc import Sequence
 from contextlib import suppress
+from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from ..errors import BoostError
 from . import injectscan, secretscan
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime cycle
@@ -259,11 +261,22 @@ class Copy(NamedTuple):
     the copy's file when every copy agrees (``""`` for a skill directory,
     ``"rule CLAUDE.md"``); ``located`` names which copy it is, for when they
     do not (``".cursor/skills/x/"``, ``"rule ~/.gemini/GEMINI.md"``).
+    ``root`` is where the copy is, as a path a hit's ``part`` is appended to:
+    relative to the repo for a project copy (``".cursor/skills/x/"``), else
+    under ``~`` (``"~/.agents/skills/x/"``, ``"~/.claude/CLAUDE.md"``).
     """
     digest: str
     plain: str
     located: str
     hits: Sequence[Hit]
+    root: str = ""
+
+
+#: The keys of one finding as `boost audit` prints and dumps it.
+#: :func:`merge_located` adds ``at`` and ``line`` to them, and
+#: :func:`stamp_fingerprints` adds ``fingerprint``; none of those three is
+#: printed.
+FINDING_KEYS = ("severity", "label", "file", "snippet")
 
 
 def files_digest(parts: Sequence[tuple[str, str]]) -> str:
@@ -291,6 +304,14 @@ def merge_copies(copies: Sequence[Copy]) -> list[dict]:
     copy's always were. When they differ, each finding is reported once, at
     the first copy that has it, and every file is named by its copy.
     """
+    return [{k: f[k] for k in FINDING_KEYS} for f in merge_located(copies)]
+
+
+def merge_located(copies: Sequence[Copy]) -> list[dict]:
+    """:func:`merge_copies`, each finding also carrying where it is: ``at``,
+    the path of its file (the copy's ``root`` plus the hit's part), and
+    ``line``. ``file`` is display text and names no item (``SKILL.md:3`` is
+    every skill's), so a finding is located and fingerprinted from these."""
     distinct: list[Copy] = []
     seen: set[str] = set()
     for c in copies:
@@ -305,7 +326,8 @@ def merge_copies(copies: Sequence[Copy]) -> list[dict]:
         found.extend({"severity": h.severity, "label": h.label,
                       "file": "%s%s:%d" % (c.plain if agree else c.located,
                                            h.part, h.line),
-                      "snippet": h.snippet}
+                      "snippet": h.snippet, "at": c.root + h.part,
+                      "line": h.line}
                      for h in c.hits if _hit_key(h) not in reported)
         reported |= {_hit_key(h) for h in c.hits}
     return found
@@ -313,3 +335,106 @@ def merge_copies(copies: Sequence[Copy]) -> list[dict]:
 
 def _hit_key(h: Hit) -> tuple[str, str, str, str]:
     return (h.part, h.severity, h.label, h.snippet)
+
+
+# --- `boost audit --baseline`: findings a team has accepted -----------------
+#
+# `boost audit` exits 1 on any HIGH or MED, and about one catalogue skill in
+# twenty draws a HIGH, so a repo running it in CI was red for good or had it
+# switched off. A baseline holds the fingerprints of accepted findings and the
+# audit then fails only on one it does not hold. A fingerprint is the label,
+# the file and the snippet with its whitespace normalised: not the line, so a
+# moved line is the same finding, and a path that is relative to the repo or
+# to ``~``, so the same finding hashes the same on another machine.
+
+#: The baseline format `boost audit --update-baseline` writes.
+BASELINE_VERSION = 1
+
+_UPDATE_HINT = "write one with `boost audit --update-baseline FILE`"
+
+
+def normalise_snippet(snippet: str) -> str:
+    """``snippet`` with every run of whitespace one space, and no edges."""
+    return " ".join(snippet.split())
+
+
+def fingerprint(label: str, file: str, snippet: str) -> str:
+    """The sha256 that identifies one audit finding in a baseline."""
+    blob = json.dumps([label, file, normalise_snippet(snippet)])
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _baseline_file(name: str, f: dict) -> str:
+    """The file a finding is fingerprinted by: where it is, or, for one with
+    nothing on disk (an item the policy blocks before it exists), its item,
+    so two items' findings never share a fingerprint."""
+    return f["at"] or name
+
+
+def stamp_fingerprints(findings: dict[str, list[dict]]) -> None:
+    """Give each located finding (:func:`merge_located`) its ``fingerprint``."""
+    for name, fs in findings.items():
+        for f in fs:
+            f["fingerprint"] = fingerprint(f["label"], _baseline_file(name, f),
+                                           f["snippet"])
+
+
+def baseline_text(findings: dict[str, list[dict]]) -> str:
+    """The baseline file for stamped ``findings``: each finding once, sorted
+    by file, label and fingerprint so a rewrite diffs cleanly."""
+    rows = {f["fingerprint"]: {"fingerprint": f["fingerprint"],
+                               "severity": f["severity"],
+                               "label": f["label"],
+                               "file": _baseline_file(name, f),
+                               "snippet": f["snippet"]}
+            for name, fs in findings.items() for f in fs}
+    ordered = sorted(rows.values(),
+                     key=itemgetter("file", "label", "fingerprint"))
+    return json.dumps({"version": BASELINE_VERSION, "findings": ordered},
+                      indent=2) + "\n"
+
+
+def _is_fingerprint(v: object) -> bool:
+    return (isinstance(v, str) and len(v) == 64
+            and all(c in "0123456789abcdef" for c in v))
+
+
+def load_baseline(path: Path) -> frozenset[str]:
+    """The accepted fingerprints in the baseline at ``path``.
+
+    Fails closed: a file that is missing, unreadable or not a baseline raises
+    rather than accepting nothing, which would fail a CI run for the wrong
+    reason, or everything, which would pass it."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise BoostError("cannot read the baseline %s: %s"
+                         % (path, e.strerror or e), hint=_UPDATE_HINT) from e
+    bad = BoostError("%s is not a boost audit baseline" % path,
+                     hint=_UPDATE_HINT)
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise bad from e
+    rows = doc.get("findings") if isinstance(doc, dict) else None
+    if (not isinstance(doc, dict) or doc.get("version") != BASELINE_VERSION
+            or not isinstance(rows, list)
+            or not all(isinstance(r, dict) and _is_fingerprint(
+                r.get("fingerprint")) for r in rows)):
+        raise bad
+    return frozenset(r["fingerprint"] for r in rows)
+
+
+def unaccepted(findings: dict[str, list[dict]],
+               accepted: frozenset[str]) -> dict[str, list[dict]]:
+    """The stamped HIGH and MED findings ``accepted`` does not hold, by item.
+
+    These are what fail an audit run with ``--baseline``; a LOW never does,
+    as it never fails one without."""
+    out: dict[str, list[dict]] = {}
+    for name, fs in findings.items():
+        new = [f for f in fs if f["severity"] in ("HIGH", "MED")
+               and f["fingerprint"] not in accepted]
+        if new:
+            out[name] = new
+    return out
