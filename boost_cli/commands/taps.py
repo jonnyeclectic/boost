@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +15,7 @@ from typing import cast
 from .. import cliparse, spin
 from ..core import (
     catalog,
+    commitdates,
     complete,
     config,
     gitutil,
@@ -480,23 +482,23 @@ def _untap_failures(failures: list[BoostError]) -> BoostError:
     return BoostError(message, hint=hint or None)
 
 
-def _tap_updated(tap: registry.Tap) -> str | None:
+def _tap_updated(tap: registry.Tap,
+                 days: commitdates.CommitDays) -> str | None:
     """ISO date/timestamp a tap was last known to change, else ``None``.
 
     Full precision, unnarrowed: a clone answers with git's `--date=short`
-    day, a cache-only tap with the ISO timestamp it actually recorded, and an
-    unreadable one with ``None`` rather than the ``"?"`` the table prints. All
-    three are the machine values `boost taps --json` publishes — narrowing or
-    humanizing them here would discard information the JSON caller asked for.
+    day (from ``days``, which remembers it by commit), a cache-only tap with
+    the ISO timestamp it actually recorded, and an unreadable one with
+    ``None`` rather than the ``"?"`` the table prints. All three are the
+    machine values `boost taps --json` publishes — narrowing or humanizing
+    them here would discard information the JSON caller asked for.
     `_tap_updated_display` does both for the table.
     """
     if tap.is_cloned:
         with suppress(BoostError):
-            # --date=short --format=%cd == %cs, but works on git < 2.21 too
-            proc = gitutil.run(["-C", str(tap.path), "log", "-1",
-                                "--date=short", "--format=%cd"], check=False)
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip()
+            day = days.day(tap.path)
+            if day:
+                return day
     try:
         data = json.loads(tap.cache_file.read_text(encoding="utf-8"))
         return data.get("generated") or None
@@ -551,16 +553,24 @@ def _undated_cell(cloned: bool, pin: str | None) -> str | None:
     return None
 
 
-def _tap_dates(taps: list[registry.Tap]) -> list[str | None]:
+def _tap_dates(taps: list[registry.Tap],
+               clones: list[Path]) -> list[str | None]:
     """:func:`_tap_updated` for each tap, in order, :data:`DATE_JOBS` at once.
 
     `pool.map` yields in call order whatever the completion order (the
     guarantee `registry.add_many` relies on), so a date lands on its own row.
+    The commit-day memo is read once before the pool starts and written once
+    after it finishes, on this thread; ``clones`` is every clone the memo may
+    keep an entry for, including the pinned ones the table does not date.
     """
     if not taps:
         return []
+    days = commitdates.CommitDays.load()
     with ThreadPoolExecutor(max_workers=min(DATE_JOBS, len(taps))) as pool:
-        return list(pool.map(_tap_updated, taps))
+        dates = list(pool.map(_tap_updated, taps,
+                              itertools.repeat(days, len(taps))))
+    days.save(clones)
+    return dates
 
 
 def cmd_taps(argv) -> int:
@@ -581,7 +591,9 @@ def cmd_taps(argv) -> int:
     # and the table's rows that `_undated_cell` leaves to a date.
     wanted = [i for i, (tap, _n, cloned) in enumerate(loaded)
               if args.json or _undated_cell(cloned, tap.pin or None) is None]
-    dates = dict(zip(wanted, _tap_dates([loaded[i][0] for i in wanted]),
+    clones = [tap.path for tap, _n, cloned in loaded if cloned]
+    dates = dict(zip(wanted, _tap_dates([loaded[i][0] for i in wanted],
+                                        clones),
                      strict=True))
     taps = []
     total = 0
