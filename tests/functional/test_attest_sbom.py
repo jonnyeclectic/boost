@@ -322,6 +322,30 @@ class TestUsage:
         assert r.out == ""
         assert "lock file is corrupt" in r.err
 
+    @pytest.mark.parametrize("dest", [None, "c2.json"])
+    def test_a_corrupt_project_lock_is_refused_not_exported_short(
+            self, boost, seeded, monkeypatch, dest):
+        # A CI runner's user lock is empty and the committed project lock is
+        # the whole inventory: a merge conflict left in it read as no project
+        # skills, and the export went out short at exit 0.
+        proj = paths.home() / "code" / "proj"
+        (proj / ".git").mkdir(parents=True)
+        (proj / ".boost").mkdir()
+        (proj / ".boost" / "skill-lock.json").write_text(
+            '<<<<<<< HEAD\n{"version": 1, "skills": {}}\n=======\n',
+            encoding="utf-8")
+        monkeypatch.chdir(proj)
+        argv = ["attest", "--sbom", "cyclonedx"]
+        if dest is not None:
+            argv += ["-o", dest]
+        r = boost(*argv, expect=1)
+        assert r.out == ""
+        err = " ".join(r.err.split())   # the refusal is wrapped to the pane
+        assert ("project lock is corrupt — boost cannot tell what is "
+                "installed") in err
+        assert "repair the JSON by hand" in err
+        assert not (proj / "c2.json").exists()
+
     def test_a_malformed_epoch_is_refused(self, boost, seeded, monkeypatch):
         monkeypatch.setenv("SOURCE_DATE_EPOCH", "soon")
         r = boost("attest", "--sbom", "spdx", expect=1)

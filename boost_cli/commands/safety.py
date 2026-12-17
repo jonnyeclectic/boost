@@ -892,7 +892,10 @@ def _attest_sbom(ap, args) -> int:
         ap.error("--sbom exports every installed item and takes no NAME or "
                  "--verify", hint="boost attest --sbom %s" % args.sbom)
     # As for the record table: a broken lock would export an empty inventory.
+    # The project lock too — `projectlock.read` hands a corrupt one's reader
+    # an empty skeleton, and on a CI runner it is the whole inventory.
     _require_lock_integrity()
+    integrity.require_readable_locks()
     items = _sbom_items()
     text = sbom.render(args.sbom, items, tool_version=__version__,
                        created=sbom.created_at(os.environ))
