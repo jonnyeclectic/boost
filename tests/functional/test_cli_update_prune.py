@@ -243,6 +243,10 @@ class TestKept:
                 "pinned; `boost unpin brainstorming` lets `boost update "
                 "--prune` remove it") in _flat(r.out)
         assert SKILL in _lock()["skills"]
+        boost("unpin", SKILL)
+        r = boost("update", "--prune")
+        assert "pruned brainstorming — no longer in tap tap" in r.out
+        assert SKILL not in _lock()["skills"]
 
     def test_quarantined(self, boost, tap):
         boost("quarantine", SKILL)
@@ -252,6 +256,8 @@ class TestKept:
                 "quarantined; `boost uninstall brainstorming` removes it"
                 ) in _flat(r.out)
         assert SKILL in _lock()["skills"]
+        boost("uninstall", SKILL)
+        assert SKILL not in _lock()["skills"]
 
     def test_an_edited_skill(self, boost, tap):
         md = paths.store_dir() / SKILL / "SKILL.md"
@@ -263,6 +269,9 @@ class TestKept:
                 "has local edits; `boost uninstall brainstorming` removes it "
                 "anyway") in _flat(r.out)
         assert md.read_text(encoding="utf-8").endswith("\nmine\n")
+        boost("uninstall", SKILL)
+        assert not md.parent.exists()
+        assert SKILL not in _lock()["skills"]
 
     def test_an_edited_rule(self, boost, tap):
         path = Path(_materialization("rules", RULE, "cursor")["path"])
@@ -272,8 +281,14 @@ class TestKept:
         r = boost("update", "--prune")
         assert ("rule house-style is no longer in tap tap — not pruned: its "
                 "copy has local edits; `boost uninstall house-style` removes "
-                "it anyway") in _flat(r.out)
+                "the unedited copies and leaves the edited ones "
+                "in place") in _flat(r.out)
         assert RULE in _lock()["rules"]
+        unedited = Path(_materialization("rules", RULE, "windsurf")["path"])
+        boost("uninstall", RULE)
+        assert path.is_file()
+        assert not unedited.exists()
+        assert RULE not in _lock().get("rules", {})
 
     def test_an_edited_workflow(self, boost, tap):
         cmd = paths.home() / ".claude" / "commands" / "ship-it.md"
@@ -282,9 +297,13 @@ class TestKept:
         _drop(tap, "commands/ship-it.md")
         r = boost("update", "--prune")
         assert ("workflow ship-it is no longer in tap tap — not pruned: its "
-                "copy has local edits; `boost uninstall ship-it` removes it "
-                "anyway") in _flat(r.out)
+                "copy has local edits; `boost uninstall ship-it` removes "
+                "the unedited copies and leaves the edited ones "
+                "in place") in _flat(r.out)
         assert cmd.is_file()
+        boost("uninstall", WORKFLOW)
+        assert cmd.read_text(encoding="utf-8").endswith("mine\n")
+        assert WORKFLOW not in _lock().get("workflows", {})
 
     def test_a_row_without_a_digest(self, boost, tap):
         lock = _lock()
@@ -296,6 +315,8 @@ class TestKept:
                 "cannot confirm its copy is unmodified; `boost uninstall "
                 "brainstorming` removes it") in _flat(r.out)
         assert (paths.store_dir() / SKILL).is_dir()
+        boost("uninstall", SKILL)
+        assert not (paths.store_dir() / SKILL).exists()
 
     def test_its_file_is_still_in_the_tap(self, boost, tap):
         # Upstream renamed it in the frontmatter: the catalogue has no row
@@ -310,6 +331,8 @@ class TestKept:
                 "have been renamed; `boost uninstall brainstorming` removes "
                 "it") in _flat(r.out)
         assert SKILL in _lock()["skills"]
+        boost("uninstall", SKILL)
+        assert SKILL not in _lock()["skills"]
 
     def test_a_repo_skill(self, boost, tap, tmp_path, monkeypatch):
         repo = tmp_path / "proj"
@@ -323,6 +346,9 @@ class TestKept:
                 "pruned: it is installed in a repo; `boost uninstall --local "
                 "brainstorming` there removes it") in _flat(r.out)
         assert "pruned brainstorming" not in r.out
+        assert any(repo.rglob("brainstorming"))
+        boost("uninstall", "--local", SKILL)
+        assert not any(repo.rglob("brainstorming"))
 
     def test_a_repo_rule(self, boost, tap, tmp_path, monkeypatch):
         repo = tmp_path / "proj"
@@ -336,6 +362,9 @@ class TestKept:
                 "installed in a repo; `boost uninstall house-style` removes "
                 "it") in _flat(r.out)
         assert (repo / ".cursor" / "rules" / "house-style.mdc").is_file()
+        boost("uninstall", RULE)
+        assert not (repo / ".cursor" / "rules" / "house-style.mdc").exists()
+        assert RULE not in _lock().get("rules", {})
 
     def test_a_renamed_workflow_keeps_its_own_message(self, boost, tap):
         # The tap still ships the file, catalogued under a new name: that is

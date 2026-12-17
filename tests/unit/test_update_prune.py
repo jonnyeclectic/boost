@@ -117,11 +117,17 @@ class TestPruneHoldMessage:
         assert staleness.prune_hold_message("skill", "x", "x", "t", reason) == (
             "x is no longer in tap t — not pruned: " + tail)
 
-    def test_label_leads_and_name_fills_the_command(self):
+    @pytest.mark.parametrize("kind", ["rule", "workflow"])
+    def test_an_edited_rule_or_workflow_keeps_its_edits_on_uninstall(
+            self, kind):
+        # Uninstall leaves an edited rule or workflow file (or CLAUDE.md
+        # block) in place, so "removes it anyway" would be untrue there.
         assert staleness.prune_hold_message(
-            "rule", "rule house", "house", "t", staleness.PRUNE_EDITED) == (
-            "rule house is no longer in tap t — not pruned: its copy has "
-            "local edits; `boost uninstall house` removes it anyway")
+            kind, "%s house" % kind, "house", "t",
+            staleness.PRUNE_EDITED) == (
+            "%s house is no longer in tap t — not pruned: its copy has local "
+            "edits; `boost uninstall house` removes the unedited copies and "
+            "leaves the edited ones in place" % kind)
 
     def test_a_repo_skill_is_removed_from_its_repo(self):
         assert staleness.prune_hold_message(

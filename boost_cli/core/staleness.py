@@ -263,7 +263,10 @@ def prune_hold_message(kind: str, label: str, name: str, tap: str,
 
     ``reason`` is one of :func:`prunable`'s. Each remedy is the one command
     that acts on that reason; for a repo skill that is ``uninstall --local``,
-    which refuses a rule or workflow, whose rows the user lock holds.
+    which refuses a rule or workflow, whose rows the user lock holds. An
+    edited skill's copy goes with ``uninstall``, but an edited rule or
+    workflow file (or CLAUDE.md block) is left in place, so its message says
+    that rather than promise a removal.
     """
     remove = "`boost uninstall %s` removes it" % name
     why = {
@@ -280,7 +283,11 @@ def prune_hold_message(kind: str, label: str, name: str, tap: str,
         PRUNE_PINNED: "it is pinned; `boost unpin %s` lets `boost update "
                       "--prune` remove it" % name,
         PRUNE_QUARANTINED: "it is quarantined; %s" % remove,
-        PRUNE_EDITED: "its copy has local edits; %s anyway" % remove,
+        PRUNE_EDITED: ("its copy has local edits; %s anyway" % remove
+                       if kind == "skill" else
+                       "its copy has local edits; `boost uninstall %s` "
+                       "removes the unedited copies and leaves the edited "
+                       "ones in place" % name),
     }.get(reason, "boost cannot confirm its copy is unmodified; %s" % remove)
     return "%s is no longer in tap %s — not pruned: %s" % (label, tap, why)
 
