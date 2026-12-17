@@ -178,6 +178,118 @@ class TestSymbolLanguageAliases:
             assert rag.tokenize(surface) == [replacement], surface
 
 
+#: The alias pattern as imported, before any test swaps it for a spy.
+_REAL_ALIAS_RE = rag._ALIAS_RE
+
+
+def _tokenize_by_split(text):
+    """`tokenize` as it was before its fast path, verbatim: the reference.
+
+    The alias pass over every text, then a split on the separators and a
+    Python filter for length and stopwords. The fast path must return exactly
+    this list — same tokens, same order, same repeats — or every index built
+    with it ranks differently from the one before.
+    """
+    lowered = _REAL_ALIAS_RE.sub(
+        lambda m: " %s " % rag.SYMBOL_ALIASES[m.group(0)], rag.fold_text(text))
+    return [t for t in re.split(r"[^a-z0-9]+", lowered)
+            if len(t) >= 2 and t not in rag._STOPWORDS]
+
+
+class _AliasSpy:
+    """Stands in for `rag._ALIAS_RE` and records the texts it was run over."""
+
+    def __init__(self):
+        self.seen = []
+
+    def sub(self, repl, text):
+        self.seen.append(text)
+        return _REAL_ALIAS_RE.sub(repl, text)
+
+
+class TestTokenizeFastPath:
+    """The index-time tokenizer skips work that cannot change its answer.
+
+    A full build tokenizes every document of every tap (52,023 texts, 421 MB
+    on a 471-tap install), and the alias pass ran over all of them although
+    only 3,614 hold a surface it could rewrite. These pin that the skip is
+    safe — the guard covers every alias — and that the result is the old
+    tokenizer's, token for token.
+    """
+
+    def test_every_alias_contains_a_guard(self):
+        """Adding an alias no guard covers would skip it on every document."""
+        for surface in rag.SYMBOL_ALIASES:
+            assert any(g in surface for g in rag._ALIAS_GUARDS), surface
+
+    def test_every_guard_is_one_a_folded_text_can_hold(self):
+        # The guard is tested against `fold_text` output, which is lower case.
+        for guard in rag._ALIAS_GUARDS:
+            assert guard == rag.fold_text(guard), guard
+
+    def test_text_with_no_guard_skips_the_alias_pass(self, monkeypatch):
+        spy = _AliasSpy()
+        monkeypatch.setattr(rag, "_ALIAS_RE", spy)
+        # `#` alone is not a guard: nearly every Markdown body has a heading.
+        assert rag.tokenize("# Heading\n\nC and F sharp, c + + and f #") == [
+            "heading", "sharp"]
+        assert spy.seen == []
+
+    @pytest.mark.parametrize(("text", "folded"), [
+        ("Write C++ here", "write c++ here"),
+        ("C# or F#", "c# or f#"),
+        ("f#", "f#"),
+        ("Objective-C", "objective-c"),
+        # the guard reads the folded text: full-width forms fold to `c++`
+        ("\uff23\uff0b\uff0b", "c++"),
+    ])
+    def test_text_with_a_guard_runs_the_alias_pass(self, monkeypatch, text,
+                                                   folded):
+        spy = _AliasSpy()
+        monkeypatch.setattr(rag, "_ALIAS_RE", spy)
+        rag.tokenize(text)
+        assert spy.seen == [folded]
+
+    def test_a_guard_alone_still_tokenizes_as_before(self):
+        # A guard is a reason to look, not a match: `objectives` holds one.
+        assert rag.tokenize("objectives c#5 basic++") == ["objectives",
+                                                         "basic"]
+
+    @pytest.mark.parametrize("text", [
+        "", " ", "\n\n", "a", "ab", "a b c", "the and of", "a an the",
+        "The Quick brown fox", "  leading and trailing  ", "--x--yy--",
+        "snake_case_name", "CamelCaseWord", "x86_64 arm64", "v1.2.3",
+        "1 22 333", "#heading\n## Sub heading", "the c++ is", "to c# from",
+        "C++", "c++", "C++ testing", "basic++", "notc++", "c++11", "(c++)",
+        "c ++", "c+ +", "C#", "c#5", "C#/F#", "f#", "F# and C# and c++",
+        "c#-sharp", "x c#", "#c#", "c##", "c#c#", "Objective-C",
+        "objective c", "objective  c", "objectivec", "objectives",
+        "subjective-c", "Objective-C++", "OBJECTIVE-C", "objective-c-x",
+        "objective\u2010c", "i++ for (i = 0; i < n; i++)",
+        "r\u00e9sum\u00e9", "re\u0301sume\u0301", "\u0130stanbul",
+        "\ufb01le \ufb02ow", "\uff21\uff22\uff23 \uff43\uff0b\uff0b",
+        "\uff23\uff03", "\u2121 \u2102++", "\u4ee3\u7801\u5ba1\u67e5 c++",
+        "na\u00efve d\u00e9j\u00e0 vu", "Stra\u00dfe", "\u01c5", "f#\u0301",
+        "c\u0301++", "C\u0327++ and c\u0301#",
+        "## Using C++ with Objective-C\n\nSee the F# docs, or c# 12.",
+    ])
+    def test_matches_the_split_tokenizer(self, text):
+        assert rag.tokenize(text) == _tokenize_by_split(text)
+
+    def test_matches_the_split_tokenizer_on_generated_text(self):
+        """Seeded random strings over the characters every branch turns on:
+        guard letters, `+`/`#`/`-`, digits, separators, accents that fold
+        away and one that folds to two letters."""
+        import random
+        rng = random.Random(1789)  # noqa: S311  seeded test data, not a secret
+        alphabet = ("abcfjeoitv" "ABCFJOTV" "+#-_ ." "019"
+                    "\u00e9\u0301\u0130\u00df\uff0b\uff03\n")
+        for _ in range(3000):
+            text = "".join(rng.choice(alphabet)
+                           for _ in range(rng.randrange(0, 40)))
+            assert rag.tokenize(text) == _tokenize_by_split(text), text
+
+
 class TestOnlyBm25Tokenizes:
     """The notice must not fire on a machine whose vectors saw the query.
 

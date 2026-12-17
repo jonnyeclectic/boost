@@ -165,6 +165,21 @@ _ALIAS_RE = re.compile(
     % "|".join(re.escape(k)
                for k in sorted(SYMBOL_ALIASES, key=len, reverse=True)))
 
+#: Every :data:`SYMBOL_ALIASES` surface contains one of these, so a folded
+#: text holding none of them is one :data:`_ALIAS_RE` cannot change, and
+#: :func:`tokenize` skips the pass. The regex ran over every document of
+#: every tap, and on a 471-tap install only 3,614 of 52,023 texts held a
+#: surface it could rewrite; `#` alone would not do, since 49,742 Markdown
+#: bodies have a heading. A substring test runs in C. A new alias needs its
+#: guard here, and `tests/unit/test_rag.py` fails until it has one.
+_ALIAS_GUARDS = ("c#", "f#", "c++", "objective")
+
+#: A run of two or more token characters. Greedy, so each match is a whole
+#: run, which is exactly what splitting on ``[^a-z0-9]+`` and dropping the
+#: 1-character pieces kept, in the same order, without building the pieces
+#: the filter threw away.
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+
 
 #: The combining-mark blocks `fold_text` strips after NFKD. A range class
 #: rather than a per-character ``unicodedata.combining`` test because this runs
@@ -205,10 +220,11 @@ def tokenize(text: str) -> list[str]:
     That is the same false positive prose already gives BM25, and the eval
     gate is what says whether it costs anything measurable.
     """
-    lowered = _ALIAS_RE.sub(lambda m: " %s " % SYMBOL_ALIASES[m.group(0)],
-                            fold_text(text))
-    return [t for t in re.split(r"[^a-z0-9]+", lowered)
-            if len(t) >= 2 and t not in _STOPWORDS]
+    lowered = fold_text(text)
+    if any(g in lowered for g in _ALIAS_GUARDS):
+        lowered = _ALIAS_RE.sub(
+            lambda m: " %s " % SYMBOL_ALIASES[m.group(0)], lowered)
+    return [t for t in _TOKEN_RE.findall(lowered) if t not in _STOPWORDS]
 
 
 def dropped_terms(text: str) -> list[str]:
