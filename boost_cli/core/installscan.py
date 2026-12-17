@@ -20,6 +20,9 @@ folds them into its reply text.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -177,3 +180,94 @@ def as_lines(reports: list[Report]) -> list[str]:
         lines.append(rep.headline)
         lines.extend("  " + d for d in rep.details)
     return lines
+
+
+# --- `boost audit`: one item, every copy an agent loads --------------------
+#
+# A project skill is a real directory per agent; a rule or workflow is written
+# once per agent (a CLAUDE.md/GEMINI.md block, a Cursor or Windsurf file, a
+# rendered command, a workflow's skill copy). Audit read the first copy and
+# stopped, so a payload added to any other one passed while `verify` called the
+# item modified. Every copy is scanned now; the merge below is what keeps a
+# clean install's report exactly what one copy printed.
+
+#: The digest of a materialized copy holding exactly what boost writes for its
+#: row from the installed source (``store.installed_row_texts``). A rule's
+#: CLAUDE.md block and its Cursor file are different text from one source, as
+#: is a Gemini TOML command, so comparing their own hashes would call a clean
+#: install two texts; collapsing the renderings of one source is what lets the
+#: first stand for all of them. Only that source: a copy an update did not
+#: write still matches its own row's old hash, and is scanned as itself.
+AS_INSTALLED = "as-installed"
+
+
+class Hit(NamedTuple):
+    """One audit finding in one copy of an installed item."""
+    severity: str
+    label: str
+    part: str       # file within the copy (a skill's SKILL.md), "" for one file
+    line: int
+    snippet: str
+
+
+class Copy(NamedTuple):
+    """One copy of an installed item, and what the audit found in it.
+
+    ``digest`` is equal for copies holding the same content. ``plain`` names
+    the copy's file when every copy agrees (``""`` for a skill directory,
+    ``"rule CLAUDE.md"``); ``located`` names which copy it is, for when they
+    do not (``".cursor/skills/x/"``, ``"rule ~/.gemini/GEMINI.md"``).
+    """
+    digest: str
+    plain: str
+    located: str
+    hits: Sequence[Hit]
+
+
+def files_digest(parts: Sequence[tuple[str, str]]) -> str:
+    """A sha256 over ``(relative path, text)`` pairs, in order, unambiguous."""
+    blob = json.dumps([list(p) for p in parts])
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def materialized_digest(text: str, expected: str | None) -> str:
+    """A materialized copy's digest: :data:`AS_INSTALLED` when ``text`` is
+    ``expected``, what boost writes for its row from the installed source,
+    else the text's own sha256. ``expected`` is None when that source is gone:
+    nothing then vouches for a copy, so each is read as its own text."""
+    if expected is not None and text == expected:
+        return AS_INSTALLED
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def merge_copies(copies: Sequence[Copy]) -> list[dict]:
+    """One item's audit findings over every copy an agent loads.
+
+    A copy whose digest was already seen is skipped, so identical copies are
+    one scan. When the rest all report the same findings — by severity, label,
+    file part and snippet, not line — the first copy's are returned as one
+    copy's always were. When they differ, each finding is reported once, at
+    the first copy that has it, and every file is named by its copy.
+    """
+    distinct: list[Copy] = []
+    seen: set[str] = set()
+    for c in copies:
+        if c.digest not in seen:
+            seen.add(c.digest)
+            distinct.append(c)
+    keysets = [{_hit_key(h) for h in c.hits} for c in distinct]
+    agree = all(k == keysets[0] for k in keysets)
+    found: list[dict] = []
+    reported: set[tuple[str, str, str, str]] = set()
+    for c in distinct:   # copies that agree add nothing after the first
+        found.extend({"severity": h.severity, "label": h.label,
+                      "file": "%s%s:%d" % (c.plain if agree else c.located,
+                                           h.part, h.line),
+                      "snippet": h.snippet}
+                     for h in c.hits if _hit_key(h) not in reported)
+        reported |= {_hit_key(h) for h in c.hits}
+    return found
+
+
+def _hit_key(h: Hit) -> tuple[str, str, str, str]:
+    return (h.part, h.severity, h.label, h.snippet)

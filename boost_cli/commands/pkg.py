@@ -1851,6 +1851,11 @@ def cmd_sync(argv: list[str]) -> int:
             out.heading("unclaimed project skill dirs (%d)" % len(pplan["orphaned"]))
             for item in pplan["orphaned"]:
                 out.info(_tilde(item))
+        # Worded as one pass, since the run records them one by one and
+        # `max_skills` weighs each against the ones before it.
+        adoptions = dict(zip(plan["adoptable_store"],
+                             store.adoption_previews(plan["adoptable_store"]),
+                             strict=True))
         for key, label in _PLAN_LABELS:
             if not plan[key]:
                 continue
@@ -1889,7 +1894,7 @@ def cmd_sync(argv: list[str]) -> int:
                 elif key == "adoptable_store":
                     # The same per-skill line `heal --dry-run` prints: which
                     # agents the record keeps it to, and which it links.
-                    out.info(store.adoption_preview(item), wrap=True)
+                    out.info(adoptions[item], wrap=True)
                 elif key == "plugin_duplicates":
                     name, plugin_id, _path, how = item
                     out.info("%s — plugin %s (%s)" % (name, plugin_id, how))
@@ -2020,6 +2025,14 @@ def cmd_sync(argv: list[str]) -> int:
         return rc
     for a in actions:
         (out.warn if store.is_unrepaired(a) else out.ok)(a)
+    # A skill added by hand that sync just recorded is linked into every
+    # agent its scope takes in, so it gets the scans `boost install` prints:
+    # following doctor's remedy linked one in silence that `audit` called HIGH.
+    for name in plan["adoptable_store"]:
+        if lockfile.get_skill(name) is not None:
+            res = store.InstallResult(name=name, dest=store.skill_store_dir(name))
+            _warn_injection(res)
+            _warn_secrets(res)
     for line in kept:
         out.warn(line, wrap=True)
     if lock_bad:

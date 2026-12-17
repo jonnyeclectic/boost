@@ -1238,6 +1238,112 @@ class TestDryRunAsksThePolicy:
         boost("bundle", "install", bf, expect=1)
 
 
+NET_REFUSAL = ("policy blocks installing x: declares the 'network' "
+               "capability, denied by policy")
+
+
+class TestCapabilityRefusal:
+    """`install --dry-run` asked only the install policy, which has no
+    capability check, so it promised what `denied_capabilities` then
+    refused; `bundle install --dry-run` and `install <tap>` did the same."""
+
+    @pytest.fixture()
+    def tap(self, sandbox, monkeypatch):
+        fx = registry.Tap("fx", "u")
+
+        def get(name):
+            if name != "fx":
+                raise BoostError("no such tap: %s" % name)
+            return fx
+        monkeypatch.setattr(registry, "get", get)
+        return fx
+
+    @staticmethod
+    def _deny(**extra):
+        from boost_cli.core import policy
+        policy.save({**policy.load(), "denied_capabilities": ["network"],
+                     **extra})
+
+    @staticmethod
+    def _write(path, caps="net"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\nname: x\ncapabilities: [%s]\n---\n\nBody.\n"
+                        % caps, encoding="utf-8")
+        return path
+
+    def test_a_declared_denied_capability_is_refused(self, tap, tmp_path):
+        self._deny()
+        self._write(tap.path / "skills/x/SKILL.md")
+        skill = {"name": "x", "tap": "fx", "skill_md": "skills/x/SKILL.md"}
+        assert store.capability_refusal(skill) == NET_REFUSAL
+        assert store.install_policy_refusal(skill) == NET_REFUSAL
+        assert store.install_policy_refusal(
+            skill, scope="project", base=tmp_path) == NET_REFUSAL
+        self._write(tap.path / "rules/x.mdc")
+        rule = {"name": "x", "tap": "fx", "kind": "rule",
+                "skill_md": "rules/x.mdc"}
+        assert store.install_policy_refusal(rule) == NET_REFUSAL
+
+    def test_a_capability_not_denied_is_no_refusal(self, tap):
+        self._write(tap.path / "skills/x/SKILL.md")
+        skill = {"name": "x", "tap": "fx", "skill_md": "skills/x/SKILL.md"}
+        assert store.capability_refusal(skill) is None
+        self._deny()
+        self._write(tap.path / "skills/x/SKILL.md", caps="filesystem")
+        assert store.capability_refusal(skill) is None
+
+    def test_an_item_with_nothing_to_read_is_left_to_the_run(self, tap):
+        # No clone yet (a catalog-imported tap), no such tap, no file: the
+        # preview must not clone or fetch to find out, so it says nothing.
+        self._deny()
+        assert store.capability_refusal(
+            {"name": "x", "tap": "fx", "skill_md": "skills/x/SKILL.md"}) is None
+        assert store.capability_refusal(
+            {"name": "x", "tap": "gone", "skill_md": "skills/x/SKILL.md"}) is None
+        tap.path.mkdir(parents=True)
+        assert store.capability_refusal({"name": "x", "tap": "fx"}) is None
+        assert not (tap.path / ".git").exists()
+
+    def test_a_file_linking_out_of_the_clone_is_not_read(self, tap, tmp_path):
+        self._deny()
+        outside = self._write(tmp_path / "outside.md")
+        link = tap.path / "skills/x/SKILL.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside)
+        assert store.capability_refusal(
+            {"name": "x", "tap": "fx", "skill_md": "skills/x/SKILL.md"}) is None
+
+    def test_boost_s_own_items_are_read_from_the_wheel(self, sandbox,
+                                                      monkeypatch, tmp_path):
+        from boost_cli.core import builtin
+        self._deny()
+        shipped = self._write(tmp_path / "wheel" / "SKILL.md")
+        monkeypatch.setattr(
+            builtin, "wheel_source",
+            lambda tap, rel: shipped if (tap, rel) == (
+                "boost/builtin", "skills/x/SKILL.md") else None)
+        assert store.capability_refusal(
+            {"name": "x", "tap": "boost/builtin",
+             "skill_md": "skills/x/SKILL.md"}) == NET_REFUSAL
+
+    def test_the_install_policy_is_reported_first(self, tap):
+        self._deny(blocked_skills=["x"])
+        self._write(tap.path / "skills/x/SKILL.md")
+        assert store.install_policy_refusal(
+            {"name": "x", "tap": "fx", "skill_md": "skills/x/SKILL.md"}) == (
+            "policy blocks installing x: skill 'x' is on the blocklist")
+
+    def test_the_run_raises_the_same_words_and_keeps_its_hint(self, tap):
+        self._deny()
+        md = self._write(tap.path / "skills/x/SKILL.md")
+        with pytest.raises(BoostError) as exc:
+            store._enforce_capability_policy("x", md)
+        assert exc.value.message == NET_REFUSAL
+        assert exc.value.hint == ("relax it with `boost policy` "
+                                  "(denied_capabilities), or install a skill "
+                                  "that needs less")
+
+
 class TestPolicyRefusal:
     def test_allowed_is_none(self, sandbox):
         assert store.policy_refusal({"name": "x", "tap": "t"}, {}) is None

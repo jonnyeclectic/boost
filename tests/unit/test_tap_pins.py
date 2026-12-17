@@ -48,6 +48,8 @@ def fake_clone(monkeypatch):
     monkeypatch.setattr(gitutil, "checkout_commit", checkout)
     monkeypatch.setattr(gitutil, "pull", pull)
     monkeypatch.setattr(policy, "check_tap_signing", lambda path: [])
+    monkeypatch.setattr(policy, "tap_signing_verdict",
+                        lambda path, **_kw: ([], None))
     return state
 
 

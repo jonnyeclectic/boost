@@ -461,8 +461,17 @@ def _load():
             str(root / "onnx/model.onnx"), opts,
             providers=["CPUExecutionProvider"])
         tok = tokenizers.Tokenizer.from_file(str(root / "tokenizer.json"))
-        tok.enable_truncation(max_length=MAX_TOKENS)
-        tok.enable_padding()
+        if hasattr(tok, "enable_truncation"):        # tokenizers < 1.0
+            tok.enable_truncation(max_length=MAX_TOKENS)
+            tok.enable_padding()
+        else:
+            # tokenizers 1.0 dropped the enable_* setters and
+            # Tokenizer.encode_batch: options are values set on the
+            # tokenizer, and only the compiled tokenizer built from it
+            # encodes. Same options, same ids: verified on the pinned weights.
+            tok.truncation = tokenizers.Truncation(max_length=MAX_TOKENS)
+            tok.padding = tokenizers.Padding()
+            tok = tok.compile()
     except Exception as exc:      # a broken model degrades, never raises
         _note_failure("load", _describe(exc))
         return False

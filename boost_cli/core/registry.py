@@ -27,6 +27,7 @@ from . import (
     paths,
     policy,
     projectlock,
+    provenance,
     scopes,
     util,
 )
@@ -951,10 +952,10 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
             # mismatch whose cause is three steps back.
             util.rmtree(tap.path)
             raise
-    problems = policy.check_tap_signing(tap.path)
+    problems, result = policy.tap_signing_verdict(tap.path)
     if problems:
         util.rmtree(tap.path)  # leave no half-added tap behind
-        raise _signing_refused(name, problems)
+        raise _signing_refused(name, problems, result=result, tapped=False)
     row = _row(name, url, curated, by_user=curated)
     if at:
         row["pin"] = at
@@ -970,31 +971,58 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
 POLICY_REFUSAL = "failed provenance policy"
 
 
-def _signing_hint() -> str:
-    """What repairs a provenance refusal.
+def _signing_hint(name: str, result: provenance.Result | None,
+                  kept: str = "", tapped: bool = True) -> str:
+    """What repairs a provenance refusal of tap ``name``.
 
     An unreadable policy.json refuses every tap; trusting a key or relaxing
-    signing would not repair it, so say what would.
+    signing would not repair it, so say what would. Otherwise the repair
+    follows the status ``result`` carries, because `boost trust add` answers
+    only an unknown signer:
+
+    * UNSIGNED — no signature for any key to verify. Ask for one, drop the
+      tap, or accept unsigned taps; ``boost untap`` only while ``tapped``
+      (a refused first tap recorded nothing to remove).
+    * INVALID — the alarm this check exists for (a trusted key's signature
+      that fails, or a malformed one), so no suggestion to switch it off:
+      where the clone was left (``kept``) and who to tell.
+    * UNTRUSTED, or anything else — trust the signer's key, or relax.
     """
     if policy.unreadable_violation("tap"):
         return ("repair policy.json first — `boost policy` names each "
                 "unreadable value")
+    status = result.status if result is not None else None
+    if status == provenance.UNSIGNED:
+        untap = ("remove it with `boost untap %s`, " % util.shell_arg(name)
+                 if tapped else "")
+        return ("this tap publishes no signature, so no key you trust can "
+                "verify it — ask its publisher to sign it, %sor accept "
+                "unsigned taps with `boost policy set require_signed_taps "
+                "false`" % untap)
+    if status == provenance.INVALID:
+        where = ("the clone stays on %s" % kept[:7] if kept
+                 else "nothing was kept")
+        return ("this commit's signature fails to verify, so it may have "
+                "been tampered with — %s; tell the tap's publisher" % where)
     return ("add its key with `boost trust add <name> <key>`, "
             "or relax `boost policy set require_signed_taps false`")
 
 
-def _signing_refused(name: str, problems: list[str],
-                     kept: str = "") -> BoostError:
+def _signing_refused(name: str, problems: list[str], kept: str = "", *,
+                     result: provenance.Result | None = None,
+                     tapped: bool = True) -> BoostError:
     """The error for a tap whose tree fails ``require_signed_taps``.
 
     ``kept`` is the commit the clone stays on when the refused tree was a
     move rather than a first clone — said, because "refused" alone leaves the
-    reader to wonder whether the tap is now broken.
+    reader to wonder whether the tap is now broken. ``result`` and ``tapped``
+    choose the hint (:func:`_signing_hint`).
     """
     msg = "tap %s %s: %s" % (name, POLICY_REFUSAL, "; ".join(problems))
     if kept:
         msg += " — kept at %s" % kept[:7]
-    return BoostError(msg, hint=_signing_hint())
+    return BoostError(msg, hint=_signing_hint(name, result, kept=kept,
+                                              tapped=tapped))
 
 
 def require_signed_clone(name: str, clone: Path) -> None:
@@ -1005,9 +1033,9 @@ def require_signed_clone(name: str, clone: Path) -> None:
     `boost compact --reclone` — so a fresh download is gated the way
     `boost tap` gates the first one.
     """
-    problems = policy.check_tap_signing(clone)
+    problems, result = policy.tap_signing_verdict(clone)
     if problems:
-        raise _signing_refused(name, problems)
+        raise _signing_refused(name, problems, result=result)
 
 
 def _signing_guard(tap: Tap):
@@ -1019,10 +1047,12 @@ def _signing_guard(tap: Tap):
     first tree only, and every update after it was taken on trust.
     """
     def verify(commit: str) -> None:
-        problems = policy.check_tap_signing(tap.path, commit=commit)
+        problems, result = policy.tap_signing_verdict(tap.path,
+                                                      commit=commit)
         if problems:
             raise _signing_refused(tap.name, problems,
-                                   kept=gitutil.head_commit(tap.path))
+                                   kept=gitutil.head_commit(tap.path),
+                                   result=result)
     return verify
 
 
@@ -1257,11 +1287,12 @@ def _reclone(tap: Tap, pin: str | None) -> None:
         # re-clone is a fresh download, so it gets the same provenance gate
         # `boost tap` applies — or a tap whose clone went missing would come
         # back from an upstream that dropped its signature.
-        problems = policy.check_tap_signing(staging)
+        problems, result = policy.tap_signing_verdict(staging)
         if problems:
             raise _signing_refused(
                 tap.name, problems,
-                kept=gitutil.head_commit(tap.path) if tap.is_cloned else "")
+                kept=gitutil.head_commit(tap.path) if tap.is_cloned else "",
+                result=result)
     except BoostError:
         with suppress(OSError):
             util.remove_path(staging)

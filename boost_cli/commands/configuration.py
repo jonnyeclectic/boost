@@ -793,9 +793,10 @@ def cmd_policy(argv) -> int:
         tap = entry.get("tap", "local")
         if policy.is_blocked(name, tap, pol["blocked_skills"]):
             violations.append((name, kind, label, "on the blocklist"))
-        if tap in pol["blocked_taps"]:
+        if policy.tap_listed(tap, pol["blocked_taps"]):
             violations.append((name, kind, label, "tap %s is blocked" % tap))
-        if pol["allowed_taps"] and tap not in pol["allowed_taps"] and tap != "local":
+        if (pol["allowed_taps"] and not policy.tap_listed(tap, pol["allowed_taps"])
+                and tap != "local"):
             violations.append((name, kind, label,
                                "tap %s is not on the allowlist" % tap))
         if pol["require_signed_taps"]:

@@ -279,6 +279,39 @@ class _FakeTokenizer:
         self.padded = True
 
 
+class _FakeTruncation:
+    def __init__(self, max_length):
+        self.max_length = max_length
+
+
+class _FakePadding:
+    pass
+
+
+class _FakeTokenizer1:
+    """tokenizers 1.0: options are values set on the tokenizer, and only the
+    compiled tokenizer it builds encodes. ``enable_*`` and ``encode_batch``
+    are gone from ``Tokenizer``, so reaching for them raises AttributeError."""
+
+    def __init__(self):
+        self.truncation = None
+        self.padding = None
+        self.compiled = None
+
+    def compile(self):
+        self.compiled = _FakeCompiled(self.truncation, self.padding)
+        return self.compiled
+
+
+class _FakeCompiled:
+    def __init__(self, truncation, padding):
+        self.truncation = truncation
+        self.padding = padding
+
+    def encode_batch(self, texts):
+        return [_FakeEncoded([101, 7, 102]) for _ in texts]
+
+
 class _FakeSession:
     """Mimics onnxruntime: declares input names and returns a hidden state."""
 
@@ -367,6 +400,9 @@ class TestLoad:
                 return _FakeSession()
 
         class Toks:
+            Truncation = _FakeTruncation
+            Padding = _FakePadding
+
             class Tokenizer:
                 @staticmethod
                 def from_file(_p):
@@ -397,6 +433,31 @@ class TestLoad:
         localembed._load()
         assert tok.truncation == 512      # literal: see TestPinnedConstants
         assert tok.padded is True
+
+    def test_tokenizers_1_0_is_configured_then_compiled(self, monkeypatch):
+        # tokenizers 1.0 (2026-12-15) dropped enable_truncation, enable_padding
+        # and Tokenizer.encode_batch. Calling them failed the load, and every
+        # fresh `[rag]` install lost local embeddings with no error shown.
+        tok = _FakeTokenizer1()
+        ort, toks, _made = self._fake_modules(tok)
+        monkeypatch.setattr(localembed, "_deps", lambda: (ort, toks))
+        monkeypatch.setattr(localembed, "ensure_model",
+                            lambda: localembed.model_dir())
+        assert localembed._load() is True
+        assert localembed._tokenizer is tok.compiled
+        assert tok.compiled.truncation.max_length == 512   # see TestPinnedConstants
+        assert isinstance(tok.compiled.padding, _FakePadding)
+
+    def test_tokenizers_1_0_encodes_through_the_compiled_tokenizer(self, monkeypatch):
+        tok = _FakeTokenizer1()
+        ort, toks, _made = self._fake_modules(tok)
+        monkeypatch.setattr(localembed, "_deps", lambda: (ort, toks))
+        monkeypatch.setattr(localembed, "_as_i64", lambda rows: rows)
+        monkeypatch.setattr(localembed, "ensure_model",
+                            lambda: localembed.model_dir())
+        out = localembed.encode(["a", "b"])
+        assert out is not None
+        assert len(out) == 2
 
     def test_a_missing_model_stops_the_load(self, monkeypatch):
         ort, toks, _made = self._fake_modules(_FakeTokenizer())

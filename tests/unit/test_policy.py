@@ -786,3 +786,120 @@ class TestCheckSource:
         assert policy.check_tap_signing(tmp_path) == [
             "tap is unsigned (no .boost/tap.manifest.minisig), and policy "
             "requires a trusted signature"]
+
+
+CAPABILITY_LIST = ("a comma-separated list of network, shell or filesystem "
+                   "(aliases such as net, bash and fs fold to them)")
+
+
+class TestListValuesAreStoredAsEnforcementReadsThem:
+    """`policy set` stored list entries enforcement could never match with a
+    check mark: `denied_capabilities net,bash` let a skill declaring
+    `[net, bash]` install, and `blocked_taps <its URL>` blocked nothing."""
+
+    @pytest.mark.parametrize("raw, want", [
+        ("net,bash", ["network", "shell"]),
+        ("network,net", ["network"]),
+        (" Shell , FS ", ["shell", "filesystem"]),
+        ('["http", "files"]', ["network", "filesystem"]),
+        ("filesystem,network,shell", ["filesystem", "network", "shell"]),
+        ("", []),
+    ])
+    def test_capability_aliases_fold_to_the_names_enforced(self, sandbox,
+                                                           raw, want):
+        assert policy.parse_value("denied_capabilities", raw) == want
+
+    @pytest.mark.parametrize("raw", ["netwrok", "network,netwrok", '[1]',
+                                     '["network", null]', '[""]'])
+    def test_a_capability_outside_the_vocabulary_is_refused(self, sandbox,
+                                                            raw):
+        with pytest.raises(typedvalue.ValueTypeError) as e:
+            policy.parse_value("denied_capabilities", raw)
+        assert e.value.key == "denied_capabilities"
+        assert e.value.raw == raw
+        assert e.value.spec == typedvalue.LIST
+        assert e.value.expected == CAPABILITY_LIST
+
+    @pytest.mark.parametrize("key", ["blocked_skills", "blocked_taps",
+                                     "allowed_taps"])
+    @pytest.mark.parametrize("raw", ["[1,2]", '["a", null]', '[["a"]]',
+                                     '[true]'])
+    def test_a_name_list_holds_only_strings(self, sandbox, key, raw):
+        with pytest.raises(typedvalue.ValueTypeError) as e:
+            policy.parse_value(key, raw)
+        assert e.value.key == key
+        assert e.value.raw == raw
+        assert e.value.spec == typedvalue.LIST
+        assert e.value.expected == ("a comma-separated list of names, or a "
+                                    "JSON array of strings")
+
+    def test_skill_names_are_stored_as_typed(self, sandbox):
+        assert policy.parse_value(
+            "blocked_skills", '["Fx:Cowboy-Coding", "a.git", "https://x/y"]'
+        ) == ["Fx:Cowboy-Coding", "a.git", "https://x/y"]
+
+    @pytest.mark.parametrize("key", ["blocked_taps", "allowed_taps"])
+    @pytest.mark.parametrize("raw, want", [
+        ("https://github.com/anthropics/skills", ["anthropics/skills"]),
+        ("https://github.com/anthropics/skills.git/", ["anthropics/skills"]),
+        ("git@github.com:anthropics/skills.git", ["anthropics/skills"]),
+        ("anthropics/skills.git", ["anthropics/skills"]),
+        ("anthropics/skills/", ["anthropics/skills"]),
+        ("anthropics/skills.git/", ["anthropics/skills"]),
+        ("K-Dense-AI/Skills", ["K-Dense-AI/Skills"]),
+        ("skill-shelf", ["skill-shelf"]),
+        ("fx.git", ["fx"]),
+        ('[" a/b.git ", "https://github.com/c/d"]', ["a/b", "c/d"]),
+        ("foo/my.github.io", ["foo/my.github.io"]),
+        ("https://", ["https://"]),
+        (".git", [".git"]),
+    ])
+    def test_a_tap_entry_is_the_name_boost_tap_gives_it(self, sandbox, key,
+                                                       raw, want):
+        assert policy.parse_value(key, raw) == want
+
+
+class TestTapListsMatchWhateverTheCase:
+    """Install resolves `Anthropics/Skills` to tap `anthropics/skills`, and the
+    blocklist compared exact strings, so it blocked nothing typed that way."""
+
+    @pytest.mark.parametrize("tap, entries, want", [
+        ("foo/bar", ["foo/bar"], True),
+        ("Foo/Bar", ["foo/bar"], True),
+        ("foo/bar", ["FOO/BAR"], True),
+        ("foo/bar", ["x", "Foo/Bar"], True),
+        ("foo/bar", ["foo/baz"], False),
+        ("foo/bar", ["foo"], False),
+        ("foo/bar", [], False),
+        ("1", [1], True),
+        (None, ["None", "x"], False),
+        (None, [""], True),
+        # `boost tap a/b.git` keeps the suffix in the name, and `policy set`
+        # drops it from an entry: github.com/a/b.git is github.com/a/b.
+        ("a/b.git", ["a/b"], True),
+        ("A/B.git", ["a/b"], True),
+        ("a/b", ["a/b.git"], True),
+        ("a/b.gitx", ["a/b"], False),
+        ("a/bgit", ["a/b"], False),
+    ])
+    def test_tap_listed(self, tap, entries, want):
+        assert policy.tap_listed(tap, entries) is want
+
+    def test_a_blocked_tap_entry_of_another_case_blocks(self, sandbox):
+        set_policy(blocked_taps=["ACME/Skills"])
+        assert policy.check_install(GOOD_ENTRY, 0) == [
+            "tap 'acme/skills' is blocked"]
+
+    def test_an_allowed_tap_entry_of_another_case_allows(self, sandbox):
+        set_policy(allowed_taps=["ACME/Skills"])
+        assert policy.check_install(GOOD_ENTRY, 0) == []
+        set_policy(allowed_taps=["acme/other"])
+        assert policy.check_install(GOOD_ENTRY, 0) == [
+            "tap 'acme/skills' is not on the allowlist"]
+
+    def test_a_source_is_matched_whatever_the_case(self, sandbox):
+        pol = set_policy(blocked_taps=["Evil/Repo"], allowed_taps=["GOV/x"])
+        assert policy.source_violations("evil/repo", pol) == [
+            "source 'evil/repo' is blocked",
+            "source 'evil/repo' is not on the allowlist"]
+        assert policy.source_violations("gov/X", pol) == []

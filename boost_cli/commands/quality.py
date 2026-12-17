@@ -495,7 +495,11 @@ def _decay_rows(cwd: Path) -> list[dict]:
 
     Both scopes: a skill installed ``--local`` is read from the repo's copy
     and judged like any other, with ``scope`` saying which install a row is
-    (a name in both scopes is two rows)."""
+    (a name in both scopes is two rows).
+
+    A quarantined skill is no row: decay's remedy is `boost quarantine`, and
+    naming one that already has it sent the user to a command that answers
+    "already quarantined", while decay and health counted it as a candidate."""
     kws = _stack_keywords(cwd)
     last_by: dict = {}
     for e in journal.events():
@@ -505,6 +509,8 @@ def _decay_rows(cwd: Path) -> list[dict]:
     cutoff = datetime.now(UTC) - timedelta(days=30)
     rows = []
     for row in _iter_installed_rows():
+        if row.entry.get("quarantined"):
+            continue
         name = row.name
         meta, _ = _read_skill(row_dir(row))
         toks = {_norm_token(t) for t in re.split(r"[-_/\s]+", name)}
@@ -2250,6 +2256,10 @@ def cmd_fingerprint(argv):
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
 
+    # A missing or corrupt lock reads as an empty one, so the digest came out
+    # as a real measurement of an install with nothing in it. `health` keeps
+    # its own `lock` row and still calls `_fingerprint` directly.
+    _require_lock_integrity()
     digest, comps, incomplete = _fingerprint()
     if args.json:
         print(json.dumps({"fingerprint": digest, "short": digest[:16],
@@ -2344,8 +2354,15 @@ def cmd_decay(argv):
         print(json.dumps({"skills": rows}))
         return 0
     if not rows:
-        print(out.empty_state("no skills installed",
-                              hint="boost install <skill> to start"))
+        # Quarantined skills are no rows, so an install holding only those
+        # is not an empty one.
+        if _iter_installed_rows():
+            print(out.empty_state(
+                "no active skills — every installed skill is quarantined",
+                hint="see them with `boost quarantine --list`"))
+        else:
+            print(out.empty_state("no skills installed",
+                                  hint="boost install <skill> to start"))
         return 0
     rel_role = {"none": "danger", "low": "warn", "ok": "success"}
     verdicts = {"decay": out.role("decay candidate", "danger"),
@@ -2879,16 +2896,17 @@ def cmd_conflict(argv):
             "contradictory:\n%s\nWhich numbered pairs are genuine "
             "contradictions? Reply with the numbers only, comma-separated, "
             "or 'none'." % listing, max_tokens=100)
-        if reply:
-            confirmed = {int(x) for x in re.findall(r"\d+", reply)}
+        confirmed = ai.pair_verdict(reply, len(heuristic))
+        if confirmed is not None:
             for i, p in enumerate(heuristic, 1):
                 if i in confirmed:
                     p["kind"] = "ai-confirmed"
         elif not args.json:
-            # The backend was available but the call itself produced nothing —
+            # The backend was available but the call produced nothing, or a
+            # reply that is not "none" or a list of listed pair numbers —
             # distinct from "no backend at all", so it gets the same
             # attributed note rather than leaving the pairs silently
-            # unconfirmed.
+            # unconfirmed as if the AI had judged them.
             out.warn(ai.fallback_note(), wrap=True)
     elif heuristic and not args.json:
         out.warn(ai.fallback_note(), wrap=True)
@@ -3008,8 +3026,8 @@ def cmd_health(argv):
     installed = by_kind.get("skill", [])
     # The skills line counts what `boost list` shows, the current project's
     # `--local` installs included; the rows below stay user-scope.
-    skill_items = installed.copy() + [
-        (n, e) for n, e in integrity.project_skills()[1].items()]
+    pbase, pskills = integrity.project_skills()
+    skill_items = installed.copy() + list(pskills.items())
     taps = registry.list_taps()
     cloned = [t for t in taps if t.is_cloned]
 
@@ -3106,7 +3124,14 @@ def cmd_health(argv):
     # the store dir is gone, the source is gone, no agent was ever written,
     # or the repo a `--local` row was installed into has been deleted. Leaving `unreachable` out would be the bug this status was
     # added for, wearing a new word.
+    # A project skill with an agent's copy gone is the same loss at project
+    # scope, and doctor counts it: the drift row stays the user lock's, so
+    # it is asked here. Not `project_status`, which ranks an edit above a
+    # deleted sibling and read "modified" over it.
+    project_gone = any(integrity.project_missing_rows(e, pbase)
+                       for e in pskills.values())
     attention = (not lock["ok"] or bool(broken) or not coverage_ok
+                 or project_gone
                  or drift_counts.get("store-missing", 0) > 0
                  or drift_counts.get("source-missing", 0) > 0
                  or drift_counts.get("unreachable", 0) > 0
@@ -3142,6 +3167,19 @@ def _tap_provenance_rows():
     return [(tap.name, provenance.verify_dir(tap.path))
             for tap in sorted(registry.list_taps(), key=lambda t: t.name)
             if tap.is_cloned]
+
+
+def _warn_unreadable_store() -> bool:
+    """Say once, on stderr, that the key store cannot be read; True if so.
+
+    Every answer `list`, `verify` and `remove` give comes from that store,
+    and a damaged one reads as empty — "none", "untrusted", "no trusted key
+    named" — with nothing saying why. stderr, so `--json` stays parseable.
+    """
+    err = provenance.store_error()
+    if err is not None:
+        out.warn(err, stream=sys.stderr, wrap=True)
+    return err is not None
 
 
 def cmd_trust(argv) -> int:
@@ -3209,7 +3247,13 @@ def cmd_trust(argv) -> int:
         if not args.name:
             p.error("trust remove requires a NAME",
                     hint="see the names with `boost trust list`")
+        unreadable = _warn_unreadable_store()
         if not provenance.remove_trusted_key(args.name):
+            if unreadable:
+                # The key may well be in there; "no trusted key named" would
+                # send the user looking for a typo.
+                raise BoostError("cannot read the trusted-key store, so key "
+                                 "%r was not removed" % args.name)
             raise BoostError("no trusted key named %r" % args.name)
         journal.log("trust", args.name, op="remove-key")
         if args.json:
@@ -3219,6 +3263,7 @@ def cmd_trust(argv) -> int:
         return 0
 
     if args.action == "verify":
+        _warn_unreadable_store()
         if args.name:
             tap = registry.get(args.name)
             if not tap.is_cloned:
@@ -3243,6 +3288,7 @@ def cmd_trust(argv) -> int:
         return 1 if any(r.status == provenance.INVALID for _n, r in results) else 0
 
     # list
+    _warn_unreadable_store()
     keys = provenance.trusted_keys()
     taps = _tap_provenance_rows()
     if args.json:

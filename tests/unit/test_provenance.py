@@ -3,7 +3,7 @@
 """Unit tests: core/provenance.py — trusted-key store & tap verification."""
 from __future__ import annotations
 
-from boost_cli.core import paths, provenance
+from boost_cli.core import jsonstate, paths, provenance
 
 # ── trusted-key store ────────────────────────────────────────────────────
 
@@ -120,6 +120,49 @@ def test_non_list_store_reads_as_empty(sandbox):
     paths.ensure_dirs()
     paths.trusted_keys_path().write_text('{"name": "x"}', encoding="utf-8")
     assert provenance.trusted_keys() == []
+
+
+# ── store_error: an empty view is not always an empty store ─────────────
+
+def test_store_error_none_when_missing_or_readable(sandbox, signer):
+    assert provenance.store_error() is None
+    provenance.add_trusted_key("acme", signer.public_key_text())
+    assert provenance.store_error() is None
+
+
+def test_store_error_names_a_corrupt_store_and_its_repair(sandbox):
+    paths.ensure_dirs()
+    p = paths.trusted_keys_path()
+    p.write_text('[{"name": "old", "key": "k"}', encoding="utf-8")
+    # The parser's own wording sits inside `read`; boost owns the rest.
+    read = jsonstate.read_list(p)[1]
+    assert read.startswith("%s: invalid JSON (" % p)
+    assert provenance.store_error() == (
+        "%s — boost reads it as no trusted keys, so no signed tap verifies; "
+        "repair it, or re-add each key with `boost trust add <name> <key>` "
+        "(the first add moves this file aside)" % read)
+
+
+def test_store_error_names_a_non_list_store(sandbox):
+    paths.ensure_dirs()
+    p = paths.trusted_keys_path()
+    p.write_text('{"name": "x"}', encoding="utf-8")
+    assert provenance.store_error().startswith(
+        "%s: expected a JSON array, found dict — boost reads it as no "
+        "trusted keys" % p)
+
+
+def test_store_error_for_an_unreadable_store_names_that_repair(sandbox):
+    # `trust add` will not write over a file it cannot read, so "the first
+    # add moves it aside" would be false here; the repair is the read.
+    paths.ensure_dirs()
+    p = paths.trusted_keys_path()
+    p.mkdir()
+    read = jsonstate.read_list(p)[1]
+    assert isinstance(read, jsonstate.Unreadable)
+    assert provenance.store_error() == (
+        "%s — boost reads it as no trusted keys, so no signed tap verifies; "
+        "move the directory %s aside (it is not a file)" % (read, p))
 
 
 # ── verify_dir ───────────────────────────────────────────────────────────

@@ -62,6 +62,47 @@ _UNSIGNED = ("tap stap failed provenance policy: tap is unsigned (no "
              ".boost/tap.manifest.minisig), and policy requires a trusted "
              "signature")
 
+# The repair each provenance status admits. Trusting a key repairs only an
+# unknown signer: an unsigned tap has no signature for any key to verify, and
+# an invalid one is a trusted key's signature failing — the tamper alarm,
+# which relaxing the policy would silence rather than answer.
+_TRUST_HINT = ("add its key with `boost trust add <name> <key>`, or relax "
+               "`boost policy set require_signed_taps false`")
+_UNSIGNED_HINT = ("this tap publishes no signature, so no key you trust can "
+                  "verify it — ask its publisher to sign it, remove it with "
+                  "`boost untap stap`, or accept unsigned taps with "
+                  "`boost policy set require_signed_taps false`")
+_UNSIGNED_UNTAPPED_HINT = (
+    "this tap publishes no signature, so no key you trust can verify it — "
+    "ask its publisher to sign it, or accept unsigned taps with "
+    "`boost policy set require_signed_taps false`")
+_INVALID_KEPT_HINT = ("this commit's signature fails to verify, so it may "
+                      "have been tampered with — the clone stays on %s; tell "
+                      "the tap's publisher")
+_INVALID_GONE_HINT = ("this commit's signature fails to verify, so it may "
+                      "have been tampered with — nothing was kept; tell the "
+                      "tap's publisher")
+
+
+def _other_signer(signer):
+    """A second signer whose key nobody trusted."""
+    return type(signer)(seed=b"\x09" * 32,
+                        key_id=bytes.fromhex("99aabbccddeeff00"))
+
+
+def _resign(src, signer, manifest=b"boost-tap v2\n"):
+    signer.write_signed(src, manifest=manifest)
+    _git("add", "-A", cwd=src)
+    _git("commit", "-qm", "re-sign", cwd=src)
+
+
+def _tamper(src, signer):
+    """Commit a manifest edited after the trusted key signed it."""
+    signer.write_signed(src, manifest=b"boost-tap v2\n")
+    (src / provenance.SIGNED_FILE).write_bytes(b"boost-tap v2 edited\n")
+    _git("add", "-A", cwd=src)
+    _git("commit", "-qm", "tamper", cwd=src)
+
 
 class TestCheckTapSigningAtACommit:
     def test_reads_the_commit_not_the_working_tree(self, signed):
@@ -95,9 +136,7 @@ class TestUpdateRefusesAnUnsignedCommit:
         with pytest.raises(BoostError) as exc:
             registry.update("stap")
         assert exc.value.message == _UNSIGNED + " — kept at %s" % head[:7]
-        assert exc.value.hint == (
-            "add its key with `boost trust add <name> <key>`, or relax "
-            "`boost policy set require_signed_taps false`")
+        assert exc.value.hint == _UNSIGNED_HINT
         assert gitutil.head_commit(tap.path) == head
 
     def test_sweep_reports_it_as_a_policy_failure(self, signed):
@@ -126,6 +165,8 @@ class TestUpdateRefusesAnUnsignedCommit:
         with pytest.raises(BoostError) as exc:
             registry.ensure_cloned(registry.get("stap"))
         assert exc.value.message == _UNSIGNED
+        # The tap is still configured, so untapping it is a real way out.
+        assert exc.value.hint == _UNSIGNED_HINT
         assert not tap.path.exists()
         assert not tap.path.with_name("stap.boost-reclone").exists()
 
@@ -144,7 +185,7 @@ class TestUpdateRefusesAnUnsignedCommit:
         with pytest.raises(BoostError) as exc:
             registry.require_signed_clone("stap", tap.path)
         assert exc.value.message == _UNSIGNED
-        assert "boost trust add" in exc.value.hint
+        assert exc.value.hint == _UNSIGNED_HINT
 
     def test_unreadable_policy_hint_names_the_repair(self, signed):
         src, _tap, _head = signed
@@ -154,6 +195,149 @@ class TestUpdateRefusesAnUnsignedCommit:
         with pytest.raises(BoostError) as exc:
             registry.update("stap")
         assert exc.value.hint.startswith("repair policy.json first")
+
+
+class TestRefusalHintFollowsTheStatus:
+    """Each provenance status names the repair that works for it.
+
+    `boost trust add` used to be offered for all three, and it is a no-op for
+    two: an unsigned tap has no signature for a key to verify, and an invalid
+    one is already signed by a trusted key — the tamper alarm, for which
+    "relax the policy" means switching the alarm off.
+    """
+
+    def test_update_to_an_untrusted_signer_offers_the_key(self, signed,
+                                                          signer):
+        src, tap, head = signed
+        _resign(src, _other_signer(signer))
+        with pytest.raises(BoostError) as exc:
+            registry.update("stap")
+        assert "tap is signed but by no trusted key" in exc.value.message
+        assert exc.value.hint == _TRUST_HINT
+        assert gitutil.head_commit(tap.path) == head
+
+    def test_update_to_a_tampered_commit_names_the_kept_commit(self, signed,
+                                                               signer):
+        src, tap, head = signed
+        _tamper(src, signer)
+        with pytest.raises(BoostError) as exc:
+            registry.update("stap")
+        assert ("tap signature is invalid (signature by trusted key acme "
+                "does not verify — manifest modified?)") in exc.value.message
+        assert exc.value.hint == _INVALID_KEPT_HINT % head[:7]
+        assert gitutil.head_commit(tap.path) == head
+
+    def test_reclone_of_a_tampered_upstream_keeps_nothing(self, signed,
+                                                          signer):
+        src, tap, _head = signed
+        _tamper(src, signer)
+        util.rmtree(tap.path)
+        with pytest.raises(BoostError) as exc:
+            registry.ensure_cloned(registry.get("stap"))
+        assert exc.value.hint == _INVALID_GONE_HINT
+        assert not tap.path.exists()
+
+
+@pytest.fixture()
+def required(sandbox, signer):
+    """Signing required and the fixture key trusted, with no tap yet."""
+    provenance.add_trusted_key("acme", signer.public_key_text())
+    _require_signed()
+
+
+class TestFirstTapHint:
+    """`registry.add` — `boost tap`, the install auto-tap and MCP
+    `boost_install` with `tap: true` — records nothing when it refuses, so
+    `boost untap` has nothing to remove and is not offered."""
+
+    def _src(self, fixture_tap_src, tmp_path):
+        src = tmp_path / "stap"
+        shutil.copytree(fixture_tap_src, src)
+        return src
+
+    def test_unsigned(self, required, fixture_tap_src, tmp_path):
+        src = self._src(fixture_tap_src, tmp_path)
+        with pytest.raises(BoostError) as exc:
+            registry.add(str(src))
+        assert exc.value.message == _UNSIGNED
+        assert exc.value.hint == _UNSIGNED_UNTAPPED_HINT
+        assert registry.list_taps() == []
+
+    def test_untrusted(self, required, fixture_tap_src, tmp_path, signer):
+        src = self._src(fixture_tap_src, tmp_path)
+        _resign(src, _other_signer(signer))
+        with pytest.raises(BoostError) as exc:
+            registry.add(str(src))
+        assert exc.value.hint == _TRUST_HINT
+
+    def test_invalid(self, required, fixture_tap_src, tmp_path, signer):
+        src = self._src(fixture_tap_src, tmp_path)
+        _tamper(src, signer)
+        with pytest.raises(BoostError) as exc:
+            registry.add(str(src))
+        assert exc.value.hint == _INVALID_GONE_HINT
+        assert not (paths.repos_dir() / "stap").exists()
+
+
+class TestTapSigningVerdict:
+    """`policy.tap_signing_verdict`: :func:`policy.check_tap_signing`'s
+    problems plus the verification they came from, read once."""
+
+    def test_unsigned_commit(self, signed):
+        src, tap, head = signed
+        new = _unsign(src)
+        gitutil.run(["-C", str(tap.path), "fetch", "--quiet", "origin"])
+        problems, result = policy.tap_signing_verdict(tap.path, commit=new)
+        assert problems == policy.check_tap_signing(tap.path, commit=new)
+        assert len(problems) == 1
+        assert result.status == provenance.UNSIGNED
+        # The working tree is still the signed one: `commit` is what is read.
+        assert policy.tap_signing_verdict(tap.path, commit=head)[1].status \
+            == provenance.VERIFIED
+
+    def test_verified_tree(self, signed):
+        _src, tap, _head = signed
+        problems, result = policy.tap_signing_verdict(tap.path)
+        assert problems == []
+        assert (result.status, result.key_name) == (provenance.VERIFIED,
+                                                    "acme")
+
+    def test_untrusted_and_invalid(self, signed, signer):
+        src, tap, _head = signed
+        _resign(src, _other_signer(signer))
+        untrusted = gitutil.head_commit(src)
+        _tamper(src, signer)
+        invalid = gitutil.head_commit(src)
+        gitutil.run(["-C", str(tap.path), "fetch", "--quiet", "origin"])
+        assert policy.tap_signing_verdict(
+            tap.path, commit=untrusted)[1].status == provenance.UNTRUSTED
+        assert policy.tap_signing_verdict(
+            tap.path, commit=invalid)[1].status == provenance.INVALID
+
+    def test_no_result_when_signing_is_not_required(self, signed):
+        src, tap, _head = signed
+        new = _unsign(src)
+        pol = policy.load()
+        pol["require_signed_taps"] = False
+        policy.save(pol)
+        assert policy.tap_signing_verdict(tap.path, commit=new) == ([], None)
+
+    def test_no_result_when_the_policy_is_unreadable(self, signed):
+        _src, tap, _head = signed
+        paths.policy_path().write_text('{"require_signed_taps": "maybe"}',
+                                       encoding="utf-8")
+        problems, result = policy.tap_signing_verdict(tap.path)
+        assert problems == [policy.unreadable_violation("tap")]
+        assert result is None
+
+    def test_no_result_when_enforcement_is_off(self, signed, monkeypatch):
+        src, tap, _head = signed
+        new = _unsign(src)
+        from boost_cli.core import config
+        real = config.get
+        monkeypatch.setattr(config, "get", lambda key, default=None: (
+            False if key == "policy_enforce" else real(key, default)))
+        assert policy.tap_signing_verdict(tap.path, commit=new) == ([], None)
 
 
 # ── recorded items coming back: release and snapshot restore ────────────
