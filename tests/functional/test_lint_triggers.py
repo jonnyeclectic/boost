@@ -164,8 +164,8 @@ PDF_TRIGGERS = [
      "note": "description has 2 content words, fewer than 8 — say more "
              "about what it does"},
     {"kind": "selection-pushing",
-     "note": '"must use it" asks to be picked for every request — say when '
-             'it applies instead'}]
+     "note": '"must use it" can make an agent pick it for requests it does '
+             'not fit — drop those words and let a when-clause decide'}]
 LONG_TRIGGERS = [
     {"kind": "when-clause-cut",
      "note": "when-clause starts at character 1542, past the 1536 Claude "

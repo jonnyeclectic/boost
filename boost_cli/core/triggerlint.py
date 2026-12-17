@@ -16,8 +16,15 @@ for its spaces. Four notes:
   in the joined text, so Claude Code never shows it.
 * :data:`THIN`: the text only repeats the name, or has fewer than
   :data:`MIN_CONTENT_WORDS` words outside :data:`STOPWORDS`.
-* :data:`PUSHY`: "always use this", "for any task" and the like, which make
-  an agent pick the skill for requests it does not fit.
+* :data:`PUSHY`: "always use this", "use this first", "for any task" and
+  the like, which can make an agent pick the skill for requests it does not
+  fit. Emphasis counts even when a when-clause follows it ("You MUST use
+  this when ..."): Anthropic's "Prompting best practices" (platform.claude.com,
+  build-with-claude/prompt-engineering) says Claude Opus 4.5 and 4.6 "might
+  now overtrigger" on tools or skills prompted that way, and to write "Use
+  this tool when..." instead. So the note says to drop the words, which is
+  right for a scoped use too. "for any task" counts only where it ends its
+  clause; "for any task involving PDFs" is scoped by what follows.
 
 These are notes, not errors: a regex cannot tell a good description from a
 bad one, so `boost lint` fails on them only under ``--strict``. A skill with
@@ -45,14 +52,18 @@ MIN_CONTENT_WORDS = 8
 #: line break.
 WHEN = re.compile(r"\bwhen(?:ever)?\b|\buse(?:\s+(?:this|it))?\s+(?:for|to|if)\b"
                   r"|\bif\s+the\s+user\b|\btrigger", re.IGNORECASE)
-#: Phrasing that asks to be picked whatever the task. "for any task" scoped
-#: by what follows ("involving PDFs", "that names a form") is not.
+#: Phrasing that presses an agent to pick the skill. "must use it only
+#: when", "sparingly" or "with care" narrows rather than presses. "for any
+#: task" counts only at the end of its clause (punctuation, a spaced dash,
+#: or the end), so whatever follows it ("involving PDFs", "to audit", "in a
+#: sprint board") scopes it.
 PUSHING = re.compile(
     r"\b(?:always|must)\s+use\s+(?:this|it)\b"
+    r"(?!(?:\s+skill)?\s+(?:only|sparingly|carefully|with\s+care)\b)"
     r"|\buse\s+(?:this|it)(?:\s+skill)?\s+first\b"
     r"|\b(?:for|before|starting)\s+(?:any|every|all)\s+"
-    r"(?:tasks?|requests?|responses?|conversations?)\b"
-    r"(?!\s+(?:that|which|where|involving|about|with)\b)", re.IGNORECASE)
+    r"(?:tasks?|requests?|responses?|conversations?)"
+    r"(?=\s*(?:[.,;:!?)\u2014\u2013]|--|$)|\s+-\s)", re.IGNORECASE)
 #: Words that say nothing about what a skill does.
 STOPWORDS = frozenset({
     "a", "an", "the", "and", "or", "but", "nor", "of", "to", "for", "in",
@@ -135,8 +146,9 @@ def notes(meta: dict, dirname: str) -> list[dict[str, str]]:
     pushing = PUSHING.search(joined)
     if pushing:
         out.append({"kind": PUSHY, "note": (
-            '"%s" asks to be picked for every request — say when it applies '
-            'instead' % " ".join(pushing.group().split()))})
+            '"%s" can make an agent pick it for requests it does not fit — '
+            'drop those words and let a when-clause decide'
+            % " ".join(pushing.group().split()))})
     return out
 
 

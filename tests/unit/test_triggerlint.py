@@ -223,9 +223,12 @@ class TestThinDescription:
 class TestSelectionPushing:
     @staticmethod
     def pushy(phrase: str) -> dict:
+        # True of a scoped hit too ("Always use this when X"): the advice is
+        # to drop the words, not to add a when-clause it may already have.
         return note(triggerlint.PUSHY,
-                    '"%s" asks to be picked for every request — say when it '
-                    'applies instead' % phrase)
+                    '"%s" can make an agent pick it for requests it does not '
+                    'fit — drop those words and let a when-clause decide'
+                    % phrase)
 
     @pytest.mark.parametrize("text, phrase", [
         ("Always use this when reading PDFs.", "Always use this"),
@@ -238,14 +241,55 @@ class TestSelectionPushing:
         ("Use when editing, for all tasks.", "for all tasks"),
         ("Use when editing, before any response.", "before any response"),
         ("Use when starting any conversation.", "starting any conversation"),
+        ("Use when starting any conversation - it sets the rules.",
+         "starting any conversation"),
+        ("Use when editing, for any task — even small ones.", "for any task"),
+        ("Use when editing, for any task -- even small ones.", "for any task"),
+        ("Use when editing, for any task \u2013 even small ones.",
+         "for any task"),
+        ("Use when editing, for every request: no exceptions.",
+         "for every request"),
+        ("Use when editing, for any task; it is cheap.", "for any task"),
+        ("Use when editing, for any task", "for any task"),
+        ("Use when editing (for every request).", "for every request"),
+        ("Always use this skill when editing.", "Always use this"),
+        ("You must use it for every edit.", "must use it"),
     ])
     def test_each_pushing_phrase(self, text, phrase):
         assert notes(description=GOOD + " " + text) == [self.pushy(phrase)]
+
+    # What the review of this check quoted from the catalogue, each with its
+    # verdict. "always"/"must use this" stays a note even when a when-clause
+    # follows it: that emphasis is what makes an agent over-pick, and the
+    # note says to drop it, which is true of a scoped use as well.
+    @pytest.mark.parametrize("text, phrase", [
+        ("ALWAYS USE THIS SKILL when the user mentions Pinecone.",
+         "ALWAYS USE THIS"),
+        ("You MUST use this when asked to review code.", "MUST use this"),
+        ("Activate for any request to audit, review, health-check or "
+         "harden an EKS cluster.", None),
+        ("Use for any task involving PDFs.", None),
+        ("Use for any task requiring a real browser.", None),
+        ("Use when deploying; teams must use it with care.", None),
+        ("Use when planning. Track progress for all tasks in a sprint "
+         "board.", None),
+    ])
+    def test_the_reviewed_catalogue_phrases(self, text, phrase):
+        assert notes(description=GOOD + " " + text) == (
+            [self.pushy(phrase)] if phrase else [])
 
     @pytest.mark.parametrize("text", [
         "Use when editing, for any task involving forms.",
         "Use when editing, for any request that names a PDF.",
         "Use when editing, for every task with a scanned page.",
+        "Use when editing, for every request to audit a cluster.",
+        "Use when editing, for any task-specific form.",
+        "Use when editing, for all tasks in a sprint board.",
+        "Use when editing, for any task\n  that names a form.",
+        "You must use this only when editing.",
+        "You must use it sparingly when editing.",
+        "Always use it carefully when editing.",
+        "You must use this skill with care when editing.",
         "It is always useful when editing.",
         "You must use those first.",
         "Use this firstly when editing.",
@@ -264,8 +308,9 @@ class TestOrder:
             note(triggerlint.NO_WHEN, NO_WHEN),
             note(triggerlint.THIN, "description has 0 content words, fewer than 8 — "
                  "say more about what it does"),
-            note(triggerlint.PUSHY, '"must use it" asks to be picked for '
-                 'every request — say when it applies instead')]
+            note(triggerlint.PUSHY, '"must use it" can make an agent pick '
+                 'it for requests it does not fit — drop those words and let '
+                 'a when-clause decide')]
 
     def test_kinds_are_distinct_slugs(self):
         assert [triggerlint.NO_WHEN, triggerlint.WHEN_CUT, triggerlint.THIN,
@@ -324,4 +369,4 @@ class TestCheck:
         d = self._write(tmp_path, "my-tool",
                         "---\ndescription: My Tool\n---\n# T\n")
         monkeypatch.chdir(d)
-        assert triggerlint.check(Path(".")) == triggerlint.check(d)
+        assert triggerlint.check(Path()) == triggerlint.check(d)

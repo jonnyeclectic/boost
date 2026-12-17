@@ -1974,10 +1974,11 @@ def cmd_lint(argv):
                          "description over 1024 or compatibility over 500 "
                          "chars; keys outside the spec are noted")
     ap.add_argument("--triggers", action="store_true",
-                    help="also note descriptions an agent may not pick the "
-                         "skill by: no when-clause, one Claude Code cuts "
-                         "off, under 8 content words, or phrasing that asks "
-                         "to be picked for every request")
+                    help="also note descriptions that can make an agent "
+                         "miss the skill or pick it wrongly: no when-clause, "
+                         "one Claude Code cuts off, under 8 content words, "
+                         "or phrasing such as \"always use this\" that "
+                         "pushes it onto requests it does not fit")
     ap.add_argument("--strict", action="store_true",
                     help="with --triggers, fail a skill that has trigger "
                          "notes")
