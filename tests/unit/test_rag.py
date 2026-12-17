@@ -785,7 +785,8 @@ class TestStale:
         cache = tmp_path / "acme__skills.json"
         cache.write_text('{"commit": "c1"}', encoding="utf-8")
         tap = types.SimpleNamespace(name="acme/skills",
-                                    safe_name="acme__skills", cache_file=cache)
+                                    safe_name="acme__skills", cache_file=cache,
+                                    owns_cache_file=True)
         monkeypatch.setattr(rag.registry, "list_taps", lambda: [tap])
         rag.build(entries=entries, force=True)
         st = cache.stat()
@@ -1229,7 +1230,8 @@ class TestIncremental:
         cache.write_text(json.dumps({"format": fmt, "commit": "c1"}),
                          encoding="utf-8")
         tap = types.SimpleNamespace(name="acme/skills",
-                                    safe_name="acme__skills", cache_file=cache)
+                                    safe_name="acme__skills", cache_file=cache,
+                                    owns_cache_file=True)
         monkeypatch.setattr(rag.registry, "list_taps", lambda: [tap])
         return cache
 
@@ -1316,7 +1318,8 @@ class TestIncremental:
             cache = tmp_path / (safe + ".json")
             if body is not None:
                 cache.write_text(body, encoding="utf-8")
-            return types.SimpleNamespace(safe_name=safe, cache_file=cache)
+            return types.SimpleNamespace(safe_name=safe, cache_file=cache,
+                                         owns_cache_file=True)
         taps = [tap("ok", '{"format": 9}'), tap("str", '{"format": "9"}'),
                 tap("bool", '{"format": true}'), tap("none", "{}"),
                 tap("list", "[9]"), tap("bad", "{not json"),
@@ -1512,8 +1515,14 @@ class _Cache:
             raise OSError("no cache file")
         return self._text
 
+    def stat(self):
+        # Not a file catalog's memo can hold, so the reads below answer.
+        raise OSError("not a real file")
+
 
 class _FakeTap:
+    owns_cache_file = True
+
     def __init__(self, name, cache_text=None, is_cloned=False):
         self.name = name
         self.safe_name = name.replace("/", "__")

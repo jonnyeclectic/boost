@@ -339,15 +339,47 @@ def _tap_paths() -> dict[str, Path]:
     return {t.name: t.path for t in registry.list_taps()}
 
 
+#: What a cache file starts with when an editor saved it with a UTF-8 BOM.
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def _memo_fields(t: registry.Tap) -> tuple[object, object] | None:
+    """The raw ``commit`` and ``format`` of a tap's cache from catalog's memo
+    (:func:`catalog.cache_fields`), or ``None`` to parse the file instead.
+
+    A stale-index search has just parsed every cache through
+    ``catalog.all_entries``, and :func:`_tap_commits` and :func:`_tap_formats`
+    then parsed each of them whole again for one value: 0.35-0.45 s of the
+    2.1 s a 471-tap install waited after a ``boost update`` that moved no
+    tap. The memo was filled by ``jsonstate.read_object``, which reads past
+    a UTF-8 BOM, and the parse here reads ``utf-8``, which does not: such a
+    file records no commit or format here. So a file that starts with one is
+    left to that parse, and the answer stays the parse's in every case.
+    """
+    fields = catalog.cache_fields(t)
+    if fields is None:
+        return None
+    try:
+        with t.cache_file.open("rb") as f:
+            head = f.read(len(_UTF8_BOM))
+    except OSError:
+        return None
+    return None if head == _UTF8_BOM else fields
+
+
 def _tap_commits() -> dict[str, str]:
     """Map safe tap name -> the commit its cache was built from."""
     commits: dict[str, str] = {}
     for t in registry.list_taps():
         commit = ""
-        # ValueError covers both invalid JSON and bytes that are not UTF-8.
-        with contextlib.suppress(OSError, ValueError):
-            data = json.loads(t.cache_file.read_text(encoding="utf-8"))
-            commit = str(data.get("commit") or "")
+        fields = _memo_fields(t)
+        if fields is not None:
+            commit = str(fields[0] or "")
+        else:
+            # ValueError covers both invalid JSON and bytes that are not UTF-8.
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads(t.cache_file.read_text(encoding="utf-8"))
+                commit = str(data.get("commit") or "")
         if not commit and t.is_cloned:
             commit = gitutil.head_commit(t.path)
         commits[t.safe_name] = commit
@@ -374,11 +406,16 @@ def _tap_formats() -> dict[str, int]:
     """
     formats: dict[str, int] = {}
     for t in registry.list_taps():
-        with contextlib.suppress(OSError, ValueError):
-            data = json.loads(t.cache_file.read_text(encoding="utf-8"))
-            fmt = data.get("format") if isinstance(data, dict) else None
-            if isinstance(fmt, int) and not isinstance(fmt, bool):
-                formats[t.safe_name] = fmt
+        fields = _memo_fields(t)
+        if fields is not None:
+            fmt = fields[1]
+        else:
+            fmt = None
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads(t.cache_file.read_text(encoding="utf-8"))
+                fmt = data.get("format") if isinstance(data, dict) else None
+        if isinstance(fmt, int) and not isinstance(fmt, bool):
+            formats[t.safe_name] = fmt
     return formats
 
 
