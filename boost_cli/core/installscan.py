@@ -270,12 +270,15 @@ class Copy(NamedTuple):
     ``root`` is where the copy is, as a path a hit's ``part`` is appended to:
     relative to the repo for a project copy (``".cursor/skills/x/"``), else
     under ``~`` (``"~/.agents/skills/x/"``, ``"~/.claude/CLAUDE.md"``).
+    ``offset`` is how many lines of that file precede the scanned text: a
+    CLAUDE.md block is scanned alone and its hits count from the block.
     """
     digest: str
     plain: str
     located: str
     hits: Sequence[Hit]
     root: str = ""
+    offset: int = 0
 
 
 #: The keys of one finding as `boost audit` prints and dumps it.
@@ -316,8 +319,9 @@ def merge_copies(copies: Sequence[Copy]) -> list[dict]:
 def merge_located(copies: Sequence[Copy]) -> list[dict]:
     """:func:`merge_copies`, each finding also carrying where it is: ``at``,
     the path of its file (the copy's ``root`` plus the hit's part), and
-    ``line``. ``file`` is display text and names no item (``SKILL.md:3`` is
-    every skill's), so a finding is located and fingerprinted from these."""
+    ``line``, its line in that file. ``file`` is display text and names no
+    item (``SKILL.md:3`` is every skill's), so a finding is located and
+    fingerprinted from these."""
     distinct: list[Copy] = []
     seen: set[str] = set()
     for c in copies:
@@ -333,7 +337,7 @@ def merge_located(copies: Sequence[Copy]) -> list[dict]:
                       "file": "%s%s:%d" % (c.plain if agree else c.located,
                                            h.part, h.line),
                       "snippet": h.snippet, "at": c.root + h.part,
-                      "line": h.line}
+                      "line": h.line + c.offset}
                      for h in c.hits if _hit_key(h) not in reported)
         reported |= {_hit_key(h) for h in c.hits}
     return found

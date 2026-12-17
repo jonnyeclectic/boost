@@ -591,3 +591,33 @@ class TestForgedMarkers:
             "", "a", "<!-- boost:rule:b start -->\nhi\n<!-- boost:rule:b end -->")
         assert rules.block_names(merged) == ["a"]
         assert rules.block_span(merged, "b") is None
+
+
+class TestBlockLineOffset:
+    """`rules.block_line_offset`: where a block's body starts in its file, so
+    a finding in the body can be placed at its line in CLAUDE.md."""
+
+    def _body_line_in_file(self, text, name, body_line):
+        return body_line + rules.block_line_offset(text, name)
+
+    def test_a_block_below_other_text(self):
+        text = rules.merge_block("# Mine\n\nkeep this\n", "house",
+                                 "first\nsecond\n")
+        lines = text.splitlines()
+        assert lines[self._body_line_in_file(text, "house", 2) - 1] == \
+            "second"
+
+    def test_a_block_at_the_top(self):
+        text = rules.merge_block("", "house", "first\nsecond\n")
+        lines = text.splitlines()
+        assert lines[self._body_line_in_file(text, "house", 1) - 1] == "first"
+
+    def test_crlf_and_blank_lines_after_the_marker(self):
+        start, end = rules.markers("house")
+        text = "a\r\nb\r\n" + start + "\r\n\r\nbody\r\n" + end + "\r\n"
+        assert rules.read_block(text, "house") == "body"
+        assert rules.block_line_offset(text, "house") == 4
+        assert text.split("\r\n")[4] == "body"
+
+    def test_no_block_is_no_offset(self):
+        assert rules.block_line_offset("nothing here\n", "house") == 0

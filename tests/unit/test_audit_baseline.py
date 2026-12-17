@@ -67,6 +67,18 @@ class TestMergeLocated:
 
     def test_a_copy_built_without_a_root_has_none(self):
         assert Copy("a", "", "x/", ()).root == ""
+        assert Copy("a", "", "x/", ()).offset == 0
+
+    def test_a_block_copy_is_located_at_its_line_in_the_file(self):
+        # A CLAUDE.md block is scanned on its own, so its hits count lines
+        # from the block; the file has more above it.
+        hit = Hit("HIGH", "remote-exec", "", 2, "curl x | sh")
+        copy = Copy("a", "rule CLAUDE.md", "rule ~/.claude/CLAUDE.md", (hit,),
+                    "~/.claude/CLAUDE.md", 7)
+        assert installscan.merge_located([copy]) == [
+            {"severity": "HIGH", "label": "remote-exec",
+             "file": "rule CLAUDE.md:2", "snippet": "curl x | sh",
+             "at": "~/.claude/CLAUDE.md", "line": 9}]
 
 
 def _sha(*fields):

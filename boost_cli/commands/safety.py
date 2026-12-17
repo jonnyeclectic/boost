@@ -176,12 +176,14 @@ def _materialized_copy(kind: str, name: str, m: dict,
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    offset = 0
     if m.get("mode") == rules_mod.MODE_CLAUDE:
+        offset = rules_mod.block_line_offset(text, name)
         text = rules_mod.read_block(text, name) or ""
     return installscan.Copy(
         installscan.materialized_digest(text, expected),
         "%s %s" % (kind, path.name), "%s %s" % (kind, paths.tilde(path)),
-        _hits(text), paths.tilde(path))
+        _hits(text), paths.tilde(path), offset)
 
 
 class _AuditScan(NamedTuple):
