@@ -160,6 +160,24 @@ class TestCatalogTargets:
         r = boost("audit", "risky", "--path", "nope", expect=1)
         assert "no copy of 'risky' whose path ends with 'nope'" in r.err
 
+    def test_a_name_that_is_also_a_directory_here_is_refused(
+            self, boost, risky_tap, tmp_path, monkeypatch):
+        # `docs/` in a repo and a catalog item `docs`: scanning the directory
+        # and calling the item clean would be a pass for something never read.
+        work = tmp_path / "work"
+        (work / "tidy").mkdir(parents=True)
+        (work / "tidy" / "SKILL.md").write_text("local copy\n",
+                                                encoding="utf-8")
+        monkeypatch.chdir(work)
+        tap = next(t.name for t in registry.list_taps() if "risky" in t.name)
+        r = boost("audit", "tidy", expect=1)
+        assert "tidy names both a path here and a catalog item" in r.err
+        assert "boost audit ./tidy" in r.err
+        assert "boost audit %s:tidy" % tap in r.err
+        assert "no safety findings" not in r.out
+        boost("audit", "./tidy")
+        boost("audit", "%s:tidy" % tap)
+
     def test_an_unknown_name_is_an_error_not_a_clean_pass(self, boost,
                                                           risky_tap):
         r = boost("audit", "no-such-skill", expect=1)

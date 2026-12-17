@@ -108,8 +108,14 @@ def skill_files(sdir: Path) -> list[tuple[str, Path]]:
 
 
 #: How a TARGET spelled as a relative path starts (``.hidden`` is a name).
-#: ``.`` and ``..`` alone need no entry: they always exist.
 _PATH_SPELLINGS = ("./", "../", ".\\", "..\\", "~")
+
+
+def spelled_as_path(target: str) -> bool:
+    """True when a TARGET can only mean a path: absolute, or starting
+    ``./``, ``../`` or ``~``. ``docs`` or ``frontend/test`` may be a path
+    here and a catalog item too, which the caller has to settle."""
+    return Path(target).is_absolute() or target.startswith(_PATH_SPELLINGS)
 
 
 def local_target(target: str) -> Path | None:
@@ -127,7 +133,7 @@ def local_target(target: str) -> Path | None:
     p = Path(target)
     with suppress(RuntimeError):   # `~nobody/x`: no such user to expand
         p = p.expanduser()
-    if p.exists() or p.is_absolute() or target.startswith(_PATH_SPELLINGS):
+    if p.exists() or spelled_as_path(target):
         return p
     return None
 

@@ -59,6 +59,18 @@ class TestLocalTarget:
             Path("frontend/test")
 
 
+class TestSpelledAsPath:
+    @pytest.mark.parametrize("spelled", [
+        "./x", "../x", ".\\x", "..\\x", "~", "~/x", "/abs/x"])
+    def test_a_path_spelling(self, spelled):
+        assert installscan.spelled_as_path(spelled) is True
+
+    @pytest.mark.parametrize("name", [
+        "docs", "frontend/test", "owner/repo:x", ".hidden", "a~b", "x/./y"])
+    def test_a_name_that_may_also_be_on_disk(self, name):
+        assert installscan.spelled_as_path(name) is False
+
+
 class TestTargetFiles:
     def _skill(self, root):
         (root / "scripts").mkdir(parents=True)

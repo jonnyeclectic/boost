@@ -336,6 +336,21 @@ def _catalog_copy(entry: dict) -> tuple[installscan.Copy, Path | None]:
         paths.tilde(src)), None
 
 
+def _refuse_two_meanings(target: str) -> None:
+    """Refuse a bare TARGET that is a path here and a catalog item too.
+
+    Picking either would scan one thing and print a verdict the user may read
+    as the other's: `docs` in a repo with a `docs/` directory."""
+    matches = catalog.find(installplan.normalize_spec(target))
+    if not matches:
+        return
+    raise BoostError(
+        "%s names both a path here and a catalog item" % target,
+        hint="`boost audit ./%s` scans the path; `boost audit %s:%s` scans "
+             "the catalog item" % (target, matches[0]["tap"],
+                                   matches[0]["name"]))
+
+
 def _scan_targets(targets: list[str], path: str | None, pol: dict,
                   located: bool = False) -> _AuditScan:
     """Each TARGET, scanned where it is: nothing is installed or written.
@@ -353,6 +368,8 @@ def _scan_targets(targets: list[str], path: str | None, pol: dict,
         found = findings.setdefault(target, [])
         policy_found: list[dict] = []
         local = installscan.local_target(target)
+        if local is not None and not installscan.spelled_as_path(target):
+            _refuse_two_meanings(target)
         if local is not None:
             copy, sdir = _local_copy(target, local, base)
         else:
