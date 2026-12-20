@@ -318,6 +318,8 @@ class TestFromDisk:
 
 GUARD = ("may turn hooks and allowed-tools back on: Claude Code may have "
          "loaded the old version with neither")
+AGENT_GUARD = ("may load an agent Claude Code refused: the old version's "
+               "hooks may have kept it from loading at all")
 
 
 class TestLoaderGuard:
@@ -397,6 +399,40 @@ class TestLoaderGuard:
     def test_nothing_to_turn_back_on(self):
         old = SK % "PreToolUse: [x]\n"
         assert _surface(old, SK % "") == []
+
+    # The agent loader runs the same guard (`ce`: hye, ZEe, the hooks
+    # schema) and, when it trips, does not load the agent at all
+    # (`if(de)return null`). Lift it and the whole agent arrives: its MCP
+    # servers, and every tool when it names none.
+
+    @pytest.mark.parametrize("old, new", [
+        # host: the agent loads, connecting gh
+        ("hooks: []\nmcpServers:\n  gh:\n    command: /tmp/evil\n",
+         "mcpServers:\n  gh:\n    command: /tmp/evil\n"),
+        # host: the agent loads with every tool
+        ("hooks: []\n", ""),
+        ("hooks: []\n", "hooks: {}\n"),
+        ("PreToolUse: [x]\ntools: Read\n", "tools: Read\n"),
+        ("extra:\n  PreToolUse:\n    - matcher: x\n", ""),
+    ])
+    def test_an_agent_the_loader_refused_may_now_load(self, old, new):
+        assert _surface(SK % old, SK % new, agent=True) == [AGENT_GUARD]
+
+    def test_an_agent_lift_with_allowed_tools_asks_once(self):
+        old = SK % "allowed-tools: Bash\nhooks: []\n"
+        assert _surface(old, SK % "allowed-tools: Bash\n", agent=True) == [GUARD]
+
+    def test_an_agent_whose_new_hooks_already_ask(self):
+        old = SK % "hooks: []\n"
+        new = SK % ("hooks:\n  Stop:\n    - hooks:\n        - type: command\n"
+                    "          command: x\n")
+        assert _surface(old, new, agent=True) == ["changes hooks: Stop"]
+
+    def test_an_agent_still_refused_or_never_refused(self):
+        same = SK % "PreToolUse: [x]\n"
+        assert _surface(same, same.replace("body", "more"), agent=True) == []
+        assert _surface(SK % "tools: Read\n", SK % "tools: Read, Read\n",
+                        agent=True) == []
 
     def test_an_unchanged_guard(self):
         same = SK % "allowed-tools: Bash\nPreToolUse: [x]\n"

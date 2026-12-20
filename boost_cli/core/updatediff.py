@@ -350,7 +350,8 @@ def _unordered(value):
     return value
 
 
-def _guard_reason(old: dict, new: dict, hooks_asked: bool) -> str | None:
+def _guard_reason(old: dict, new: dict, hooks_asked: bool,
+                  agent: bool = False) -> str | None:
     """A change that may lift the loader's guard off hooks and allowed-tools.
 
     Asked only when the old version may have tripped it, what the guard
@@ -359,15 +360,23 @@ def _guard_reason(old: dict, new: dict, hooks_asked: bool) -> str | None:
     hooks reason did not already ask about: a removal is no gain to
     :func:`_hooks_reason`, but taking out the entry the loader refused
     re-enables everything it held off.
+
+    An agent's copy (``agent``) asks whenever the guard may lift, unless the
+    hooks reason already has: the agent loader runs the same guard (``ce``)
+    and, when it trips, does not load the agent at all, so lifting it brings
+    the whole agent, its MCP servers and every tool it does not restrict.
     """
     was, now = _guarded_by(old), _guarded_by(new)
     if not was or _canon(_unordered(was)) == _canon(_unordered(now)):
         return None
-    if not (hostview.tool_list(new.get("allowed-tools"))
+    if (hostview.tool_list(new.get("allowed-tools"))
             or (new.get("hooks") and not hooks_asked)):
-        return None
-    return ("may turn hooks and allowed-tools back on: Claude Code may have "
-            "loaded the old version with neither")
+        return ("may turn hooks and allowed-tools back on: Claude Code may "
+                "have loaded the old version with neither")
+    if agent and not hooks_asked:
+        return ("may load an agent Claude Code refused: the old version's "
+                "hooks may have kept it from loading at all")
+    return None
 
 
 def _shell_reason(old: dict, new: dict) -> str | None:
@@ -596,7 +605,7 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     reasons = [
         unread,
         hooks,
-        _guard_reason(old, new, hooks is not None),
+        _guard_reason(old, new, hooks is not None, agent),
         _shell_reason(old, new),
         *_mcp_reasons([mine, (old, new)], old_sidecar, new_sidecar,
                       (old, new) if agent else None),
