@@ -2410,7 +2410,8 @@ def _prune_facts(row: _Dropped, pool: list[dict],
                    "commit": commit,
                    "successor": (None if moved is None else
                                  (str(moved.get("kind") or "skill"),
-                                  str(moved["name"])))}
+                                  str(moved["name"]))),
+                   "local": facts["project"]}
 
 
 def _prune_dropped(rows: list[_Dropped], yes: bool,

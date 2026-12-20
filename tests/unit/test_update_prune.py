@@ -172,6 +172,24 @@ class TestPruneHoldMessage:
             "as skill style now; `boost uninstall style --kind rule`, then "
             "`boost install t:style`, switches to it")
 
+    def test_a_repo_skill_switches_in_its_repo(self):
+        # A user-scope install would move it out of the repo it was in.
+        assert staleness.prune_hold_message(
+            "skill", "b (project)", "b", "t", staleness.PRUNE_RENAMED,
+            successor=("skill", "b-ng"), local=True) == (
+            "b (project) is no longer in tap t — not pruned: the tap ships it "
+            "as skill b-ng now; in its repo, `boost uninstall --local b`, "
+            "then `boost install t:b-ng --local`, switches to it")
+
+    def test_a_repo_rule_switches_in_its_repo(self):
+        # Its row is in the user lock, which bare `uninstall` reads.
+        assert staleness.prune_hold_message(
+            "rule", "rule style", "style", "t", staleness.PRUNE_RENAMED,
+            successor=("skill", "style"), local=True) == (
+            "rule style is no longer in tap t — not pruned: the tap ships it "
+            "as skill style now; in its repo, `boost uninstall style --kind "
+            "rule`, then `boost install t:style --local`, switches to it")
+
     def test_a_repo_skill_is_removed_from_its_repo(self):
         assert staleness.prune_hold_message(
             "skill", "x (project)", "x", "t", staleness.PRUNE_PROJECT) == (

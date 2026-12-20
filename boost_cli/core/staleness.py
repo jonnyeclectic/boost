@@ -264,7 +264,8 @@ def prunable(entry: dict, *, configured: bool, cloned: bool, behind: bool,
 
 def prune_hold_message(kind: str, label: str, name: str, tap: str,
                        reason: str, *, pin: str = "", commit: str = "",
-                       successor: tuple[str, str] | None = None) -> str:
+                       successor: tuple[str, str] | None = None,
+                       local: bool = False) -> str:
     """Why `boost update --prune` left ``label`` alone, with the way past it.
 
     ``reason`` is one of :func:`prunable`'s. Each remedy is the one command
@@ -284,17 +285,19 @@ def prune_hold_message(kind: str, label: str, name: str, tap: str,
     ``successor``, ``(kind, name)`` of what the tap ships the item as now
     (:func:`catalog.rename_successor`), words :data:`PRUNE_RENAMED` as the
     switch, as :func:`renamed_message` does; under the same name it is
-    another kind, so the old one is named by ``--kind``.
+    another kind, so the old one is named by ``--kind``. A ``local`` (repo)
+    row switches in its repo: a plain install would land in user scope.
     """
     remove = "`boost uninstall %s` removes it" % name
     renamed = "the tap catalogues its file under another name; %s" % remove
     if successor is not None:
         now_kind, now = successor
-        renamed = ("the tap ships it as %s %s now; `boost uninstall %s%s`, "
-                   "then `boost install %s:%s`, switches to it"
-                   % (now_kind, now, name,
+        renamed = ("the tap ships it as %s %s now; %s`boost uninstall %s%s%s`,"
+                   " then `boost install %s:%s%s`, switches to it"
+                   % (now_kind, now, "in its repo, " if local else "",
+                      "--local " if local and kind == "skill" else "", name,
                       " --kind %s" % kind if now_kind != kind else "",
-                      tap, now))
+                      tap, now, " --local" if local else ""))
     behind = ("tap %s is pinned at %s, which its clone cannot show descends "
               "from %s, the commit it was installed from; `boost update "
               "--force %s` moves the tap to its latest commit and drops the "

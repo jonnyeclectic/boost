@@ -577,6 +577,43 @@ class TestRenamedUpstream:
         boost("install", "tap:style")
         assert "style" in _lock()["skills"]
 
+    def test_a_repo_skill_switches_in_its_repo(self, boost, renamed,
+                                              tmp_path, monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("uninstall", SKILL)
+        boost("install", SKILL, "--local")
+        _rename_all(renamed)
+        r = boost("update", "--prune")
+        assert ("brainstorming (project) is no longer in tap tap — not "
+                "pruned: the tap ships it as skill ideation now; in its repo, "
+                "`boost uninstall --local brainstorming`, then `boost install "
+                "tap:ideation --local`, switches to it") in _flat(r.out)
+        boost("uninstall", "--local", SKILL)
+        boost("install", "tap:ideation", "--local")
+        assert any(repo.rglob("ideation/SKILL.md"))
+        assert not any(repo.rglob("brainstorming"))
+        assert "ideation" not in _lock()["skills"]
+
+    def test_a_repo_rule_switches_in_its_repo(self, boost, renamed, tmp_path,
+                                             monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("uninstall", "style")
+        boost("install", "style", "--scope", "project")
+        _rename_all(renamed)
+        r = boost("update", "--prune")
+        assert ("rule style is no longer in tap tap — not pruned: the tap "
+                "ships it as rule code-style now; in its repo, `boost "
+                "uninstall style`, then `boost install tap:code-style "
+                "--local`, switches to it") in _flat(r.out)
+        boost("uninstall", "style")
+        boost("install", "tap:code-style", "--local")
+        assert (repo / ".cursor" / "rules" / "code-style.mdc").is_file()
+        assert not (repo / ".cursor" / "rules" / "style.mdc").exists()
+
     def test_an_edited_successor_is_no_rename(self, boost, renamed):
         # Different bytes are a different item: the old one went.
         _git(renamed, "mv", "rules/style.mdc", "rules/code-style.mdc")
