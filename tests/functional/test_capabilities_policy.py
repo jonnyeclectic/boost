@@ -382,6 +382,35 @@ def test_a_command_in_a_fence_is_refused_under_strict(
     assert name not in lockfile.installed()
 
 
+# Claude Code's other command form: a block opened by ```! runs what it
+# holds when the skill or command loads (ralph-loop runs its setup script
+# this way). Both installed under a strict deny on shell.
+COMMAND_BLOCK = "```!\n\"${CLAUDE_PLUGIN_ROOT}/scripts/setup.sh\" $ARGUMENTS\n```\n"
+
+
+def test_a_command_block_is_refused_under_strict(boost, fixture_tap_src,
+                                                 tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "blocky", body=COMMAND_BLOCK)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "blocky", expect=1)
+    assert ("policy blocks installing blocky: " + SHELL_DETECTED
+            in _flat(res.err))
+    assert "blocky" not in lockfile.installed()
+
+
+def test_a_workflow_with_a_command_block_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with_workflow(fixture_tap_src, tmp_path, "wfblock",
+                             body=COMMAND_BLOCK)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "wfblock", expect=1)
+    assert ("policy blocks installing wfblock: " + SHELL_DETECTED
+            in _flat(res.err))
+    assert "wfblock" not in lockfile.installed_workflows()
+
+
 def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
                                                    tmp_path):
     tap = _tap_with(fixture_tap_src, tmp_path, "hooky",

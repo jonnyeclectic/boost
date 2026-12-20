@@ -3,6 +3,8 @@
 """Unit tests: core/capabilities.py — declared/detected capability classifying."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from boost_cli.core import capabilities as caps
@@ -381,6 +383,53 @@ def test_detect_reads_a_command_after_any_js_whitespace(space):
 ])
 def test_detect_reads_a_command_inside_a_fence(text):
     assert caps.detect(text) == {"shell"}
+
+
+# Claude Code 2.1.337's other command form, a block opened by ```!: `KFr`,
+# /```!\s*\n?([\s\S]*?)\n?```/g, runs the text up to the next ``` when JS's
+# trim leaves something. Every row was checked against that regex.
+@pytest.mark.parametrize("text", [
+    "```!\ngit status\n```\n",
+    "```!\n\"${CLAUDE_PLUGIN_ROOT}/scripts/setup-ralph-loop.sh\" $ARGUMENTS\n```\n",
+    "```!ls```",                              # on one line
+    "Then ```!ls``` and on",                  # anywhere in a line
+    "````!\nls\n````\n",                      # a longer run holds one
+    "```!   \n  ls\n```",
+    "~~~\n```!\nls\n```\n~~~\n",              # inside a fence
+    "```!\n```\n```!\nls\n```\n",             # a blank block, then one
+    "```!\x1c\n```",                          # no JS whitespace: not blank
+    "```!\x85\n```",
+])
+def test_detect_reads_a_command_block_as_shell(text):
+    assert caps.detect(text) == {"shell"}
+
+
+@pytest.mark.parametrize("text", [
+    "```!\n\n```\n",                          # blank
+    "```!```",
+    "```! \t\n \n```",
+    "```!﻿\n```",                        # U+FEFF is JS whitespace
+    "```! ```",
+    "```!\nls\n",                             # never closed
+    "~~~!\nls\n~~~\n",                        # tildes are no command block
+    "``` !\nls\n```",                         # the ! must follow the run
+    "`` !\nls\n```",
+    # The second opener's backticks close the first, blank, block, and the
+    # scan goes on after them, so `ls` and `rm x` are in no block.
+    "```!\n```!\nrm x\n```\n",
+    "```!\n````!\nls\n```\n",
+    "```!\n`````!\nls\n```\n",
+])
+def test_detect_ignores_a_command_block_that_runs_nothing(text):
+    assert caps.detect(text) == set()
+
+
+def test_detect_reads_an_unclosed_command_block_in_linear_time():
+    # KFr ported to Python's re takes about 1.5 s on 20,000 spaces with no
+    # closer, and four times that for each doubling.
+    began = time.perf_counter()
+    assert caps.detect("```!" + " " * 200_000) == set()
+    assert time.perf_counter() - began < 2
 
 
 def test_effective_counts_an_inline_bang_command_as_shell():

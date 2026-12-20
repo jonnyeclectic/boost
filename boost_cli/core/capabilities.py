@@ -25,9 +25,9 @@ Two signals, deliberately kept separate:
 What Claude Code runs was read off its 2.1.337 bundle, so the next person can
 re-check it against a newer release: ``OLe`` collects a skill's commands,
 matching ``VFr`` (the inline !`cmd`) on the text after ``rmt`` blanks plain
-code spans, and ``KFr`` (a ```` ```! ```` block, not read here). Neither has
-any notion of a fenced code block, so a command inside one runs, and boost
-counts it. ``efs`` cuts the frontmatter at the first ``---`` anywhere, and
+code spans, and ``KFr`` (a ```` ```! ```` block,
+:func:`_runs_command_block`). Neither has any notion of a fenced code
+block, so a command inside one runs, and boost counts it. ``efs`` cuts the frontmatter at the first ``---`` anywhere, and
 ``Bun.YAML.parse`` reads it. See :data:`_INLINE_COMMAND` and
 :func:`detect_meta` for where boost reads more than that, and why.
 
@@ -100,6 +100,11 @@ _INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s\ufeff(:]))!(?=`[^`]+`)")
 _JS_SPACE = (r"[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f"
              r"\u205f\u3000\ufeff]")
 
+# The opener of Claude Code's command block with the JS whitespace its `\s*`
+# skips after it, and what closes the block (:func:`_runs_command_block`).
+_BLOCK_OPEN = re.compile("```!%s*" % _JS_SPACE)
+_BLOCK_CLOSE = "```"
+
 # Claude Code's frontmatter, as `efs` (2.1.337) cuts it after dropping a BOM:
 # the opening `---`, then everything up to the first `---` anywhere, not only
 # on a line of its own. Where boost's reader closes the block can differ.
@@ -156,9 +161,32 @@ def detect(text: str) -> set[str]:
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
-    if _INLINE_COMMAND.search(text):
+    if _INLINE_COMMAND.search(text) or _runs_command_block(text):
         found.add(SHELL)
     return found
+
+
+def _runs_command_block(text: str) -> bool:
+    r"""Whether ``text`` holds a Claude Code ```` ```! ```` block that runs.
+
+    Claude Code 2.1.337 finds these with ``KFr``,
+    /```!\s*\n?([\s\S]*?)\n?```/g, over the whole text, and runs a block
+    whose text JS's ``trim`` does not leave blank. Read here as that regex
+    reads it, left to right and never overlapping: past the opener's run of
+    JS whitespace, the block holds everything up to the next ```` ``` ````,
+    which closes it, so it runs when anything sits between the two. An
+    unclosed block runs nothing. Not ported whole: in Python's ``re`` that
+    regex is quadratic in a run of spaces with no closer.
+    """
+    opener = _BLOCK_OPEN.search(text)
+    while opener:
+        end = text.find(_BLOCK_CLOSE, opener.end())
+        if end < 0:
+            return False
+        if end > opener.end():
+            return True
+        opener = _BLOCK_OPEN.search(text, end + len(_BLOCK_CLOSE))
+    return False
 
 
 def _host_block(text: str) -> str:
