@@ -228,12 +228,27 @@ def test_detected_reads_the_frontmatter_claude_code_reads(text):
     assert _detected(text) == {"shell"}
 
 
+def _growth(fn, make, n):
+    """How much longer ``fn(make(4 * n))`` takes than ``fn(make(n))``, each
+    the best of three runs: about 4 when the cost is linear, 16 when it is
+    quadratic. A ratio, so a slow runner (or mutmut's ~50x) moves both."""
+    def best(text):
+        runs = []
+        for _ in range(3):
+            began = time.perf_counter()
+            fn(text)
+            runs.append(time.perf_counter() - began)
+        return min(runs)
+    return best(make(4 * n)) / best(make(n))
+
+
 def test_detected_cuts_a_long_run_of_blank_lines_in_linear_time():
     # efs ported to Python's re takes about 4 s on 40,000 line breaks after
     # `---` with no closer, and four times that for each doubling.
-    began = time.perf_counter()
-    assert caps.detected({}, "---" + "\n" * 100_000 + "x") == set()
-    assert time.perf_counter() - began < 2
+    def make(n):
+        return "---" + "\n" * n + "x"
+    assert caps.detected({}, make(10)) == set()
+    assert _growth(lambda t: caps.detected({}, t), make, 25_000) < 8
 
 
 
@@ -459,9 +474,10 @@ def test_detect_ignores_a_command_block_that_runs_nothing(text):
 def test_detect_reads_an_unclosed_command_block_in_linear_time():
     # KFr ported to Python's re takes about 1.5 s on 20,000 spaces with no
     # closer, and four times that for each doubling.
-    began = time.perf_counter()
-    assert caps.detect("```!" + " " * 200_000) == set()
-    assert time.perf_counter() - began < 2
+    def make(n):
+        return "```!" + " " * n
+    assert caps.detect(make(10)) == set()
+    assert _growth(caps.detect, make, 50_000) < 8
 
 
 def test_effective_counts_an_inline_bang_command_as_shell():
