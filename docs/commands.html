@@ -105,7 +105,7 @@
       <a class="cmd-link" href="#cmd-install" data-search="install install a skill from a tap registry  --force --path p --agent a --scope {user,project} --local --global --dry-run --no-deps --no-mcp -y, --yes --as-skill --no-as-skill name">install</a>
       <a class="cmd-link" href="#cmd-uninstall" data-search="uninstall remove an installed skill, rule, or workflow  --scope {user,project} --local --global --kind {skill,rule,workflow} -y, --yes name">uninstall</a>
       <a class="cmd-link" href="#cmd-sync" data-search="sync reconcile installed skills &amp; symlinks against the lock file  --diff --prune --json -y, --yes --include-changed --rebuild-lock">sync</a>
-      <a class="cmd-link" href="#cmd-update" data-search="update sync taps or update installed skills  --taps-only -y, --yes --force --discard-edits --allow-downgrade --shards --json tap">update</a>
+      <a class="cmd-link" href="#cmd-update" data-search="update sync taps or update installed skills  --taps-only -y, --yes --force --discard-edits --allow-downgrade --shards --json --prune tap">update</a>
       <a class="cmd-link" href="#cmd-reinstall" data-search="reinstall reinstall a skill, rule or workflow (force) reinstall an installed skill, rule or workflow (force) --all --scope {user,project} --local --global name">reinstall</a>
       <a class="cmd-link" href="#cmd-bundle" data-search="bundle export/install skill sets via a boostfile  --dry-run {dump,install} file">bundle</a>
       <a class="cmd-link" href="#cmd-import" data-search="import import skills from a github url or local path  --name n --all --agent a -y, --yes url_or_path">import</a>
@@ -164,8 +164,8 @@
     <div class="group" data-group="chk">
       <div class="group-h">Health &amp; integrity</div>
       <a class="cmd-link" href="#cmd-doctor" data-search="doctor check installation health &amp; report issues  --json">doctor</a>
-      <a class="cmd-link" href="#cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --spec --json name">lint</a>
-      <a class="cmd-link" href="#cmd-audit" data-search="audit check installed skills against a safety blocklist check installed skills against a safety blocklist (scans skill.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole) --json --skills">audit</a>
+      <a class="cmd-link" href="#cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --spec --triggers --strict --json name">lint</a>
+      <a class="cmd-link" href="#cmd-audit" data-search="audit check installed skills against a safety blocklist check installed skills against a safety blocklist (scans skill.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole), or check a target before it is installed --path p --json --skills --sarif file --baseline file --update-baseline file target">audit</a>
       <a class="cmd-link" href="#cmd-verify" data-search="verify validate skill quality &amp; lock-file integrity validate skill quality &amp; lock-file integrity (exits 1 when any item fails) --json name">verify</a>
       <a class="cmd-link" href="#cmd-drift" data-search="drift detect installed skills diverging from source  --json name">drift</a>
       <a class="cmd-link" href="#cmd-test" data-search="test validate installed skills against quality checks validate installed skills against quality checks (exits 1 when any skill fails) --json name">test</a>
@@ -175,7 +175,7 @@
       <a class="cmd-link" href="#cmd-heal" data-search="heal self-diagnose &amp; repair the boost environment  --dry-run --prune-duplicates --as-skill">heal</a>
       <a class="cmd-link" href="#cmd-conflict" data-search="conflict detect contradictory rules between skills detect contradictory rules between skills (exits 1 when any conflict is found) --json">conflict</a>
       <a class="cmd-link" href="#cmd-changelog" data-search="changelog show an item&#x27;s upstream change history  -n n --json name">changelog</a>
-      <a class="cmd-link" href="#cmd-attest" data-search="attest display/verify the install record for skills  --verify --json name">attest</a>
+      <a class="cmd-link" href="#cmd-attest" data-search="attest display/verify the install record for skills  --verify --json --sbom format -o, --output, --out file name">attest</a>
       <a class="cmd-link" href="#cmd-health" data-search="health dashboard of skill-environment health  --json">health</a>
       <a class="cmd-link" href="#cmd-trust" data-search="trust manage signing keys &amp; verify tap provenance  --json {list,add,remove,verify} name key">trust</a>
     </div>
@@ -267,10 +267,10 @@
           <div class="arg"><code>--rebuild-lock</code><span>set an unreadable lock file aside (its bytes are kept) and re-record the store into a new one</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-update" data-search="update sync taps or update installed skills  --taps-only -y, --yes --force --discard-edits --allow-downgrade --shards --json tap">
+      <section class="cmd" id="cmd-update" data-search="update sync taps or update installed skills  --taps-only -y, --yes --force --discard-edits --allow-downgrade --shards --json --prune tap">
         <h3><span class="cname">update</span><span class="gtag">pkg</span></h3>
         <p class="summary">Sync taps or update installed skills</p>
-        <pre class="syn">boost update [--taps-only] [-y] [--force] [--discard-edits] [--allow-downgrade] [--shards] [--json] [TAP]</pre>
+        <pre class="syn">boost update [--taps-only] [-y] [--force] [--discard-edits] [--allow-downgrade] [--shards] [--json] [--prune] [TAP]</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>TAP</code><span>refresh only this tap</span></div>
@@ -284,6 +284,7 @@
           <div class="arg"><code>--allow-downgrade</code><span>follow a tap whose upstream version is now older than the installed one</span></div>
           <div class="arg"><code>--shards</code><span>refresh prebuilt vectors from the published manifest, moving taps to the commits it names</span></div>
           <div class="arg"><code>--json</code><span>with --shards: print the per-tap result as JSON</span></div>
+          <div class="arg"><code>--prune</code><span>uninstall items their tap no longer ships when every copy is unmodified; pinned, quarantined, edited and repo items are listed and kept</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-reinstall" data-search="reinstall reinstall a skill, rule or workflow (force) reinstall an installed skill, rule or workflow (force) --all --scope {user,project} --local --global name">
@@ -882,10 +883,10 @@
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --spec --json name">
+      <section class="cmd" id="cmd-lint" data-search="lint validate skill.md frontmatter &amp; quality  --tap tap --min n --spec --triggers --strict --json name">
         <h3><span class="cname">lint</span><span class="gtag">chk</span></h3>
         <p class="summary">Validate SKILL.md frontmatter &amp; quality</p>
-        <pre class="syn">boost lint [--tap TAP] [--min N] [--spec] [--json] [NAME ...]</pre>
+        <pre class="syn">boost lint [--tap TAP] [--min N] [--spec] [--triggers] [--strict] [--json] [NAME ...]</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>NAME</code><span>installed skill name(s), or a path to a skill directory / its SKILL.md</span></div>
@@ -895,18 +896,28 @@
           <div class="arg"><code>--tap TAP</code><span>lint every skill in a tap&#x27;s clone</span></div>
           <div class="arg"><code>--min N</code><span>minimum passing score, 0-100 (default 40)</span></div>
           <div class="arg"><code>--spec</code><span>also fail what the Agent Skills spec rejects: name format, a name that differs from its directory, description over 1024 or compatibility over 500 chars; keys outside the spec are noted</span></div>
+          <div class="arg"><code>--triggers</code><span>also note descriptions that can make an agent miss the skill or pick it wrongly: no when-clause, one Claude Code cuts off, under 8 content words, or phrasing such as &quot;always use this&quot; that pushes it onto requests it does not fit</span></div>
+          <div class="arg"><code>--strict</code><span>with --triggers, fail a skill that has trigger notes</span></div>
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-audit" data-search="audit check installed skills against a safety blocklist check installed skills against a safety blocklist (scans skill.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole) --json --skills">
+      <section class="cmd" id="cmd-audit" data-search="audit check installed skills against a safety blocklist check installed skills against a safety blocklist (scans skill.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole), or check a target before it is installed --path p --json --skills --sarif file --baseline file --update-baseline file target">
         <h3><span class="cname">audit</span><span class="gtag">chk</span></h3>
         <p class="summary">Check installed skills against a safety blocklist</p>
-        <pre class="syn">boost audit [--json] [--skills]</pre>
-        <p class="desc">Check installed skills against a safety blocklist (scans SKILL.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole)</p>
+        <pre class="syn">boost audit [--path P] [--json] [--skills] [--sarif FILE] [--baseline FILE | --update-baseline FILE] [TARGET ...]</pre>
+        <p class="desc">Check installed skills against a safety blocklist (scans SKILL.md plus .js/.md/.ps1/.py/.rb/.sh/.ts files under each skill; materialized rules/workflows are scanned whole), or check a TARGET before it is installed</p>
+        <div class="args-h">Arguments</div>
+        <div class="args">
+          <div class="arg"><code>TARGET</code><span>scan this instead of what is installed, and install nothing: a catalog item (NAME, or TAP:NAME to pick the tap) or a local skill directory or file</span></div>
+        </div>
         <div class="args-h">Options</div>
         <div class="args">
+          <div class="arg"><code>--path P</code><span>pick which copy of a TARGET name to scan when one registry ships it more than once; may be a trailing path segment</span></div>
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
           <div class="arg"><code>--skills</code><span>trust/staleness report for installed skills instead of the content scan</span></div>
+          <div class="arg"><code>--sarif FILE</code><span>also write the findings to FILE as SARIF 2.1.0, for code scanning</span></div>
+          <div class="arg"><code>--baseline FILE</code><span>fail only on high/medium findings FILE does not hold (write it with --update-baseline)</span></div>
+          <div class="arg"><code>--update-baseline FILE</code><span>write every current finding to FILE as accepted, and exit 0</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-verify" data-search="verify validate skill quality &amp; lock-file integrity validate skill quality &amp; lock-file integrity (exits 1 when any item fails) --json name">
@@ -1021,10 +1032,10 @@
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
         </div>
       </section>
-      <section class="cmd" id="cmd-attest" data-search="attest display/verify the install record for skills  --verify --json name">
+      <section class="cmd" id="cmd-attest" data-search="attest display/verify the install record for skills  --verify --json --sbom format -o, --output, --out file name">
         <h3><span class="cname">attest</span><span class="gtag">chk</span></h3>
         <p class="summary">Display/verify the install record for skills</p>
-        <pre class="syn">boost attest [--verify] [--json] [NAME]</pre>
+        <pre class="syn">boost attest [--verify] [--json] [--sbom FORMAT] [-o FILE] [NAME]</pre>
         <div class="args-h">Arguments</div>
         <div class="args">
           <div class="arg"><code>NAME</code><span>installed skill, rule or workflow (default: all)</span></div>
@@ -1033,6 +1044,8 @@
         <div class="args">
           <div class="arg"><code>--verify</code><span>check sha &amp; journal record for each skill (exits 1 on a failure)</span></div>
           <div class="arg"><code>--json</code><span>machine-readable output</span></div>
+          <div class="arg"><code>--sbom FORMAT</code><span>export every installed skill, rule and workflow as a CycloneDX 1.6 or SPDX 2.3 JSON SBOM (cyclonedx|spdx)</span></div>
+          <div class="arg"><code>-o, --output, --out FILE</code><span>with --sbom: write to FILE instead of stdout</span></div>
         </div>
       </section>
       <section class="cmd" id="cmd-health" data-search="health dashboard of skill-environment health  --json">
