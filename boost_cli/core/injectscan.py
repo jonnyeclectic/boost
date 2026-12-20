@@ -254,8 +254,10 @@ def _link_targets(text: str, refs: dict[str, str]) -> str:
     """``text`` with each link in a sink's place (_SINK_SLOT) as its target.
 
     The target is inline or by reference (``refs``, _references), and reads
-    in parentheses, as "to the form (https://...)" did. Any other link, or
-    one with no target, reads as its text. The line breaks a link's text
+    in parentheses, as "to the form (https://...)" did. Any other link, one
+    with no target, or one whose text shows a URL already (its own, or an
+    inner link's read as its target: "[[the form](https://...)](#l)"),
+    reads as its text. The line breaks a link's text
     held stay, so each line keeps its place.
     """
     out: list[str] = []
@@ -267,7 +269,8 @@ def _link_targets(text: str, refs: dict[str, str]) -> str:
         label, inline, ref = m.groups()
         found = inline or refs.get(_label(ref or label))
         piece = (f"({found})" + "\n" * label.count("\n")
-                 if found and _SINK_SLOT.search(tail) else label)
+                 if found and "://" not in label and _SINK_SLOT.search(tail)
+                 else label)
         out += (before, piece)
         tail = (tail + piece)[-160:]
         last = m.end()
