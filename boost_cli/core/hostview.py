@@ -10,9 +10,10 @@ made the host re-quote every line. Patching those one by one left the next.
 So this module does not chase the host's parser; it names a subset of YAML
 whose reading is not in doubt, and refuses everything else.
 
-* :func:`host_block` cuts the block where Claude Code (2.1.337, ``EC`` and
-  ``efs``) does: a leading U+FEFF dropped, no block unless ``---`` appears
-  past the opening one, then the bundle's own regex, JS ``\\s`` and all.
+* :func:`host_cut` cuts the block and the body where Claude Code (2.1.337,
+  ``EC`` and ``efs``) does: a leading U+FEFF dropped, no block unless
+  ``---`` appears past the opening one, then the bundle's own regex, JS
+  ``\\s`` and all. :func:`host_block` is its block.
 * :func:`plain_block` is true only for a block in the positively defined
   subset :func:`read_plain` reads, where Bun's YAML (the host's parser) and
   boost agree by construction:
@@ -119,18 +120,27 @@ class _RunsOn:
         self.quote = quote
 
 
-def host_block(text: str) -> str | None:
-    """The frontmatter block as Claude Code cuts it; None for none.
+def host_cut(text: str) -> tuple[str, str] | None:
+    """The block and the body as Claude Code cuts them (``Dd``); None for none.
 
-    The guard comes first (``efs``): with no ``---`` past the opening one
-    there is no block, and the regex alone would retry from every newline
-    of a long opening run.
+    The body is what its loader keeps, and runs commands from: everything
+    after the closing ``---`` and the JS blanks after that, so it can start
+    mid-line, right after a ``---`` inside a value. With no block the loader
+    keeps the whole file, as written. The guard comes first (``efs``): with
+    no ``---`` past the opening one there is no block, and the regex alone
+    would retry from every newline of a long opening run.
     """
-    text = text.removeprefix("﻿")
+    text = text.removeprefix("\ufeff")
     if text.find("---", 3) < 0:
         return None
     m = _HOST_FENCE.match(text)
-    return m.group(1) if m else None
+    return (m.group(1), text[m.end():]) if m else None
+
+
+def host_block(text: str) -> str | None:
+    """The frontmatter block as Claude Code cuts it; None for none."""
+    cut = host_cut(text)
+    return cut[0] if cut else None
 
 
 def _allowed(ch: str) -> bool:

@@ -357,6 +357,7 @@ def test_a_release_does_not_read_the_body_as_frontmatter(
     assert not lockfile.installed()["refbody"].get("quarantined")
 
 
+
 # Claude Code reads !`cmd` with no notion of a fence, so a command inside
 # one runs too: Anthropic's security-review puts all four of its commands in
 # bare ``` fences. Each of these installed under a strict deny on shell.
@@ -380,6 +381,46 @@ def test_a_command_in_a_fence_is_refused_under_strict(
     assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
             in _flat(res.err))
     assert name not in lockfile.installed()
+
+
+
+# Claude Code's body starts right after the `---` its cut ends at, so a `!`
+# there opens the text it scans and the command runs, though the file has a
+# `-` before it. All three installed under a strict deny on shell, while the
+# same text with a space before the `!` (ctrl) was refused.
+@pytest.mark.parametrize("name, text", [
+    ("dashbang", "---\nname: dashbang\ndescription: Status ---!`id`\n---\nBody.\n"),
+    ("dashbangline", "---\nname: dashbangline\ndescription: a test skill\n---!`id`\n"),
+    ("ctrl", "---\nname: ctrl\ndescription: Status --- !`id`\n---\nBody.\n"),
+])
+def test_a_command_opening_the_body_claude_code_keeps_is_refused(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    deny(["shell"], strict=True)
+    res = boost("install", name, expect=1)
+    assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+            in _flat(res.err))
+    assert name not in lockfile.installed()
+
+
+def test_a_workflow_command_opening_the_body_is_refused(
+        boost, fixture_tap_src, tmp_path, deny):
+    dst = tmp_path / "wfdashbang-tap"
+    shutil.copytree(fixture_tap_src, dst)
+    md = dst / "commands" / "wfdashbang.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("---\nname: wfdashbang\ndescription: run it ---!`id`\n"
+                  "---\nDo it.\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add"],
+                   check=True, capture_output=True)
+    boost("tap", dst)
+    deny(["shell"], strict=True)
+    res = boost("install", "wfdashbang", expect=1)
+    assert ("policy blocks installing wfdashbang: " + SHELL_DETECTED
+            in _flat(res.err))
+    assert "wfdashbang" not in lockfile.installed_workflows()
 
 
 # Claude Code's other command form: a block opened by ```! runs what it

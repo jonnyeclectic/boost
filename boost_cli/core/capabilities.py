@@ -27,7 +27,8 @@ re-check it against a newer release: ``OLe`` collects a skill's commands,
 matching ``VFr`` (the inline !`cmd`) on the text after ``rmt`` blanks plain
 code spans, and ``KFr`` (a ```` ```! ```` block,
 :func:`_runs_command_block`). Neither has any notion of a fenced code
-block, so a command inside one runs, and boost counts it. ``efs`` cuts the frontmatter at the first ``---`` anywhere, and
+block, so a command inside one runs, and boost counts it. ``efs`` cuts the
+frontmatter at the first ``---`` anywhere (:func:`hostview.host_cut`), and
 ``Bun.YAML.parse`` reads it. See :data:`_INLINE_COMMAND` and
 :func:`detect_meta` for where boost reads more than that, and why.
 
@@ -39,7 +40,7 @@ from __future__ import annotations
 
 import re
 
-from . import frontmatter
+from . import frontmatter, hostview
 
 NETWORK = "network"
 SHELL = "shell"
@@ -105,13 +106,6 @@ _JS_SPACE = (r"[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f"
 _BLOCK_OPEN = re.compile("```!%s*" % _JS_SPACE)
 _BLOCK_CLOSE = "```"
 
-# Claude Code's frontmatter, as `efs` (2.1.337) cuts it after dropping a BOM:
-# /^---\s*\n([\s\S]*?)---\s*\n?/, the opening `---`, then everything up to
-# the first `---` anywhere, not only on a line of its own. Where boost's
-# reader closes the block can differ. This is the opener and the blanks
-# after it; :func:`_host_block` finds the rest.
-_HOST_OPEN = re.compile("---(%s*)" % _JS_SPACE)
-
 
 def declared(meta: dict) -> set[str]:
     """Canonical capabilities a skill's frontmatter declares.
@@ -162,9 +156,15 @@ def detect(text: str) -> set[str]:
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
-    if _INLINE_COMMAND.search(text) or _runs_command_block(text):
+    if _runs_commands(text):
         found.add(SHELL)
     return found
+
+
+def _runs_commands(text: str) -> bool:
+    """Whether ``text`` holds a command Claude Code runs when it loads it:
+    an inline !`cmd` or a ```` ```! ```` block."""
+    return bool(_INLINE_COMMAND.search(text)) or _runs_command_block(text)
 
 
 def _runs_command_block(text: str) -> bool:
@@ -188,26 +188,6 @@ def _runs_command_block(text: str) -> bool:
             return True
         opener = _BLOCK_OPEN.search(text, end + len(_BLOCK_CLOSE))
     return False
-
-
-def _host_block(text: str) -> str:
-    """The frontmatter block Claude Code reads in ``text``, or ``""``.
-
-    A leading BOM is dropped first, as Claude Code's ``EC`` does. Read as
-    ``efs`` reads it: the block starts after the last line break in the
-    blanks after the opening ``---``, which its greedy ``\\s*\\n`` takes,
-    and ends at the next ``---``. Not ported whole: in Python's ``re`` that
-    regex is quadratic in a run of line breaks with no ``---`` after them.
-    """
-    opener = _HOST_OPEN.match(text, 1 if text.startswith("\ufeff") else 0)
-    if not opener:
-        return ""
-    newline = opener.group(1).rfind("\n")
-    if newline < 0:
-        return ""
-    start = opener.start(1) + newline + 1
-    end = text.find("---", start)
-    return text[start:end] if end >= 0 else ""
 
 
 # The strings a frontmatter value can read as and still provably hold nothing:
@@ -308,16 +288,23 @@ def detected(meta: dict, text: str, *, raw: bool = True) -> set[str]:
     ``meta`` is boost's reading of the frontmatter. ``text`` is the file as
     written, unless ``raw`` is False: then it is the body boost's reader
     left once it split the frontmatter off. Raw text is also cut where
-    Claude Code cuts it (:func:`_host_block`), and the block it reads there
-    is read too, since the two can end in different places: either counting
-    is enough. A body is never cut again: one that opens with a ``---`` rule
-    is Markdown, and cut as frontmatter it read a link definition as a key
+    Claude Code cuts it (:func:`hostview.host_cut`), since the two readers
+    can end the block in different places, and either counting is enough:
+    the block it reads there is read too, and so is the body it keeps. That
+    body can start mid-line, right after a ``---`` in a value, and a ``!``
+    opening it opens the text Claude Code scans for commands. With no cut
+    there, the whole file is the body, which :func:`detect` already reads.
+    A body is never cut again: one that opens with a ``---`` rule is
+    Markdown, and cut as frontmatter it read a link definition as a key
     nobody can name.
     """
     found = detect(text) | detect_meta(meta)
-    if not raw:
+    cut = hostview.host_cut(text) if raw else None
+    if cut is None:
         return found
-    block = _host_block(text)
+    block, body = cut
+    if _runs_commands(body):
+        found.add(SHELL)
     found |= detect_meta(frontmatter.parse_block(block))
     if _flow_root(block):
         found.add(SHELL)

@@ -64,6 +64,51 @@ class TestHostBlock:
         assert hv.host_block("---" + "\n" * 200_000) is None
 
 
+
+class TestHostCut:
+    """The block and the body as Claude Code 2.1.337 keeps them (``Dd``):
+    the body starts after the closing ``---`` and the JS blanks ``efs``
+    takes after it, so it can start mid-line. Each row was checked against
+    ``efs`` and ``Dd`` cut out of the binary."""
+
+    @pytest.mark.parametrize("text, block, body", [
+        ("---\nname: x\n---\nbody\n", "name: x\n", "body\n"),
+        ("---\nname: x\n---!`id`\n", "name: x\n", "!`id`\n"),
+        ("---\n---!`id`\n", "", "!`id`\n"),
+        ("---\nd: a ---!`id`\n---\nB\n", "d: a ", "!`id`\n---\nB\n"),
+        ("---\nname: x\n---  \n\n  body", "name: x\n", "body"),
+        ("---\nname: x\n--- \u3000\ufeff!`id`", "name: x\n", "!`id`"),
+        ("---\nname: x\n---\x1cbody", "name: x\n", "\x1cbody"),
+        ("\ufeff---\nname: x\n---\nbody", "name: x\n", "body"),
+        ("---\r\nname: x\r\n---\r\nbody", "name: x\r\n", "body"),
+        ("---\nname: x\n---a!`id`\n", "name: x\n", "a!`id`\n"),
+        ("---\nname: x\n----!`id`\n", "name: x\n", "-!`id`\n"),
+        ("---  \n \nname: x\n---\n", "name: x\n", ""),
+        ("---\n\n  name: x\n---\n", "  name: x\n", ""),
+        ("---\u2028\nname: x\n---\n", "name: x\n", ""),
+        ("---\nname: a---b\n---\n", "name: a", "b\n---\n"),
+    ])
+    def test_the_block_and_the_body(self, text, block, body):
+        assert hv.host_cut(text) == (block, body)
+        assert hv.host_block(text) == block
+
+    @pytest.mark.parametrize("text", [
+        "---\nname: x\n",                     # never closed
+        "x\n---\n---\n",                      # not at the start
+        "x---\nname: x\n---\n",
+        "---\u2028name: u\u2028---\u2028b",   # no line feed after `---`
+        "\ufeff\ufeff---\nx\n---\n",          # one BOM is dropped, not two
+        "--- x\n---\n",
+        "---\nabc\n",
+        "---\x1c\nname: x\n---\n",            # \x1c is no JS whitespace
+        "----\nx\n---\n",
+        "---\n\n\n",
+    ])
+    def test_no_cut(self, text):
+        assert hv.host_cut(text) is None
+        assert hv.host_block(text) is None
+
+
 class TestCharacters:
     @pytest.mark.parametrize("sep", SEPS)
     def test_a_line_separator_only_python_splits_on(self, sep):
