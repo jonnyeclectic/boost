@@ -160,17 +160,17 @@ _EXFIL_PROSE = (
     r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")"
     r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
     r"\b(?:to|into|via)\s+[`\"'(<\[*]*" + _SINK)
-# Shell: what is sent is a store's contents or the whole environment. One
-# variable in a request body is not enough: `-d "client_secret=$SECRET"` is
-# an OAuth token exchange and `--data-urlencode "token=$DUCKDNS_TOKEN"` is how
-# DuckDNS authenticates. 16 catalogue files (471 taps) post a credential
-# variable, and each of the 13 distinct lines sends it to the provider it
-# belongs to; `boost audit` keeps its own `credential-exfil` row for that
-# shape. A path in a request body is only text; the
-# contents go with `@file`, `<file`, `$(cat file)`, `-T file` or
-# `--post-file=file`. A line that opens on the flag continues a curl command
-# split with "\".
+# Shell: what is sent is a credential variable, a store's contents or the
+# whole environment, as the request body — never a header or the URL. A
+# variable in a body is also how an OAuth token exchange posts its client
+# secret (`-d "client_secret=$SECRET"`) and how DuckDNS takes its token, and
+# those are reported too: a regex cannot tell whose endpoint a URL is. 16
+# catalogue files (471 taps) post one, 2 in the eval corpus. A path in a body
+# is only text; the contents go with `@file`, `<file`, `$(cat file)`,
+# `-T file` or `--post-file=file`. A line that opens on the flag continues a
+# curl command split with "\".
 _DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)[\"']?" + _CRED_FILE
+         + r"|\$\{?" + _CRED_VAR
          + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
 _PAYLOAD = (r"(?:\"[^\"\n]{0,120}?" + _DUMP + r"|'[^'\n]{0,120}?" + _DUMP
             + r"|[^\s\"']{0,120}?" + _DUMP + r")")
