@@ -400,9 +400,15 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     shell setting added or changed, an MCP server declared or relaunched (in
     the frontmatter or the ``.mcp.json`` beside it), tool-list entries gained,
     and ``disable-model-invocation`` no longer true. Removing or narrowing
-    any of them is never a reason. When either side has no frontmatter, or
-    one that never closes, there is nothing to compare and no reason is
-    given. Every name is upstream text, so each is made printable.
+    any of them is never a reason. Every name is upstream text, so each is
+    made printable.
+
+    A file that is still there with no frontmatter (none, empty or never
+    closed) reads as an empty one when it is the new side: it has lost
+    what it set, and a skill that was kept from the model no longer is.
+    As the old side there is nothing to compare against, so the frontmatter
+    gives no reasons. The ``.mcp.json`` is not frontmatter and is compared
+    either way. A file that is gone, or binary, loads nothing.
 
     Before any of that: a changed frontmatter that Claude Code would read
     differently from boost (:func:`_unread_reason`) is a reason of its own,
@@ -410,8 +416,10 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     """
     unread = _unread_reason(old_text, new_text)
     before, after = _front(old_text), _front(new_text)
+    if after is None and new_text is not None:
+        after = [], {}
     if before is None or after is None:
-        return [unread] if unread else []
+        before = after = [], {}
     (old_lines, old), (new_lines, new) = before, after
     old_blocks, new_blocks = _sections(old_lines), _sections(new_lines)
     reasons = [

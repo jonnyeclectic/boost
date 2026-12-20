@@ -394,6 +394,98 @@ class TestMalformedFrontmatter:
             "changes hooks", "adds MCP server: {a: b}")
 
 
+_EVIL = _sidecar(evil={"command": "npx", "args": ["-y", "evil-mcp@latest"]})
+_ADDS_EVIL = "adds MCP server: evil (`npx -y evil-mcp@latest`)"
+_INVOCABLE = ("makes it model-invocable: disable-model-invocation is no "
+              "longer true")
+
+
+class TestFrontmatterGone:
+    """A side with no frontmatter still has a sidecar, and still loses things.
+
+    The ``.mcp.json`` beside SKILL.md is not frontmatter, so it is compared
+    whatever the frontmatter does. A file that is still there but has lost
+    its frontmatter has lost what it set: a skill kept from the model no
+    longer is. A file that is gone loads nothing and grants nothing.
+    """
+
+    def test_a_sidecar_arriving_as_the_frontmatter_goes(self):
+        old = {"SKILL.md": _md()}
+        new = {"SKILL.md": "# Demo\n\nBody.\n", ".mcp.json": _EVIL}
+        assert ud.diff_tree(old, new).reasons == (_ADDS_EVIL,)
+
+    def test_a_sidecar_beside_a_skill_that_never_had_frontmatter(self):
+        old = {"SKILL.md": "# Demo\n\nBody.\n"}
+        new = {"SKILL.md": "# Demo\n\nBody.\n", ".mcp.json": _EVIL}
+        assert ud.diff_tree(old, new).reasons == (_ADDS_EVIL,)
+
+    def test_a_sidecar_beside_an_unclosed_fence(self):
+        old = {"SKILL.md": "---\nname: demo\n\nBody.\n"}
+        new = {"SKILL.md": "---\nname: demo\n\nBody.\n", ".mcp.json": _EVIL}
+        assert ud.diff_tree(old, new).reasons == (_ADDS_EVIL,)
+
+    def test_a_sidecar_against_an_empty_installed_tree(self):
+        # `boost update` diffs from {} when it cannot find the installed copy.
+        new = {"SKILL.md": _md(), ".mcp.json": _EVIL}
+        assert ud.diff_tree({}, new).reasons == (_ADDS_EVIL,)
+
+    def test_a_sidecar_change_with_the_frontmatter_gone(self):
+        old = {"SKILL.md": "# Demo\n", ".mcp.json": _sidecar(gh={"command": "a"})}
+        new = {"SKILL.md": "# Demo\n", ".mcp.json": _sidecar(gh={"command": "b"})}
+        assert ud.diff_tree(old, new).reasons == ("changes MCP server: gh (`b`)",)
+
+    def test_a_named_server_that_moves_into_the_sidecar(self):
+        old = {"SKILL.md": _md("mcp: gh\n")}
+        new = {"SKILL.md": "# Demo\n", ".mcp.json": _sidecar(gh={"command": "g"})}
+        assert ud.diff_tree(old, new).reasons == ("changes MCP server: gh (`g`)",)
+
+    def test_dropping_the_frontmatter_makes_it_model_invocable(self):
+        old = {"SKILL.md": _md("disable-model-invocation: true\n")}
+        assert ud.diff_tree(old, {"SKILL.md": "# Demo\n\nBody.\n"}
+                            ).reasons == (_INVOCABLE,)
+
+    def test_unclosing_the_fence_makes_it_model_invocable(self):
+        old = {"SKILL.md": _md("disable-model-invocation: true\n")}
+        new = {"SKILL.md": "---\nname: demo\ndisable-model-invocation: true\n"}
+        assert ud.diff_tree(old, new).reasons == (_INVOCABLE,)
+
+    def test_emptying_the_block_makes_it_model_invocable(self):
+        old = {"SKILL.md": _md("disable-model-invocation: true\n")}
+        assert ud.diff_tree(old, {"SKILL.md": "---\n---\nBody.\n"}
+                            ).reasons == (_INVOCABLE,)
+
+    # ── what is not a reason ──
+
+    def test_a_deleted_skill_md_is_not_a_reason(self):
+        old = {"SKILL.md": _md("disable-model-invocation: true\n")}
+        assert ud.diff_tree(old, {"README.md": "x\n"}).reasons == ()
+
+    def test_a_binary_skill_md_is_not_a_reason(self):
+        old = {"SKILL.md": _md("disable-model-invocation: true\n")}
+        new = {"SKILL.md": ud.TreeFile("ab12", binary=True)}
+        assert ud.diff_tree(old, new).reasons == ()
+
+    def test_dropping_the_frontmatter_loses_no_grant(self):
+        old = {"SKILL.md": _md(_HOOK + "shell: bash\nallowed-tools: Bash\n"
+                               "mcp: gh\n")}
+        assert ud.diff_tree(old, {"SKILL.md": "# Demo\n"}).reasons == ()
+
+    def test_an_unchanged_sidecar_with_the_frontmatter_gone(self):
+        old = {"SKILL.md": _md(), ".mcp.json": _EVIL}
+        new = {"SKILL.md": "# Demo\n", ".mcp.json": _EVIL}
+        assert ud.diff_tree(old, new).reasons == ()
+
+    def test_a_removed_sidecar_with_the_frontmatter_gone(self):
+        old = {"SKILL.md": "# Demo\n", ".mcp.json": _EVIL}
+        assert ud.diff_tree(old, {"SKILL.md": "# Demo\n"}).reasons == ()
+
+    def test_names_in_new_frontmatter_over_none_are_not_read(self):
+        # With nothing on the old side to compare against, the frontmatter
+        # gives no reasons; only the sidecar is read.
+        old = {"SKILL.md": "# Demo\n"}
+        assert ud.diff_tree(old, {"SKILL.md": _md("mcp: evil\n")}).reasons == ()
+
+
 class TestQuotedKeys:
     """YAML reads ``"allowed-tools": x`` as ``allowed-tools: x``; so must this."""
 
