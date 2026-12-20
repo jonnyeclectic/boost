@@ -148,6 +148,25 @@ def parser(*args, **kwargs) -> BoostArgumentParser:
     return BoostArgumentParser(*args, **kwargs)
 
 
+def keep_abbrevs(argv: list[str], pins: dict[str, str]) -> list[str]:
+    """``argv`` with each prefix in ``pins`` spelled out as its option.
+
+    argparse accepts a unique prefix of a long option, so adding an option
+    can break a command that used to work: `boost lint --t TAP` meant
+    ``--tap`` until ``--triggers`` made ``--t`` ambiguous. ``pins`` maps
+    such a prefix to the option it named (``{"--t": "--tap"}``); the bare
+    token and its ``--t=VALUE`` form are rewritten, everything after ``--``
+    is positional and left alone, and ``argv`` itself is not changed.
+    """
+    out: list[str] = []
+    for i, tok in enumerate(argv):
+        if tok == "--":
+            return out + argv[i:]
+        name, eq, value = tok.partition("=")
+        out.append(pins[name] + eq + value if name in pins else tok)
+    return out
+
+
 def add_scope_flags(ap: argparse.ArgumentParser, *, scope_help: str,
                     local_help: str, global_help: str) -> None:
     """The ``--scope {user,project} | --local | --global`` selector, one shape.

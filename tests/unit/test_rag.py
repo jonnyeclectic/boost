@@ -9,6 +9,7 @@ the assertions pin the scoring math and every fallback branch.
 """
 from __future__ import annotations
 
+import gc
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import sys
 import time
 import types
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 import pytest
@@ -176,6 +178,118 @@ class TestSymbolLanguageAliases:
         for surface, replacement in rag.SYMBOL_ALIASES.items():
             assert re.fullmatch(r"[a-z0-9]+", replacement), (surface, replacement)
             assert rag.tokenize(surface) == [replacement], surface
+
+
+#: The alias pattern as imported, before any test swaps it for a spy.
+_REAL_ALIAS_RE = rag._ALIAS_RE
+
+
+def _tokenize_by_split(text):
+    """`tokenize` as it was before its fast path, verbatim: the reference.
+
+    The alias pass over every text, then a split on the separators and a
+    Python filter for length and stopwords. The fast path must return exactly
+    this list — same tokens, same order, same repeats — or every index built
+    with it ranks differently from the one before.
+    """
+    lowered = _REAL_ALIAS_RE.sub(
+        lambda m: " %s " % rag.SYMBOL_ALIASES[m.group(0)], rag.fold_text(text))
+    return [t for t in re.split(r"[^a-z0-9]+", lowered)
+            if len(t) >= 2 and t not in rag._STOPWORDS]
+
+
+class _AliasSpy:
+    """Stands in for `rag._ALIAS_RE` and records the texts it was run over."""
+
+    def __init__(self):
+        self.seen = []
+
+    def sub(self, repl, text):
+        self.seen.append(text)
+        return _REAL_ALIAS_RE.sub(repl, text)
+
+
+class TestTokenizeFastPath:
+    """The index-time tokenizer skips work that cannot change its answer.
+
+    A full build tokenizes every document of every tap (52,023 texts, 421 MB
+    on a 471-tap install), and the alias pass ran over all of them although
+    only 3,614 hold a surface it could rewrite. These pin that the skip is
+    safe — the guard covers every alias — and that the result is the old
+    tokenizer's, token for token.
+    """
+
+    def test_every_alias_contains_a_guard(self):
+        """Adding an alias no guard covers would skip it on every document."""
+        for surface in rag.SYMBOL_ALIASES:
+            assert any(g in surface for g in rag._ALIAS_GUARDS), surface
+
+    def test_every_guard_is_one_a_folded_text_can_hold(self):
+        # The guard is tested against `fold_text` output, which is lower case.
+        for guard in rag._ALIAS_GUARDS:
+            assert guard == rag.fold_text(guard), guard
+
+    def test_text_with_no_guard_skips_the_alias_pass(self, monkeypatch):
+        spy = _AliasSpy()
+        monkeypatch.setattr(rag, "_ALIAS_RE", spy)
+        # `#` alone is not a guard: nearly every Markdown body has a heading.
+        assert rag.tokenize("# Heading\n\nC and F sharp, c + + and f #") == [
+            "heading", "sharp"]
+        assert spy.seen == []
+
+    @pytest.mark.parametrize(("text", "folded"), [
+        ("Write C++ here", "write c++ here"),
+        ("C# or F#", "c# or f#"),
+        ("f#", "f#"),
+        ("Objective-C", "objective-c"),
+        # the guard reads the folded text: full-width forms fold to `c++`
+        ("\uff23\uff0b\uff0b", "c++"),
+    ])
+    def test_text_with_a_guard_runs_the_alias_pass(self, monkeypatch, text,
+                                                   folded):
+        spy = _AliasSpy()
+        monkeypatch.setattr(rag, "_ALIAS_RE", spy)
+        rag.tokenize(text)
+        assert spy.seen == [folded]
+
+    def test_a_guard_alone_still_tokenizes_as_before(self):
+        # A guard is a reason to look, not a match: `objectives` holds one.
+        assert rag.tokenize("objectives c#5 basic++") == ["objectives",
+                                                         "basic"]
+
+    @pytest.mark.parametrize("text", [
+        "", " ", "\n\n", "a", "ab", "a b c", "the and of", "a an the",
+        "The Quick brown fox", "  leading and trailing  ", "--x--yy--",
+        "snake_case_name", "CamelCaseWord", "x86_64 arm64", "v1.2.3",
+        "1 22 333", "#heading\n## Sub heading", "the c++ is", "to c# from",
+        "C++", "c++", "C++ testing", "basic++", "notc++", "c++11", "(c++)",
+        "c ++", "c+ +", "C#", "c#5", "C#/F#", "f#", "F# and C# and c++",
+        "c#-sharp", "x c#", "#c#", "c##", "c#c#", "Objective-C",
+        "objective c", "objective  c", "objectivec", "objectives",
+        "subjective-c", "Objective-C++", "OBJECTIVE-C", "objective-c-x",
+        "objective\u2010c", "i++ for (i = 0; i < n; i++)",
+        "r\u00e9sum\u00e9", "re\u0301sume\u0301", "\u0130stanbul",
+        "\ufb01le \ufb02ow", "\uff21\uff22\uff23 \uff43\uff0b\uff0b",
+        "\uff23\uff03", "\u2121 \u2102++", "\u4ee3\u7801\u5ba1\u67e5 c++",
+        "na\u00efve d\u00e9j\u00e0 vu", "Stra\u00dfe", "\u01c5", "f#\u0301",
+        "c\u0301++", "C\u0327++ and c\u0301#",
+        "## Using C++ with Objective-C\n\nSee the F# docs, or c# 12.",
+    ])
+    def test_matches_the_split_tokenizer(self, text):
+        assert rag.tokenize(text) == _tokenize_by_split(text)
+
+    def test_matches_the_split_tokenizer_on_generated_text(self):
+        """Seeded random strings over the characters every branch turns on:
+        guard letters, `+`/`#`/`-`, digits, separators, accents that fold
+        away and one that folds to two letters."""
+        import random
+        rng = random.Random(1789)  # noqa: S311  seeded test data, not a secret
+        alphabet = ("abcfjeoitv" "ABCFJOTV" "+#-_ ." "019"
+                    "\u00e9\u0301\u0130\u00df\uff0b\uff03\n")
+        for _ in range(3000):
+            text = "".join(rng.choice(alphabet)
+                           for _ in range(rng.randrange(0, 40)))
+            assert rag.tokenize(text) == _tokenize_by_split(text), text
 
 
 class TestOnlyBm25Tokenizes:
@@ -671,7 +785,8 @@ class TestStale:
         cache = tmp_path / "acme__skills.json"
         cache.write_text('{"commit": "c1"}', encoding="utf-8")
         tap = types.SimpleNamespace(name="acme/skills",
-                                    safe_name="acme__skills", cache_file=cache)
+                                    safe_name="acme__skills", cache_file=cache,
+                                    owns_cache_file=True)
         monkeypatch.setattr(rag.registry, "list_taps", lambda: [tap])
         rag.build(entries=entries, force=True)
         st = cache.stat()
@@ -1115,7 +1230,8 @@ class TestIncremental:
         cache.write_text(json.dumps({"format": fmt, "commit": "c1"}),
                          encoding="utf-8")
         tap = types.SimpleNamespace(name="acme/skills",
-                                    safe_name="acme__skills", cache_file=cache)
+                                    safe_name="acme__skills", cache_file=cache,
+                                    owns_cache_file=True)
         monkeypatch.setattr(rag.registry, "list_taps", lambda: [tap])
         return cache
 
@@ -1202,7 +1318,8 @@ class TestIncremental:
             cache = tmp_path / (safe + ".json")
             if body is not None:
                 cache.write_text(body, encoding="utf-8")
-            return types.SimpleNamespace(safe_name=safe, cache_file=cache)
+            return types.SimpleNamespace(safe_name=safe, cache_file=cache,
+                                         owns_cache_file=True)
         taps = [tap("ok", '{"format": 9}'), tap("str", '{"format": "9"}'),
                 tap("bool", '{"format": true}'), tap("none", "{}"),
                 tap("list", "[9]"), tap("bad", "{not json"),
@@ -1398,8 +1515,14 @@ class _Cache:
             raise OSError("no cache file")
         return self._text
 
+    def stat(self):
+        # Not a file catalog's memo can hold, so the reads below answer.
+        raise OSError("not a real file")
+
 
 class _FakeTap:
+    owns_cache_file = True
+
     def __init__(self, name, cache_text=None, is_cloned=False):
         self.name = name
         self.safe_name = name.replace("/", "__")
@@ -2378,6 +2501,145 @@ class TestPostingsBlobLayout:
         # A v9 store's postings rows are not blobs; only the bump keeps the
         # v10 reader from being handed one.
         assert rag.INDEX_VERSION >= 10
+
+
+class TestBuildAllocationsSpareTheCollector:
+    """A full build makes ~17M postings in one burst (52,023 docs on a
+    471-tap install), and the cyclic collector walked every live container
+    each time a generation filled. None of them can be in a cycle, so the
+    walks found nothing to free and cost seconds of the build.
+    """
+
+    DOCS: ClassVar[list[dict]] = [
+        {"n": "a", "t": "x/y", "f": "a/SKILL.md", "k": "skill", "c": 0,
+         "l": 2, "snip": "sa", "tf": {"foo": 1, "bar": 1}},
+        {"n": "b", "t": "x/y", "f": "b.mdc", "k": "rule", "c": 0,
+         "l": 2, "snip": "sb", "tf": {"foo": 2}},
+    ]
+
+    def test_postings_are_handed_on_as_tuples(self, sandbox, monkeypatch):
+        # A tuple of two ints is one the collector stops tracking; a list
+        # never is. `_encode_plist` and `_merged_rows` only index into them.
+        got = {}
+        real = rag._write_postings
+
+        def spy(postings, carried=None):
+            got.update(postings)
+            return real(postings, carried)
+
+        monkeypatch.setattr(rag, "_write_postings", spy)
+        rag._save(self.DOCS, {})
+        assert got == {"foo": [(0, 1), (1, 2)], "bar": [(0, 1)]}
+        # and the store reads back exactly as before
+        assert rag.read_postings(["foo", "bar"]) == {
+            "foo": [[0, 1], [1, 2]], "bar": [[0, 1]]}
+
+    @staticmethod
+    def _spy(monkeypatch, save_raises=False):
+        """Record whether the collector ran while docs were made and saved."""
+        seen = {}
+        real_make, real_save = rag._make_docs, rag._save
+
+        def make(*a, **k):
+            seen["make"] = gc.isenabled()
+            return real_make(*a, **k)
+
+        def save(*a, **k):
+            seen["save"] = gc.isenabled()
+            if save_raises:
+                raise RuntimeError("save failed")
+            return real_save(*a, **k)
+
+        monkeypatch.setattr(rag, "_make_docs", make)
+        monkeypatch.setattr(rag, "_save", save)
+        return seen
+
+    def test_the_collector_is_paused_while_docs_are_made_and_saved(
+            self, corpus, monkeypatch):
+        _root, entries = corpus
+        seen = self._spy(monkeypatch)
+        assert gc.isenabled()
+        stats = rag.build(entries=entries, force=True)
+        assert seen == {"make": False, "save": False}
+        assert gc.isenabled()
+        assert stats["docs"] == 2
+
+    def test_the_collector_comes_back_when_the_save_fails(
+            self, corpus, monkeypatch):
+        _root, entries = corpus
+        seen = self._spy(monkeypatch, save_raises=True)
+        with pytest.raises(RuntimeError, match="save failed"):
+            rag.build(entries=entries, force=True)
+        assert seen == {"make": False, "save": False}
+        assert gc.isenabled()
+
+    def test_a_collector_already_off_is_left_off(self, corpus, monkeypatch):
+        # Re-enabling it would undo whatever the caller paused it for.
+        _root, entries = corpus
+        seen = self._spy(monkeypatch)
+        gc.disable()
+        try:
+            rag.build(entries=entries, force=True)
+            assert not gc.isenabled()
+        finally:
+            gc.enable()
+        assert seen == {"make": False, "save": False}
+
+
+def _encode_by_loop(plist, prev=0):
+    """`_encode_plist` before its one-byte fast path, verbatim: the reference."""
+    out = bytearray()
+    for doc, tf in plist:
+        if doc < prev:
+            raise ValueError("posting doc ids must ascend: %d after %d"
+                             % (doc, prev))
+        for v in (doc - prev, tf):
+            while v >= 0x80:
+                out.append((v & 0x7F) | 0x80)
+                v >>= 7
+            out.append(v)
+        prev = doc
+    return bytes(out)
+
+
+class TestEncodePlistFastPath:
+    """A posting whose gap and tf both fit one byte skips the varint loop.
+
+    90% of gaps and 99.99% of tfs on a real store do, so that is nearly every
+    posting. The bytes must be the loop's exactly, or every blob written
+    after the change decodes to other doc ids.
+    """
+
+    @pytest.mark.parametrize(("plist", "prev"), [
+        ([], 0), ([(0, 1)], 0), ([(127, 127)], 0), ([(128, 1)], 0),
+        ([(1, 128)], 0), ([(127, 128)], 0), ([(128, 127)], 0),
+        ([(0, 0)], 0), ([(5, 1), (5, 1)], 0), ([(200, 1)], 73),
+        ([(200, 1)], 72), ([(10, 2**20), (2**31, 1)], 9),
+        ([(0, 1), (127, 1), (255, 1), (256, 127), (16640, 128)], 0),
+    ])
+    def test_matches_the_loop_at_every_boundary(self, plist, prev):
+        assert rag._encode_plist(plist, prev) == _encode_by_loop(plist, prev)
+
+    def test_matches_the_loop_on_generated_lists(self):
+        import random
+        rng = random.Random(4242)  # noqa: S311  seeded test data, not a secret
+        for _ in range(500):
+            prev = rng.choice((0, 0, rng.randrange(1, 300)))
+            doc, plist = prev, []
+            for _ in range(rng.randrange(0, 60)):
+                doc += rng.choice((0, 1, 2, 126, 127, 128, 129, 300, 16384))
+                plist.append((doc, rng.choice((1, 2, 127, 128, 255, 70000))))
+            assert rag._encode_plist(plist, prev) == _encode_by_loop(
+                plist, prev), (plist, prev)
+
+    def test_a_descending_id_is_refused_with_both_ids(self):
+        with pytest.raises(ValueError,
+                           match=r"^posting doc ids must ascend: 4 after 5$"):
+            rag._encode_plist([(5, 1), (4, 1)])
+        # and against the blob it continues, too
+        with pytest.raises(ValueError,
+                           match=r"^posting doc ids must ascend: 9 after 10$"):
+            rag._encode_plist([(9, 1)], 10)
 
 
 class TestConcurrentPostingsBuildsDoNotDestroyEachOther:

@@ -903,3 +903,112 @@ class TestTapListsMatchWhateverTheCase:
             "source 'evil/repo' is blocked",
             "source 'evil/repo' is not on the allowlist"]
         assert policy.source_violations("gov/X", pol) == []
+
+
+class TestOwnerWildcard:
+    """`policy set allowed_taps 'acme/*'` stored the entry with a check mark
+    and then compared it exactly: every install was refused, acme's own
+    included, and `blocked_taps 'acme/*'` blocked nothing. `*` cannot occur in
+    a GitHub owner or repo name, so an entry ending in `/*` names an owner."""
+
+    @pytest.mark.parametrize("tap, entries, want", [
+        ("acme/skills", ["acme/*"], True),
+        ("acme/other", ["x/y", "acme/*"], True),
+        ("ACME/Skills", ["acme/*"], True),
+        ("acme/skills", ["Acme/*"], True),
+        ("acme/skills.git", ["acme/*"], True),
+        ("acme/skills", ["acme/*.git"], True),
+        ("a/b", ["a/*"], True),
+        # The slash is part of the prefix: acme is not acmecorp.
+        ("acmecorp/x", ["acme/*"], False),
+        ("acme", ["acme/*"], False),
+        ("other/acme", ["acme/*"], False),
+        (None, ["acme/*"], False),
+        # No owner, no wildcard: `/*` stays as inert as it was.
+        ("/x", ["/*"], False),
+        # Other glob shapes keep matching only themselves, as before.
+        ("acme/skills", ["*"], False),
+        ("acme/skills", ["acme/sk*"], False),
+        ("acme/skills", ["*/skills"], False),
+        ("acme/*", ["acme/*"], True),
+        # An owner holds no slash, so a longer prefix is no wildcard either.
+        ("a/b/c", ["a/b/*"], False),
+        ("https://h/a\x01/b", ["https://h/*"], False),
+        # A URL url_source_name could not name (a control character, a name
+        # over 255 bytes) is matched as itself. A single-slash scheme reads
+        # as an owner, and `https:/*` admitted every such URL; the wildcard
+        # names taps, so it never applies to a URL.
+        ("https://h/a\x01/b", ["https:/*"], False),
+        ("https://h/" + "o" * 200 + "/" + "r" * 100, ["https:/*"], False),
+        ("HTTPS://h/a\x01/b", ["https:/*"], False),
+        ("http://h/a\x01/b", ["http:/*"], False),
+        ("ssh://h/a\x01/b", ["ssh:/*"], False),
+        ("git@h:a/b\x01/c", ["git@h:a/*"], False),
+        # Not every such owner holds a colon.
+        ("git@h/a\x01/b", ["git@h/*"], False),
+        # An exact entry still names the URL it spells, as before.
+        ("https://h/a\x01/b", ["https://h/a\x01/b"], True),
+    ])
+    def test_tap_listed(self, tap, entries, want):
+        assert policy.tap_listed(tap, entries) is want
+
+    def test_an_owner_on_the_allowlist_allows_its_taps(self, sandbox):
+        set_policy(allowed_taps=["acme/*"])
+        assert policy.check_install(GOOD_ENTRY, 0) == []
+        assert policy.check_install({**GOOD_ENTRY, "tap": "Acme/Other"},
+                                    0) == []
+        assert policy.check_install({**GOOD_ENTRY, "tap": "acmecorp/x"},
+                                    0) == [
+            "tap 'acmecorp/x' is not on the allowlist"]
+        assert policy.check_install({**GOOD_ENTRY, "tap": "local"}, 0) == []
+
+    def test_an_owner_on_the_blocklist_blocks_its_taps(self, sandbox):
+        set_policy(blocked_taps=["ACME/*"])
+        assert policy.check_install(GOOD_ENTRY, 0) == [
+            "tap 'acme/skills' is blocked"]
+        assert policy.check_install({**GOOD_ENTRY, "tap": "acmecorp/x"},
+                                    0) == []
+
+    def test_an_owner_wildcard_and_an_exact_entry_both_apply(self, sandbox):
+        set_policy(blocked_taps=["evil/*"],
+                   allowed_taps=["acme/*", "solo/repo"])
+        assert policy.check_install({**GOOD_ENTRY, "tap": "solo/repo"},
+                                    0) == []
+        assert policy.check_install({**GOOD_ENTRY, "tap": "solo/other"},
+                                    0) == [
+            "tap 'solo/other' is not on the allowlist"]
+        assert policy.check_install({**GOOD_ENTRY, "tap": "evil/x"}, 0) == [
+            "tap 'evil/x' is blocked",
+            "tap 'evil/x' is not on the allowlist"]
+
+    def test_a_url_import_is_matched_by_owner(self, sandbox, tmp_path):
+        from boost_cli.core import store
+        name = store.url_source_name("https://github.com/Acme/Skills.git")
+        set_policy(allowed_taps=["acme/*"])
+        assert policy.check_source(name, tmp_path) == []
+        set_policy(blocked_taps=["acme/*"])
+        assert policy.check_source(name, tmp_path) == [
+            "source 'Acme/Skills' is blocked"]
+        pol = set_policy(allowed_taps=["acme/*"])
+        assert policy.source_violations("acmecorp/skills", pol) == [
+            "source 'acmecorp/skills' is not on the allowlist"]
+
+    def test_a_url_kept_as_typed_is_not_matched_by_its_scheme(self, sandbox,
+                                                              tmp_path):
+        from boost_cli.core import store
+        url = "https://git.example.test/%s/%s" % ("o" * 200, "r" * 100)
+        name = store.url_source_name(url)
+        assert name == url  # over 255 bytes: no tap name, so kept as typed
+        set_policy(allowed_taps=["https:/*"])
+        assert policy.check_source(name, tmp_path) == [
+            "source %r is not on the allowlist" % url]
+
+    @pytest.mark.parametrize("key", ["blocked_taps", "allowed_taps"])
+    @pytest.mark.parametrize("raw, want", [
+        ("acme/*", ["acme/*"]),
+        ("Acme/*/", ["Acme/*"]),
+        ("https://github.com/acme/*", ["acme/*"]),
+    ])
+    def test_an_owner_wildcard_is_stored_not_refused(self, sandbox, key,
+                                                     raw, want):
+        assert policy.parse_value(key, raw) == want

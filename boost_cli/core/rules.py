@@ -381,6 +381,22 @@ def read_block(text: str, name: str) -> str | None:
     return _span_body(text, name, span)
 
 
+def block_line_offset(text: str, name: str) -> int:
+    """How many lines of ``text`` come before the first line of rule
+    ``name``'s block body (:func:`read_block`), 0 when there is no block.
+
+    `boost audit` scans a CLAUDE.md block on its own, so its findings count
+    lines from the body; this places one at its line in the file, for SARIF.
+    """
+    span = block_span(text, name)
+    if span is None:
+        return 0
+    head = span[0] + len(markers(name)[0])
+    raw = text[head:span[1]].replace("\r\n", "\n")
+    lead = len(raw) - len(raw.lstrip("\n"))
+    return text.count("\n", 0, head) + lead
+
+
 def block_bodies(text: str, name: str) -> list[str]:
     """The body of every clean block of rule ``name`` (:func:`block_spans`),
     each read as :func:`read_block` reads the first.

@@ -904,8 +904,11 @@ def rebuild_tap(tap: registry.Tap) -> list[dict]:
 # search reparses every tap cache. Entries are treated read-only by callers, so
 # the cached list is shared by reference (matching the index cache). Keying on
 # nanosecond mtime + size catches rewrites a bare second-resolution mtime would
-# miss.
-_ENTRY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool, str]] = {}
+# miss. A record is ``(stamp, skills, is_current, commit, raw_commit,
+# raw_format)``: the last two are the file's own ``commit`` and ``format``
+# values, uncoerced, for :func:`cache_fields`.
+_ENTRY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool, str,
+                              object, object]] = {}
 
 
 def _cache_record(tap: registry.Tap) -> tuple[list[dict], bool, str] | None:
@@ -935,10 +938,37 @@ def _cache_record(tap: registry.Tap) -> tuple[list[dict], bool, str] | None:
     current = (data.get("format") == CACHE_FORMAT
                and str(data.get("tap_category") or "")
                == config.registry_categories().get(tap.name, ""))
-    commit = data.get("commit")
-    commit = commit if isinstance(commit, str) else ""
-    _ENTRY_CACHE[key] = (stamp, skills, current, commit)
+    raw_commit = data.get("commit")
+    commit = raw_commit if isinstance(raw_commit, str) else ""
+    _ENTRY_CACHE[key] = (stamp, skills, current, commit,
+                         raw_commit, data.get("format"))
     return skills, current, commit
+
+
+def cache_fields(tap: registry.Tap) -> tuple[object, object] | None:
+    """The ``commit`` and ``format`` values a tap's cache holds, as written,
+    from the memo alone, or ``None`` when the memo cannot say.
+
+    It answers only while :data:`_ENTRY_CACHE` holds this exact file (the
+    same ``(mtime_ns, size)`` stamp :func:`_cache_record` keys on), and never
+    reads the file itself: a caller that gets ``None`` reads it as it did
+    before. A search that finds the index stale has just loaded every tap
+    through :func:`all_entries`, and ``rag`` then parsed each of the 471
+    caches whole again for these two values: 0.35-0.45 s of a search that
+    took 2.1 s with every tap reused. The values are not coerced, so a caller applies exactly the
+    checks it applied to its own parse.
+    """
+    if not tap.owns_cache_file:
+        return None
+    p = tap.cache_file
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    cached = _ENTRY_CACHE.get(str(p))
+    if cached is None or cached[0] != (st.st_mtime_ns, st.st_size):
+        return None
+    return cached[4], cached[5]
 
 
 def _cached_tap(tap: registry.Tap) -> tuple[list[dict], bool] | None:
@@ -1993,6 +2023,25 @@ def renamed_row(lk: dict, kind: str, entries: Iterable[dict]) -> dict | None:
                  if e.get("tap") == lk.get("tap")
                  and (e.get("kind") or "skill") == kind
                  and e.get("skill_md") == src), None)
+
+
+def lock_source_present(lk: dict, root: Path) -> bool:
+    """Whether the file lock row ``lk`` was installed from is still under
+    ``root``, its tap's clone.
+
+    A second witness before `boost update --prune` calls an item removed:
+    the catalogue has no row for its name, but a SKILL.md whose frontmatter
+    renamed it, or a file the scanner now skips, is still there to read. A
+    rule or workflow names its file (``source_file``); a skill names its
+    directory (``source_dir``, ``.`` for the root), whose SKILL.md is the
+    file. False for a row that recorded neither: there is nothing to look
+    for, and the catalogue's answer stands alone.
+    """
+    if lk.get("source_file"):
+        return (root / str(lk["source_file"])).is_file()
+    if lk.get("source_dir"):
+        return (root / str(lk["source_dir"]) / "SKILL.md").is_file()
+    return False
 
 
 def installed_row(matches: list[dict], kind: str, lk: dict) -> dict | None:

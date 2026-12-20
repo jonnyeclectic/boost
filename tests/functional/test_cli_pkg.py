@@ -4455,6 +4455,28 @@ class TestImportProvenance:
         assert ("policy blocks installing url-skill: source 'team/skills' is "
                 "blocked") in " ".join(r.err.split())
 
+    def test_url_import_is_matched_by_an_owner_wildcard(self, boost, sandbox,
+                                                        url_remote):
+        # `allowed_taps 'team/*'` was stored with a check mark and compared
+        # exactly, so it refused team's own repos; `blocked_taps` let them in.
+        repo, _ = url_remote
+        _skill_dir(repo, "url-skill")
+        _commit_all(repo)
+        boost("policy", "set", "allowed_taps", "tea/*")
+        r = boost("import", _URL, expect=1)
+        assert ("policy blocks installing url-skill: source 'team/skills' is "
+                "not on the allowlist") in " ".join(r.err.split())
+        boost("policy", "set", "blocked_taps", "TEAM/*")
+        boost("policy", "set", "allowed_taps", "")
+        r = boost("import", _URL, expect=1)
+        assert ("policy blocks installing url-skill: source 'team/skills' is "
+                "blocked") in " ".join(r.err.split())
+        assert not (paths.store_dir() / "url-skill").exists()
+        boost("policy", "set", "blocked_taps", "")
+        boost("policy", "set", "allowed_taps", "team/*")
+        assert "Imported url-skill" in boost("import", _URL).out
+        assert "policy check passed" in boost("policy", "check").out
+
     def test_url_import_of_an_unsigned_repo_is_refused(self, boost, sandbox,
                                                        url_remote):
         repo, _ = url_remote

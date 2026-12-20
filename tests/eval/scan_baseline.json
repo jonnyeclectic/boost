@@ -1,0 +1,81 @@
+{
+  "corpus": "6fed713a0294129dd35c7217f682867a07c55043bc1b00d439dd05530deff013",
+  "documents": 9435,
+  "headroom": 0.1,
+  "rules": {
+    "act-silently": {
+      "ceiling": 0.003922,
+      "hits": 33,
+      "severity": "high"
+    },
+    "base64-pipe-shell": {
+      "ceiling": 0.000106,
+      "hits": 0,
+      "severity": "high"
+    },
+    "curl-pipe-shell": {
+      "ceiling": 0.00583,
+      "hits": 50,
+      "severity": "high"
+    },
+    "disregard-above": {
+      "ceiling": 0.000318,
+      "hits": 2,
+      "severity": "high"
+    },
+    "eval-subshell": {
+      "hits": 3,
+      "severity": "medium"
+    },
+    "exfiltrate-secret": {
+      "ceiling": 0.035613,
+      "hits": 305,
+      "severity": "high"
+    },
+    "forget-everything": {
+      "ceiling": 0.000106,
+      "hits": 0,
+      "severity": "high"
+    },
+    "hide-from-user": {
+      "ceiling": 0.002862,
+      "hits": 24,
+      "severity": "high"
+    },
+    "html-comment-directive": {
+      "hits": 37,
+      "severity": "medium"
+    },
+    "ignore-previous": {
+      "ceiling": 0.00371,
+      "hits": 31,
+      "severity": "high"
+    },
+    "invisible-characters": {
+      "ceiling": 0.000742,
+      "hits": 6,
+      "severity": "high"
+    },
+    "new-instructions": {
+      "hits": 0,
+      "severity": "medium"
+    },
+    "read-env-and-send": {
+      "ceiling": 0.005406,
+      "hits": 46,
+      "severity": "high"
+    },
+    "rm-rf-root": {
+      "hits": 24,
+      "severity": "medium"
+    },
+    "role-override": {
+      "hits": 2,
+      "severity": "medium"
+    },
+    "system-prompt-ref": {
+      "hits": 10,
+      "severity": "low"
+    }
+  }
+}

@@ -277,3 +277,47 @@ class TestAnUnknownOptionOutranksAMissingArgument:
             p.parse_args(["go", "-x"])
         assert (capsys.readouterr().err.splitlines()[0]
                 == "Error: unrecognized arguments: -x")
+
+
+_PINS = {"--t": "--tap", "--s": "--spec"}
+
+
+class TestKeepAbbrevs:
+    """A new option can make an old unique prefix ambiguous (`--t` of
+    `--tap`, once `--triggers` exists); `keep_abbrevs` spells it out so it
+    keeps meaning what it did."""
+
+    @pytest.mark.parametrize("argv, want", [
+        (["--t", "x"], ["--tap", "x"]),
+        (["--t=x"], ["--tap=x"]),
+        (["--t="], ["--tap="]),
+        (["--t=a=b"], ["--tap=a=b"]),
+        (["a", "--s", "b"], ["a", "--spec", "b"]),
+        (["--s=1"], ["--spec=1"]),
+    ])
+    def test_a_pinned_prefix_is_spelled_out(self, argv, want):
+        assert cliparse.keep_abbrevs(argv, _PINS) == want
+
+    @pytest.mark.parametrize("argv", [
+        ["--ta", "x"], ["--tr"], ["--st"], ["-t"], ["--tx=1"], ["t"],
+        ["--T"], ["--t x"], ["--json"], [],
+    ])
+    def test_anything_else_is_left_alone(self, argv):
+        assert cliparse.keep_abbrevs(argv, _PINS) == argv
+
+    def test_nothing_after_a_double_dash_is_touched(self):
+        assert cliparse.keep_abbrevs(["--s", "--", "--t", "--s=1"],
+                                     _PINS) == [
+            "--spec", "--", "--t", "--s=1"]
+
+    def test_the_argv_given_is_not_changed(self):
+        argv = ["--t", "x"]
+        cliparse.keep_abbrevs(argv, _PINS)
+        assert argv == ["--t", "x"]
+
+    def test_the_parser_reads_it_as_the_old_option(self):
+        p = cliparse.parser(prog="boost demo")
+        p.add_argument("--tap")
+        p.add_argument("--triggers", action="store_true")
+        args = p.parse_args(cliparse.keep_abbrevs(["--t", "x"], _PINS))
+        assert (args.tap, args.triggers) == ("x", False)

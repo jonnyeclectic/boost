@@ -341,9 +341,34 @@ def tap_listed(tap: str | None, entries) -> bool:
     trailing ``.git`` is ignored on both sides: `boost tap a/b.git` keeps it
     in the tap's name, :func:`parse_value` drops it from an entry, and both
     name the one repository.
+
+    An entry ``owner/*`` names every tap of that owner (:func:`_entry_names`):
+    compared exactly, ``allowed_taps acme/*`` refused acme's own taps and
+    ``blocked_taps acme/*`` blocked nothing.
     """
     want = _tap_key(tap or "")
-    return any(_tap_key(str(entry)) == want for entry in entries)
+    return any(_entry_names(_tap_key(str(entry)), want) for entry in entries)
+
+
+def _entry_names(entry: str, tap: str) -> bool:
+    """Whether the folded list ``entry`` names the folded tap name ``tap``.
+
+    ``owner/*`` matches every tap whose name starts ``owner/`` — the slash
+    included, so ``acme/*`` is not ``acmecorp/x``. `*` cannot occur in a
+    GitHub owner or repo name, so no entry that names a real tap changes
+    meaning. An owner holds no slash: ``/*``, ``a/b/*``, a URL kept as typed
+    (``https://h/*``) and every other glob shape still match only themselves.
+
+    The wildcard names taps, so it never matches a URL. A URL import that
+    :func:`store.url_source_name` cannot name (a control character, a name
+    over 255 bytes) is matched as the URL itself, and ``https:/*`` reads as
+    the owner ``https:``: it admitted every such URL to the allowlist.
+    """
+    from . import registry
+    owner, _, rest = entry.partition("/")
+    if owner and rest == "*" and not registry.is_url(tap):
+        return tap.startswith(owner + "/")
+    return entry == tap
 
 
 def _tap_key(name: str) -> str:

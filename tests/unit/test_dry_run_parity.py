@@ -623,7 +623,9 @@ class TestHealPreviewsTheBranchItWillTake:
 
         def refuse(*_a, **_k):
             raise BoostError("catalog unreadable")
-        monkeypatch.setattr(catalog, "find", refuse)
+        # Every catalogue read goes through load_tap: the whole-corpus find
+        # and the lock-tap read the repair lookup makes (find_installed).
+        monkeypatch.setattr(catalog, "load_tap", refuse)
         plan = store.sync_plan()
 
         assert store.sync_preview(plan) == [
