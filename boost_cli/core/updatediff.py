@@ -176,13 +176,16 @@ _JS_SPACE = ("[\t\n\v\f\r    -    "
 #: (``wV``), with JS ``\s`` spelled out. The block ends at the first ``---``
 #: anywhere, where boost's ends on a line that is ``---`` or ``...``; a line
 #: like `` ...`` therefore ends it for boost and not for Claude Code.
+#: Match it only through :func:`_host_block`, which has the bundle's guard.
 _HOST_FENCE = re.compile(r"---%s*\n([\s\S]*?)---%s*\n?" % (_JS_SPACE,
                                                             _JS_SPACE))
 
 #: A top-level line boost reads as YAML does: a plain or quoted key, then a
-#: value (if any). Group 1 is the value.
+#: value (if any). Group 1 is the value. A plain key runs to the first
+#: colon, spaces and all: a lazy key then ``\s*`` before the colon re-read
+#: every space for every one, and a 200,000-space line took 40 s.
 _KEY_LINE = re.compile(
-    r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\w[^:]*?)\s*:(?:\s+(.*))?""")
+    r"""(?:"(?:[^"\\]|\\.)*"\s*|'(?:[^']|'')*'\s*|\w[^:]*):(?:\s+(.*))?""")
 
 #: How a value opens when YAML reads it as an anchor or a tag.
 _ANCHOR_OR_TAG = ("&", "!")
@@ -203,12 +206,26 @@ def _nonblank(block: str) -> list[str]:
     return [ln.rstrip() for ln in block.splitlines() if ln.strip()]
 
 
+def _host_block(text: str) -> str | None:
+    """The frontmatter block as Claude Code cuts it; None for none.
+
+    Its own guard (``efs``) comes first: with no ``---`` past the opening
+    one there is no block, and the regex alone would retry the search from
+    every newline of the opening run, which took 100 s over ``---`` and
+    200,000 newlines.
+    """
+    text = text.removeprefix(frontmatter.BOM)
+    if text.find("---", 3) < 0:
+        return None
+    m = _HOST_FENCE.match(text)
+    return m.group(1) if m else None
+
+
 def _views(text: str | None) -> tuple[list[str], list[str]]:
     """The frontmatter as Claude Code cuts it, then as boost does."""
     if text is None:
         return [], []
-    m = _HOST_FENCE.match(text.removeprefix(frontmatter.BOM))
-    return (_nonblank(m.group(1)) if m else [],
+    return (_nonblank(_host_block(text) or ""),
             _nonblank(frontmatter.split(text)[0]))
 
 

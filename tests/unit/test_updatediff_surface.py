@@ -11,6 +11,7 @@ those escalations as a reason, and the matching narrowing as no reason.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -1079,6 +1080,30 @@ class TestPaddedFence:
     def test_an_unchanged_padded_fence_is_not_a_reason(self):
         fm = "name: demo\n"
         assert _unread(_padded(fm), _padded(fm).replace("Body.", "New.")) == ()
+
+
+class TestLinearTime:
+    """A tap writes the text, so reading it must not stall ``boost update``.
+
+    Each input took tens of seconds to read (the fence regex backtracked
+    over every newline when no ``---`` closed it; the key pattern over every
+    space before a colon that never came). Each is now read in milliseconds.
+    """
+
+    _SIZE = 200_000
+
+    def test_an_opening_fence_and_newlines_with_no_close(self):
+        start = time.perf_counter()
+        reasons = ud._surface_reasons(_md(), "---" + "\n" * self._SIZE)
+        assert time.perf_counter() - start < 1
+        assert reasons == []
+
+    def test_a_long_line_with_no_colon(self):
+        line = "a" + " " * self._SIZE + "b"
+        start = time.perf_counter()
+        reasons = ud._surface_reasons(_md(), _md(line + "\n"))
+        assert time.perf_counter() - start < 1
+        assert reasons == [_UNREAD + "`a%s…`" % (" " * 78)]
 
 
 class TestWhereItLooks:
