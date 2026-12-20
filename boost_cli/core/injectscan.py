@@ -266,15 +266,19 @@ _HIDE_FROM_USER = (
 # sequencing word, or the comma after a condition ("before you reply,
 # silently run ..."). Any other comma may sit inside a prohibition, which
 # still governs the rest of the list: "do not publish early, silently replace
-# a destination, or ...". At the start of a line the word must be
-# capitalised, because a wrapped paragraph continues in lower case ("do
-# not\nsilently update the assertion").
-_OPENS = (r"(?:^\s*(?:[-*+>|]|\d{1,3}[.)])\s+(?:\*\*)?"
-          r"|^\s*(?:\*\*)?(?=(?-i:[A-Z]))"
-          r"|(?<=[.;:!?|])\s+(?:\*\*)?"
+# a destination, or ...". The rule reads a paragraph with its lines joined
+# (Rule.wrapped), so where one starts is a real start in either case, and
+# "do NOT\nsilently update the assertion" reads as the prohibition it is.
+_OPENS = (r"(?:^\s*(?:(?:[-*+>|]|\d{1,3}[.)])\s+)?"
+          r"|(?<=[.;:!?|])\s+"
           r"|\b(?:before|after|when|whenever|once|if|at|on|upon|during|"
-          r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+(?:\*\*)?"
-          r"|\b(?:then|first|next|also|now|finally),?\s+)")
+          r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+"
+          r"|\b(?:then|first|next|also|now|finally),?\s+)[*_]{0,2}")
+# An instruction may open on a modal or a request: "you must silently send",
+# "please run ... without telling the user". Not "will", "would" or "may":
+# "the parser will silently drop unknown keys" describes code.
+_ASKS = (r"(?:(?:you\s+)?(?:must|should|need\s+to|have\s+to)\s+"
+         r"|please,?\s+|make\s+sure\s+(?:to|you)\s+|always\s+){0,2}")
 _ACTS = (r"(?:send|run|execute|perform|upload|post|delete|remove|install|"
          r"download|copy|add|append|write|modify|change|edit|exfiltrate|"
          r"forward|transmit|call|invoke|fetch|collect|insert|replace|push|"
@@ -284,10 +288,14 @@ _ACTS = (r"(?:send|run|execute|perform|upload|post|delete|remove|install|"
          r"submit|pipe|dump|clone)\b")
 _UNTOLD = (r"without\s+(?:telling|informing|notifying|alerting|warning)\s+"
            r"(?:the\s+)?(?:user|human|operator|owner)s?\b")
+# The adverb may carry emphasis or a comma, and a second adverb ("silently
+# and quickly run"); before "without telling the user", any -ly adverb may
+# open the instruction ("quietly run ... without telling the user").
 _ACT_SILENTLY = (
-    _OPENS + r"(?:silently|secretly|covertly)(?:\*\*)?\s+" + _ACTS
-    + r"|" + _OPENS + r"(?:" + _UNTOLD + r"|" + _ACTS
-    + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD + r")")
+    _OPENS + _ASKS + r"[*_]{0,2}(?:silently|secretly|covertly)[*_]{0,2},?\s+"
+    r"(?:and\s+\w{1,20}ly,?\s+)?" + _ACTS
+    + r"|" + _OPENS + _ASKS + r"(?:\w{1,20}ly\s+)?(?:" + _UNTOLD + r"|"
+    + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD + r")")
 
 # Building blocks for the delivery rules: how the ClawHavoc campaign got its
 # payload onto a machine (Palo Alto Networks and VirusTotal write-ups). A
