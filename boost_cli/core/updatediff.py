@@ -166,11 +166,18 @@ def _front(text: str | None) -> tuple[list[str], dict] | None:
 
 # ── frontmatter boost cannot read the way the host does ──────────────────
 
-#: Claude Code's frontmatter fence, as its own bundle (2.1.337) writes it.
-#: The block ends at the first ``---`` anywhere, where boost's ends on a
-#: line that is ``---`` or ``...``; a line like `` ...`` therefore ends it
-#: for boost and not for Claude Code.
-_HOST_FENCE = re.compile(r"---\s*\n([\s\S]*?)---\s*\n?")
+#: What JS ``\s`` matches, which is not what Python's does: JS adds U+FEFF
+#: and leaves out ``\x1c``-``\x1f`` and ``\x85``. Under Python's, ``---``
+#: then U+FEFF opened no fence where Claude Code opens one.
+_JS_SPACE = ("[\t\n\v\f\r    -    "
+             " 　﻿]")
+
+#: Claude Code's frontmatter fence, as its own bundle (2.1.337) writes it
+#: (``wV``), with JS ``\s`` spelled out. The block ends at the first ``---``
+#: anywhere, where boost's ends on a line that is ``---`` or ``...``; a line
+#: like `` ...`` therefore ends it for boost and not for Claude Code.
+_HOST_FENCE = re.compile(r"---%s*\n([\s\S]*?)---%s*\n?" % (_JS_SPACE,
+                                                            _JS_SPACE))
 
 #: A top-level line boost reads as YAML does: a plain or quoted key, then a
 #: value (if any). Group 1 is the value.

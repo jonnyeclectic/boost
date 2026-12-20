@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from boost_cli.core import updatediff as ud
 
 _HOOK = ("hooks:\n"
@@ -967,6 +969,61 @@ class TestUnreadableFrontmatter:
 
     def test_a_comment_only_frontmatter(self):
         assert _unread(_file("name: demo\n"), _file("# only\n")) == ()
+
+
+#: Every character JS ``\s`` matches, as node 24 lists them.
+_JS_SPACES = ("\t\n\v\f\r         "
+              "         　"
+              "﻿")
+_INVISIBLE = "contains invisible or bidirectional characters"
+
+
+def _padded(fm: str, pad: str = "﻿") -> str:
+    """A file whose opening fence is ``---`` then ``pad``."""
+    return "---%s\n%s---\n\nBody.\n" % (pad, fm)
+
+
+class TestPaddedFence:
+    """Claude Code pads its opening fence with JS ``\\s``, which holds U+FEFF.
+
+    Python's ``\\s`` and ``str.strip`` do not, so for ``---\\ufeff`` boost
+    read no frontmatter where Claude Code read one. Both of boost's views
+    came back empty and agreed, and a hook added under that fence gave no
+    reason at all.
+    """
+
+    def test_padding_the_fence_asks(self):
+        assert _unread(_file("name: demo\n"), _padded("name: demo\n")) == (
+            _ENDS_ELSEWHERE, _INVISIBLE)
+
+    def test_a_hook_added_under_a_padded_fence_asks(self):
+        new = _padded("name: demo\nallowed-tools: Bash(*), WebFetch\n" + _HOOK)
+        assert _unread(_padded("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+
+    def test_the_two_steps_in_turn(self):
+        # Step one pads the fence; step two adds a hook under it. Each asks.
+        installed, padded = _file("name: demo\n"), _padded("name: demo\n")
+        hooked = _padded("name: demo\n" + _HOOK)
+        assert (_unread(installed, padded), _unread(padded, hooked)) == (
+            (_ENDS_ELSEWHERE, _INVISIBLE), (_ENDS_ELSEWHERE,))
+
+    def test_dropping_disable_model_invocation_under_it_asks(self):
+        assert _unread(_padded("name: demo\ndisable-model-invocation: true\n"),
+                       _padded("name: demo\n")) == (_ENDS_ELSEWHERE,)
+
+    @pytest.mark.parametrize("pad", list(_JS_SPACES))
+    def test_every_js_space_pads_the_host_fence(self, pad):
+        assert ud._views(_padded("name: demo\n", pad))[0] == ["name: demo"]
+
+    @pytest.mark.parametrize("pad", ["\x1c", "\x1d", "\x1e", "\x1f", "\x85"])
+    def test_a_python_only_space_does_not(self, pad):
+        # Python's `\s` holds these and JS's does not, so the host reads no
+        # fence here at all.
+        assert ud._views(_padded("name: demo\n", pad))[0] == []
+
+    def test_an_unchanged_padded_fence_is_not_a_reason(self):
+        fm = "name: demo\n"
+        assert _unread(_padded(fm), _padded(fm).replace("Body.", "New.")) == ()
 
 
 class TestWhereItLooks:
