@@ -555,11 +555,12 @@ def cmd_audit(argv):
 
 def _rewrite_command(args) -> str:
     """The one command that rewrites this run's ``--baseline FILE``: the same
-    TARGETs and ``--path``, with ``--update-baseline`` in its place."""
+    TARGETs and ``--path``, with ``--update-baseline`` in its place, quoted
+    for this platform's shell (``util.shell_join``)."""
     argv = ["boost", "audit", *args.targets]
     if args.path:
         argv += ["--path", args.path]
-    return shlex.join([*argv, "--update-baseline", args.baseline])
+    return util.shell_join([*argv, "--update-baseline", args.baseline])
 
 
 def _printed(findings: dict) -> dict:

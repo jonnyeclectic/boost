@@ -14,11 +14,14 @@ display text, which names no item (`SKILL.md:3` is every skill's).
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import sys
 
 import pytest
 
+from boost_cli.commands import safety
 from boost_cli.core import injectscan, installscan
 from boost_cli.core.installscan import Copy, Hit
 from boost_cli.errors import BoostError
@@ -428,6 +431,32 @@ class TestOlderBaseline:
         assert e.value.hint == (
             "rewrite it, then review what it accepts: "
             "`boost audit risky --update-baseline b.json`")
+
+
+class TestRewriteCommand:
+    """The command an older baseline's error names: this run's TARGETs and
+    ``--path``, with ``--update-baseline`` where ``--baseline`` was."""
+
+    def test_it_keeps_the_targets_and_the_path(self):
+        args = argparse.Namespace(targets=["risky", "./my dir"],
+                                  path="skills/risky", baseline="b.json")
+        assert safety._rewrite_command(args) == (
+            "boost audit risky './my dir' --path skills/risky "
+            "--update-baseline b.json")
+
+    def test_no_targets_is_the_installed_set(self):
+        args = argparse.Namespace(targets=[], path=None, baseline="b.json")
+        assert safety._rewrite_command(args) == \
+            "boost audit --update-baseline b.json"
+
+    def test_a_windows_path_is_pasted_as_windows_spells_it(self, monkeypatch):
+        # POSIX quoting would wrap a backslash path in single quotes, which
+        # cmd.exe passes through as part of the path.
+        monkeypatch.setattr(sys, "platform", "win32")
+        args = argparse.Namespace(targets=[], path=None,
+                                  baseline="C:\\ci\\audit baseline.json")
+        assert safety._rewrite_command(args) == (
+            'boost audit --update-baseline "C:\\ci\\audit baseline.json"')
 
 
 class TestUnaccepted:
