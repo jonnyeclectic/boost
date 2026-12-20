@@ -1016,7 +1016,68 @@ class TestOutdated:
         boost("update")
         r = boost("outdated")
         assert ("2 outdated · removed upstream — `boost update` can't bring "
-                "them back; `boost uninstall` them") in r.out
+                "them back; `boost update --prune` removes them if "
+                "unmodified; `boost uninstall` them, or keep these copies "
+                "as-is") in r.out
+
+    def _drop_two(self, boost, fixture_tap_src, tmp_path):
+        src = _copy_tap(fixture_tap_src, tmp_path / "drop2-tap")
+        boost("tap", src)
+        boost("install", "brainstorming")
+        boost("install", "jira-integration")
+        for d in ("skills/brainstorming", "skills/jira-integration"):
+            subprocess.run(["git", "-C", str(src), "rm", "-rq", d],
+                           check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(src), "commit", "-qm", "drop"],
+                       check=True, capture_output=True)
+
+    def test_a_pinned_removed_row_is_not_counted_for_prune(
+            self, boost, fixture_tap_src, tmp_path):
+        # `--prune` keeps a pinned item, so the footer offers it for the
+        # other row only — and the command it names then does exactly that.
+        self._drop_two(boost, fixture_tap_src, tmp_path)
+        boost("pin", "jira-integration")
+        boost("update")
+        r = boost("outdated")
+        assert ("2 outdated · removed upstream — `boost update` can't bring "
+                "them back; `boost update --prune` removes 1 of them if "
+                "unmodified; `boost uninstall` them, or keep these copies "
+                "as-is") in r.out
+        pruned = boost("update", "--prune", "--yes").out
+        assert "pruned brainstorming" in pruned
+        assert "pruned jira-integration" not in pruned
+
+    def test_no_prune_offer_when_every_removed_row_is_held(
+            self, boost, fixture_tap_src, tmp_path):
+        self._drop_two(boost, fixture_tap_src, tmp_path)
+        boost("pin", "jira-integration")
+        boost("quarantine", "brainstorming")
+        boost("update")
+        r = boost("outdated")
+        assert ("2 outdated · removed upstream — `boost update` can't bring "
+                "them back; `boost uninstall` them, or keep these copies "
+                "as-is") in r.out
+        assert "--prune" not in r.out
+
+    def test_a_repo_skill_removed_upstream_gets_no_prune_offer(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        src = _copy_tap(fixture_tap_src, tmp_path / "drop-tap")
+        boost("tap", src)
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("install", "brainstorming", "--local")
+        subprocess.run(["git", "-C", str(src), "rm", "-rq",
+                        "skills/brainstorming"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(src), "commit", "-qm", "drop"],
+                       check=True, capture_output=True)
+        boost("update")
+        r = boost("outdated")
+        assert ("1 outdated · removed upstream — `boost update` can't bring "
+                "it back; `boost uninstall` it, or keep this copy as-is"
+                ) in r.out
+        assert "--prune" not in r.out
 
     def test_content_change_shows_head_commit(self, boost, installed):
         clone = paths.repos_dir() / "fixture-tap"

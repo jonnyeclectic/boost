@@ -197,15 +197,52 @@ OUTDATED_SOURCE_CHANGED = "source changed"
 OUTDATED_NOT_CLONED = "not cloned"
 
 
-def removed_upstream_remedy(name: str = "", quote: bool = False) -> str:
+#: The command that removes what a tap stopped shipping, once it has checked
+#: every copy is still what boost wrote.
+PRUNE_COMMAND = "boost update --prune"
+
+
+def prune_offer(prunable: int, removed: int = 1, quote: bool = False) -> str:
+    """The clause offering :data:`PRUNE_COMMAND` for ``prunable`` of
+    ``removed`` items their taps dropped, or ``""`` when it may take none.
+
+    "If unmodified" is the check the hint cannot make itself: the hint
+    hashes no copy, and `--prune` keeps an edited one and says why.
+    """
+    if not prunable:
+        return ""
+    what = ("it" if removed == 1 else "them" if prunable >= removed
+            else "%d of them" % prunable)
+    return "%s removes %s if unmodified" % (
+        "`%s`" % PRUNE_COMMAND if quote else PRUNE_COMMAND, what)
+
+
+def prune_offered(entry: dict, *, project: bool) -> bool:
+    """Whether a hint about lock row ``entry``, dropped by its tap, may
+    offer :data:`PRUNE_COMMAND`.
+
+    The holds :func:`prunable` reads off the row itself — a repo install
+    (``project``), a pin, a quarantine — keep the item whatever its bytes,
+    so offering the command there names one that will refuse it.
+    """
+    return not (project or entry.get("pinned") or entry.get("quarantined"))
+
+
+def removed_upstream_remedy(name: str = "", quote: bool = False, *,
+                            prunable: int = 0, removed: int = 1) -> str:
     """What to do about an item its still-configured tap no longer ships.
 
     One source for the words, so `outdated`'s footer and `drift`'s hint
-    cannot drift apart: `boost update` restores nothing here (it answers
-    "no longer in tap — leaving as-is"), so neither may suggest it.
+    cannot drift apart. Plain `boost update` restores nothing here (it
+    answers "no longer in tap — leaving as-is"), so neither may suggest it;
+    `boost update --prune` does act, so it leads whenever ``prunable`` of
+    the ``removed`` rows are ones it may remove (:func:`prune_offered`).
+    `boost uninstall` stays as the per-item alternative.
     """
     cmd = "boost uninstall %s" % name if name else "boost uninstall"
-    return "%s, or keep as-is" % ("`%s`" % cmd if quote else cmd)
+    rest = "%s, or keep as-is" % ("`%s`" % cmd if quote else cmd)
+    offer = prune_offer(prunable, removed, quote)
+    return "%s; %s" % (offer, rest) if offer else rest
 
 
 # ── prunable: which removed-upstream items `boost update --prune` removes ──
@@ -326,7 +363,7 @@ def renamed_message(kind: str, name: str, tap: str, now: str) -> str:
 def outdated_footer(total: int, source_missing: int, removed: int = 0,
                     source_changed: int = 0, not_cloned: int = 0,
                     downgrade: int = 0, quarantined: int = 0,
-                    local_edits: int = 0) -> str:
+                    local_edits: int = 0, prunable: int = 0) -> str:
     """Summary line for `boost outdated`, worded so it never promises
     `boost update` can fix a row whose source is gone.
 
@@ -344,6 +381,8 @@ def outdated_footer(total: int, source_missing: int, removed: int = 0,
     ``quarantined`` and ``local_edits`` count upgradable rows `boost update`
     skips all the same: one until it is released, the other until its edits
     are discarded (it prints "has local edits — update skipped").
+    ``prunable`` counts the ``removed`` rows `boost update --prune` may
+    remove (:func:`prune_offered`); the footer offers it when one may go.
     """
     held = (source_changed + not_cloned + downgrade + quarantined
             + local_edits)
@@ -358,9 +397,11 @@ def outdated_footer(total: int, source_missing: int, removed: int = 0,
     if held == 0 and updatable == untapped == 0:
         them, copies = (("them", "these copies") if total > 1
                         else ("it", "this copy"))
+        offer = prune_offer(prunable, removed, quote=True)
         return ("%d outdated · %s — `boost update` can't bring %s back; "
-                "`boost uninstall` %s, or keep %s as-is"
-                % (total, OUTDATED_REMOVED_UPSTREAM, them, them, copies))
+                "%s`boost uninstall` %s, or keep %s as-is"
+                % (total, OUTDATED_REMOVED_UPSTREAM, them,
+                   offer + "; " if offer else "", them, copies))
     parts = ["%d outdated" % total]
     if updatable:
         parts.append("%d upstream (`boost update` upgrades, pinned and "
@@ -370,7 +411,8 @@ def outdated_footer(total: int, source_missing: int, removed: int = 0,
                      % untapped)
     if removed:
         parts.append("%d removed upstream (%s)"
-                     % (removed, removed_upstream_remedy(quote=True)))
+                     % (removed, removed_upstream_remedy(
+                         quote=True, prunable=prunable, removed=removed)))
     if source_changed:
         parts.append("%d source changed (the tap now points at another "
                      "repo; `boost reinstall` takes its copy)" % source_changed)
