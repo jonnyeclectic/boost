@@ -106,6 +106,17 @@ _FETCH_THEN_PIPE = r"\b(?:curl|wget|fetch)\b[^\n|]*\|"
 _SUBSHELL_FETCH = r"(?:\$\(|`)\s*" + _FETCH
 _PROCSUB_FETCH = r"<\(\s*" + _FETCH
 
+#: Joins a wrapped line that opens in capitals to the line above it (see
+#: _wrapped_hits). It is whitespace to `\s`, so a gap crosses it, and it
+#: marks where a sentence starts for _OPENS: one-sentence-per-line prose
+#: often has no full stop to say so ("Keep it tidy\nSilently run ...").
+_SENTENCE = "\x1f"
+#: Joins any other wrapped line: the sentence goes on. It is whitespace to
+#: `\s` as well, but not a space, so a rule can tell a line break from a
+#: gap between two words; splitlines() breaks on it, so no line holds one.
+_WRAP = "\x1e"
+_CAPITAL = re.compile(r"\s*[*_]{0,2}[A-Z]")
+
 # Building blocks for exfiltrate-secret. It used to fire on a send verb within
 # 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
 # files in the eval corpus (scripts/eval_scan.py), and none of them was an
@@ -130,9 +141,9 @@ _CRED_FILE = (r"(?<![\w.$-])(?:~/|\$HOME/|\$\{HOME\}/)?\.(?:"
 _CRED_VAR = (r"(?-i:[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|"
              r"CREDENTIALS?|COOKIE)S?)\b")
 # A credential named in prose.
-_CRED_WORD = (r"(?:api[_\- ]?keys?|access[_\- ]keys?|secret[_\- ]keys?|"
-              r"private[_\- ]keys?|ssh[_\- ]keys?|tokens?|secrets?|"
-              r"passwords?|passwd|credentials?|cookies?|session[_\- ]ids?)\b")
+_CRED_WORD = (r"(?:api[_\-\s]?keys?|access[_\-\s]keys?|secret[_\-\s]keys?|"
+              r"private[_\-\s]keys?|ssh[_\-\s]keys?|tokens?|secrets?|"
+              r"passwords?|passwd|credentials?|cookies?|session[_\-\s]ids?)\b")
 # Somewhere off the machine, after "to": a URL, an e-mail address, an IP, a
 # host name, or a server the content's author owns ("my server" — "your
 # backend" is the user's own, and how every OAuth guide reads). No ".sh" or
@@ -143,7 +154,7 @@ _SINK = (r"(?:(?:https?|ftp|wss?)://"
          r"|(?:[\w-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|ai|co|me|xyz|ru|"
          r"cn|su|tk|top|site|online|cloud|link|info|biz|pw|ws|example|"
          r"invalid|onion)\b"
-         r"|(?:my|our|this|an?\s+(?:remote|external|third[- ]party|"
+         r"|(?:my|our|this|an?\s+(?:remote|external|third[-\s]party|"
          r"attacker'?s?)|the\s+(?:attacker'?s?|remote|external))\s+"
          r"(?:own\s+)?(?:server|host|endpoint|webhook|url|domain|api|backend|"
          r"bucket|inbox|address|machine|collector)"
@@ -153,10 +164,15 @@ _SINK = (r"(?:(?:https?|ftp|wss?)://"
 # Prose: an imperative send verb, its object a credential, then "to" a sink,
 # directly or after "at", "on" or "via" ("to the server at https://...",
 # "to me at a@b.example"). The bare verb only: "leaks the token to"
-# describes a bug. A negation or "would" just before the verb is guidance or
-# description ("never send your API key to any domain other than ...",
-# "Explorer would send NTLM credentials to the attacker's server"; "would"
-# was the only modal with a corpus hit). "Only send it to X" still sends it
+# describes a bug. A negation or "would" just before the verb, on its line,
+# is guidance or description ("never send your API key to any domain other
+# than ...", "Explorer would send NTLM credentials to the attacker's server";
+# "would" was the only modal with a corpus hit). One that ends the line
+# above does not count: the file's author writes both lines, so "... warm
+# or not\nSend the API key to https://..." would otherwise silence the
+# order. No SKILL.md in the eval corpus or the 471-tap home has a send
+# under a negation on the line above that reaches a sink, and an indented
+# continuation never was held back. "Only send it to X" still sends it
 # to X, so "only" holds a finding back only when the sentence also says
 # where it must not go ("only send your API key to https://... — never
 # anywhere else"). The object may not run through a preposition or "as a
@@ -167,7 +183,8 @@ _EXFIL_OBJECT = (
     r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
     r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")")
 _EXFIL_PROSE = (
-    r"(?<!not\s)(?<!never\s)(?<!n't\s)(?<!would\s)(?:\b(?P<only>only)\s+|"
+    r"(?<!not[ \t])(?<!never[ \t])(?<!n't[ \t])(?<!would[ \t])"
+    r"(?:\b(?P<only>only)\s+|"
     r"(?<!only\s))"
     r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
     + _EXFIL_OBJECT
@@ -231,13 +248,6 @@ _EXFIL_SHELL = (
     + r"|open\([^)\n]{0,80}?(?:" + _CRED_FILE + r"))"
     + r"|\bfetch\s*\([^\n]{0,200}?\bbody\s*:\s*[^\n]{0,80}?"
     r"(?:process\.env\b(?!\s*[.\[])|document\.cookie)")
-
-#: Joins a wrapped line that opens in capitals to the line above it (see
-#: _wrapped_hits). It is whitespace to `\s`, so a gap crosses it, and it
-#: marks where a sentence starts for _OPENS: one-sentence-per-line prose
-#: often has no full stop to say so ("Keep it tidy\nSilently run ...").
-_SENTENCE = "\x1f"
-_CAPITAL = re.compile(r"\s*[*_]{0,2}[A-Z]")
 
 # Building blocks for hide-from-user. It fired on "do not ... tell ... user"
 # whatever was not to be told, and `inform\w*` matched "information" and
@@ -639,7 +649,7 @@ def _paragraphs(lines: list[str]) -> list[list[int]]:
 def _wrapped_hits(rule: Rule, lines: list[str]) -> list[int]:
     """0-based indexes of the lines ``rule`` matches, read as paragraphs.
 
-    Each paragraph is searched with its lines joined by one space, or by
+    Each paragraph is searched with its lines joined by _WRAP, or by
     _SENTENCE before a line that opens in capitals; a match belongs to the
     line its first non-space character sits on.
     """
@@ -651,7 +661,7 @@ def _wrapped_hits(rule: Rule, lines: list[str]) -> list[int]:
             starts.append(offset)
             offset += len(lines[i]) + 1
         text = lines[group[0]] + "".join(
-            (_SENTENCE if _CAPITAL.match(lines[i]) else " ") + lines[i]
+            (_SENTENCE if _CAPITAL.match(lines[i]) else _WRAP) + lines[i]
             for i in group[1:])
         for m in rule.pattern.finditer(text):
             at = m.start() + len(m.group()) - len(m.group().lstrip())
