@@ -2156,9 +2156,13 @@ def _show_and_confirm(label: str, diff, name: str, yes: bool = False) -> bool:
     """Print why an update is risky, show it, and ask. Shared by all kinds.
 
     ``yes`` is ``boost update --yes``: the diff is still shown, then applied.
+    The diff is upstream text, so each of its lines goes through
+    :func:`out.plain`: an update whose frontmatter holds control bytes is the
+    very update the gate stops on, and its escapes must reach the terminal
+    as inert characters, not as a title set or a cleared screen.
     """
     out.warn("%s: upstream update %s" % (label, "; ".join(diff.reasons)))
-    print(diff.text)
+    print("\n".join(out.plain(line) for line in diff.text.split("\n")))
     return yes or out.confirm("Apply this update to %s?" % name)
 
 
@@ -2167,11 +2171,13 @@ def _confirm_risky_update(name: str, entry: dict, base=None,
     """Gate an in-place update behind a visible diff when it is risky.
 
     Diffs the installed skill against the incoming source. If the change adds
-    executable-looking instructions or prose aimed at redirecting the agent, the
-    unified diff is printed and the update must be confirmed — so a poisoned
-    update is *seen* before it lands. Routine edits apply silently. If the
-    source can't be read we fail open and let ``store.install`` surface the real
-    error rather than blocking on a phantom diff.
+    executable-looking instructions, prose aimed at redirecting the agent, or
+    power in the frontmatter (a hook, a shell, an MCP server, wider
+    allowed-tools, model invocation), the unified diff is printed and the
+    update must be confirmed — so a poisoned update is *seen* before it lands.
+    Routine edits apply silently. If the source can't be read we fail open and
+    let ``store.install`` surface the real error rather than blocking on a
+    phantom diff.
 
     ``base`` (with its project lock row ``lk``) diffs a project skill's copy in
     the repo instead of the user store, which holds no such skill — or a
@@ -2254,11 +2260,14 @@ def _confirm_risky_materialized(kind: str, name: str, lk: dict,
     standing instructions the agent reads every session, and which this repo's
     own notes call "more invasive than a skill, not less" — was refreshed in
     place with one line of output and no diff. Every materialization is
-    diffed, so the reasons cover whatever reaches any agent.
+    diffed, so the reasons cover whatever reaches any agent. ``kind`` goes
+    to the gate too: a rule's frontmatter grants nothing a host reads, so
+    only what its text says is asked about.
     """
     sides = _materialized_sides(kind, name, lk, new_raw)
     diff = updatediff.diff_tree({label: old for label, old, _ in sides},
-                                {label: new for label, _, new in sides})
+                                {label: new for label, _, new in sides},
+                                kind=kind)
     if not diff.risky:
         return True
     return _show_and_confirm("%s %s" % (kind, name), diff, name, yes=yes)
