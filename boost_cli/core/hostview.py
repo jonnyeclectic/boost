@@ -22,6 +22,8 @@ whose reading is not in doubt, and refuses everything else.
     marks), no whitespace but U+0020, nothing unassigned;
   - every top-level key sits at column 0, once, spelled plain or quoted
     (a double-quoted key holds no backslash);
+  - no plain key, at any depth, that Bun would type: one that opens like a
+    number, or a null or boolean spelling (:func:`_key`);
   - no anchor, alias, tag, merge key, explicit key, directive or document
     marker anywhere, and no flow collection spanning lines;
   - a double-quoted scalar holds no backslash; a value never holds ``: ``
@@ -175,16 +177,32 @@ def _comment(line: str) -> bool:
 
 
 def _key(raw: str, line: str) -> str:
-    """A key as YAML reads it, quotes decoded; ``<<`` in quotes is refused."""
+    """A key as YAML reads it, quotes decoded; ``<<`` in quotes is refused,
+    and so is a plain key Bun would type (:func:`_text_key`)."""
     if raw[0] == '"':
         key = raw[1:-1]
     elif raw[0] == "'":
         key = raw[1:-1].replace("''", "'")
     else:
-        return raw
+        return _text_key(raw, line)
     if "<<" in key:
         raise _Unplain(line)
     return key
+
+
+def _text_key(text: str, line: str) -> str:
+    """A plain key, refused unless Bun reads it as this very text.
+
+    Bun types a plain key as it types a value (``01`` and ``+1`` are the
+    key "1", ``True`` is "true", ``1e3`` is "1000", ``~`` is "null") and
+    keeps the last of two that type alike, so two keys here could be one
+    to the host. Read as a gated value, ``text`` must come back as text:
+    anything that opens like a number is refused, even ``1password``,
+    which Bun keeps.
+    """
+    if not isinstance(_typed(text, True, line), str):
+        raise _Unplain(line)
+    return text
 
 
 def _typed(text: str, exact: bool, line: str):
@@ -290,6 +308,7 @@ class _Flow:
                     if j < 0 or any(c in key for c in ",[]{}"):
                         self.fail()
                     _plain_ok(key, self.line)
+                    key = _text_key(key, self.line)
                     i = j
                 if self.s[i:i + 2] != ": " or key in out or "<<" in key:
                     self.fail()

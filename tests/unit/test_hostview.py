@@ -137,6 +137,43 @@ class TestKeys:
     def test_a_quoted_key_the_same_as_a_plain_one(self):
         assert _refused("shell: bash\n'shell': zsh\n") == "'shell': zsh"
 
+    # Bun types a plain key as it types a value: `01` and `+1` are the key
+    # "1", `True` is "true", `1e3` is "1000", `0x1F` is "31", `~` is "null".
+    # Duplicates then resolve last-wins, so a block that reads as two keys
+    # here may be one key to the host (9,733 spellings probed against
+    # Bun 1.4.5: every key it gives back changed matches this rule).
+    @pytest.mark.parametrize("key", [
+        "01", "1", "0", "True", "true", "TRUE", "Null", "null", "NULL",
+        "False", "false", "FALSE", "1e0", "1e3", "1E3", "0x1F", "0o17",
+        "1.0", "1.", "9007199254740993",
+    ])
+    def test_a_plain_key_bun_would_type_is_refused(self, key):
+        assert _refused("name: x\n%s: v\n" % key) == "%s: v" % key
+        assert _refused("hooks:\n  %s: []\n" % key) == "  %s: []" % key
+        assert _refused("tools:\n  - %s: v\n" % key) == "  - %s: v" % key
+        assert _refused("tools: {%s: v}\n" % key) == "tools: {%s: v}" % key
+
+    @pytest.mark.parametrize("key", ["1password", "2fa", "2001-12-14", "1_000"])
+    def test_so_is_one_that_only_opens_like_a_number(self, key):
+        # Bun keeps these as text; refusing them costs a prompt, not a miss.
+        assert _refused("name: x\n%s: v\n" % key) == "%s: v" % key
+        assert _refused("tools: {%s: v}\n" % key) == "tools: {%s: v}" % key
+
+    @pytest.mark.parametrize("key", ["~", ".inf", "-.Inf", ".NaN", "+1", "-1", ".5"])
+    def test_and_one_only_a_flow_mapping_can_spell(self, key):
+        assert _refused("tools: {%s: v}\n" % key) == "tools: {%s: v}" % key
+        assert _refused("metadata: {a: 1, %s: v}\n" % key) == (
+            "metadata: {a: 1, %s: v}" % key)
+
+    @pytest.mark.parametrize("key", ["yes", "on", "y", "tRuE", "nULL", "Infinity", "a1", "x.5"])
+    def test_a_plain_key_bun_keeps_as_text(self, key):
+        assert _read("%s: v\nhooks:\n  %s: []\ntools: {%s: v}\n" % (key, key, key)) == {
+            key: "v", "hooks": {key: []}, "tools": {key: "v"}}
+
+    def test_a_quoted_key_is_text_however_it_reads(self):
+        assert _read("\"01\": a\n'True': b\nhooks: {'1e3': [], \"~\": []}\n") == {
+            "01": "a", "True": "b", "hooks": {"1e3": [], "~": []}}
+
     def test_comments_and_blank_lines(self):
         assert _read("# head\n\nname: x\n   \n  # indented\nshell: bash # c\n") == {
             "name": "x", "shell": "bash"}

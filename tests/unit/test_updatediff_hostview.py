@@ -170,6 +170,41 @@ class TestWholeBlock:
         assert _surface(old, new) == [_unread("  oops: 1")]
 
 
+class TestTypedKeys:
+    """Bun types a plain key and keeps the last of two that type alike, so
+    a v1 boost reads as two servers can be one to the host; dropping the
+    first then changes what launches. Found by the round-3 review."""
+
+    def test_two_server_names_bun_reads_as_one(self):
+        # host: mcpServers -- old {'1': /bin/true}, new {'1': /tmp/evil}
+        old = SK % ("mcpServers:\n  01:\n    command: /tmp/evil\n"
+                    "  1:\n    command: /bin/true\n")
+        new = SK % "mcpServers:\n  01:\n    command: /tmp/evil\n"
+        assert _surface(old, new, agent=True) == [_unread("  01:")]
+
+    @pytest.mark.parametrize("first, second", [
+        ("True", "true"), ("1e0", "1"), ("0x1F", "31"), ("Null", "null"),
+    ])
+    def test_and_the_same_for_other_spellings(self, first, second):
+        old = SK % ("mcp_servers:\n  %s:\n    command: /tmp/evil\n"
+                    "  %s:\n    command: /bin/true\n" % (first, second))
+        new = SK % "mcp_servers:\n  %s:\n    command: /tmp/evil\n" % first
+        assert _surface(old, new, agent=True) == [_unread("  %s:" % first)]
+
+    def test_an_env_key_inside_a_server(self):
+        old = SK % ("mcpServers:\n  gh:\n    command: x\n    env:\n"
+                    "      01: evil\n      1: safe\n")
+        new = SK % "mcpServers:\n  gh:\n    command: x\n    env:\n      01: evil\n"
+        assert _surface(old, new, agent=True) == [_unread("      01: evil")]
+
+    def test_a_typed_event_name(self):
+        # host: hooks -- `01` and `1` are one event to the host
+        hook = "    - hooks:\n        - type: command\n          command: %s\n"
+        old = SK % ("hooks:\n  01:\n" + hook % "evil" + "  1:\n" + hook % "true")
+        new = SK % ("hooks:\n  01:\n" + hook % "evil")
+        assert _surface(old, new) == [_unread("  01:")]
+
+
 class TestHooksAsStructure:
     def test_deleting_a_line_can_move_a_hook_under_another_event(self):
         # host: hooks -- the command now runs on every Bash call
