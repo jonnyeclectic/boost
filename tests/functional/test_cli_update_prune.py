@@ -157,6 +157,21 @@ class TestPointer:
                 in r.out)
         assert "--prune" not in r.out
 
+    def test_a_held_items_line_is_never_folded(self, boost, tap, monkeypatch):
+        # Only the line that gains the pointer is folded to the pane; a held
+        # item's line is the one it always was, whatever the width.
+        boost("pin", SKILL)
+        _drop(tap, "skills/brainstorming", "rules/house.mdc")
+        monkeypatch.setenv("COLUMNS", "40")
+        r = boost("update")
+        assert ("  ! brainstorming is no longer in tap tap — leaving as-is\n"
+                in r.out)
+        assert ("  ! rule house-style is no longer in tap tap — leaving as-is;"
+                "\n" not in r.out)
+        assert ("rule house-style is no longer in tap tap — leaving as-is; "
+                "`boost update --prune` removes it if unmodified, or `boost "
+                "uninstall house-style`") in _flat(r.out)
+
     def test_a_repo_skill_is_not_pointed_at_prune(self, boost, tap, tmp_path,
                                                   monkeypatch):
         repo = tmp_path / "proj"
