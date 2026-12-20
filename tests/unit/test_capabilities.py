@@ -251,6 +251,74 @@ def test_detect_reads_an_inline_bang_command_as_shell(text):
     assert caps.detect(text) == {"shell"}
 
 
+# Claude Code 2.1.337 finds these with /(?<=^|\s)!`([^`]+)`/gm over the whole
+# text. Its `[^`]+` crosses lines, and JS's `\s` and `^` differ from Python's:
+# reading line by line missed a command whose closing backtick sat on the
+# next line, and one led by U+FEFF.
+
+@pytest.mark.parametrize("text", [
+    "Run !`python3 x.py\n` now",               # closed on the next line
+    "Run !`python3\nx.py` now",                # split mid-command
+    "!`python3\r\nx.py`",
+    "- !`a\n\n\nb`",                           # across blank lines
+])
+def test_detect_reads_a_command_that_spans_lines(text):
+    assert caps.detect(text) == {"shell"}
+
+
+# Python's splitlines breaks on these and JS does not, so a command holding
+# one was cut in two and not read.
+@pytest.mark.parametrize("brk", ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85",
+                                 "\u2028", "\u2029"])
+def test_detect_reads_a_command_holding_a_python_only_line_break(brk):
+    assert caps.detect("Run !`python3%sx.py` now" % brk) == {"shell"}
+
+
+# Every character JS's `\s` matches, as the one before the `!`. Python's `\s`
+# has all of them but U+FEFF.
+_JS_SPACE = ("\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+             "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+             "\ufeff")
+
+
+@pytest.mark.parametrize("space", list(_JS_SPACE))
+def test_detect_reads_a_command_after_any_js_whitespace(space):
+    assert caps.detect("Run%s!`python3 x.py`" % space) == {"shell"}
+
+
+@pytest.mark.parametrize("text", [
+    # A fence opens only on its own line, and CommonMark ends a line only at
+    # \n, \r\n or \r: after U+2028 a run of backticks is text, not a fence.
+    "x\u2028```\n!`ls`\n```\n",
+    "x\x85```\n!`ls`\n```\n",
+    "x\x1c~~~\n!`ls`\n~~~\n",
+    # A backtick fence's info string cannot hold a backtick, so this line is
+    # text with a code span, and the fence opens two lines down.
+    "``` `x`\n!`ls`\n```\n",
+    "~~~ !`ls`\nbody\n~~~\n",                  # on the fence line, not inside
+    # A command read from inside a fence does not hide the next one: here
+    # the fenced `(!` one runs past the tilde fence to the backtick of `b`.
+    "~~~\n(!`a\n~~~\nRun !`b`\n",
+    "```\n!`a\n```\nRun !`b`\n",
+    "Run !`a\n```\nb`\n",                       # opens outside, runs into one
+])
+def test_detect_reads_a_command_fences_do_not_hide(text):
+    assert caps.detect(text) == {"shell"}
+
+
+@pytest.mark.parametrize("text", [
+    "Done!`x\ny`",                             # the ! still ends a word
+    "```\n!`a\n```\n",                         # inside, across the closer
+    "```\r\n!`ls`\r\n```\r\n",                 # CRLF fences
+    "```\r!`ls`\r```\r",                       # CR fences
+    "```md\n!`a`\n~~~\n!`b`\n```\n",           # `~~~` does not close ```
+    "~~~~\n!`a`\n~~~\n!`b`\n~~~~\n",           # a shorter run does not close
+    "```\n!`a`\n``` x\n!`b`\n```\n",           # a closer has nothing after it
+])
+def test_detect_still_ignores_a_bang_in_a_fence_or_a_word(text):
+    assert "shell" not in caps.detect(text)
+
+
 def test_effective_counts_an_inline_bang_command_as_shell():
     assert caps.effective({}, "Status: !`git status`") == {"shell"}
     assert caps.effective({}, "Status: `git status`") == set()

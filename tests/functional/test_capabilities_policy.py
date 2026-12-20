@@ -46,14 +46,15 @@ def _tap_with_rule(fixture_tap_src, tmp_path, name, frontmatter_extra=""):
     return dst
 
 
-def _tap_with_workflow(fixture_tap_src, tmp_path, name, frontmatter_extra=""):
+def _tap_with_workflow(fixture_tap_src, tmp_path, name, frontmatter_extra="",
+                       body="Do it.\n"):
     """A tap holding one workflow (slash command) instead of a skill."""
     dst = tmp_path / (name + "-workflow-tap")
     shutil.copytree(fixture_tap_src, dst)
     md = dst / "commands" / (name + ".md")
     md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text("---\nname: %s\ndescription: a test workflow\n%s---\n\nDo it.\n"
-                  % (name, frontmatter_extra), encoding="utf-8")
+    md.write_text("---\nname: %s\ndescription: a test workflow\n%s---\n\n%s"
+                  % (name, frontmatter_extra, body), encoding="utf-8")
     subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
                    capture_output=True)
     subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add " + name],
@@ -236,6 +237,36 @@ def test_an_inline_bang_command_is_refused_under_strict(boost,
     assert ("policy blocks installing banger: looks like it uses 'shell' "
             "(detected), denied by policy") in _flat(res.err)
     assert "banger" not in lockfile.installed()
+
+
+# Claude Code reads !`cmd` over the whole file, so a command whose closing
+# backtick sits on the next line still runs; read line by line, it installed
+# under a strict deny on shell.
+MULTILINE_BANG = "State: !`python3 x.py\n` and go on.\n"
+
+
+def test_an_inline_command_over_two_lines_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "multibang",
+                    body=MULTILINE_BANG)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "multibang", expect=1)
+    assert ("policy blocks installing multibang: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "multibang" not in lockfile.installed()
+
+
+def test_a_workflow_with_an_inline_command_over_two_lines_is_refused(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with_workflow(fixture_tap_src, tmp_path, "wfmulti",
+                             body=MULTILINE_BANG)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "wfmulti", expect=1)
+    assert ("policy blocks installing wfmulti: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "wfmulti" not in lockfile.installed_workflows()
 
 
 def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,

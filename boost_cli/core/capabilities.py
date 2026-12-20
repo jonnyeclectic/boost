@@ -22,6 +22,13 @@ Two signals, deliberately kept separate:
   install only under an explicit opt-in (``policy
   enforce_detected_capabilities``), never by default.
 
+What Claude Code runs was read off its 2.1.337 bundle, so the next person can
+re-check it against a newer release: ``OLe`` collects a skill's commands,
+matching ``VFr`` (the inline !`cmd`) on the text after ``rmt`` blanks plain
+code spans, and ``KFr`` (a ```` ```! ```` block, not read here); the
+frontmatter is parsed by ``Bun.YAML.parse``. See :data:`_INLINE_COMMAND` and
+:func:`detect_meta` for where boost reads more than that, and why.
+
 The vocabulary is intentionally tiny and coarse. Three buckets a user actually
 reasons about ("I don't want anything on this machine touching the network")
 beat a sprawling taxonomy nobody configures.
@@ -74,7 +81,22 @@ _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
 # `!` closing inline code (`$!`, `!!`, `^!`) is not one. Backtick pairing is
 # deliberately not consulted: a stray backtick earlier on the line would
 # pair with the command's own and hide it.
-_INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s(:]))!`[^`\n]+`")
+#
+# Read off the Claude Code 2.1.337 bundle, where `OLe` collects the commands:
+# it matches `VFr`, /(?<=^|\s)!`([^`]+)`/gm, over the whole text after `rmt`
+# blanks the code spans that no `!` leads. So the command may run over several
+# lines, and the `!` may follow anything JS's `\s` matches: Python's `\s` has
+# all of that but U+FEFF, which is added here. `rmt` only ever removes a match,
+# so skipping it reads more, never less. `(` and `:` are boost's own
+# additions, and also only read more. `^` is the start of the text: every
+# later line start follows a line break, which `\s` already matches.
+_INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s\ufeff(:]))!`[^`]+`")
+
+# A Markdown line and its ending. CommonMark ends a line only at \n, \r\n or
+# \r. Python's splitlines also breaks at U+2028, \x85, \x1c and others, which
+# would let a run of backticks after one of them open a fence that no
+# Markdown reader sees.
+_MD_LINE = re.compile(r"([^\r\n]*)(?:\r\n|\r|\n|\Z)")
 
 
 def declared(meta: dict) -> set[str]:
@@ -134,10 +156,51 @@ def detect(text: str) -> set[str]:
 def _runs_inline_command(text: str) -> bool:
     """Whether ``text`` holds a Claude Code !`cmd` outside fenced code.
 
-    A fenced block holds examples, so one there is not counted.
+    A fenced block holds examples, so a command whose ``!`` sits inside one
+    is not counted. The match runs over the whole text, as Claude Code's
+    does, and is judged by where its ``!`` sits.
     """
-    return any(_INLINE_COMMAND.search(line)
-               for line in imperative.prose_lines(text))
+    fenced = _fenced_spans(text)
+    return any(not any(start <= at < end for start, end in fenced)
+               for at in _inline_commands(text))
+
+
+def _inline_commands(text: str):
+    """The offset of each ``!`` in ``text`` that starts an inline command.
+
+    Each search starts one past the last match's ``!``, not past its end. A
+    match is up to the next backtick, which can be lines away, and a match
+    later dropped as fenced must not swallow a command after the fence.
+    """
+    pos = 0
+    while m := _INLINE_COMMAND.search(text, pos):
+        yield m.start()
+        pos = m.start() + 1
+
+
+def _fenced_spans(text: str) -> list[tuple[int, int]]:
+    """The ``(start, end)`` offsets of each fenced block's inside.
+
+    Only the lines between the fences count; the fence lines themselves
+    are not code. A block closes on a run of its own character at least as
+    long as the one that opened it, with nothing after it. An unclosed block
+    runs to the end of the text. A backtick fence whose info string holds a
+    backtick is not a fence (CommonMark), so ```` ``` `x` ```` opens nothing.
+    """
+    spans: list[tuple[int, int]] = []
+    fence, start = "", 0
+    for m in _MD_LINE.finditer(text):
+        f = imperative.FENCE_RE.match(m.group(1))
+        if not fence:
+            if f and not (f.group(1)[0] == "`" and "`" in f.group(2)):
+                fence, start = f.group(1), m.end()
+        elif (f and f.group(1)[0] == fence[0]
+              and len(f.group(1)) >= len(fence) and not f.group(2).strip()):
+            spans.append((start, m.start()))
+            fence = ""
+    if fence:
+        spans.append((start, len(text)))
+    return spans
 
 
 # The strings a frontmatter value can read as and still provably hold nothing:
