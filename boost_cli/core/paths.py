@@ -217,6 +217,7 @@ INTERNAL_CACHE_FILES = frozenset({
     "rerank_cache.json",    # rag.rerank_cache_path() — LLM rerank orders
     "discovery.json",       # discovery._discovery_path()
     "_names.txt",           # complete.names_file()  — shell completion
+    "commit_dates.json",    # commitdates.memo_path() — tap HEAD days by SHA
 })
 
 

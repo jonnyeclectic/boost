@@ -24,7 +24,7 @@ import sys
 import pytest
 
 from boost_cli.commands import discovery
-from boost_cli.core import complete, dense, paths, rag, registry
+from boost_cli.core import commitdates, complete, dense, paths, rag, registry
 
 
 def _seed_cache(names: list[str]) -> dict:
@@ -53,6 +53,15 @@ class TestDerivedIndexesSurviveClean:
         boost("clean")
 
         assert made["discovery.json"].exists()
+
+    def test_commit_date_memo_is_not_swept(self, boost, sandbox):
+        # `boost taps` would fork one `git log` per tap again to refill it.
+        made = _seed_cache(["commit_dates.json"])
+
+        res = boost("clean")
+
+        assert made["commit_dates.json"].exists()
+        assert "commit_dates" not in res.out
 
     def test_dry_run_does_not_even_offer_to_remove_them(self, boost, sandbox):
         """The dry run is what a user reads before trusting `clean`."""
@@ -132,6 +141,7 @@ class TestInternalCacheRegistryHasNoDrift:
             "dense.db_path": dense.db_path,
             "discovery._discovery_path": discovery._discovery_path,
             "complete.names_file": complete.names_file,
+            "commitdates.memo_path": commitdates.memo_path,
         }
         unregistered = {
             label: fn().name

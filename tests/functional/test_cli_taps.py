@@ -793,9 +793,9 @@ class TestTaps:
         logged: list[str] = []
         real_dated, real_run = taps_cmd._tap_updated, gitutil.run
 
-        def count_dated(tap):
+        def count_dated(tap, days):
             dated.append(tap.name)
-            return real_dated(tap)
+            return real_dated(tap, days)
 
         def count_logs(args, *a, **k):
             if "log" in args:
@@ -814,6 +814,10 @@ class TestTaps:
         assert logged == ["second-tap"]
         dated.clear()
         logged.clear()
+        # Cold again: both clones are at one commit, which the run above
+        # remembered (tests/unit/test_commit_dates.py), and this asks which
+        # rows are dated, not which dates are remembered.
+        (paths.cache_dir() / "commit_dates.json").unlink()
         data = json.loads(boost("taps", "--json").out)
         assert sorted(dated) == ["fixture-tap", "second-tap", "third-tap"]
         assert sorted(logged) == ["fixture-tap", "second-tap"]
@@ -850,7 +854,7 @@ class TestTaps:
         def date_of(name):
             return "2026-01-%02d" % (names.index(name) + 1)
 
-        def slow_date(tap):
+        def slow_date(tap, _days):
             with lock:
                 state["live"] += 1
                 state["peak"] = max(state["peak"], state["live"])
