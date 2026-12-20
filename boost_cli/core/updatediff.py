@@ -101,6 +101,9 @@ def _added_lines(old: str, new: str) -> list[str]:
 #: ``SKILL.md`` is a file the skill carries, and no host loads it as this one.
 _SKILL_MD = "SKILL.md"
 
+#: The item kind whose frontmatter no host reads for a grant.
+_RULE = "rule"
+
 #: How many names one reason lists before it counts the rest.
 _NAMES_MAX = 5
 
@@ -686,7 +689,8 @@ def _text(value: str | TreeFile | None) -> str | None:
 
 
 def _tree_surface(old: Mapping[str, str | TreeFile],
-                  new: Mapping[str, str | TreeFile]) -> list[str]:
+                  new: Mapping[str, str | TreeFile],
+                  kind: str | None = None) -> list[str]:
     """:func:`_surface_reasons` over a whole tree, each reason once.
 
     A skill tree holds ``SKILL.md`` at its root, and that file and the
@@ -694,7 +698,18 @@ def _tree_surface(old: Mapping[str, str | TreeFile],
     sidecar is read even when only it changed. Any other map is a rule's or a
     workflow's materialized copies, keyed by path, and every one is read as
     an agent's own file would be.
+
+    ``kind`` is the item's, as the caller installs it. A rule gives none of
+    these reasons: no host reads hooks, tools, a shell or MCP servers from a
+    rule's frontmatter (a Cursor ``.mdc``, a ``.windsurfrules``, a
+    context-file block), so what boost cannot read there hides nothing, and
+    Cursor's unquoted ``globs: *...`` alone made 140 of 359 rule blocks ask
+    on every change. It is decided by the kind and never by the path, so a
+    workflow copy that lands somewhere unexpected is still read; so is any
+    kind boost does not know.
     """
+    if kind == _RULE:
+        return []
     pairs: list[tuple[str, str | None]]
     if _SKILL_MD in old or _SKILL_MD in new:
         pairs = [(_SKILL_MD, mcpdecl.SIDECAR)]
@@ -712,7 +727,8 @@ def _tree_surface(old: Mapping[str, str | TreeFile],
 
 
 def diff_tree(old: Mapping[str, str | TreeFile],
-              new: Mapping[str, str | TreeFile]) -> TreeDiff:
+              new: Mapping[str, str | TreeFile],
+              kind: str | None = None) -> TreeDiff:
     """Diff two ``{relpath: text | TreeFile}`` maps.
 
     Returns the unified-diff text over every changed file, whether anything
@@ -765,7 +781,7 @@ def diff_tree(old: Mapping[str, str | TreeFile],
     reasons.extend(exec_binaries)
     # A hook, a shell, an MCP server, a tool grant or model invocability the
     # update adds: power gained without a command-shaped line.
-    reasons.extend(_tree_surface(old, new))
+    reasons.extend(_tree_surface(old, new, kind))
     # `injectscan` orders worst-first and may report the same rule on several
     # lines; the prompt wants each distinct reason once.
     for f in injectscan.scan_text("\n".join(added_all)):

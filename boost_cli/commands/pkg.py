@@ -2256,11 +2256,14 @@ def _confirm_risky_materialized(kind: str, name: str, lk: dict,
     standing instructions the agent reads every session, and which this repo's
     own notes call "more invasive than a skill, not less" — was refreshed in
     place with one line of output and no diff. Every materialization is
-    diffed, so the reasons cover whatever reaches any agent.
+    diffed, so the reasons cover whatever reaches any agent. ``kind`` goes
+    to the gate too: a rule's frontmatter grants nothing a host reads, so
+    only what its text says is asked about.
     """
     sides = _materialized_sides(kind, name, lk, new_raw)
     diff = updatediff.diff_tree({label: old for label, old, _ in sides},
-                                {label: new for label, _, new in sides})
+                                {label: new for label, _, new in sides},
+                                kind=kind)
     if not diff.risky:
         return True
     return _show_and_confirm("%s %s" % (kind, name), diff, name, yes=yes)

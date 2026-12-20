@@ -2046,6 +2046,32 @@ class TestRuleUpdateGate:
         assert "attempts to override earlier instructions" in r.out
         assert "update skipped" in r.out
 
+    def test_a_rule_frontmatter_no_host_reads_applies_quietly(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Cursor's unquoted `globs: *...` is a block boost cannot read, and
+        # `allowed-tools` would widen a skill; in a rule no host reads either
+        # as a grant, so neither stops the refresh of the rule's copies.
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "rule-tap-globs")
+        rule = ("---\nname: house-style\nversion: %s\n"
+                "globs: *.ts, **/*.tsx\nalwaysApply: %s\n%s---\n\n"
+                "Use two-space indents.\n")
+        _add_and_commit(tap_dir, "rules/house.mdc",
+                        rule % ("1.0.0", "false", ""), "add rule")
+        boost("tap", tap_dir)
+        boost("install", "house-style")
+        _add_and_commit(tap_dir, "rules/house.mdc",
+                        rule % ("1.1.0", "true", "allowed-tools: Read, Write\n"),
+                        "always apply")
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert asked == []
+        assert "upstream update" not in r.out
+        assert "upgraded rule house-style" in r.out
+        cursor = paths.home() / ".cursor" / "rules" / "house-style.mdc"
+        assert "alwaysApply: true" in cursor.read_text(encoding="utf-8")
+
     def test_a_routine_rule_edit_still_applies_quietly(
             self, boost, fixture_tap_src, tmp_path):
         tap_dir = self._tap_with_rule(fixture_tap_src, tmp_path, "rule-tap3",
