@@ -393,11 +393,13 @@ def _hit_key(h: Hit) -> tuple[str, str, str, str]:
 # number, so a moved line is the same finding; not the 90 characters audit
 # prints, so a different command past that column is a new one; and a path
 # that is relative to the repo or to ``~``, so the same finding hashes the
-# same on another machine. A policy
-# finding on an installed item is about the item, not a place in a file, so
-# its "file" is the item (:func:`policy_item`): every rule's block is in
-# ~/.claude/CLAUDE.md, and keyed by that file, accepting one blocked rule
-# accepted every rule blocked after it.
+# same on another machine. A finding in an installed rule or workflow also
+# carries its item (:func:`policy_item`): every rule's block is in
+# ~/.claude/CLAUDE.md, and keyed by that file alone, accepting one rule's
+# `curl | sh` accepted the same line in every rule installed after it. A
+# policy finding is about the item, not a place in a file, so it is
+# fingerprinted by the item and no file: keyed by the file, accepting one
+# blocked rule accepted every rule blocked after it.
 
 #: The baseline format `boost audit --update-baseline` writes.
 BASELINE_VERSION = 1
@@ -410,32 +412,38 @@ def normalise_snippet(snippet: str) -> str:
     return " ".join(snippet.split())
 
 
-def fingerprint(label: str, file: str, snippet: str) -> str:
+def fingerprint(label: str, file: str, snippet: str, item: str = "") -> str:
     """The sha256 that identifies one audit finding in a baseline."""
-    blob = json.dumps([label, file, normalise_snippet(snippet)])
+    blob = json.dumps([label, item, file, normalise_snippet(snippet)])
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def policy_item(kind: str, name: str) -> str:
-    """The ``item`` a policy finding on an installed item carries: its kind
-    and name, which name it on any machine and whichever agent holds it."""
+    """The ``item`` a finding on an installed rule or workflow, or a policy
+    finding on any installed item, carries: its kind and name, which name it
+    on any machine and whichever agent holds it."""
     return "%s:%s" % (kind, name)
 
 
-def _baseline_file(name: str, f: dict) -> str:
-    """The file a finding is fingerprinted by: its ``item`` when it has one
-    (a policy finding, which several items can place in one shared file),
-    else where it is, else, for one with nothing on disk, its item's name,
-    so two items' findings never share a fingerprint."""
-    return f.get("item") or f["at"] or name
+def _identity(name: str, f: dict) -> tuple[str, str]:
+    """``(item, file)`` a finding is fingerprinted by. ``item`` is the one it
+    carries (a rule's or workflow's, whose file several items share), else
+    ``""``. ``file`` is where it is; ``""`` for a finding with an item and no
+    line, which is about the item rather than a place in its file; and, for
+    one with nothing on disk, its item's name, so two items' findings never
+    share a fingerprint."""
+    item = f.get("item", "")
+    if item and not f["line"]:
+        return item, ""
+    return item, f["at"] or name
 
 
 def stamp_fingerprints(findings: dict[str, list[dict]]) -> None:
     """Give each located finding (:func:`merge_located`) its ``fingerprint``."""
     for name, fs in findings.items():
         for f in fs:
-            f["fingerprint"] = fingerprint(f["label"], _baseline_file(name, f),
-                                           _text(f))
+            item, file = _identity(name, f)
+            f["fingerprint"] = fingerprint(f["label"], file, _text(f), item)
 
 
 def _text(f: dict) -> str:
@@ -446,16 +454,19 @@ def _text(f: dict) -> str:
 
 def baseline_text(findings: dict[str, list[dict]]) -> str:
     """The baseline file for stamped ``findings``: each finding once, sorted
-    by file, label and fingerprint so a rewrite diffs cleanly. A row holds
-    the whole line it accepts, so a reviewer sees all of it."""
-    rows = {f["fingerprint"]: {"fingerprint": f["fingerprint"],
-                               "severity": f["severity"],
-                               "label": f["label"],
-                               "file": _baseline_file(name, f),
-                               "snippet": _text(f)}
-            for name, fs in findings.items() for f in fs}
+    by item, file, label and fingerprint so a rewrite diffs cleanly. A row
+    holds what its fingerprint is taken over, the whole line it accepts
+    included, so a reviewer sees all of it."""
+    rows = {}
+    for name, fs in findings.items():
+        for f in fs:
+            item, file = _identity(name, f)
+            rows[f["fingerprint"]] = {"fingerprint": f["fingerprint"],
+                                      "severity": f["severity"],
+                                      "label": f["label"], "item": item,
+                                      "file": file, "snippet": _text(f)}
     ordered = sorted(rows.values(),
-                     key=itemgetter("file", "label", "fingerprint"))
+                     key=itemgetter("item", "file", "label", "fingerprint"))
     return json.dumps({"version": BASELINE_VERSION, "findings": ordered},
                       indent=2) + "\n"
 

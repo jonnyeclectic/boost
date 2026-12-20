@@ -6,9 +6,11 @@
 twenty draws a HIGH, so a repo running it in CI was red for good or had it
 off. A baseline records the findings a team has accepted, and the command
 then fails only on ones it does not hold. A finding's identity is its label,
-its file and its snippet with whitespace normalised: not its line, so moving
-a line does not re-fire it, and not its display text, which names no item
-(`SKILL.md:3` is every skill's).
+the rule or workflow it is in (their files are shared: every rule's block is
+in ~/.claude/CLAUDE.md), its file and its whole line with whitespace
+normalised: not its line number, so moving a line does not re-fire it, not
+the 90 characters printed, so another command past them is new, and not its
+display text, which names no item (`SKILL.md:3` is every skill's).
 """
 from __future__ import annotations
 
@@ -166,15 +168,19 @@ def _sha(*fields):
 
 
 class TestFingerprint:
-    def test_it_is_a_sha256_of_label_file_and_normalised_snippet(self):
+    def test_it_is_a_sha256_of_label_item_file_and_normalised_snippet(self):
         assert installscan.fingerprint("remote-exec", "a/SKILL.md",
                                        "  curl  x |\tsh ") == \
-            _sha("remote-exec", "a/SKILL.md", "curl x | sh")
+            _sha("remote-exec", "", "a/SKILL.md", "curl x | sh")
+        assert installscan.fingerprint("remote-exec", "~/.claude/CLAUDE.md",
+                                       "curl x | sh", "rule:a") == \
+            _sha("remote-exec", "rule:a", "~/.claude/CLAUDE.md", "curl x | sh")
 
     @pytest.mark.parametrize("other", [
         ("destructive", "a/SKILL.md", "curl x | sh"),
         ("remote-exec", "b/SKILL.md", "curl x | sh"),
-        ("remote-exec", "a/SKILL.md", "curl y | sh")])
+        ("remote-exec", "a/SKILL.md", "curl y | sh"),
+        ("remote-exec", "a/SKILL.md", "curl x | sh", "rule:a")])
     def test_each_field_is_part_of_it(self, other):
         assert installscan.fingerprint(*other) != installscan.fingerprint(
             "remote-exec", "a/SKILL.md", "curl x | sh")
@@ -182,6 +188,8 @@ class TestFingerprint:
     def test_fields_cannot_run_into_each_other(self):
         assert installscan.fingerprint("a", "bc", "d") != \
             installscan.fingerprint("ab", "c", "d")
+        assert installscan.fingerprint("a", "c", "d", "b") != \
+            installscan.fingerprint("a", "bc", "d")
 
     def test_normalise_collapses_every_whitespace_run(self):
         assert installscan.normalise_snippet(" a \t b  c  ") == "a b c"
@@ -200,7 +208,7 @@ class TestStamp:
         assert found["x"][0]["fingerprint"] == installscan.fingerprint(
             "remote-exec", "x/SKILL.md", "c")
 
-    def test_a_finding_with_no_file_is_named_by_its_item(self):
+    def test_a_finding_with_no_file_is_named_by_its_name(self):
         # policy-blocked on an item with nothing on disk: two such items
         # must not share one fingerprint, or accepting one accepts both.
         found = {"a": [_finding("HIGH", "policy-blocked", "", "blocked", 0)],
@@ -213,22 +221,48 @@ class TestStamp:
     def test_a_policy_finding_is_named_by_its_item_not_its_file(self):
         # Every rule's block is in ~/.claude/CLAUDE.md, so two blocked rules'
         # findings share the file and the snippet: accepting one must not
-        # accept the other. A content hit there keeps its file.
+        # accept the other. A policy finding has no line: it is about its
+        # item, not a place in the file. A content hit keeps its file too.
         claude = "~/.claude/CLAUDE.md"
         blocked = "rule is on the policy blocklist"
         a = dict(_finding("HIGH", "policy-blocked", claude, blocked, 0),
                  item="rule:a")
         b = dict(_finding("HIGH", "policy-blocked", claude, blocked, 0),
                  item="rule:b")
-        hit = _finding("HIGH", "remote-exec", claude, "curl x | sh", 4)
+        hit = dict(_finding("HIGH", "remote-exec", claude, "curl x | sh", 4),
+                   item="rule:a")
         found = {"a": [a, hit], "b": [b]}
         installscan.stamp_fingerprints(found)
         fp = installscan.fingerprint
-        assert a["fingerprint"] == fp("policy-blocked", "rule:a", blocked)
-        assert b["fingerprint"] == fp("policy-blocked", "rule:b", blocked)
-        assert hit["fingerprint"] == fp("remote-exec", claude, "curl x | sh")
-        assert [g["file"] for g in json.loads(installscan.baseline_text(
-            found))["findings"]] == ["rule:a", "rule:b", claude]
+        assert a["fingerprint"] == fp("policy-blocked", "", blocked, "rule:a")
+        assert b["fingerprint"] == fp("policy-blocked", "", blocked, "rule:b")
+        assert hit["fingerprint"] == fp("remote-exec", claude, "curl x | sh",
+                                        "rule:a")
+        assert [(g["item"], g["file"]) for g in json.loads(
+            installscan.baseline_text(found))["findings"]] == [
+            ("rule:a", ""), ("rule:a", claude), ("rule:b", "")]
+
+    def test_one_line_in_two_rules_blocks_is_two_findings(self):
+        # Accepting rule a's `curl | sh` in CLAUDE.md must not accept the
+        # same line in rule b, installed later into the same file.
+        claude = "~/.claude/CLAUDE.md"
+        a = dict(_finding("HIGH", "remote-exec", claude, "curl x | sh", 4),
+                 item="rule:a")
+        b = dict(_finding("HIGH", "remote-exec", claude, "curl x | sh", 9),
+                 item="rule:b")
+        installscan.stamp_fingerprints({"a": [a], "b": [b]})
+        assert a["fingerprint"] != b["fingerprint"]
+        assert b["fingerprint"] == installscan.fingerprint(
+            "remote-exec", claude, "curl x | sh", "rule:b")
+
+    def test_a_finding_without_an_item_is_its_file_alone(self):
+        f = _finding("HIGH", "remote-exec", "x/SKILL.md", "curl x | sh", 4)
+        found = {"x": [f]}
+        installscan.stamp_fingerprints(found)
+        assert f["fingerprint"] == installscan.fingerprint(
+            "remote-exec", "x/SKILL.md", "curl x | sh", "")
+        row, = json.loads(installscan.baseline_text(found))["findings"]
+        assert (row["item"], row["file"]) == ("", "x/SKILL.md")
 
     def test_the_whole_text_is_fingerprinted_not_the_display_cut(self):
         # Two lines that print alike (the first 90 characters) and run
@@ -274,17 +308,29 @@ class TestBaselineFile:
         assert text.endswith("}\n")
         assert json.loads(text) == {"version": 1, "findings": [
             {"fingerprint": fp("credential-exfil", "x/a.sh", "post"),
-             "severity": "MED", "label": "credential-exfil",
+             "severity": "MED", "label": "credential-exfil", "item": "",
              "file": "x/a.sh", "snippet": "post"},
             {"fingerprint": fp("privilege-escalation", "y/SKILL.md", "sudo"),
-             "severity": "LOW", "label": "privilege-escalation",
+             "severity": "LOW", "label": "privilege-escalation", "item": "",
              "file": "y/SKILL.md", "snippet": "sudo"},
             {"fingerprint": fp("remote-exec", "y/SKILL.md", "curl"),
-             "severity": "HIGH", "label": "remote-exec",
+             "severity": "HIGH", "label": "remote-exec", "item": "",
              "file": "y/SKILL.md", "snippet": "curl"},
             {"fingerprint": fp("a-first-label", "z/last.md", "q"),
-             "severity": "HIGH", "label": "a-first-label",
+             "severity": "HIGH", "label": "a-first-label", "item": "",
              "file": "z/last.md", "snippet": "q"}]}
+
+    def test_rows_are_sorted_by_item_before_file(self):
+        found = {"b": [dict(_finding("HIGH", "remote-exec", "a/one.md", "c"),
+                            item="rule:b")],
+                 "a": [dict(_finding("HIGH", "remote-exec", "b/two.md", "c"),
+                            item="rule:a")],
+                 "s": [_finding("HIGH", "remote-exec", "z/SKILL.md", "c")]}
+        installscan.stamp_fingerprints(found)
+        assert [(g["item"], g["file"]) for g in json.loads(
+            installscan.baseline_text(found))["findings"]] == [
+            ("", "z/SKILL.md"), ("rule:a", "b/two.md"),
+            ("rule:b", "a/one.md")]
 
     def test_it_is_indented_and_stable(self):
         text = installscan.baseline_text(self._found())
@@ -306,7 +352,7 @@ class TestBaselineFile:
         row, = json.loads(installscan.baseline_text(found))["findings"]
         assert row["snippet"] == long
         assert row["fingerprint"] == installscan.fingerprint(
-            row["label"], row["file"], row["snippet"])
+            row["label"], row["file"], row["snippet"], row["item"])
 
     def test_it_reads_back_what_it_wrote(self, tmp_path):
         found = self._found()

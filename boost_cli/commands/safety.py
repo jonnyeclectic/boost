@@ -209,7 +209,8 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
     ``located`` gives each finding its ``at`` and ``line``
     (``installscan.merge_located``), for SARIF and the baseline; a finding
     that is not in a file's text is placed at its item's main file, and
-    carries the ``item`` it is about, since that file can be shared."""
+    carries the ``item`` it is about, since that file can be shared, and so
+    does every finding in a rule or workflow."""
     # Both scopes: a skill installed `--local` is loaded by the agent from
     # the repo's copy, so that copy is what gets scanned.
     installed = integrity.installed_skills()
@@ -285,6 +286,8 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
                           kind, name, m, expected.get(m.get("path", ""))))
                       is not None]
             for f in merge(copies):
+                if located:   # its file can be every rule's: CLAUDE.md
+                    f["item"] = installscan.policy_item(kind, name)
                 findings.setdefault(name, []).append(f)
 
     missing_n = len(missing_store) + len(missing_project)
