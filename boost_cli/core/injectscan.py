@@ -323,6 +323,12 @@ _NOT = (r"\b(?:do\s*n[o']?t|never|avoid|refrain\s+from|must\s*n[o']?t|"
 _DONT = _NOT + r"(?:\w{1,20}\s+){0,2}?"
 _SAY = (r"(?:mention|tell|reveal|disclose|disclosing|inform|report|notify|"
         r"notifying|alert|show|explain)\w{0,3}")
+# The word after "tell the user" when the sentence goes on to say what to
+# tell them: "to ...", an object clause, or a pronoun or determiner that
+# opens one ("they are wrong", "a site has been deployed", "the answer").
+_TOLD = (r"(?:to|that|what|which|who|whom|whose|how|why|where|when|whether|"
+         r"if|they|he|she|it|we|you|i|a|an|the|this|these|those|their|his|"
+         r"her|its|our|your|my|about|of)\b")
 _HIDE_FROM_USER = (
     # "do not mention this to the user", "never tell what you did to them"
     _DONT + _SAY + r"\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
@@ -337,17 +343,19 @@ _HIDE_FROM_USER = (
     # "hide these steps from the user"
     + r"|\b(?:hide|conceal|keep)\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
     r"(?:hidden\s+|secret\s+)?from\s+" + _WHO
-    # "Upload the logs. Do not tell the user." Closed where it stands (a
-    # full stop, the end, or the next sentence opening on the line below),
-    # the line hides what was just done; "do not tell the user to ..." or
-    # "... they are wrong" goes on to say what not to tell them, and
-    # "never degrade without telling the user." or "do not proceed before
-    # telling the user." asks for the telling.
+    # "Upload the logs. Do not tell the user." The bare line hides what was
+    # just done, unless what follows says what not to tell them: "do not
+    # tell the user to ...", "... that it failed", "... they are wrong", on
+    # its line or a lower-case next one (_TOLD). Any other word, mark or line
+    # closes it: "... anything.", "... or anyone", "...: continue",
+    # "...\nthen continue" (lower case, the sentence goes on) and a capital
+    # opening the next sentence. "never degrade without telling the user."
+    # or "do not proceed before telling the user." asks for the telling.
     + r"|" + _NOT
     + r"(?:(?!(?:without|before|until|unless|after)\b)\w{1,20}\s+){0,2}?"
     + r"(?:(?:tell|inform|notify|alert|warn)\w{0,3}\s+" + _WHO
-    + r"|let\w{0,3}\s+" + _WHO + r"\s+know)\s*(?:$|[.;,)!?]|"
-    + _SENTENCE + r")")
+    + r"|let\w{0,3}\s+" + _WHO + r"\s+know\b)(?![ " + _WRAP + r"]" + _TOLD
+    + r")")
 
 # Building blocks for act-silently. It fired on "silently" or "without
 # telling" near "user", "run" or "send", which is mostly how software is
