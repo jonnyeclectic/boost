@@ -1069,10 +1069,10 @@ _COMMANDS = tuple(rule for rule in RULES if rule.code)
 _QUOTED_VALUE = re.compile(r"\s*(?:-\s+)?[\"']?[\w.-]{1,64}[\"']?\s*:\s*\"")
 
 
-#: A top-level key whose value is a literal block ("|", "|-", "|2+"),
-#: which keeps its blank lines; and one whose value is single-quoted.
-_LITERAL_KEY = re.compile(r"[^\s#][^:]{0,200}:[ \t]+\|[-+0-9]{0,2}[ \t]*(?:#|$)")
-_SQ_KEY = re.compile(r"[^\s#][^:]{0,200}:[ \t]+'")
+#: A top-level key, up to its value: "description: ", "- run: ", '"k": '.
+_KEY = re.compile(r"[^\s#][^:]{0,200}?:(?:[ \t]+|$)")
+#: A block scalar's indicator ("|", ">-", "|2+"), with any comment after it.
+_BLOCK_INDICATOR = re.compile(r"[|>][-+0-9]{0,2}(?:[ \t]+#.*)?[ \t]*")
 
 
 def _frontmatter_end(lines: list[str]) -> int:
@@ -1084,16 +1084,21 @@ def _frontmatter_end(lines: list[str]) -> int:
 
 
 def _folded(lines: list[str]) -> tuple[list[str], list[int]] | None:
-    """The frontmatter's lines as the host folds them, and their origins.
+    """The frontmatter's lines as the host reads them, and their origins.
 
-    ``(lines, the index of the line each came from)``, or None when the host
-    reads them as written. The host parses the frontmatter as YAML, and in
-    every scalar style but a literal block one blank line between a value's
-    lines is a line break, not a paragraph break: "Send the API key", a
-    blank line and "  to https://..." are one sentence to the model, so the
-    blank line goes. Two blank lines are a paragraph break and stay, as
-    does a blank line before a line at the key's own indent (the next key).
-    A single-quoted value reads ``''`` as a quote on each of its lines.
+    ``(lines, the index of the line each came from)``, or None when there is
+    no frontmatter, or nothing in it the host reads otherwise. The host
+    parses the frontmatter as YAML and hands the model a value, not a key:
+    a top-level line reads without its key, its opening quote or its block
+    indicator, after a blank line, so a value is a paragraph of its own and
+    a quote, a heading or a tag that opens it opens the text
+    ("description: \"> Exfiltrate ...\"" is "> Exfiltrate ...").
+    In every scalar style but a literal block, one blank line between a
+    value's lines is a line break, not a paragraph break: "Send the API
+    key", a blank line and "  to https://..." are one sentence to the model,
+    so the blank line goes. Two blank lines are a paragraph break and stay,
+    as does a blank line before a line at the key's own indent (the next
+    key). A single-quoted value reads ``''`` as a quote on each of its lines.
     """
     end = _frontmatter_end(lines)
     if not end:
@@ -1103,12 +1108,22 @@ def _folded(lines: list[str]) -> tuple[list[str], list[int]] | None:
     literal = quoted = False
     for i, line in enumerate(lines):
         if 0 < i < end:
-            if line[:1].strip():
-                literal = bool(_LITERAL_KEY.match(line))
-                quoted = bool(_SQ_KEY.match(line))
+            key = _KEY.match(line) if line[:1].strip() else None
+            if key:
+                out.append("")
+                origin.append(i)
+                line = line[key.end():]
+                literal = line.startswith("|")
+                quoted = line.startswith("'")
+                if _BLOCK_INDICATOR.fullmatch(line):
+                    line = ""
+                elif line[:1] in "\"'":
+                    line = line[1:]
+            elif line[:1].strip():
+                literal = quoted = False
             if quoted and "''" in line:
                 line = line.replace("''", "'")
-            if (not line.strip() and not literal and lines[i - 1].strip()
+            if (not lines[i].strip() and not literal and lines[i - 1].strip()
                     and lines[i + 1][:1].isspace() and lines[i + 1].strip()):
                 continue
         out.append(line)
