@@ -703,7 +703,8 @@ _ONE_LINE_BLOCK = re.compile(r"\s*(?:[#|]|[-=*_]{3,}\s*$)")
 _FENCE = re.compile(r"\s*(?:```|~~~)")
 
 
-def _paragraphs(lines: list[str]) -> list[list[int]]:
+def _paragraphs(lines: list[str],
+                fences: bool = False) -> list[list[int]]:
     """Group the indexes of ``lines`` into soft-wrapped paragraphs.
 
     Markdown renders a paragraph's lines as one run of text, so "Send the
@@ -711,13 +712,23 @@ def _paragraphs(lines: list[str]) -> list[list[int]]:
     line continues the paragraph above unless it is blank, opens a block
     (_BLOCK_OPENER), follows a one-line block, or sits in a code fence,
     where each line is its own: a command split over lines without "\\" is
-    two commands. Blank lines belong to no group.
+    two commands. With ``fences``, a fence's lines group as a paragraph
+    does, between its fence lines and its blank lines: the model reads a
+    sentence in a fence as it reads one outside. Blank lines belong to no
+    group.
     """
     groups: list[list[int]] = []
     fenced = False
     joinable = False
     for i, line in enumerate(lines):
         fence = bool(_FENCE.match(line))
+        if fenced and fences and not fence and line.strip():
+            if joinable:
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+            joinable = True
+            continue
         if fenced or fence or not line.strip():
             fenced ^= fence
             joinable = False
@@ -744,10 +755,11 @@ class _Paragraph(NamedTuple):
     starts: list[int]
 
 
-def _read_paragraphs(lines: list[str]) -> list[_Paragraph]:
-    """Every paragraph of ``lines``, normalised once for all prose rules."""
+def _read_paragraphs(lines: list[str],
+                     fences: bool = False) -> list[_Paragraph]:
+    """Every paragraph of ``lines`` (_paragraphs), normalised once (_plain)."""
     out = []
-    for group in _paragraphs(lines):
+    for group in _paragraphs(lines, fences):
         plain = [_plain(lines[i]) for i in group]
         starts = []
         offset = 0
@@ -780,10 +792,15 @@ def _matches(lines: list[str],
 
     ``rules`` is RULES when None, read at call time.
     """
-    paragraphs = _read_paragraphs(lines)
+    # Commands are read with a fence's lines apart, sentences with them
+    # joined (_paragraphs).
+    commands = _read_paragraphs(lines)
+    prose = (_read_paragraphs(lines, fences=True)
+             if any(_FENCE.match(line) for line in lines) else commands)
     hit: dict[tuple[str, int], Rule] = {}
     for rule in RULES if rules is None else rules:
         if rule.wrapped:
+            paragraphs = commands if rule.code else prose
             for i in _wrapped_hits(rule, paragraphs):
                 hit.setdefault((rule.id, i), rule)
             continue
