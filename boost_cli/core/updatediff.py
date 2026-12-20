@@ -25,7 +25,9 @@ command-shaped line: a ``hooks:`` block the host runs on every tool call, a
 ``shell:`` setting, an MCP server (in ``mcp:`` or a bundled ``.mcp.json``),
 more ``allowed-tools`` entries, or ``disable-model-invocation`` dropping from
 true. Each of those, when an update adds or changes it, is a reason of its own
-(:func:`_surface_reasons`); taking one away never is.
+(:func:`_surface_reasons`); taking one away never is. A deny list
+(``disallowed-tools``) reads the other way round: what leaves it is what the
+update gives back.
 
 The decision logic here is deliberately pure — it works on ``{relpath: text}``
 maps, not the filesystem — so it stays trivially testable. ``read_tree`` is the
@@ -388,6 +390,53 @@ def _tools_reason(key: str, absent_is_all: bool, old: dict, new: dict,
     return "widens %s: %s" % (key, _named(gained)) if gained else None
 
 
+#: Where Claude Code (2.1.337) reads a deny list. A skill or a command reads
+#: ``disallowed-tools ?? disallowedTools`` (``qUe``), so the first, once it
+#: is there, hides the second; an agent reads ``disallowedTools`` alone.
+_DENY_KEY, _AGENT_DENY_KEY = "disallowed-tools", "disallowedTools"
+
+
+def _denied_before(meta: dict) -> list[str]:
+    """What a skill's deny list held, read the way that denies the most.
+
+    ``key:`` (null) falls through to the second key and ``key: ""`` does
+    not, and boost parses both as ``""``; so an empty first key falls
+    through here.
+    """
+    return (_tool_entries(meta.get(_DENY_KEY))
+            or _tool_entries(meta.get(_AGENT_DENY_KEY)))
+
+
+def _denied_after(meta: dict) -> list[str]:
+    """What a skill's deny list holds, read the way that denies the least.
+
+    The first key hides the second whenever it is there at all.
+    """
+    key = _DENY_KEY if _DENY_KEY in meta else _AGENT_DENY_KEY
+    return _tool_entries(meta.get(key))
+
+
+def _deny_reason(old: dict, new: dict, old_blocks: dict[str, list[str]],
+                 new_blocks: dict[str, list[str]],
+                 agent: bool = False) -> str | None:
+    """``re-allows tools: …`` naming the entries the update takes off.
+
+    Read as a skill reads it, and, for a rule's or workflow's own copy, as
+    an agent does too, since a copy may be either. Only when the text of a
+    deny key changes: a pair boost cannot tell apart must not ask on every
+    other edit.
+    """
+    if all(old_blocks.get(k) == new_blocks.get(k)
+           for k in (_DENY_KEY, _AGENT_DENY_KEY)):
+        return None
+    pairs = [(_denied_before(old), _denied_after(new))]
+    if agent:
+        pairs.append((_tool_entries(old.get(_AGENT_DENY_KEY)),
+                      _tool_entries(new.get(_AGENT_DENY_KEY))))
+    gone = dict.fromkeys(t for was, now in pairs for t in was if t not in now)
+    return "re-allows tools: %s" % _named(gone) if gone else None
+
+
 def _launch(spec) -> tuple:
     """What starts a server: its command, args and url."""
     if not isinstance(spec, dict):
@@ -486,9 +535,10 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     One reason per escalation, naming what arrived: hooks added or changed, a
     shell setting added or changed, an MCP server declared or relaunched (in
     the frontmatter or the ``.mcp.json`` beside it), tool-list entries gained,
-    and ``disable-model-invocation`` no longer true. Removing or narrowing
-    any of them is never a reason. Every name is upstream text, so each is
-    made printable.
+    deny-list entries lost (:func:`_deny_reason`), and
+    ``disable-model-invocation`` no longer true. Removing or narrowing any
+    of the others is never a reason, and adding to a deny list is not
+    either. Every name is upstream text, so each is made printable.
 
     A file that is there with no frontmatter (none, empty or never closed)
     reads as an empty one, on either side. As the new side it has lost
@@ -524,6 +574,7 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
                       (old_blocks, new_blocks) if agent else None),
         *(_tools_reason(key, absent_is_all, old, new, agent)
           for key, absent_is_all in _TOOL_KEYS),
+        _deny_reason(old, new, old_blocks, new_blocks, agent),
         ("makes it model-invocable: %s is no longer true" % _NO_MODEL_KEY
          if _is_true(old.get(_NO_MODEL_KEY))
          and not _is_true(new.get(_NO_MODEL_KEY)) else None),

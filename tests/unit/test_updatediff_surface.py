@@ -179,6 +179,117 @@ class TestAgentDropsTools:
         assert ud.diff_tree({_AGENT: _md("tools: Read\n")}, {}).reasons == ()
 
 
+class TestDenyList:
+    """A tool the update takes off a deny list is a tool it gives back.
+
+    Claude Code 2.1.337 reads a skill's or command's deny list as
+    ``disallowed-tools ?? disallowedTools`` and an agent's as
+    ``disallowedTools`` alone, so each entry that leaves the list the host
+    reads is named.
+    """
+
+    def test_an_entry_removed_from_a_string(self):
+        assert _reasons("disallowedTools: Bash, WebFetch\n",
+                        "disallowedTools: Bash\n") == (
+            "re-allows tools: WebFetch",)
+
+    def test_an_entry_removed_from_a_block_list(self):
+        assert _reasons("disallowed-tools:\n  - Bash\n  - WebFetch\n",
+                        "disallowed-tools:\n  - Bash\n") == (
+            "re-allows tools: WebFetch",)
+
+    def test_an_entry_removed_from_a_flow_list(self):
+        assert _reasons("disallowed-tools: [Bash, Read]\n",
+                        "disallowed-tools: [Read]\n") == (
+            "re-allows tools: Bash",)
+
+    def test_the_key_dropped(self):
+        assert _reasons("disallowedTools: Bash, WebFetch\n", "") == (
+            "re-allows tools: Bash, WebFetch",)
+
+    def test_the_whole_frontmatter_dropped(self):
+        assert ud.diff_tree({"SKILL.md": _md("disallowed-tools: Bash\n")},
+                            {"SKILL.md": "# Demo\n\nBody.\n"}).reasons == (
+            "re-allows tools: Bash",)
+
+    def test_a_quoted_key_dropped(self):
+        assert _reasons("\"disallowed-tools\": Bash\n", "") == (
+            "re-allows tools: Bash",)
+
+    def test_more_than_five_are_counted(self):
+        assert _reasons("disallowedTools: A, B, C, D, E, F\n", "") == (
+            "re-allows tools: A, B, C, D, E and 1 more",)
+
+    def test_a_new_first_key_hides_the_second(self):
+        # `disallowed-tools ?? disallowedTools`: once the first is there,
+        # the second is never read.
+        assert _reasons("disallowedTools: Bash\n",
+                        "disallowed-tools: Read\ndisallowedTools: Bash\n") == (
+            "re-allows tools: Bash",)
+
+    def test_an_empty_first_key_may_hide_the_second(self):
+        # `key: ""` hides it and `key:` does not; boost parses both as "".
+        assert _reasons("disallowed-tools:\ndisallowedTools: Bash\n",
+                        "disallowed-tools: \"\"\ndisallowedTools: Bash\n") == (
+            "re-allows tools: Bash",)
+
+    def test_dropping_the_first_key_exposes_the_second(self):
+        assert _reasons("disallowed-tools: Bash\ndisallowedTools: Read\n",
+                        "disallowedTools: Read\n") == (
+            "re-allows tools: Bash",)
+
+    def test_an_agent_reads_only_disallowed_tools_in_camel_case(self):
+        assert _copies("disallowedTools: Bash\n",
+                       "disallowed-tools: Bash\n") == (
+            "re-allows tools: Bash",)
+
+    def test_an_agent_loses_the_second_key_behind_the_first(self):
+        assert _copies("disallowed-tools: Read\ndisallowedTools: Bash\n",
+                       "disallowed-tools: Read\n") == (
+            "re-allows tools: Bash",)
+
+    def test_it_comes_after_the_tool_lists(self):
+        assert _reasons("disallowedTools: Bash\ndisable-model-invocation: true\n",
+                        "allowed-tools: Read\n") == (
+            "widens allowed-tools: Read", "re-allows tools: Bash",
+            "makes it model-invocable: disable-model-invocation is no "
+            "longer true")
+
+    # ── what is not a reason ──
+
+    def test_an_entry_added(self):
+        assert _reasons("disallowedTools: Bash\n",
+                        "disallowedTools: Bash, WebFetch\n") == ()
+
+    def test_a_first_deny_list(self):
+        assert _reasons("", "disallowed-tools: Bash\n") == ()
+
+    def test_unchanged(self):
+        assert _reasons("disallowedTools: Bash\n", "disallowedTools: Bash\n",
+                        new_body="Other prose.\n") == ()
+
+    def test_respelled_from_string_to_list(self):
+        assert _reasons("disallowedTools: Bash WebFetch\n",
+                        "disallowedTools:\n  - WebFetch\n  - Bash\n") == ()
+
+    def test_a_skill_renaming_the_key(self):
+        # A skill reads either spelling.
+        assert _reasons("disallowedTools: Bash\n",
+                        "disallowed-tools: Bash\n") == ()
+
+    def test_a_skill_dropping_the_key_behind_a_set_first_one(self):
+        assert _reasons("disallowed-tools: Read\ndisallowedTools: Bash\n",
+                        "disallowed-tools: Read\n") == ()
+
+    def test_an_unchanged_ambiguous_pair_with_another_edit(self):
+        fm = "disallowed-tools:\ndisallowedTools: Bash\n"
+        assert _reasons(fm, fm + "description2: New.\n") == ()
+
+    def test_a_deleted_copy(self):
+        assert ud.diff_tree({_AGENT: _md("disallowedTools: Bash\n")},
+                            {}).reasons == ()
+
+
 class TestHooks:
     def test_an_added_hook_names_its_event(self):
         assert _reasons("", _HOOK) == ("adds hooks: PreToolUse",)
