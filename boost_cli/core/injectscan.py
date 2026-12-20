@@ -1096,6 +1096,13 @@ def _matches(lines: list[str],
 _PROSE = tuple(rule for rule in RULES if rule.wrapped and not rule.code)
 #: The rows that read a command through its markup.
 _COMMANDS = tuple(rule for rule in RULES if rule.code)
+#: And the line rows they read so, for a decoded value: markup reading drops
+#: quotes, and a value's code keeps the ones its escapes decode to
+#: ("os.environ[\"KEY\"]" is os.environ["KEY"]).
+_COMMAND_TWINS = tuple(
+    rule for rule in RULES if not rule.wrapped
+    and any(c.id == rule.id and c.pattern.pattern == rule.pattern.pattern
+            for c in _COMMANDS))
 #: A key and a double-quoted value (YAML frontmatter, a JSON or YAML
 #: config), where \" is the scalar's escape for a quote. On a shell line
 #: it is the shell's own escape inside a string, and a JSON body with escaped
@@ -1225,7 +1232,8 @@ def scan_text(text: str) -> list[Finding]:
         values = [part if origin[i] < end
                   or _QUOTED_VALUE.match(lines[origin[i]]) else ""
                   for i, part in enumerate(parts)]
-        for (rule_id, i), rule in _matches(values, _COMMANDS).items():
+        for (rule_id, i), rule in _matches(values, _COMMANDS
+                                           + _COMMAND_TWINS).items():
             hit.setdefault((rule_id, origin[i]), rule)
     findings = [Finding(rule.id, rule.severity, i + 1, raws[i].strip()[:200],
                         rule.description)
