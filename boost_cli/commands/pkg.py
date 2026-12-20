@@ -14,7 +14,7 @@ import tarfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 from .. import cliparse, spin
 from ..core import (
@@ -2336,11 +2336,94 @@ def _source_changed_hold(label: str, name: str, lk: dict, tapname: str) -> bool:
     return True
 
 
+class _Dropped(NamedTuple):
+    """An installed item its tap no longer ships, held for `update --prune`."""
+    kind: str
+    name: str
+    label: str              # as the update warnings name it
+    lk: dict                # its lock row
+    tap: str
+    base: Path | None       # the repo of a project skill row, else None
+
+
+def _prune_facts(row: _Dropped) -> dict:
+    """What :func:`staleness.prunable` needs to know about ``row``.
+
+    ``renamed`` is always False: a rule or workflow whose file the tap still
+    catalogues under another name gets `renamed_message` and never reaches
+    the collector. ``shipped`` asks the clone itself, as a second witness to
+    the catalogue having no row of that name.
+    """
+    try:
+        tap = registry.get(row.tap)
+    except BoostError:
+        tap = None
+    cloned = tap is not None and tap.is_cloned and not tap.is_broken_clone
+    return {"configured": tap is not None, "cloned": cloned,
+            "shipped": bool(cloned and tap is not None
+                            and catalog.lock_source_present(row.lk, tap.path)),
+            "renamed": False,
+            "project": (row.base is not None
+                        or row.lk.get("scope") == scopes.SCOPE_PROJECT),
+            "copy": integrity.prune_copy_state(row.kind, row.name, row.lk,
+                                               base=row.base)}
+
+
+def _prune_dropped(rows: list[_Dropped], yes: bool) -> tuple[int, int]:
+    """`boost update --prune`: uninstall the dropped items that qualify.
+
+    :func:`staleness.prunable` decides; each item it keeps is named with its
+    reason and the command that acts on it. The rest are asked about once,
+    as a batch (``yes`` or BOOST_ASSUME_YES skip the question), and removed
+    through :func:`store.uninstall` at user scope and by kind, so a
+    same-named item of another kind or in a repo is never the one removed.
+    Returns ``(pruned, failed)``.
+    """
+    go: list[_Dropped] = []
+    for row in rows:
+        ok, reason = staleness.prunable(row.lk, **_prune_facts(row))
+        if ok:
+            go.append(row)
+        else:
+            out.warn(staleness.prune_hold_message(row.kind, row.label,
+                                                  row.name, row.tap, reason),
+                     wrap=True)
+    if not go:
+        return 0, 0
+    _warn_dependents([r.name for r in go], scopes.SCOPE_USER, None)
+    what = ", ".join(r.label for r in go)
+    if not (yes or out.confirm(
+            "uninstall %s %s, every copy unmodified: %s?"
+            % (_plural(len(go), "item"),
+               "its tap no longer ships" if len(go) == 1
+               else "their taps no longer ship", what))):
+        out.info("nothing pruned; `boost update --prune --yes` removes %s"
+                 % what, wrap=True)
+        return 0, 0
+    pruned = failed = 0
+    for row in go:
+        try:
+            info = store.uninstall(row.name, project_fallback=False,
+                                   kind=row.kind)
+        except BoostError as err:
+            out.warn("%s: not pruned — %s" % (row.label, err.message),
+                     wrap=True)
+            failed += 1
+            continue
+        out.ok("pruned %s — no longer in tap %s" % (row.label, row.tap))
+        for path in info.get("kept") or ():
+            out.warn("left %s in place: it was edited since boost wrote it"
+                     % _tilde(path), wrap=True)
+        pruned += 1
+    return pruned, failed
+
+
 def _update_materialized(kind: str, installed: dict[str, dict], results,
                          discard_edits: bool = False,
                          allow_downgrade: bool = False, *,
                          index: dict[str, list[dict]],
                          yes: bool = False,
+                         dropped: list[_Dropped] | None = None,
                          ) -> tuple[int, int, int, int]:
     """Re-materialize installed rules/workflows whose tap source moved.
 
@@ -2357,6 +2440,8 @@ def _update_materialized(kind: str, installed: dict[str, dict], results,
     counts an update that was attempted and refused (a policy block, a
     declined diff), which is just as much "not up to date".
     ``index`` is the run's :func:`catalog.name_index`, as in ``_update_skill``.
+    ``dropped``, given under ``--prune``, collects each item its tap no
+    longer ships in place of the warning, for :func:`_prune_dropped`.
     """
     import hashlib
     n = held = pinned = quarantined = 0
@@ -2376,6 +2461,9 @@ def _update_materialized(kind: str, installed: dict[str, dict], results,
             if moved is not None:
                 out.warn(staleness.renamed_message(kind, name, tapname,
                                                    moved["name"]), wrap=True)
+            elif dropped is not None:
+                dropped.append(_Dropped(kind, name, "%s %s" % (kind, name),
+                                        lk, tapname, None))
             else:
                 out.warn("%s %s is no longer in tap %s — leaving as-is"
                          % (kind, name, tapname))
@@ -2632,7 +2720,9 @@ def _note_move(label: str, kind: str, name: str, lk: dict, entry: dict,
 
 def _update_skill(name: str, lk: dict, scope: str, pbase, results,
                   args, *, heads: dict[str, str],
-                  index: dict[str, list[dict]]) -> tuple[int, int, int, int]:
+                  index: dict[str, list[dict]],
+                  dropped: list[_Dropped] | None = None,
+                  ) -> tuple[int, int, int, int]:
     """Refresh one installed skill: ``(upgraded, held, pinned, quarantined)``.
 
     ``scope``/``pbase`` say which install this row is: a project row is judged
@@ -2643,6 +2733,7 @@ def _update_skill(name: str, lk: dict, scope: str, pbase, results,
     name (:func:`catalog.name_index`), both shared across the whole run: per
     skill, they were a git subprocess and a full ``all_entries`` + linear scan,
     O(installed x catalogue) — 308 skills over 63k entries spent ~9 s there.
+    ``dropped`` is ``--prune``'s collector, as in ``_update_materialized``.
     """
     label = name + (" (project)" if scope == scopes.SCOPE_PROJECT else "")
     tapname: str = lk.get("tap") or "local"
@@ -2662,7 +2753,13 @@ def _update_skill(name: str, lk: dict, scope: str, pbase, results,
             wrap=True)
         return 0, 0, 0, 0
     if not matches:
-        out.warn("%s is no longer in tap %s — leaving as-is" % (label, tapname))
+        if dropped is not None:
+            dropped.append(_Dropped(
+                "skill", name, label, lk, tapname,
+                pbase if scope == scopes.SCOPE_PROJECT else None))
+        else:
+            out.warn("%s is no longer in tap %s — leaving as-is"
+                     % (label, tapname))
         return 0, 0, 0, 0
     # The lock's `source_dir`, not scan order: with two same-named copies in
     # one tap (`install --path` picked one), `matches[0]` silently swapped the
@@ -2764,9 +2861,18 @@ def cmd_update(argv: list[str]) -> int:
                          "manifest, moving taps to the commits it names")
     ap.add_argument("--json", dest="as_json", action="store_true",
                     help="with --shards: print the per-tap result as JSON")
+    ap.add_argument("--prune", action="store_true",
+                    help="uninstall items their tap no longer ships when "
+                         "every copy is unmodified; pinned, quarantined, "
+                         "edited and repo items are listed and kept")
     args = ap.parse_args(argv)
+    if args.prune and args.as_json:
+        ap.error("--prune has no --json output; run it without --json")
     if args.as_json and not args.shards:
         ap.error("--json is only supported with --shards")
+    if args.prune and (args.shards or args.taps_only):
+        ap.error("--prune removes installed items, which %s leaves alone"
+                 % ("--shards" if args.shards else "--taps-only"))
     if args.shards:
         if args.taps_only:
             ap.error("--shards and --taps-only move taps to different commits")
@@ -2875,9 +2981,12 @@ def cmd_update(argv: list[str]) -> int:
     # the user lock alone left it at its old version under "everything up to
     # date" while `boost info` said it had an update.
     index = catalog.name_index(catalog.all_entries())
+    # `--prune` collects what each tap dropped instead of warning about it,
+    # then acts once every item has been looked at (`_prune_dropped`).
+    dropped: list[_Dropped] | None = [] if args.prune else None
     for name, lk, scope, pbase in integrity.installed_skill_rows():
         n, h, p, q = _update_skill(name, lk, scope, pbase, results, args,
-                                   heads=heads, index=index)
+                                   heads=heads, index=index, dropped=dropped)
         upgraded += n
         held += h
         pinned_held += p
@@ -2890,11 +2999,14 @@ def cmd_update(argv: list[str]) -> int:
                           ("workflow", lockfile.installed_workflows())):
         n, h, p, q = _update_materialized(
             kind, section, results, discard_edits=args.discard_edits,
-            allow_downgrade=args.allow_downgrade, index=index, yes=args.yes)
+            allow_downgrade=args.allow_downgrade, index=index, yes=args.yes,
+            dropped=dropped)
         upgraded += n
         held += h
         pinned_held += p
         quarantined_held += q
+    pruned, prune_failed = (_prune_dropped(dropped, args.yes) if dropped
+                            else (0, 0))
     if held:
         # Never "everything up to date" over items it just declined to touch.
         out.info(out.role("%d item%s held back — see above"
@@ -2912,7 +3024,8 @@ def cmd_update(argv: list[str]) -> int:
             "quarantine --release <name>` lets one update"
             % (quarantined_held, "s" if quarantined_held != 1 else "",
                "ve" if quarantined_held != 1 else "s"), "muted"))
-    if not (held or pinned_held or quarantined_held or upgraded):
+    if not (held or pinned_held or quarantined_held or upgraded or pruned
+            or prune_failed):
         if pinned_skips and pinned_skips == len(results) and not failures:
             # Every tap was a pinned skip: nothing was actually checked over
             # the network, which "everything up to date" would misreport as
@@ -2930,7 +3043,9 @@ def cmd_update(argv: list[str]) -> int:
     # breaking `boost update` for the other 79.
     # A tap refused by provenance policy is the exception: that is a security
     # answer, not a flaky upstream, and a cron'd update must not read it as 0.
-    return 1 if refused or (failures and not results) else 0
+    # So is a `--prune` removal that failed: the item it said goes is still
+    # installed.
+    return 1 if refused or (failures and not results) or prune_failed else 0
 
 
 # ── reinstall ────────────────────────────────────────────────────────────

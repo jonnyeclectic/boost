@@ -1995,6 +1995,25 @@ def renamed_row(lk: dict, kind: str, entries: Iterable[dict]) -> dict | None:
                  and e.get("skill_md") == src), None)
 
 
+def lock_source_present(lk: dict, root: Path) -> bool:
+    """Whether the file lock row ``lk`` was installed from is still under
+    ``root``, its tap's clone.
+
+    A second witness before `boost update --prune` calls an item removed:
+    the catalogue has no row for its name, but a SKILL.md whose frontmatter
+    renamed it, or a file the scanner now skips, is still there to read. A
+    rule or workflow names its file (``source_file``); a skill names its
+    directory (``source_dir``, ``.`` for the root), whose SKILL.md is the
+    file. False for a row that recorded neither: there is nothing to look
+    for, and the catalogue's answer stands alone.
+    """
+    if lk.get("source_file"):
+        return (root / str(lk["source_file"])).is_file()
+    if lk.get("source_dir"):
+        return (root / str(lk["source_dir"]) / "SKILL.md").is_file()
+    return False
+
+
 def installed_row(matches: list[dict], kind: str, lk: dict) -> dict | None:
     """The catalog row an installed item came from, or None.
 

@@ -208,6 +208,90 @@ def removed_upstream_remedy(name: str = "", quote: bool = False) -> str:
     return "%s, or keep as-is" % ("`%s`" % cmd if quote else cmd)
 
 
+# ── prunable: which removed-upstream items `boost update --prune` removes ──
+
+#: What :func:`integrity.prune_copy_state` found: every copy hashes to what
+#: boost recorded, one differs, or nothing proves either way.
+COPY_UNMODIFIED = "unmodified"
+COPY_MODIFIED = "modified"
+COPY_UNVERIFIABLE = "unverifiable"
+
+#: Why :func:`prunable` keeps an item, one constant per failed condition.
+PRUNE_NOT_CONFIGURED = "tap not configured"
+PRUNE_NOT_CLONED = "tap not cloned"
+PRUNE_SHIPPED = "still shipped"
+PRUNE_RENAMED = "renamed upstream"
+PRUNE_PROJECT = "installed in a repo"
+PRUNE_PINNED = "pinned"
+PRUNE_QUARANTINED = "quarantined"
+PRUNE_EDITED = "local edits"
+PRUNE_UNVERIFIED = "copy unverified"
+
+
+def prunable(entry: dict, *, configured: bool, cloned: bool, shipped: bool,
+             renamed: bool, project: bool, copy: str) -> tuple[bool, str]:
+    """Whether `boost update --prune` may uninstall lock row ``entry``, and why.
+
+    ``(True, OUTDATED_REMOVED_UPSTREAM)`` only when every condition holds:
+    the tap is ``configured`` and ``cloned``, so its absence is read off a
+    real tree; it no longer ships the item (``shipped`` also covers the file
+    the row came from still being in the clone) and it was not ``renamed``;
+    the row is user scope (``project`` rows live in a repo the user shares),
+    neither pinned nor quarantined; and ``copy`` is :data:`COPY_UNMODIFIED`,
+    so nothing the user wrote is lost. Otherwise ``(False, reason)`` with the
+    first condition that failed, in that order: the tap, then upstream, then
+    the user's own holds, then the bytes.
+    """
+    checks = ((not configured, PRUNE_NOT_CONFIGURED),
+              (not cloned, PRUNE_NOT_CLONED),
+              (shipped, PRUNE_SHIPPED),
+              (renamed, PRUNE_RENAMED),
+              (project, PRUNE_PROJECT),
+              (bool(entry.get("pinned")), PRUNE_PINNED),
+              (bool(entry.get("quarantined")), PRUNE_QUARANTINED),
+              (copy == COPY_MODIFIED, PRUNE_EDITED),
+              (copy != COPY_UNMODIFIED, PRUNE_UNVERIFIED))
+    for failed, reason in checks:
+        if failed:
+            return False, reason
+    return True, OUTDATED_REMOVED_UPSTREAM
+
+
+def prune_hold_message(kind: str, label: str, name: str, tap: str,
+                       reason: str) -> str:
+    """Why `boost update --prune` left ``label`` alone, with the way past it.
+
+    ``reason`` is one of :func:`prunable`'s. Each remedy is the one command
+    that acts on that reason; for a repo skill that is ``uninstall --local``,
+    which refuses a rule or workflow, whose rows the user lock holds. An
+    edited skill's copy goes with ``uninstall``, but an edited rule or
+    workflow file (or CLAUDE.md block) is left in place, so its message says
+    that rather than promise a removal.
+    """
+    remove = "`boost uninstall %s` removes it" % name
+    why = {
+        PRUNE_NOT_CONFIGURED: "tap %s is not configured; %s" % (tap, remove),
+        PRUNE_NOT_CLONED: "tap %s has no clone to confirm it is gone; "
+                          "`boost update %s` clones it" % (tap, tap),
+        PRUNE_SHIPPED: "the file it was installed from is still in the tap, "
+                       "so it may only have been renamed; %s" % remove,
+        PRUNE_RENAMED: "the tap catalogues its file under another name; %s"
+                       % remove,
+        PRUNE_PROJECT: ("it is installed in a repo; `boost uninstall --local "
+                        "%s` there removes it" % name if kind == "skill"
+                        else "it is installed in a repo; %s" % remove),
+        PRUNE_PINNED: "it is pinned; `boost unpin %s` lets `boost update "
+                      "--prune` remove it" % name,
+        PRUNE_QUARANTINED: "it is quarantined; %s" % remove,
+        PRUNE_EDITED: ("its copy has local edits; %s anyway" % remove
+                       if kind == "skill" else
+                       "its copy has local edits; `boost uninstall %s` "
+                       "removes the unedited copies and leaves the edited "
+                       "ones in place" % name),
+    }.get(reason, "boost cannot confirm its copy is unmodified; %s" % remove)
+    return "%s is no longer in tap %s — not pruned: %s" % (label, tap, why)
+
+
 def kind_changed_message(label: str, name: str, tap: str,
                          kinds: Iterable[str]) -> str:
     """Why an installed skill is left alone: its tap now ships ``name`` only
