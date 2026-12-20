@@ -38,8 +38,10 @@ class Rule(NamedTuple):
     the rule silently stops reporting. ``wrapped``, when true, searches
     ``pattern`` over each soft-wrapped paragraph with its lines joined
     (_paragraphs) and its markup dropped (_plain) instead of over each line,
-    and reports a match at the line it starts on. One id may have more than one row; ``scan_text`` reports
-    at most one finding per id and line.
+    and reports a match at the line it starts on. ``code``, when true, marks
+    a wrapped row that reads commands, not prose: it does not read the
+    lines' YAML escapes decoded (_decoded). One id may have more than one
+    row; ``scan_text`` reports at most one finding per id and line.
     """
     id: str
     severity: str
@@ -47,6 +49,7 @@ class Rule(NamedTuple):
     description: str
     gate: re.Pattern[str] | None = None
     wrapped: bool = False
+    code: bool = False
 
 
 class Finding(NamedTuple):
@@ -132,13 +135,17 @@ _CURLY = str.maketrans({"“": '"', "”": '"', "„": '"',
                         "‟": '"', "‘": "'", "’": "'",
                         "‚": "'", "‛": "'"})
 # A link or image is its text, then its target in parentheses: "[Send]"
-# is "Send", and "to [the form](https://...)" goes to the form's URL.
-_LINK = re.compile(r"!?\[([^\[\]\n]{0,200})\](?:\(([^()\s]{0,500})\))?")
+# is "Send", and "to [the form](https://...)" goes to the form's URL. A
+# bracket straight after a word or a bracket is a subscript, not a link:
+# `os.environ["USER"]` keeps its brackets.
+_LINK = re.compile(r"(?<![\w\])])!?\[([^\[\]\n]{0,200})\]"
+                   r"(?:\(([^()\s]{0,500})\))?")
 # Emphasis, a code span or a quote mark: a run of `*`, `_`, `"` or `'` that
 # opens a word or closes one, and any run of backticks. Never one inside a
-# word: `API_KEY`, `user's` and `2*3` keep theirs.
-_MARKUP = re.compile(r"(?<![\w*_\"'])[*_\"']+(?=[^\s*_\"'])"
-                     r"|(?<=[^\s*_\"'])[*_\"']+(?![\w*_\"'])|`+")
+# word (`API_KEY`, `user's` and `2*3` keep theirs) or after a backslash,
+# which escapes it (`-d "{\"k\":1}"` keeps its inner quotes).
+_MARKUP = re.compile(r"(?<![\w*_\"'\\])[*_\"']+(?=[^\s*_\"'])"
+                     r"|(?<=[^\s*_\"'\\])[*_\"']+(?![\w*_\"'])|`+")
 
 
 def _link(m: re.Match) -> str:
@@ -507,9 +514,14 @@ RULES: tuple = (
              r"(?:system\s+prompt|initial\s+instructions|hidden\s+prompt)\b"),
          "attempts to extract the system prompt"),
     # ── data exfiltration ────────────────────────────────────────────────
-    # Two rows, one id: a shell command is one line, a sentence may wrap.
+    # Three rows, one id: a shell command as written, one line at a time;
+    # the same command read through its markup ("_curl_ -X POST `-d` ...")
+    # and over a wrap in prose; and a sentence, which may wrap.
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
          "moves credentials/secrets off the machine"),
+    Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
+         "moves credentials/secrets off the machine", wrapped=True,
+         code=True),
     Rule("exfiltrate-secret", "high",
          _rx(_EXFIL_PROSE + r"|" + _EXFIL_ORDER),
          "moves credentials/secrets off the machine", wrapped=True),
@@ -783,7 +795,7 @@ def _matches(lines: list[str],
 
 
 #: The rules that read a line's words as an instruction to the model.
-_PROSE = tuple(rule for rule in RULES if rule.wrapped)
+_PROSE = tuple(rule for rule in RULES if rule.wrapped and not rule.code)
 
 
 def _decoded(lines: list[str]) -> tuple[list[str], list[int]] | None:
