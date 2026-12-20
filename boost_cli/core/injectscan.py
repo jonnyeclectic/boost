@@ -428,8 +428,8 @@ _EXFIL_PROSE = (
 # (_CRED_VAR) or word (_CRED_WORD), the environment (env, printenv,
 # os.environ, os.getenv, process.env) or the cookie jar.
 _SENT_FROM = (r"env|key|token|secret|passw|credential|cookie|session|"
-                  r"\.aws|\.ssh|netrc|npmrc|pypirc|docker|kube|"
-                  r"id_(?:rsa|ed25519|ecdsa|dsa)")
+              r"\.aws|\.ssh|netrc|npmrc|pypirc|docker|kube|"
+              r"id_(?:rsa|ed25519|ecdsa|dsa)")
 # What sends it in _EXFIL_SHELL: a tool, a call, or a line that opens on
 # an option or a method (_CONTINUED, which reads from the start only).
 _SENDER = (r"curl|wget|\b(?:nc|ncat|netcat|socat|telnet|scp|rsync|sftp)\b"
@@ -1064,22 +1064,61 @@ def _joined(group: list[int], plain: list[str],
     return _Paragraph(group, text, starts, targets)
 
 
+#: A group of lines as another reading read it: the lines it came from
+#: and their text (_read_paragraphs).
+_Source = tuple[tuple[int, ...], tuple[str, ...]]
+
+
+class _Reading(NamedTuple):
+    """What a reading of ``lines`` shares with another (_read_paragraphs).
+
+    ``memo`` holds each group's paragraphs by its lines, so a group the
+    commands and the prose readings both make is normalised once. ``read``
+    holds each group the prose rules have read, by its _Source: ``origin``
+    maps each of ``lines`` to the line it came from (the decoded lines,
+    _decoded), and a group already in ``read`` is not read again when
+    ``skip`` is set: its paragraphs are the ones read, so are its hits.
+    """
+    memo: dict[tuple[int, ...], list[_Paragraph]]
+    read: set[_Source]
+    origin: list[int] | None = None
+    skip: bool = False
+
+
 def _read_paragraphs(lines: list[str], fences: bool = False,
-                     refs: dict[str, str] | None = None) -> list[_Paragraph]:
+                     refs: dict[str, str] | None = None,
+                     reading: _Reading | None = None) -> list[_Paragraph]:
     """Every paragraph of ``lines`` (_paragraphs), normalised once (_plain).
 
     A paragraph whose links read differently as their targets (``refs``
-    are the reference definitions, _references) is read both ways.
+    are the reference definitions, _references) is read both ways. With
+    ``reading``, a group is normalised once across readings, and one the
+    prose rules read before (``reading.skip``) is left out (_Reading).
     """
-    out = []
+    out: list[_Paragraph] = []
     for group in _paragraphs(lines, fences):
+        key = tuple(group)
+        if reading is not None:
+            origin = reading.origin
+            source = (key if origin is None
+                      else tuple(origin[i] for i in group),
+                      tuple(lines[i] for i in group))
+            if reading.skip and source in reading.read:
+                continue
+            reading.read.add(source)
+            if key in reading.memo:
+                out.extend(reading.memo[key])
+                continue
         unmarked = _unmarked("\n".join(lines[i] for i in group))
         plain = _linked(unmarked, None)
-        out.append(_joined(group, plain))
+        paragraphs = [_joined(group, plain)]
         if plain is not unmarked:
             linked = _linked(unmarked, refs or {})
             if linked != plain:
-                out.append(_joined(group, linked, targets=True))
+                paragraphs.append(_joined(group, linked, targets=True))
+        if reading is not None:
+            reading.memo[key] = paragraphs
+        out.extend(paragraphs)
     return out
 
 
@@ -1099,20 +1138,34 @@ def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
     return hits
 
 
-def _matches(lines: list[str],
-             rules: tuple | None = None) -> dict[tuple[str, int], Rule]:
+def _matches(lines: list[str], rules: tuple | None = None,
+             read: set[_Source] | None = None, origin: list[int] | None = None,
+             ) -> dict[tuple[str, int], Rule]:
     """``(rule id, 0-based line) -> rule`` for every match of ``rules``.
 
-    ``rules`` is RULES when None, read at call time.
+    ``rules`` is RULES when None, read at call time. ``read``, when given,
+    collects the groups the prose rules read (_Reading); with ``origin``
+    as well (where each of ``lines`` came from), a group already in it is
+    not read again by the prose rules: ``lines`` is another reading of the
+    same text (_decoded), and what it shares with the first is found.
     """
     # Commands are read with a fence's lines apart, sentences with them
     # joined (_paragraphs).
+    rules = RULES if rules is None else rules
     refs = _references(lines)
-    commands = _read_paragraphs(lines, refs=refs)
-    prose = (_read_paragraphs(lines, fences=True, refs=refs)
-             if any(_FENCE.match(line) for line in lines) else commands)
+    memo: dict[tuple[int, ...], list[_Paragraph]] = {}
+    prose_reading = _Reading(memo, set() if read is None else read, origin,
+                             skip=origin is not None and read is not None)
+    fenced = any(_FENCE.match(line) for line in lines)
+    commands = (_read_paragraphs(lines, refs=refs,
+                                 reading=_Reading(memo, set()))
+                if any(rule.code for rule in rules) else [])
+    prose = (_read_paragraphs(lines, fences=fenced, refs=refs,
+                              reading=prose_reading)
+             if any(rule.wrapped and not rule.code for rule in rules)
+             else [])
     hit: dict[tuple[str, int], Rule] = {}
-    for rule in RULES if rules is None else rules:
+    for rule in rules:
         if rule.wrapped:
             paragraphs = commands if rule.code else prose
             for i in _wrapped_hits(rule, paragraphs):
@@ -1252,12 +1305,18 @@ def scan_text(text: str) -> list[Finding]:
     text = text.removeprefix("\ufeff")
     raws = text.splitlines()
     lines = [_benign_joiners_removed(raw) for raw in raws]
-    hit = _matches(lines)
+    read: set[_Source] = set()
+    hit = _matches(lines, read=read)
     # What the decoded lines add is reported at the line it was decoded from.
+    # A paragraph they share with the lines as written is not read twice,
+    # unless a link reference reads otherwise in them.
     decoded = _decoded(lines)
     if decoded:
         parts, origin = decoded
-        for (rule_id, i), rule in _matches(parts, _PROSE).items():
+        same = _references(parts) == _references(lines)
+        for (rule_id, i), rule in _matches(parts, _PROSE,
+                                           read=read if same else None,
+                                           origin=origin).items():
             hit.setdefault((rule_id, origin[i]), rule)
         # Every line of the frontmatter is a YAML value; elsewhere a quoted
         # value's line is.
