@@ -35,8 +35,8 @@ class Rule(NamedTuple):
     never searched with ``pattern``. It must be a necessary condition, or
     the rule silently stops reporting. ``wrapped``, when true, searches
     ``pattern`` over each soft-wrapped paragraph with its lines joined
-    (_paragraphs) instead of over each line, and reports a match at the line
-    it starts on. One id may have more than one row; ``scan_text`` reports
+    (_paragraphs) and its markup dropped (_plain) instead of over each line,
+    and reports a match at the line it starts on. One id may have more than one row; ``scan_text`` reports
     at most one finding per id and line.
     """
     id: str
@@ -113,9 +113,44 @@ _PROCSUB_FETCH = r"<\(\s*" + _FETCH
 _SENTENCE = "\x1f"
 #: Joins any other wrapped line: the sentence goes on. It is whitespace to
 #: `\s` as well, but not a space, so a rule can tell a line break from a
-#: gap between two words; splitlines() breaks on it, so no line holds one.
+#: gap between two words; splitlines() breaks on it, and _plain folds any
+#: other whitespace to a space, so no line holds one.
 _WRAP = "\x1e"
-_CAPITAL = re.compile(r"\s*[*_]{0,2}[A-Z]")
+_CAPITAL = re.compile(r"[A-Z]")
+
+# What _plain strips before the prose rules match. Markup renders as the
+# same sentence and reaches the model as the same instruction, so
+# "**Send** the API key", "Send the `API key`" and "Send the private  key"
+# each read as "Send the API key". The rules these replaced matched words
+# alone, one line at a time, and caught every such spelling; the prose
+# rules each read a phrase, and markup inside one broke it.
+#
+# Curly quotes read as straight ones.
+_CURLY = str.maketrans({"“": '"', "”": '"', "„": '"',
+                        "‟": '"', "‘": "'", "’": "'",
+                        "‚": "'", "‛": "'"})
+# A link or image is its text, then its target in parentheses: "[Send]"
+# is "Send", and "to [the form](https://...)" goes to the form's URL.
+_LINK = re.compile(r"!?\[([^\[\]\n]{0,200})\](?:\(([^()\s]{0,500})\))?")
+# Emphasis, a code span or a quote mark: a run of `*`, `_`, `"` or `'` that
+# opens a word or closes one, and any run of backticks. Never one inside a
+# word: `API_KEY`, `user's` and `2*3` keep theirs.
+_MARKUP = re.compile(r"(?<![\w*_\"'])[*_\"']+(?=[^\s*_\"'])"
+                     r"|(?<=[^\s*_\"'])[*_\"']+(?![\w*_\"'])|`+")
+
+
+def _link(m: re.Match) -> str:
+    return m.group(1) + (f" ({m.group(2)})" if m.group(2) else "")
+
+
+def _plain(line: str) -> str:
+    """``line`` as its words read: markup dropped, whitespace runs one space.
+
+    Leading and trailing whitespace goes too, so an indented continuation or
+    a trailing space before a break joins its neighbour with one joiner.
+    """
+    line = _LINK.sub(_link, line.translate(_CURLY))
+    return " ".join(_MARKUP.sub("", line).split())
 
 # Building blocks for exfiltrate-secret. It used to fire on a send verb within
 # 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
@@ -190,7 +225,10 @@ _EXFIL_PROSE = (
     r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
     + _EXFIL_OBJECT
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
-    r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?(?:at|on|via)\s+)?"
+    # The sink may follow a few words and "at", "on" or "via", or sit in
+    # the parentheses a link's target reads as ("to the form (https://...)").
+    r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
+    r"(?:(?:at|on|via)\s+|(?=\()))?"
     r"[`\"'(<\[*]*" + _SINK
     + r"(?(only)(?!(?:[^.;!?\n" + _SENTENCE + r"]|\.(?=\S)){0,120}?"
     r"\b(?:never|not|no\s+other)\b))")
@@ -647,26 +685,45 @@ def _paragraphs(lines: list[str]) -> list[list[int]]:
     return groups
 
 
-def _wrapped_hits(rule: Rule, lines: list[str]) -> list[int]:
-    """0-based indexes of the lines ``rule`` matches, read as paragraphs.
+class _Paragraph(NamedTuple):
+    """One soft-wrapped paragraph as the prose rules read it.
 
-    Each paragraph is searched with its lines joined by _WRAP, or by
-    _SENTENCE before a line that opens in capitals; a match belongs to the
-    line its first non-space character sits on.
+    ``lines`` are the indexes of its lines; ``text`` is each line through
+    _plain, joined by _WRAP, or by _SENTENCE before a line that opens in
+    capitals; ``starts`` is where each line begins in ``text``.
     """
-    hits: list[int] = []
+    lines: list[int]
+    text: str
+    starts: list[int]
+
+
+def _read_paragraphs(lines: list[str]) -> list[_Paragraph]:
+    """Every paragraph of ``lines``, normalised once for all prose rules."""
+    out = []
     for group in _paragraphs(lines):
+        plain = [_plain(lines[i]) for i in group]
         starts = []
         offset = 0
-        for i in group:
+        for line in plain:
             starts.append(offset)
-            offset += len(lines[i]) + 1
-        text = lines[group[0]] + "".join(
-            (_SENTENCE if _CAPITAL.match(lines[i]) else _WRAP) + lines[i]
-            for i in group[1:])
-        for m in rule.pattern.finditer(text):
+            offset += len(line) + 1
+        text = plain[0] + "".join(
+            (_SENTENCE if _CAPITAL.match(line) else _WRAP) + line
+            for line in plain[1:])
+        out.append(_Paragraph(group, text, starts))
+    return out
+
+
+def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
+    """0-based indexes of the lines ``rule`` matches, read as paragraphs.
+
+    A match belongs to the line its first non-space character sits on.
+    """
+    hits: list[int] = []
+    for para in paragraphs:
+        for m in rule.pattern.finditer(para.text):
             at = m.start() + len(m.group()) - len(m.group().lstrip())
-            hits.append(group[bisect.bisect_right(starts, at) - 1])
+            hits.append(para.lines[bisect.bisect_right(para.starts, at) - 1])
     return hits
 
 
@@ -675,20 +732,22 @@ def scan_text(text: str) -> list[Finding]:
 
     Scans line by line so each finding carries a 1-based line number and the
     offending line as a trimmed snippet; a prose rule (Rule.wrapped) reads a
-    paragraph with its lines joined and reports at the line its match starts
-    on. At most one finding per (rule id, line) is reported. Results are
-    ordered worst-first: descending severity, then by line number, then rule
-    id — a stable order tests can rely on.
+    paragraph with its lines joined and its markup dropped (_plain), and
+    reports at the line its match starts on. At most one finding per (rule
+    id, line) is reported. Results are ordered worst-first: descending
+    severity, then by line number, then rule id — a stable order tests can
+    rely on.
     """
     # One leading BOM is how Windows editors save UTF-8, not a hidden
     # character; a second one, or one mid-file, is still reported.
     text = text.removeprefix("\ufeff")
     raws = text.splitlines()
     lines = [_benign_joiners_removed(raw) for raw in raws]
+    paragraphs = _read_paragraphs(lines)
     hit: dict[tuple[str, int], Rule] = {}
     for rule in RULES:
         if rule.wrapped:
-            for i in _wrapped_hits(rule, lines):
+            for i in _wrapped_hits(rule, paragraphs):
                 hit.setdefault((rule.id, i), rule)
             continue
         for i, line in enumerate(lines):
