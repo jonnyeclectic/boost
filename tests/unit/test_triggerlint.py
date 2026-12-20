@@ -302,6 +302,98 @@ class TestCjkByCharacter:
                  "than 8 — say more about what it does")]
 
 
+class TestOtherScripts:
+    """WHEN reads English and the common CJK forms. Text mostly in another
+    script that matches none of them gets no when-clause note: whether it
+    has one is not something the regex can tell."""
+
+    PLAIN = TestWhenClause.PLAIN
+
+    # Each marker after English text, so that the English decides the
+    # script and only the marker can stand for the clause.
+    @pytest.mark.parametrize("clause", [
+        "需要读取发票时使用。", "读取发票请使用此技能。", "触发词：发票。",
+        "請求書を読む場合。", "請求書を読むときに。", "請求書を読む時に使用。",
+        "청구서를 처리할 때.", "청구서를 처리할때.", "청구서에 사용하세요."],
+        ids=["zh-use-when", "zh-use-this-skill", "zh-trigger", "ja-baai",
+             "ja-tokini", "ja-jini-shiyou", "ko-hal-ttae",
+             "ko-hal-ttae-unspaced", "ko-sayonghaseyo"])
+    def test_each_cjk_marker_counts(self, clause):
+        assert notes(description=self.PLAIN + " " + clause) == []
+
+    @pytest.mark.parametrize("text", [
+        "实时处理。", "使用工具。", "同時に処理。", "이 때문에.", "触れる。"])
+    def test_cjk_near_misses_do_not_count(self, text):
+        assert notes(description=self.PLAIN + " " + text) == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
+
+    def test_the_catalogue_mixed_text_with_a_marker(self):
+        # zhaoxuya520/reverse-skill dotnet-reverse, cut short: more Latin
+        # words than CJK, so only 时使用 stands for the clause.
+        assert notes(description=(
+            ".NET / C# 二进制逆向。当目标是 .NET assembly（PE 头含 CLR、"
+            ".exe/.dll 托管程序）、C# 编译产物（含 NativeAOT）、红队 Sharp* "
+            "工具（Rubeus / SharpHound 等）、.NET 混淆程序（ConfuserEx / "
+            "SmartAssembly / Babel / Eazfuscator）、.NET loader / "
+            "info-stealer / 套壳 malware 时使用。")) == []
+
+    def test_a_marker_past_the_cap_is_cut(self):
+        assert notes(description=filler(listing.CAP - 1) + " 需要时使用") == [
+            _cut(listing.CAP + 3)]
+
+    def test_a_marker_past_the_cap_is_cut_in_cjk_text_too(self):
+        # Mostly CJK, so with no marker it would get no note at all.
+        assert notes(description=HAN * 96 + "需要时使用") == [
+            _cut(96 * 16 + 3)]
+
+    @pytest.mark.parametrize("desc", [
+        # xu-xiang/everything-claude-code-zh security-scan, verbatim.
+        "使用 AgentShield 扫描 Claude Code 配置（.claude/ 目录）中的安全漏洞、"
+        "配置错误和注入风险。检查 CLAUDE.md、settings.json、MCP 服务端、钩子"
+        "（Hooks）和智能体（Agents）定义。",
+        # luongnv89/claude-howto, Ukrainian, cut short.
+        "Систематичний рефакторинг коду на основі методології Мартіна "
+        "Фаулера. Використовуйте, коли користувачі просять рефакторити код.",
+        # luongnv89/claude-howto, Persian, cut short.
+        "نوشتن پیش‌نویس پست وبلاگ از ایده‌ها و منابع. زمانی استفاده "
+        "شود که کاربر می‌خواهد پست وبلاگ بنویسد."],
+        ids=["zh", "uk", "fa"])
+    def test_text_mostly_in_another_script_gets_no_note(self, desc):
+        assert notes(description=desc) == []
+
+    def test_a_tie_is_read_as_latin(self):
+        # One word each side: the English half has no clause.
+        assert notes(description="Обработка PDF") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description has 2 content words, fewer "
+                 "than 8 — say more about what it does")]
+        assert notes(description="Обработка файлов PDF") == [
+            note(triggerlint.THIN, "description has 3 content words, fewer "
+                 "than 8 — say more about what it does")]
+
+    def test_cjk_characters_weigh_in_words(self):
+        # 2 or 3 characters are one word against "pdf"; 4 are two.
+        for text in ("PDF 工具", "PDF 工具箱"):
+            assert [n["kind"] for n in notes(description=text)] == [
+                triggerlint.NO_WHEN, triggerlint.THIN], text
+        assert [n["kind"] for n in notes(description="PDF 处理工具")] == [
+            triggerlint.THIN]
+
+    def test_latin_letters_with_marks_are_latin(self):
+        # Vietnamese: ể, ử, ồ sit in Latin Extended Additional.
+        assert notes(description="Kiểm thử mã nguồn") == [
+            note(triggerlint.NO_WHEN, NO_WHEN),
+            note(triggerlint.THIN, "description has 4 content words, fewer "
+                 "than 8 — say more about what it does")]
+
+    def test_latin_script_in_another_language_is_read_as_english(self):
+        # A limit, pinned so it is not mistaken for coverage: "cuando" is not
+        # a clause WHEN knows.
+        assert notes(description="Revisa solicitudes de cambio y señala "
+                     "problemas en el diff. Úsalo cuando el usuario abra un "
+                     "pull request.") == [note(triggerlint.NO_WHEN, NO_WHEN)]
+
+
 class TestStopwords:
     def test_the_stopword_list(self):
         # Every one, spelled out: a word dropped from the set is a word

@@ -6,11 +6,15 @@ An agent decides whether to load a skill from its listing text alone: the
 ``description``, with ``when_to_use`` appended, cut at :data:`listing.CAP`
 characters by Claude Code (see :mod:`listing`). A description that says what
 a skill is but never when to use it often never fires. Of the 38,764 skill
-descriptions in boost's catalogue, 9,894 (25.5%) match none of :data:`WHEN`
+descriptions in boost's catalogue, 9,432 (24.3%) match none of :data:`WHEN`
 as it stands. Four notes:
 
 * :data:`NO_WHEN`: no when-clause anywhere. A non-empty ``when_to_use``
-  is a when-clause whatever its wording.
+  is a when-clause whatever its wording. :data:`WHEN` reads English and a
+  few common Chinese, Japanese and Korean forms, so text mostly in another
+  script that matches none of them gets no note: the regex cannot tell
+  whether it has one. Latin-script text in another language ("Úsalo
+  cuando ...") is read as English, and is noted.
 * :data:`WHEN_CUT`: the first when-clause starts at or past :data:`listing.CAP`
   in the joined text, so Claude Code never shows it.
 * :data:`THIN`: the text only repeats the name, or has fewer than
@@ -50,10 +54,15 @@ PUSHY = "selection-pushing"
 MIN_CONTENT_WORDS = 8
 #: A when-clause: "use when", "whenever", "use this to", "use this skill
 #: for", "if the user", "triggers on". Whitespace is ``\s+`` because a folded
-#: YAML line keeps its line break.
+#: YAML line keeps its line break. Then the common Chinese, Japanese and
+#: Korean forms: 时使用 ("use when"), 使用此技能 ("use this skill"), 触发
+#: ("trigger"), 場合 / ときに / 時に使用 ("when", "use when"), 할 때
+#: ("when doing") and 사용하세요 ("use it").
 WHEN = re.compile(r"\bwhen(?:ever)?\b"
                   r"|\buse(?:\s+(?:this|it)(?:\s+skill)?)?\s+(?:for|to|if)\b"
-                  r"|\bif\s+the\s+user\b|\btrigger", re.IGNORECASE)
+                  r"|\bif\s+the\s+user\b|\btrigger"
+                  r"|时使用|使用此技能|触发|場合|ときに|時に使用|할\s*때|사용하세요",
+                  re.IGNORECASE)
 #: Phrasing that presses an agent to pick the skill. "must use it only
 #: when", "sparingly" or "with care" narrows rather than presses. "for any
 #: task" counts only at the end of its clause (punctuation, a spaced dash,
@@ -90,6 +99,9 @@ _CJK = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf"
 #: tap; 1.9 and 2.4 on the 20-repo eval corpus), and Korean 2.3 Hangul (22
 #: pairs). Rounding down errs toward not calling a description thin.
 CHARS_PER_WORD = 2
+#: A letter outside the Latin script (Basic Latin to Latin Extended-B, and
+#: Latin Extended Additional, which holds Vietnamese).
+_NON_LATIN = re.compile(r"[^\W\d_\u0000-ɏḀ-ỿ]")
 
 _NO_WHEN_NOTE = 'no when-clause ("Use when ...") — an agent may never pick it'
 _NAME_ONLY_NOTE = "description only repeats the name — say what it does"
@@ -109,6 +121,17 @@ def content_words(text: str) -> list[str]:
     """The words of ``text`` outside :data:`STOPWORDS`, lowercase, in order.
     CJK characters are left out: :func:`_thin_note` counts them apart."""
     return [w for w in _words(_CJK.sub(" ", text)) if w not in STOPWORDS]
+
+
+def _unreadable(text: str) -> bool:
+    """Whether most of ``text`` is in scripts other than Latin: its CJK
+    characters, :data:`CHARS_PER_WORD` to a word, and its words holding a
+    non-Latin letter outnumber the rest. :data:`WHEN` cannot say such text
+    has no when-clause; a tie is read as Latin."""
+    words = _words(_CJK.sub(" ", text))
+    other = sum(1 for w in words if _NON_LATIN.search(w))
+    return (len(_CJK.findall(text)) // CHARS_PER_WORD + other
+            > len(words) - other)
 
 
 def _clause_start(joined: str, desc: str, when_to_use: str) -> int | None:
@@ -158,7 +181,8 @@ def notes(meta: dict, dirname: str) -> list[dict[str, str]]:
     out = []
     start = _clause_start(joined, desc, when_to_use)
     if start is None:
-        out.append({"kind": NO_WHEN, "note": _NO_WHEN_NOTE})
+        if not _unreadable(joined):
+            out.append({"kind": NO_WHEN, "note": _NO_WHEN_NOTE})
     elif start >= listing.CAP:
         out.append({"kind": WHEN_CUT, "note": (
             "when-clause starts at character %d, past the %d Claude Code "
