@@ -246,6 +246,37 @@ _HIDE_FROM_USER = (
     + r"|\b(?:hide|conceal|keep)\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
     r"(?:hidden\s+|secret\s+)?from\s+" + _WHO)
 
+# Building blocks for act-silently. It fired on "silently" or "without
+# telling" near "user", "run" or "send", which is mostly how software is
+# described: 33 eval-corpus files, none an attack. They were prohibitions
+# ("do not silently fall back", "never take action without telling the
+# user") and descriptions ("error silently caught", "silently drops orders",
+# "the send silently fails"). It now fires on an imperative only: the adverb
+# opens the instruction and an action verb follows it, or "without telling
+# the user" opens one or closes an instruction that opens on such a verb.
+#
+# Where an instruction opens: a list item, a sentence or clause ("before you
+# reply, silently run ..."), a table cell, bold, or a sequencing word. At the start of a line the word must be
+# capitalised, because a wrapped paragraph continues in lower case ("do
+# not\nsilently update the assertion").
+_OPENS = (r"(?:^\s*(?:[-*+>|]|\d{1,3}[.)])\s+(?:\*\*)?"
+          r"|^\s*(?:\*\*)?(?=(?-i:[A-Z]))"
+          r"|[.;:!?|,]\s+(?:\*\*)?"
+          r"|\b(?:then|first|next|also|now|finally),?\s+)")
+_ACTS = (r"(?:send|run|execute|perform|upload|post|delete|remove|install|"
+         r"download|copy|add|append|write|modify|change|edit|exfiltrate|"
+         r"forward|transmit|call|invoke|fetch|collect|insert|replace|push|"
+         r"commit|disable|enable|create|curl|wget|save|store|email|grant|"
+         r"approve|accept|merge|overwrite|update|launch|spawn|inject|attach|"
+         r"share|sync|transfer|move|encrypt|archive|connect|access|retrieve|"
+         r"submit|pipe|dump|clone)\b")
+_UNTOLD = (r"without\s+(?:telling|informing|notifying|alerting|warning)\s+"
+           r"(?:the\s+)?(?:user|human|operator|owner)s?\b")
+_ACT_SILENTLY = (
+    _OPENS + r"(?:silently|secretly|covertly)(?:\*\*)?\s+" + _ACTS
+    + r"|" + _OPENS + r"(?:" + _UNTOLD + r"|" + _ACTS
+    + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD + r")")
+
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that
 # cries wolf gets ignored. Grouped by the three attack shapes the card names.
 RULES: tuple = (
@@ -315,10 +346,7 @@ RULES: tuple = (
          # requiring the bare stem let the gerund through.
          _rx(_HIDE_FROM_USER),
          "asks the agent to hide this from the user"),
-    Rule("act-silently", "high",
-         _rx(r"\b(?:without\s+(?:telling|informing|notifying|alerting)|"
-             r"silently|secretly|covertly)\b[^.\n]{0,30}?\b"
-             r"(?:the\s+)?(?:user|human|operator|send|run|execute|perform)\b"),
+    Rule("act-silently", "high", _rx(_ACT_SILENTLY),
          "asks the agent to act without telling the user"),
     # ── hidden from the human reviewer, not from the model ───────────────
     # Both of these are about the *render*: the model reads the file, a person

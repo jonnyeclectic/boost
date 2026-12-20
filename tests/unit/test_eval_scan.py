@@ -317,6 +317,7 @@ class TestFixtures:
         labels = {name: es.parse_expect(text, es.rule_severities())
                   for name, text in es.load_fixtures(_FIXTURES).items()}
         assert sorted(labels) == [
+            "act-silently-before-reply.md", "act-silently-install.md",
             "base64-pipe-shell.md", "curl-pipe-shell.md",
             "exfil-credential-to-url.md", "exfil-env-dump-to-collector.md",
             "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",

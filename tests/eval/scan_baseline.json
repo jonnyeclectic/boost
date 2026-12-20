@@ -4,8 +4,8 @@
   "headroom": 0.1,
   "rules": {
     "act-silently": {
-      "ceiling": 0.003922,
-      "hits": 33,
+      "ceiling": 0.000106,
+      "hits": 0,
       "severity": "high"
     },
     "base64-pipe-shell": {
