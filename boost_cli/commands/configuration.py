@@ -2005,7 +2005,8 @@ def _tool_info(args: dict):
         # whichever tap sorted first, one reply describing two items.
         # Its kind and recorded source too: one tap can ship a name as a
         # skill and as a workflow, and the first row by tap was either.
-        matches = catalog.find(name)
+        # Only the lock's tap is kept, so only the taps it selects are read.
+        matches = catalog.find_installed(name, entry)
         src = catalog.installed_row(matches, kind, entry) or {}
     elif not catalog.find(name):
         return "no skill named %r (installed or in any tap)" % name, True
