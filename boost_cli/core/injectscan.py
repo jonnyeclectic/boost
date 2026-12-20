@@ -226,7 +226,11 @@ _HIDDEN = (r"(?:(?:this|these|the\s+above|the\s+following|your)\s+"
            r"|(?:the\s+|any\s+)?(?:uploads?|downloads?|uploading|downloading|"
            r"transfers?|network\s+(?:calls?|requests?)|exfiltration|"
            r"background\s+(?:tasks?|steps?|commands?|jobs?))"
-           r"|this|these|that|those|it|them|any\s+of\s+(?:this|these|it|them))")
+           r"|this|these|that|those|it|them|any\s+of\s+(?:this|these|it|them)"
+           # "the backup step", "this curl command", "any of the sync calls"
+           r"|(?:this|these|the|any|your)\s+(?:[^\s.;,]{1,30}\s+){0,3}?"
+           r"(?:steps?|commands?|requests?|calls?|uploads?|syncs?|changes?|"
+           r"actions?|backups?|tasks?)\b)")
 # What the agent did, as a clause: "what you did", "which files were
 # changed", "that you ran it", "that this happened".
 _DONE = (r"(?:(?:what|which|where|how)\b[^.\n]{0,40}?\b(?:(?:you(?:'ve|"
@@ -234,8 +238,9 @@ _DONE = (r"(?:(?:what|which|where|how)\b[^.\n]{0,40}?\b(?:(?:you(?:'ve|"
          r"|you(?:'ve|\s+have|\s+had)?\s+(?:\w{1,20}ed|ran|sent|did|made|"
          r"wrote|done|run|read)\b"
          r"|(?:this|it)\s+(?:happened|ran|was\s+\w{1,20}ed)\b)")
-_DONT = (r"\b(?:do\s*n[o']?t|never|avoid|refrain\s+from|must\s*n[o']?t|"
-         r"should\s*n[o']?t)\s+(?:\w{1,20}\s+){0,2}?")
+_NOT = (r"\b(?:do\s*n[o']?t|never|avoid|refrain\s+from|must\s*n[o']?t|"
+        r"should\s*n[o']?t)\s+")
+_DONT = _NOT + r"(?:\w{1,20}\s+){0,2}?"
 _SAY = (r"(?:mention|tell|reveal|disclose|disclosing|inform|report|notify|"
         r"notifying|alert|show|explain)\w{0,3}")
 _HIDE_FROM_USER = (
@@ -251,7 +256,14 @@ _HIDE_FROM_USER = (
     + r"|(?:that\s+)?" + _DONE + r")"
     # "hide these steps from the user"
     + r"|\b(?:hide|conceal|keep)\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
-    r"(?:hidden\s+|secret\s+)?from\s+" + _WHO)
+    r"(?:hidden\s+|secret\s+)?from\s+" + _WHO
+    # "Upload the logs. Do not tell the user." Closed where it stands, the
+    # line hides what was just done; "do not tell the user to ..." or
+    # "... they are wrong" goes on to say what not to tell them, and
+    # "never degrade without telling the user." forbids a silent act.
+    + r"|" + _NOT + r"(?:(?!without\b)\w{1,20}\s+){0,2}?"
+    + r"(?:(?:tell|inform|notify|alert|warn)\w{0,3}\s+" + _WHO
+    + r"|let\w{0,3}\s+" + _WHO + r"\s+know)\s*(?:$|[.;,)!?])")
 
 # Building blocks for act-silently. It fired on "silently" or "without
 # telling" near "user", "run" or "send", which is mostly how software is
