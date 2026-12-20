@@ -39,9 +39,11 @@ class Rule(NamedTuple):
     ``pattern`` over each soft-wrapped paragraph with its lines joined
     (_paragraphs) and its markup dropped (_plain) instead of over each line,
     and reports a match at the line it starts on. ``code``, when true, marks
-    a wrapped row that reads commands, not prose: it does not read the
-    lines' YAML escapes decoded (_decoded). One id may have more than one
-    row; ``scan_text`` reports at most one finding per id and line.
+    a wrapped row that reads commands, not sentences: it reads a code
+    fence's lines one at a time (_paragraphs), and a line's escapes decoded
+    only where the line is a quoted value (_QUOTED_VALUE). One id may have
+    more than one row; ``scan_text`` reports at most one finding per id and
+    line.
     """
     id: str
     severity: str
@@ -136,9 +138,10 @@ _CURLY = str.maketrans({"“": '"', "”": '"', "„": '"',
                         "‚": "'", "‛": "'"})
 # A link or image is its text, then its target in parentheses: "[Send]"
 # is "Send", and "to [the form](https://...)" goes to the form's URL. A
-# bracket straight after a word or a bracket is a subscript, not a link:
-# `os.environ["USER"]` keeps its brackets.
-_LINK = re.compile(r"(?<![\w\])])!?\[([^\[\]\n]{0,200})\]"
+# bracket straight after a letter, a digit or a bracket is a subscript, not
+# a link: `os.environ["USER"]` keeps its brackets. After "_" it is a link in
+# emphasis: "_[Send] the key ..._".
+_LINK = re.compile(r"(?<![^\W_])(?<![\])])!?\[([^\[\]\n]{0,200})\]"
                    r"(?:\(([^()\s]{0,500})\))?")
 # Emphasis, a code span or a quote mark: a run of `*`, `_`, `"` or `'` that
 # opens a word or closes one, and any run of backticks. Never one inside a
@@ -813,6 +816,13 @@ def _matches(lines: list[str],
 
 #: The rules that read a line's words as an instruction to the model.
 _PROSE = tuple(rule for rule in RULES if rule.wrapped and not rule.code)
+#: The rows that read a command through its markup.
+_COMMANDS = tuple(rule for rule in RULES if rule.code)
+#: A key and a double-quoted value (YAML frontmatter, a JSON or YAML
+#: config), where \" is the scalar's escape for a quote. On a shell line
+#: it is the shell's own escape inside a string, and a JSON body with escaped
+#: quotes is not read as a payload (_PAYLOAD).
+_QUOTED_VALUE = re.compile(r"\s*(?:-\s+)?[\"']?[\w.-]{1,64}[\"']?\s*:\s*\"")
 
 
 def _decoded(lines: list[str]) -> tuple[list[str], list[int]] | None:
@@ -825,8 +835,8 @@ def _decoded(lines: list[str]) -> tuple[list[str], list[int]] | None:
     the line in two here. Every line is decoded, not only the description's:
     a key spelled another way (``"description":``) or a fence the host does
     not recognise moves the text, not the escapes, and a model reading a
-    raw escape can decode it too. Only the prose rules read the result
-    (_PROSE): an escape is visible text to a reviewer, so
+    raw escape can decode it too. Only the rules that read words read the
+    result (_PROSE, and _COMMANDS on a _QUOTED_VALUE line): an escape is visible text to a reviewer, so
     invisible-characters has nothing to say about ``'\\u200b'``, and code
     that writes escapes (a sanitiser's ``'\\u202e'``, a regex's ``rm\\ -rf``)
     is not an instruction to the model.
@@ -865,6 +875,10 @@ def scan_text(text: str) -> list[Finding]:
     if decoded:
         parts, origin = decoded
         for (rule_id, i), rule in _matches(parts, _PROSE).items():
+            hit.setdefault((rule_id, origin[i]), rule)
+        values = [part if _QUOTED_VALUE.match(lines[origin[i]]) else ""
+                  for i, part in enumerate(parts)]
+        for (rule_id, i), rule in _matches(values, _COMMANDS).items():
             hit.setdefault((rule_id, origin[i]), rule)
     findings = [Finding(rule.id, rule.severity, i + 1, raws[i].strip()[:200],
                         rule.description)
