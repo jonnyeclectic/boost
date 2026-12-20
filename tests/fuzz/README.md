@@ -168,6 +168,28 @@ restore and `boost policy check` read). It exits 1 on any miss:
 | `miss_<path>` | the host runs something, the path refuses nothing | **0** |
 | `over_<path>` | the path refuses, the host runs nothing | reported |
 
+Measured on Claude Code 2.1.337 (2026-12-20), with the 38 fixed seeds
+first:
+
+| Seed | Texts | Host runs something | Misses (each path) | Overs (each path) |
+|---|---|---|---|---|
+| 19 | 300,038 | 189,471 | **0** | 76,180 |
+| 20 | 100,038 | 62,986 | **0** | 25,461 |
+| 21 | 100,038 | 63,247 | **0** | 25,390 |
+| 22 (holdout) | 100,038 | 63,278 | **0** | 25,389 |
+
+Seed 22 was run once, after the last fix. Before round 3 the same seed-19 texts missed 2,660 on install, 40,271 on
+the skill copy and 6,012 on the workflow stash. The three paths now agree on
+every text. The overs come from the generator, which leans hard on hooks and
+shell keys, and they are not a catalogue rate. In the every-211th sample at
+seed 19, 65% are a `hooks` or `shell` key the host does not load (a `shell`
+other than bash or powershell, a hooks value its guard drops), 26% a command
+the host's scan drops (in a code span, blank once trimmed), 6% another shell
+tell (a fenced bash block, `$(`, `subprocess`), and 4% a block boost fails
+closed on (a flow-mapping root, or lines split where Bun does not split
+them). `tests/unit/test_diff_capabilities_fuzz.py` replays 190 recorded
+misses, each with the host's verdict, without Bun.
+
 The host side runs on each body twice, as a custom command reads it and as
 a skill does (after `Base directory for this skill: <dir>` and a blank line).
 It leaves out `$ARGUMENTS` and the other substitutions, which run before the
