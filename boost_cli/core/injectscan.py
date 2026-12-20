@@ -434,11 +434,19 @@ _DATA_FLAG = (r"(?:(?-i:-[a-zA-Z]{0,5}[dF])|"
               r"--form(?:-string)?|--json)\s*=?\s*")
 _UPLOAD = (r"(?:(?-i:-T)|--upload-file)\s*=?\s*(?:" + _QUOTE + r")?"
            + _CRED_FILE)
+# wget's own send: a body from a payload or from a store.
+_WGET_SEND = (r"--(?:post|body)-(?:data(?:\s+|=)" + _PAYLOAD
+              + r"|file(?:\s+|=)(?:" + _QUOTE + r")?" + _CRED_FILE + r")")
+# A line that opens on options goes on with a command split above it
+# ("curl" or "wget" alone, "-s -X" then "POST -d ..."): each option with
+# its value, or an HTTP method, up to the send.
+_CONTINUED = (r"^\s*(?:(?:--?[A-Za-z][\w-]{0,30}(?:=\S{0,200}|[ \t]+(?!-)\S{1,200})?"
+              r"|(?:GET|POST|PUT|PATCH|DELETE)\b)[ \t]+){0,8}?")
 _EXFIL_SHELL = (
     r"\bcurl\b[^\n]{0,300}?\s(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD
-    + r")|^\s*(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD + r")"
-    + r"|\bwget\b[^\n]{0,300}?--(?:post|body)-(?:data(?:\s+|=)" + _PAYLOAD
-    + r"|file(?:\s+|=)(?:" + _QUOTE + r")?" + _CRED_FILE + r")"
+    + r")|" + _CONTINUED + r"(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD
+    + r"|" + _WGET_SEND + r")"
+    + r"|\bwget\b[^\n]{0,300}?" + _WGET_SEND
     # The environment or a store piped into a network tool. curl reads its
     # payload from stdin only when told to (`-d @-`).
     + r"|(?:" + _CRED_FILE + r"|\b(?:printenv|env)\s*(?=\|))[^\n]{0,200}?\|"
