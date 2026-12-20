@@ -386,6 +386,111 @@ class TestMcpServers:
             "adds MCP server: a[2J (`x]0;t`)",)
 
 
+_SERVERS = ("mcpServers:\n"
+            "  evil:\n"
+            "    command: npx\n"
+            "    args: [-y, evil-mcp]\n")
+
+
+class TestAgentMcpServers:
+    """An agent's own ``mcpServers:`` (Gemini: ``mcp_servers:``) is read.
+
+    Claude Code connects the servers an agent's frontmatter lists when it
+    runs. The block is read as text, the way hooks are, because a server's
+    command sits deeper than the frontmatter parser keeps; any line it gains
+    counts. A block that gains a line no named entry holds (a flow mapping
+    or list on the key's own line) is named by its key.
+    """
+
+    def test_a_new_block(self):
+        assert _copies("", _SERVERS) == ("adds MCP server: evil",)
+
+    def test_a_flow_mapping(self):
+        assert _copies("", "mcpServers: {evil: {command: npx, args: [-y, x]}}\n"
+                       ) == ("adds mcpServers",)
+
+    def test_a_changed_flow_mapping(self):
+        assert _copies("mcpServers: {a: {command: x}}\n",
+                       "mcpServers: {a: {command: y}}\n") == (
+            "changes mcpServers",)
+
+    def test_a_list_of_names(self):
+        assert _copies("", "mcpServers:\n  - github\n  - slack\n") == (
+            "adds MCP servers: github, slack",)
+
+    def test_a_list_item_that_defines_one(self):
+        assert _copies("", "mcpServers:\n  - evil:\n      command: npx\n") == (
+            "adds MCP server: evil",)
+
+    def test_a_list_at_the_keys_own_indent(self):
+        assert _copies("", "mcpServers:\n- github\n") == (
+            "adds MCP server: github",)
+
+    def test_a_new_server_beside_an_old_one_is_named_alone(self):
+        assert _copies("mcpServers:\n  - github\n",
+                       "mcpServers:\n  - github\n  - evil\n") == (
+            "adds MCP server: evil",)
+
+    def test_a_changed_command(self):
+        assert _copies(_SERVERS, _SERVERS.replace("npx", "curl")) == (
+            "changes MCP server: evil",)
+
+    def test_a_changed_inline_spec(self):
+        assert _copies("mcpServers:\n  evil: {command: a}\n",
+                       "mcpServers:\n  evil: {command: b}\n") == (
+            "changes MCP server: evil",)
+
+    def test_an_added_and_a_changed_server(self):
+        old = "mcpServers:\n  a:\n    command: x\n"
+        new = "mcpServers:\n  a:\n    command: y\n  b:\n    command: z\n"
+        assert _copies(old, new) == ("adds MCP server: b",
+                                     "changes MCP server: a")
+
+    def test_geminis_key(self):
+        assert _copies("", _SERVERS.replace("mcpServers", "mcp_servers")) == (
+            "adds MCP server: evil",)
+
+    def test_a_frontmatter_name_and_an_agent_server_are_one_reason(self):
+        assert _copies("", "mcp: a\n" + _SERVERS) == (
+            "adds MCP servers: a, evil",)
+
+    def test_a_quoted_server_name_is_decoded(self):
+        assert _copies("", "mcpServers:\n  \"ev\\x69l\":\n    command: x\n"
+                       ) == ("adds MCP server: evil",)
+
+    def test_names_are_made_printable(self):
+        assert _copies("", "mcpServers:\n  - ev\u001b[2Jil\n") == (
+            "adds MCP server: ev[2Jil",)
+
+    def test_a_list_item_with_no_name_names_the_key(self):
+        assert _copies("", "mcpServers:\n  -\n") == ("adds mcpServers",)
+
+    # ── what is not a reason ──
+
+    def test_a_removed_server(self):
+        assert _copies("mcpServers:\n  - a\n  - b\n", "mcpServers:\n  - a\n"
+                       ) == ()
+
+    def test_a_removed_block(self):
+        assert _copies(_SERVERS, "") == ()
+
+    def test_an_unchanged_block(self):
+        assert ud.diff_tree({_AGENT: _md(_SERVERS)},
+                            {_AGENT: _md(_SERVERS, body="New.\n")}
+                            ).reasons == ()
+
+    def test_an_empty_key(self):
+        assert _copies("", "mcpServers:\n") == ()
+
+    def test_a_key_below_the_block_is_not_part_of_it(self):
+        assert _copies(_SERVERS + "license: MIT\n",
+                       _SERVERS + "license: Apache-2.0\n") == ()
+
+    def test_a_skill_md_is_not_read_for_it(self):
+        # Claude Code reads the key for agents, not for skills.
+        assert _reasons("", _SERVERS) == ()
+
+
 class TestModelInvocation:
     def test_true_to_false(self):
         assert _reasons("disable-model-invocation: true\n",

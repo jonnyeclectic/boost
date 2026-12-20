@@ -253,13 +253,17 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _sections(lines: list[str]) -> dict[str, list[str]]:
+def _sections(lines: list[str], items: bool = False) -> dict[str, list[str]]:
     """``{key: [inline value, *deeper lines]}`` for the shallowest keys.
 
     Read from the text rather than the parsed frontmatter, which keeps one
     level of nesting: a hook's ``command:`` sits four levels down and parses
     away, so a swapped command compared equal. A list item at a key's own
     indent (``key:`` then ``- x``, which YAML allows) belongs to that key.
+
+    With ``items``, a list item at the shallowest indent is an entry of its
+    own instead, named by what precedes its colon: ``- github`` and
+    ``- github:`` (with its spec below) are both ``github``.
     """
     if not lines:
         return {}
@@ -268,7 +272,10 @@ def _sections(lines: list[str]) -> dict[str, list[str]]:
     cur: list[str] | None = None
     for ln in lines:
         head = ln.strip()
-        if _indent(ln) == top and ":" in head and not head.startswith("-"):
+        if items and _indent(ln) == top and head.startswith("-"):
+            key, _, rest = head.removeprefix("-").partition(":")
+            cur = out[_key(key)] = [rest.strip()]
+        elif _indent(ln) == top and ":" in head and not head.startswith("-"):
             key, _, rest = head.partition(":")
             cur = out[_key(key)] = [rest.strip()]
         elif cur is not None:
@@ -372,12 +379,46 @@ def _servers_reason(verb: str, servers: list[str]) -> str | None:
                                     _named(servers))
 
 
+#: Where an agent's own frontmatter lists the MCP servers it connects to:
+#: Claude Code's key, then Gemini CLI's.
+_AGENT_SERVER_KEYS = ("mcpServers", "mcp_servers")
+
+
+def _agent_servers(old: dict[str, list[str]], new: dict[str, list[str]],
+                   ) -> tuple[list[str], list[str], list[str | None]]:
+    """``(added, changed, unnamed)`` for an agent's own server blocks.
+
+    Read as text, the way hooks are, since a server's command sits deeper
+    than the frontmatter parser keeps: a new entry (``name:`` or
+    ``- name``, which may be all there is of it) is an addition, and one
+    that gains any line is a change. A block that gains a line no named
+    entry holds, a flow mapping or list on the key's own line, gives
+    ``adds|changes KEY`` instead.
+    """
+    added: list[str] = []
+    changed: list[str] = []
+    unnamed: list[str | None] = []
+    for key in _AGENT_SERVER_KEYS:
+        was = _sections(old.get(key, [])[1:], items=True)
+        now = _sections(new.get(key, [])[1:], items=True)
+        names = [n for n, lines in now.items()
+                 if n and (n not in was or _gains(was[n], lines))]
+        added += [n for n in names if n not in was]
+        changed += [n for n in names if n in was]
+        if not names:
+            unnamed.append(_block_reason(key, old, new, ""))
+    return added, changed, unnamed
+
+
 def _mcp_reasons(old: dict, new: dict, old_sidecar: str | None,
-                 new_sidecar: str | None) -> list[str | None]:
+                 new_sidecar: str | None,
+                 blocks: tuple[dict, dict] | None = None) -> list[str | None]:
     """A server the update declares, and one whose launch it changes.
 
     A change counts only when the new launch has something in it: a server
     reduced to a bare name has lost its command, which is a narrowing.
+    ``blocks`` (an agent copy's old and new :func:`_sections`) adds the
+    servers the agent's own frontmatter lists (:func:`_agent_servers`).
     """
     before = {row["name"]: row["spec"]
               for row in mcpdecl.servers_for(old, old_sidecar)}
@@ -389,7 +430,13 @@ def _mcp_reasons(old: dict, new: dict, old_sidecar: str | None,
             added.append(_server(name, spec))
         elif _launch(spec) != _launch(before[name]) and any(_launch(spec)):
             changed.append(_server(name, spec))
-    return [_servers_reason("adds", added), _servers_reason("changes", changed)]
+    unnamed: list[str | None] = []
+    if blocks is not None:
+        more_added, more_changed, unnamed = _agent_servers(*blocks)
+        added += more_added
+        changed += more_changed
+    return [_servers_reason("adds", added), _servers_reason("changes", changed),
+            *unnamed]
 
 
 def _is_true(value) -> bool:
@@ -423,7 +470,8 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
 
     ``agent`` marks a rule's or workflow's own copy rather than a SKILL.md:
     there a subagent's ``tools`` list restricts it, so removing the list
-    widens it. In a SKILL.md no host reads ``tools`` that way.
+    widens it, and its ``mcpServers`` connect when it runs. In a SKILL.md
+    no host reads either key that way.
     """
     unread = _unread_reason(old_text, new_text)
     before, after = _front(old_text), _front(new_text)
@@ -439,7 +487,8 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
                       _named(_hook_events(old_blocks, new_blocks))),
         _block_reason("shell", old_blocks, new_blocks,
                       _shown_value(new.get("shell"))),
-        *_mcp_reasons(old, new, old_sidecar, new_sidecar),
+        *_mcp_reasons(old, new, old_sidecar, new_sidecar,
+                      (old_blocks, new_blocks) if agent else None),
         *(_tools_reason(key, absent_is_all, old, new, agent)
           for key, absent_is_all in _TOOL_KEYS),
         ("makes it model-invocable: %s is no longer true" % _NO_MODEL_KEY
