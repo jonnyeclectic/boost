@@ -888,9 +888,10 @@ def _benign_joiners_removed(line: str) -> str:
 
 
 #: A line that opens a Markdown block of its own, so it never continues the
-#: line above it: a list item, a heading, a quote, a table row, a block-level
-#: tag or a comment, a code fence or a rule (`---`, which also closes
-#: frontmatter). A list marker needs its space: "*right now*" is emphasis.
+#: line above it: a list item, a heading, a table row, a block-level tag or
+#: a comment, a code fence or a rule (`---`, which also closes frontmatter).
+#: A list marker needs its space: "*right now*" is emphasis. A quote's
+#: markers are read off the line first (_paragraphs).
 #: An inline tag ("<b>to</b> https://...") does not open a block: CommonMark
 #: lets only these tags interrupt a paragraph.
 _BLOCK_TAGS = (r"address|article|aside|base|basefont|blockquote|body|caption|"
@@ -901,7 +902,7 @@ _BLOCK_TAGS = (r"address|article|aside|base|basefont|blockquote|body|caption|"
                r"script|search|section|style|summary|table|tbody|td|"
                r"textarea|tfoot|th|thead|title|tr|track|ul")
 _BLOCK_OPENER = re.compile(
-    r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[#>|]"
+    r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[#|]"
     r"|<(?:[!?]|/?(?:" + _BLOCK_TAGS + r")(?:[\s/>]|$))"
     r"|```|~~~|[-=*_]{3,}\s*$)", re.IGNORECASE)
 #: A block one line long, so the line after it opens a new one as well.
@@ -925,15 +926,15 @@ def _paragraphs(lines: list[str],
     sentence in a fence as it reads one outside. Without ``fences``, a
     fenced line that leaves its command open (_left_open) goes on to the
     next, as an unfenced one does. Blank lines belong to no group, and
-    neither does a link reference definition (_REF_DEF). A
-    quote's lines join while they stay in it, or continue it lazily without
-    a marker; what follows its markers is read as a line of its own (a
-    list item, a heading), and a marker alone ends its paragraph.
+    neither does a link reference definition (_REF_DEF). A quote's markers
+    end nothing: what follows them is read as a line, so "> to https://..."
+    goes on with the sentence above it, quoted or not, as the model reads
+    it; a list item or a heading after them opens a block, and a marker
+    alone ends its paragraph as a blank line does.
     """
     groups: list[list[int]] = []
     fenced = False
     joinable = False
-    quoted = False
     for i, raw in enumerate(lines):
         line = "" if "]:" in raw and _REF_DEF.match(raw) else raw
         fence = bool(_FENCE.match(line))
@@ -959,12 +960,10 @@ def _paragraphs(lines: list[str],
             if not line.strip():
                 joinable = False
                 continue
-        if (joinable and not _BLOCK_OPENER.match(line)
-                and (quote is None or quoted)):
+        if joinable and not _BLOCK_OPENER.match(line):
             groups[-1].append(i)
         else:
             groups.append([i])
-            quoted = quote is not None
         joinable = not _ONE_LINE_BLOCK.match(line)
     return groups
 
