@@ -306,7 +306,7 @@ class TestBaselineFile:
         text = installscan.baseline_text(self._found())
         fp = installscan.fingerprint
         assert text.endswith("}\n")
-        assert json.loads(text) == {"version": 1, "findings": [
+        assert json.loads(text) == {"version": 2, "findings": [
             {"fingerprint": fp("credential-exfil", "x/a.sh", "post"),
              "severity": "MED", "label": "credential-exfil", "item": "",
              "file": "x/a.sh", "snippet": "post"},
@@ -339,7 +339,8 @@ class TestBaselineFile:
 
     def test_an_empty_baseline(self):
         assert installscan.baseline_text({}) == \
-            '{\n  "version": 1,\n  "findings": []\n}\n'
+            '{\n  "version": 2,\n  "findings": []\n}\n'
+        assert installscan.BASELINE_VERSION == 2
 
     def test_a_row_holds_the_whole_line_it_accepts(self):
         # A reviewer reading the baseline's diff sees the whole command, and
@@ -371,16 +372,19 @@ class TestBaselineFile:
 
     @pytest.mark.parametrize("text", [
         "not json", "[]", '{"findings": []}',
-        '{"version": 2, "findings": []}',
-        '{"version": 1}', '{"version": 1, "findings": {}}',
-        '{"version": 1, "findings": [1]}',
-        '{"version": 1, "findings": [{"label": "x"}]}',
-        '{"version": 1, "findings": [{"fingerprint": 7}]}',
-        '{"version": 1, "findings": [{"fingerprint": "abc"}]}',
-        '{"version": 1, "findings": [{"fingerprint": "%s"}]}' % ("a" * 63),
-        '{"version": 1, "findings": [{"fingerprint": "%s"}]}' % ("a" * 65),
-        '{"version": 1, "findings": [{"fingerprint": "%s"}]}' % ("g" * 64),
-        '{"version": 1, "findings": [{"fingerprint": "%s"}]}' % ("A" * 64)])
+        # Not an older version: a newer one, a string, a bool, none at all.
+        '{"version": 3, "findings": []}', '{"version": "1", "findings": []}',
+        '{"version": true, "findings": []}',
+        '{"version": 0, "findings": []}', '{"version": null}',
+        '{"version": 2}', '{"version": 2, "findings": {}}',
+        '{"version": 2, "findings": [1]}',
+        '{"version": 2, "findings": [{"label": "x"}]}',
+        '{"version": 2, "findings": [{"fingerprint": 7}]}',
+        '{"version": 2, "findings": [{"fingerprint": "abc"}]}',
+        '{"version": 2, "findings": [{"fingerprint": "%s"}]}' % ("a" * 63),
+        '{"version": 2, "findings": [{"fingerprint": "%s"}]}' % ("a" * 65),
+        '{"version": 2, "findings": [{"fingerprint": "%s"}]}' % ("g" * 64),
+        '{"version": 2, "findings": [{"fingerprint": "%s"}]}' % ("A" * 64)])
     def test_anything_else_is_not_a_baseline(self, tmp_path, text):
         f = tmp_path / "baseline.json"
         f.write_text(text, encoding="utf-8")
@@ -389,6 +393,40 @@ class TestBaselineFile:
         assert e.value.message == "%s is not a boost audit baseline" % f
         assert e.value.hint == \
             "write one with `boost audit --update-baseline FILE`"
+
+
+class TestOlderBaseline:
+    """Fingerprints changed in version 2, so a version 1 file accepts none
+    of today's findings. Read as it is, every finding would be "new"; it is
+    refused once, with the command that rewrites it."""
+
+    @pytest.mark.parametrize("rows", [
+        '[{"fingerprint": "%s"}]' % ("a" * 64), '[]', '{}'])
+    def test_it_is_one_error_naming_the_command_that_rewrites_it(
+            self, tmp_path, rows):
+        f = tmp_path / "audit-baseline.json"
+        f.write_text('{"version": 1, "findings": %s}' % rows,
+                     encoding="utf-8")
+        with pytest.raises(BoostError) as e:
+            installscan.load_baseline(f)
+        assert e.value.message == (
+            "%s is a version 1 baseline, and this boost reads version 2: "
+            "fingerprints now cover a finding's whole line and its rule or "
+            "workflow" % f)
+        assert e.value.hint == (
+            "rewrite it, then review what it accepts: "
+            "`boost audit --update-baseline FILE`")
+        assert e.value.wrap is True
+
+    def test_the_hint_is_the_callers_command(self, tmp_path):
+        f = tmp_path / "b.json"
+        f.write_text('{"version": 1, "findings": []}', encoding="utf-8")
+        with pytest.raises(BoostError) as e:
+            installscan.load_baseline(
+                f, "boost audit risky --update-baseline b.json")
+        assert e.value.hint == (
+            "rewrite it, then review what it accepts: "
+            "`boost audit risky --update-baseline b.json`")
 
 
 class TestUnaccepted:

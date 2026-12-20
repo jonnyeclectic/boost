@@ -474,7 +474,8 @@ def cmd_audit(argv):
 
     # Read before anything is scanned, so a missing baseline fails at once
     # rather than after a tap is cloned.
-    accepted = (installscan.load_baseline(Path(args.baseline).expanduser())
+    accepted = (installscan.load_baseline(Path(args.baseline).expanduser(),
+                                          _rewrite_command(args))
                 if args.baseline else None)
     located = bool(args.sarif or args.baseline or args.update_baseline)
     pol = policy.load()
@@ -550,6 +551,15 @@ def cmd_audit(argv):
                 scanned, _s(scanned)))
     _report_ci_files(args, findings, new)
     return rc
+
+
+def _rewrite_command(args) -> str:
+    """The one command that rewrites this run's ``--baseline FILE``: the same
+    TARGETs and ``--path``, with ``--update-baseline`` in its place."""
+    argv = ["boost", "audit", *args.targets]
+    if args.path:
+        argv += ["--path", args.path]
+    return shlex.join([*argv, "--update-baseline", args.baseline])
 
 
 def _printed(findings: dict) -> dict:

@@ -401,10 +401,14 @@ def _hit_key(h: Hit) -> tuple[str, str, str, str]:
 # fingerprinted by the item and no file: keyed by the file, accepting one
 # blocked rule accepted every rule blocked after it.
 
-#: The baseline format `boost audit --update-baseline` writes.
-BASELINE_VERSION = 1
+#: The baseline format `boost audit --update-baseline` writes. Version 2
+#: fingerprints a finding's whole line and its rule or workflow; a version 1
+#: file holds fingerprints of neither, so it is refused, not read.
+BASELINE_VERSION = 2
 
-_UPDATE_HINT = "write one with `boost audit --update-baseline FILE`"
+#: The command that writes a baseline, as a hint names it.
+UPDATE_COMMAND = "boost audit --update-baseline FILE"
+_UPDATE_HINT = "write one with `%s`" % UPDATE_COMMAND
 
 
 def normalise_snippet(snippet: str) -> str:
@@ -476,12 +480,20 @@ def _is_fingerprint(v: object) -> bool:
             and all(c in "0123456789abcdef" for c in v))
 
 
-def load_baseline(path: Path) -> frozenset[str]:
+def _older(version: object) -> bool:
+    """True for a baseline version an earlier boost wrote."""
+    return type(version) is int and 0 < version < BASELINE_VERSION
+
+
+def load_baseline(path: Path, rewrite: str = UPDATE_COMMAND) -> frozenset[str]:
     """The accepted fingerprints in the baseline at ``path``.
 
     Fails closed: a file that is missing, unreadable or not a baseline raises
     rather than accepting nothing, which would fail a CI run for the wrong
-    reason, or everything, which would pass it."""
+    reason, or everything, which would pass it. A baseline an earlier boost
+    wrote matches none of today's fingerprints, so it raises once, naming
+    ``rewrite``, the command that writes it again, rather than reporting
+    every finding as new."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as e:
@@ -493,6 +505,13 @@ def load_baseline(path: Path) -> frozenset[str]:
         doc = json.loads(text)
     except ValueError as e:
         raise bad from e
+    if isinstance(doc, dict) and _older(doc.get("version")):
+        raise BoostError(
+            "%s is a version %d baseline, and this boost reads version %d: "
+            "fingerprints now cover a finding's whole line and its rule or "
+            "workflow" % (path, doc["version"], BASELINE_VERSION),
+            hint="rewrite it, then review what it accepts: `%s`" % rewrite,
+            wrap=True)
     rows = doc.get("findings") if isinstance(doc, dict) else None
     if (not isinstance(doc, dict) or doc.get("version") != BASELINE_VERSION
             or not isinstance(rows, list)

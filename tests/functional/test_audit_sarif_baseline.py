@@ -195,7 +195,7 @@ class TestBaseline:
         assert r.out.endswith("  ✓ wrote 4 findings to the baseline %s\n"
                               % (repo / "baseline.json"))
         doc = json.loads((repo / "baseline.json").read_text(encoding="utf-8"))
-        assert doc["version"] == 1
+        assert doc["version"] == 2
         assert [(f["severity"], f["label"], f["file"])
                 for f in doc["findings"]] == [
             ("HIGH", "remote-exec", ".claude/skills/tidy/SKILL.md"),
@@ -379,6 +379,41 @@ class TestBaseline:
         f.write_text("{}", encoding="utf-8")
         r = boost("audit", "--baseline", f, expect=1)
         assert "is not a boost audit baseline" in r.err
+
+    def test_a_version_1_baseline_is_one_error_and_one_command(self, boost,
+                                                               repo):
+        # Written before fingerprints took the whole line and the item: its
+        # fingerprints match nothing now, so reading it would call every
+        # finding new. It is refused before anything is scanned.
+        f = repo / "audit-baseline.json"
+        boost("audit", "--update-baseline", f)
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({"version": 1, "findings": [
+            {k: g[k] for k in ("fingerprint", "severity", "label", "file",
+                               "snippet")} for g in doc["findings"]]}),
+            encoding="utf-8")
+        r = boost("audit", "--baseline", f, "--sarif", repo / "x.sarif",
+                  expect=1)
+        assert r.out == ""
+        assert "%s is a version 1 baseline, and this boost reads version 2" \
+            % f in " ".join(r.err.split())
+        assert "`boost audit --update-baseline %s`" % f in r.err
+        assert r.err.count("not in the baseline") == 0
+        assert not (repo / "x.sarif").exists()
+        # The command it names rewrites it, and the gate passes again.
+        boost("audit", "--update-baseline", f)
+        assert json.loads(f.read_text(encoding="utf-8"))["version"] == 2
+        boost("audit", "--baseline", f)
+
+    def test_the_command_it_names_keeps_the_targets(self, boost, repo):
+        f = repo / "b.json"
+        f.write_text('{"version": 1, "findings": []}', encoding="utf-8")
+        r = boost("audit", "risky", "--path", "skills/risky", "--baseline",
+                  f, expect=1)
+        cmd = "boost audit risky --path skills/risky --update-baseline %s" % f
+        assert "`%s`" % cmd in r.err
+        boost(*cmd.split()[1:])
+        boost("audit", "risky", "--path", "skills/risky", "--baseline", f)
 
     def test_it_composes_with_targets(self, boost, repo):
         f = repo / "baseline.json"

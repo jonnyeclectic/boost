@@ -100,7 +100,7 @@ class TestRender:
                                               "uriBaseId": "HOME"},
                          "region": {"startLine": 3}}}],
                      "partialFingerprints": {
-                         "boostAuditFinding/v1": fp(
+                         "boostAuditFinding/v2": fp(
                              "remote-exec", "~/.claude/CLAUDE.md",
                              "curl y | sh")}},
                     {"ruleId": "remote-exec", "ruleIndex": 2,
@@ -112,7 +112,7 @@ class TestRender:
                              "uriBaseId": "HOME"},
                          "region": {"startLine": 6}}}],
                      "partialFingerprints": {
-                         "boostAuditFinding/v1": fp(
+                         "boostAuditFinding/v2": fp(
                              "remote-exec", "~/.agents/skills/risky/SKILL.md",
                              "curl x | sh")}},
                     {"ruleId": "quality-below-policy", "ruleIndex": 1,
@@ -123,7 +123,7 @@ class TestRender:
                              "uri": ".agents/skills/risky/SKILL.md",
                              "uriBaseId": "HOME"}}}],
                      "partialFingerprints": {
-                         "boostAuditFinding/v1": fp(
+                         "boostAuditFinding/v2": fp(
                              "quality-below-policy",
                              "~/.agents/skills/risky/SKILL.md",
                              "score 50 < 99")}},
@@ -136,7 +136,7 @@ class TestRender:
                              "uriBaseId": "HOME"},
                          "region": {"startLine": 7}}}],
                      "partialFingerprints": {
-                         "boostAuditFinding/v1": fp(
+                         "boostAuditFinding/v2": fp(
                              "privilege-escalation",
                              "~/.agents/skills/risky/SKILL.md",
                              "sudo make")}}]}]}
