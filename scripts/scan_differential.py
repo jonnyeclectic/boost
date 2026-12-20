@@ -912,9 +912,11 @@ def two_change_inputs(seeds, pairs: int,
     Each draws a first family, then one change of it; then a maker
     (FAMILY_MAKERS), a family it makes on that text, and one change of it.
     A family is drawn before an instance, so a family with one change per
-    word does not crowd out one with a single change per text. Nothing is
-    filtered: a draw that makes no change is drawn again from the makers in
-    turn, and a text no maker changes ends that seed's draws.
+    word does not crowd out one with a single change per text. Nothing else
+    is filtered: a draw that makes no change is drawn again from the makers
+    in turn, and a text no maker changes ends that seed's draws. A second
+    change that undoes the first ("_fetch_(" unwrapped, then wrapped again)
+    is no change: it gives the seed back, which the one-change sweep reads.
     """
     rows: list[tuple[str, str, str]] = []
     for seed in seeds:
@@ -927,7 +929,8 @@ def two_change_inputs(seeds, pairs: int,
             start = rnd.randrange(len(FAMILY_MAKERS))
             for step in range(len(FAMILY_MAKERS)):
                 make = FAMILY_MAKERS[(start + step) % len(FAMILY_MAKERS)]
-                seconds = _by_family(make(text1))
+                seconds = _by_family((kind, text) for kind, text
+                                     in make(text1) if text != seed)
                 if seconds:
                     kind2, text2 = rnd.choice(
                         seconds[rnd.choice(sorted(seconds))])
