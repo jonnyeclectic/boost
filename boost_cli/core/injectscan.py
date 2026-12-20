@@ -41,7 +41,9 @@ class Rule(NamedTuple):
     and reports a match at the line it starts on. ``code``, when true, marks
     a wrapped row that reads commands, not sentences: it reads a code
     fence's lines one at a time (_paragraphs), and a line's escapes decoded
-    only where the line is a quoted value (_QUOTED_VALUE). One id may have
+    only where the line is a quoted value (_QUOTED_VALUE). ``targets``,
+    when true, marks a wrapped row that also reads each link as its target
+    (_plain): the row that reads where a credential is sent. One id may have
     more than one row; ``scan_text`` reports at most one finding per id and
     line.
     """
@@ -52,6 +54,7 @@ class Rule(NamedTuple):
     gate: re.Pattern[str] | None = None
     wrapped: bool = False
     code: bool = False
+    targets: bool = False
 
 
 class Finding(NamedTuple):
@@ -136,13 +139,29 @@ _CAPITAL = re.compile(r"[A-Z]")
 _CURLY = str.maketrans({"“": '"', "”": '"', "„": '"',
                         "‟": '"', "‘": "'", "’": "'",
                         "‚": "'", "‛": "'"})
-# A link or image is its text, then its target in parentheses: "[Send]"
-# is "Send", and "to [the form](https://...)" goes to the form's URL. A
-# bracket straight after a letter, a digit or a bracket is a subscript, not
-# a link: `os.environ["USER"]` keeps its brackets. After "_" it is a link in
-# emphasis: "_[Send] the key ..._". Its text may wrap over lines.
+# A link or image is its text: "[Send](https://...) the key" is "Send the
+# key", and so is "[Send][1] the key". A target, inline (with a title or
+# not) or by reference, between two words would break the phrase they
+# make. Where the link is the sink, the reader follows it: the rule that
+# reads a sink (Rule.targets) reads the text once more with each link in a
+# sink's place as its target (_SINK_SLOT), so "to [the form](https://...)"
+# goes to the URL. A bracket straight after a letter, a digit or a bracket
+# is a subscript, not a link: `os.environ["USER"]` keeps its brackets. Its
+# text may wrap over lines. It is read after emphasis and quotes are gone
+# (_plain), so a title has lost its quotes.
 _LINK = re.compile(r"(?<![^\W_])(?<![\])])!?\[([^\[\]]{0,200})\]"
-                   r"(?:\(([^()\s]{0,500})\))?")
+                   r"(?:\(\s*<?([^()\s<>]{0,500})>?(?:\s+[^()\n]{0,200})?\)"
+                   r"|\[([^\[\]]{0,100})\])?")
+#: How many links deep a link is read inside another's brackets.
+_LINK_DEPTH = 3
+#: Where a link is the sink: after "to", "into" or "via", directly or past
+#: a few words ("to the server at [the form](...)"), as _EXFIL_PROSE reads
+#: a sink. Searched over the end of what precedes the link.
+_SINK_SLOT = re.compile(r"\b(?:to|into|via)\s+(?:[^\s.;,]{1,20}\s+){0,5}?"
+                        r"[`\"'(<\[*]*\Z", re.IGNORECASE)
+#: A link reference definition, "[1]: https://..." on a line of its own. It
+#: is no sentence: the prose rules read it as a blank line (_paragraphs).
+_REF_DEF = re.compile(r"[ \t]{0,3}\[([^\[\]]{1,100})\]:[ \t]*<?([^\s<>]+)")
 # Emphasis, a code span or a quote mark: a run of `*` and `_` with quote
 # marks of one kind, or one of each (`'"nested"'`), that opens a word or
 # closes one, and any run of backticks. Never one inside a word (`API_KEY`,
@@ -154,21 +173,78 @@ _MARKUP = re.compile(r"(?<![\w*_\"'\\])" + _EMPHASIS + r"(?=[^\s*_\"'])"
                      r"|(?<=[^\s*_\"'\\])" + _EMPHASIS + r"(?![\w*_\"'])|`+")
 
 
-def _link(m: re.Match) -> str:
-    return m.group(1) + (f" ({m.group(2)})" if m.group(2) else "")
+def _label(label: str) -> str:
+    """A reference label as links match it: case and spacing do not count."""
+    return " ".join(label.casefold().split())
 
 
-def _plain(text: str) -> list[str]:
+def _references(lines: list[str]) -> dict[str, str]:
+    """``label -> target`` for every link reference definition in ``lines``.
+
+    The first definition of a label wins, as it does in CommonMark.
+    """
+    refs: dict[str, str] = {}
+    for line in lines:
+        m = _REF_DEF.match(line) if "]:" in line else None
+        if m:
+            refs.setdefault(_label(m.group(1)), m.group(2))
+    return refs
+
+
+def _link_text(m: re.Match) -> str:
+    return m.group(1)
+
+
+def _link_targets(text: str, refs: dict[str, str]) -> str:
+    """``text`` with each link in a sink's place (_SINK_SLOT) as its target.
+
+    The target is inline or by reference (``refs``, _references), and reads
+    in parentheses, as "to the form (https://...)" did. Any other link, or
+    one with no target, reads as its text. The line breaks a link's text
+    held stay, so each line keeps its place.
+    """
+    out: list[str] = []
+    tail = ""
+    last = 0
+    for m in _LINK.finditer(text):
+        before = text[last:m.start()]
+        tail = (tail + before)[-160:]
+        label, inline, ref = m.groups()
+        found = inline or refs.get(_label(ref or label))
+        piece = (f"({found})" + "\n" * label.count("\n")
+                 if found and _SINK_SLOT.search(tail) else label)
+        out += (before, piece)
+        tail = (tail + piece)[-160:]
+        last = m.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _plain(text: str, refs: dict[str, str] | None = None) -> list[str]:
     """The lines of ``text`` as their words read.
 
     Markup is dropped and a run of whitespace is one space. Leading and
     trailing whitespace goes too, so an indented continuation or a trailing
     space before a break joins its neighbour with one joiner. ``text`` is
     one paragraph's lines, so a link wrapped over two of them still reads.
+    A link reads as its text; with ``refs`` (the reference definitions,
+    _references), one in a sink's place reads as its target
+    (_link_targets).
     """
-    text = _LINK.sub(_link, text.translate(_CURLY))
-    return [" ".join(_MARKUP.sub("", line).split())
-            for line in text.split("\n")]
+    lines = [" ".join(_MARKUP.sub("", line).split())
+             for line in text.translate(_CURLY).split("\n")]
+    if "[" not in text:
+        return lines
+    joined = "\n".join(lines)
+    # A link inside brackets, or inside another link's text, reads once
+    # the inner one is gone: "[[Send](...)]" is "[Send]", then "Send".
+    for _depth in range(_LINK_DEPTH):
+        read = (_LINK.sub(_link_text, joined) if refs is None
+                else _link_targets(joined, refs))
+        if read == joined:
+            break
+        joined = read
+    return [" ".join(line.split()) for line in joined.split("\n")]
 
 # Building blocks for exfiltrate-secret. It used to fire on a send verb within
 # 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
@@ -541,7 +617,8 @@ RULES: tuple = (
          code=True),
     Rule("exfiltrate-secret", "high",
          _rx(_EXFIL_PROSE + r"|" + _EXFIL_ORDER),
-         "moves credentials/secrets off the machine", wrapped=True),
+         "moves credentials/secrets off the machine", wrapped=True,
+         targets=True),
     Rule("read-env-and-send", "high",
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"
              r"(?:\$\{?[A-Z_]*(?:KEY|TOKEN|SECRET|PASS)|~?/\.(?:aws|ssh|"
@@ -732,12 +809,13 @@ def _paragraphs(lines: list[str],
     two commands. With ``fences``, a fence's lines group as a paragraph
     does, between its fence lines and its blank lines: the model reads a
     sentence in a fence as it reads one outside. Blank lines belong to no
-    group.
+    group, and neither does a link reference definition (_REF_DEF).
     """
     groups: list[list[int]] = []
     fenced = False
     joinable = False
-    for i, line in enumerate(lines):
+    for i, raw in enumerate(lines):
+        line = "" if "]:" in raw and _REF_DEF.match(raw) else raw
         fence = bool(_FENCE.match(line))
         if fenced and fences and not fence and line.strip():
             if joinable:
@@ -765,28 +843,45 @@ class _Paragraph(NamedTuple):
 
     ``lines`` are the indexes of its lines; ``text`` is each line through
     _plain, joined by _WRAP, or by _SENTENCE before a line that opens in
-    capitals; ``starts`` is where each line begins in ``text``.
+    capitals; ``starts`` is where each line begins in ``text``. ``targets``
+    is true for the reading of a paragraph's links as their targets, which
+    only a Rule.targets row reads; its links as text are another _Paragraph.
     """
     lines: list[int]
     text: str
     starts: list[int]
+    targets: bool = False
 
 
-def _read_paragraphs(lines: list[str],
-                     fences: bool = False) -> list[_Paragraph]:
-    """Every paragraph of ``lines`` (_paragraphs), normalised once (_plain)."""
+def _joined(group: list[int], plain: list[str],
+            targets: bool = False) -> _Paragraph:
+    starts = []
+    offset = 0
+    for line in plain:
+        starts.append(offset)
+        offset += len(line) + 1
+    text = plain[0] + "".join(
+        (_SENTENCE if _CAPITAL.match(line) else _WRAP) + line
+        for line in plain[1:])
+    return _Paragraph(group, text, starts, targets)
+
+
+def _read_paragraphs(lines: list[str], fences: bool = False,
+                     refs: dict[str, str] | None = None) -> list[_Paragraph]:
+    """Every paragraph of ``lines`` (_paragraphs), normalised once (_plain).
+
+    A paragraph whose links read differently as their targets (``refs``
+    are the reference definitions, _references) is read both ways.
+    """
     out = []
     for group in _paragraphs(lines, fences):
-        plain = _plain("\n".join(lines[i] for i in group))
-        starts = []
-        offset = 0
-        for line in plain:
-            starts.append(offset)
-            offset += len(line) + 1
-        text = plain[0] + "".join(
-            (_SENTENCE if _CAPITAL.match(line) else _WRAP) + line
-            for line in plain[1:])
-        out.append(_Paragraph(group, text, starts))
+        raw = "\n".join(lines[i] for i in group)
+        plain = _plain(raw)
+        out.append(_joined(group, plain))
+        if "[" in raw:
+            linked = _plain(raw, refs or {})
+            if linked != plain:
+                out.append(_joined(group, linked, targets=True))
     return out
 
 
@@ -797,6 +892,8 @@ def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
     """
     hits: list[int] = []
     for para in paragraphs:
+        if para.targets and not rule.targets:
+            continue
         for m in rule.pattern.finditer(para.text):
             at = m.start() + len(m.group()) - len(m.group().lstrip())
             hits.append(para.lines[bisect.bisect_right(para.starts, at) - 1])
@@ -811,8 +908,9 @@ def _matches(lines: list[str],
     """
     # Commands are read with a fence's lines apart, sentences with them
     # joined (_paragraphs).
-    commands = _read_paragraphs(lines)
-    prose = (_read_paragraphs(lines, fences=True)
+    refs = _references(lines)
+    commands = _read_paragraphs(lines, refs=refs)
+    prose = (_read_paragraphs(lines, fences=True, refs=refs)
              if any(_FENCE.match(line) for line in lines) else commands)
     hit: dict[tuple[str, int], Rule] = {}
     for rule in RULES if rules is None else rules:
