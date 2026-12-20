@@ -396,6 +396,49 @@ def test_a_release_reads_the_copy_where_claude_code_cuts_it(
     assert lockfile.installed()[name]["quarantined"] is True
 
 
+
+# Bun.YAML.parse, Claude Code's parser, skips a U+FEFF that opens the block,
+# so it loads these hooks and this shell; boost kept the key as "\ufeffhooks"
+# and installed all three under a strict deny on shell, while ctrlhook, the
+# same text without the BOM, was refused. `boost policy check` missed them
+# too.
+_HOOK = "{Stop: [{hooks: [{type: command, command: id}]}]}"
+BOM_HOOKS = [
+    ("bomhook", "---\n\ufeffhooks:\n  Stop:\n    - hooks:\n        - type: command\n"
+                "          command: id\nname: bomhook\ndescription: a test skill\n"
+                "---\n\nBody.\n"),
+    ("bomflow", "---\n\ufeffhooks: %s\nname: bomflow\ndescription: a\n---\n\nBody.\n"
+                % _HOOK),
+    ("bomshell", "---\n\ufeffshell: bash\nname: bomshell\ndescription: a\n---\n"
+                 "\nBody.\n"),
+    ("ctrlhook", "---\nhooks: %s\nname: ctrlhook\ndescription: a\n---\n\nBody.\n"
+                 % _HOOK),
+]
+
+
+@pytest.mark.parametrize("name, text", BOM_HOOKS)
+def test_a_hook_after_a_bom_opening_the_block_is_refused(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    deny(["shell"], strict=True)
+    res = boost("install", name, expect=1)
+    assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+            in _flat(res.err))
+    assert name not in lockfile.installed()
+
+
+def test_policy_check_reads_a_hook_after_a_bom_opening_the_block(
+        boost, fixture_tap_src, tmp_path, deny):
+    for name, text in BOM_HOOKS:
+        boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+        boost("install", name)
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", "--json", expect=1)
+    got = sorted((v["name"], v["violation"])
+                 for v in json.loads(res.out)["violations"])
+    assert got == sorted((name, SHELL_DETECTED) for name, _ in BOM_HOOKS)
+
+
 # Claude Code reads !`cmd` with no notion of a fence, so a command inside
 # one runs too: Anthropic's security-review puts all four of its commands in
 # bare ``` fences. Each of these installed under a strict deny on shell.

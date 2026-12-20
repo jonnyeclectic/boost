@@ -302,6 +302,10 @@ def detected(meta: dict, text: str) -> set[str]:
     block, body = cut
     if _runs_commands(body):
         found.add(SHELL)
+    # Bun.YAML.parse skips one U+FEFF that opens the stream, so a block
+    # opening with one still opens with its first key: `hooks`, not
+    # "\ufeffhooks", which names nothing.
+    block = block.removeprefix("\ufeff")
     found |= detect_meta(frontmatter.parse_block(block))
     if _flow_root(block):
         found.add(SHELL)

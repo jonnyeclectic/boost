@@ -253,6 +253,43 @@ def test_detected_cuts_a_long_run_of_blank_lines_in_linear_time():
 
 
 
+# Bun.YAML.parse, Claude Code's parser, skips a U+FEFF that opens the
+# stream, so a block that starts with one still has `hooks` (or `shell`) as
+# its first key. boost kept the key as "\ufeffhooks", which names nothing, and
+# missed every spelling of it. Each row loads the hook or the shell in Claude
+# Code 2.1.337 (tests/fuzz/host_commands.js).
+_HOOK = "{Stop: [{hooks: [{type: command, command: id}]}]}"
+
+
+@pytest.mark.parametrize("first", [
+    "\ufeffhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: id",
+    "\ufeffhooks: " + _HOOK,
+    "\ufeffshell: bash",
+    "\ufeff\"hooks\": " + _HOOK,
+    "\ufeff'shell': powershell",
+    "\ufeff&a hooks: " + _HOOK,
+    "\ufeff!!str hooks: " + _HOOK,
+    "\ufeff<<: {hooks: " + _HOOK + "}",
+    "\ufeff hooks: " + _HOOK,
+    "\ufeff{hooks: " + _HOOK + "}",
+    "\n\ufeffhooks: " + _HOOK,            # efs's blanks end at the last line feed
+])
+def test_detected_reads_a_key_after_a_bom_opening_the_block(first):
+    text = "---\n%s\nname: b\ndescription: a\n---\n\nBody.\n" % first
+    assert _detected(text) == {"shell"}
+
+
+# Only the BOM that opens the stream is skipped: after a key, a second BOM
+# or a comment, Bun keeps it in the key, and no hook loads.
+@pytest.mark.parametrize("block", [
+    "name: x\n\ufeffhooks: " + _HOOK,
+    "\ufeff\ufeffhooks: " + _HOOK,
+    "# c\n\ufeffhooks: " + _HOOK,
+])
+def test_detected_ignores_a_bom_inside_the_block(block):
+    assert _detected("---\n%s\n---\nBody.\n" % block) == set()
+
+
 # Claude Code's body starts right after the `---` its cut ends at, and the
 # blanks `efs` takes with it: VFr reads a `!` there as the start of the
 # text, though the file has a `-` before it. Each row runs `id` in Claude
