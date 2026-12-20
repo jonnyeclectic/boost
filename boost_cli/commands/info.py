@@ -839,7 +839,7 @@ def cmd_info(argv):
         if not (lock or plock):
             desc = desc or str(meta.get("description") or "")
     declared_caps = sorted(capabilities.declared(meta))
-    detected_extra = sorted(capabilities.detect(skill_text)
+    detected_extra = sorted(capabilities.detected(meta, skill_text)
                             - set(declared_caps)) if skill_text else []
     mcp_servers = store.declared_mcp_servers(skill_dir) if skill_dir else []
     score = size = files = None

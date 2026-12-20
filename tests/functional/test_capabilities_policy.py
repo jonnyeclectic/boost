@@ -152,6 +152,56 @@ def test_detected_capability_blocks_under_strict(boost, fixture_tap_src,
     assert "looks like it uses 'shell' (detected)" in (res.out + res.err)
 
 
+# A skill whose frontmatter carries Claude Code `hooks:` runs a command on
+# agent events with no fenced bash block in its text, so the text scan alone
+# found no shell and a strict deny on shell installed it.
+HOOKS_ONLY = ("hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n"
+              "        - type: command\n          command: ./scripts/check.sh\n")
+
+
+def test_a_hooks_only_skill_is_refused_under_strict(boost, fixture_tap_src,
+                                                   tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
+                    frontmatter_extra=HOOKS_ONLY)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "hooky", expect=1)
+    assert ("policy blocks installing hooky: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "hooky" not in lockfile.installed()
+
+
+def test_a_hooks_only_skill_still_installs_without_strict(boost,
+                                                         fixture_tap_src,
+                                                         tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
+                    frontmatter_extra=HOOKS_ONLY)
+    boost("tap", tap)
+    deny(["shell"])                         # detected-only -> allowed
+    boost("install", "hooky")
+    assert lockfile.installed()["hooky"]["tap"] == "hooky-tap"
+
+
+def test_a_plain_skill_installs_under_strict_as_before(boost, fixture_tap_src,
+                                                       tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "plain")
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "plain")
+    assert "policy blocks" not in res.out + res.err
+    assert lockfile.installed()["plain"]["tap"] == "plain-tap"
+
+
+def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
+                                                   tmp_path):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
+                    frontmatter_extra=HOOKS_ONLY)
+    boost("tap", tap)
+    data = json.loads(boost("info", "hooky", "--json").out)
+    assert data["capabilities"] == []
+    assert data["detected_capabilities"] == ["shell"]
+
+
 def test_policy_enforce_master_switch_bypasses_capability_gate(boost,
                                                               fixture_tap_src,
                                                               tmp_path, deny):

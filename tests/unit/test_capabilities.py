@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from boost_cli.core import capabilities as caps
+from boost_cli.core import frontmatter
 
 # ── declared ─────────────────────────────────────────────────────────────
 
@@ -61,6 +62,76 @@ def test_effective_unions_declared_and_detected():
     meta = {"capabilities": ["network"]}
     text = "```bash\nrm -rf x\n```"
     assert caps.effective(meta, text) == {"network", "shell", "filesystem"}
+
+
+# ── detect_meta: frontmatter Claude Code runs as a command ───────────────
+# `hooks:` runs commands on agent events while the skill is active and
+# `shell:` picks the shell its !`cmd` lines run in. A skill carrying either
+# runs a shell with no fenced bash block in sight, so detect(text) alone
+# called it shell-free and a strict deny on shell let it through.
+
+HOOKS_BLOCK = ("hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n"
+               "        - type: command\n          command: ./scripts/check.sh\n")
+
+
+@pytest.mark.parametrize("block", [
+    HOOKS_BLOCK,                              # the shape Claude Code documents
+    "hooks:\n  Stop: []\n",                   # a mapping with one event
+    "hooks:\n  - ./scripts/check.sh\n",       # a block list
+    "hooks: [./scripts/check.sh]\n",          # a flow list
+    "hooks: {Stop: [x]}\n",                   # a flow mapping, kept as text
+    "shell: bash\n",
+    "shell: powershell\n",
+    "shell: true\n",
+])
+def test_detect_meta_reads_shell_off_hooks_and_shell_keys(block):
+    assert caps.detect_meta(frontmatter.parse_block(block)) == {"shell"}
+
+
+@pytest.mark.parametrize("block", [
+    "hooks:\n",                               # a key with nothing under it
+    "hooks: {}\n",                            # an empty flow mapping
+    "hooks: { }\n",
+    "hooks: []\n",
+    "hooks: null\n",
+    "hooks: ./hooks.json\n",                  # a string is no hook config
+    "hooks: {Stop\n",                         # an unclosed mapping
+    "shell: \"\"\n",
+    "shell: false\n",
+    "shell: null\n",
+    "name: x\ndescription: no hooks here\n",
+])
+def test_detect_meta_is_empty_without_a_hook_or_a_shell(block):
+    assert caps.detect_meta(frontmatter.parse_block(block)) == set()
+
+
+@pytest.mark.parametrize("meta, want", [
+    ({"hooks": {"Stop": []}}, {"shell"}),
+    ({"hooks": {}}, set()),
+    ({"hooks": ["x"]}, {"shell"}),
+    ({"hooks": []}, set()),
+    ({"hooks": "see {x}"}, set()),           # a mapping is the whole value
+    ({"shell": "   "}, set()),                # blank is unset
+    ({"shell": "zsh"}, {"shell"}),
+    ({"shell": 0}, set()),
+    ({}, set()),
+])
+def test_detect_meta_on_a_built_meta(meta, want):
+    assert caps.detect_meta(meta) == want
+
+
+def test_detected_unions_text_tells_and_frontmatter():
+    meta = frontmatter.parse_block(HOOKS_BLOCK)
+    assert caps.detected(meta, "Body.") == {"shell"}
+    assert caps.detected({}, "then `rm -rf build`") == {"filesystem"}
+    assert caps.detected(meta, "then `rm -rf build`") == {"shell", "filesystem"}
+    assert caps.detected({}, "Body.") == set()
+
+
+def test_effective_counts_a_hooks_only_skill_as_shell():
+    meta = frontmatter.parse_block("capabilities: [network]\n" + HOOKS_BLOCK)
+    assert caps.effective(meta, "Body.") == {"network", "shell"}
+    assert caps.effective({"capabilities": ["network"]}, "Body.") == {"network"}
 
 
 # ── violations ───────────────────────────────────────────────────────────

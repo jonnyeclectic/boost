@@ -510,7 +510,7 @@ def check_capabilities(meta: dict, text: str) -> list[str]:
     if not denied:
         return []
     return capabilities.violations(
-        capabilities.declared(meta), capabilities.detect(text),
+        capabilities.declared(meta), capabilities.detected(meta, text),
         denied, bool(pol["enforce_detected_capabilities"]))
 
 

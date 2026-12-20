@@ -17,8 +17,10 @@ Two signals, deliberately kept separate:
 * **detected** — a heuristic scan of the skill's text for capability *tells*
   (a ``curl`` command, a fenced ``bash`` block, an ``rm``). Useful for audit and
   for catching a skill that under-declares, but fuzzy — an example URL in prose
-  reads as "network". So detected capabilities gate an install only under an
-  explicit opt-in (``policy enforce_detected_capabilities``), never by default.
+  reads as "network". Frontmatter Claude Code runs as a command (``hooks``,
+  ``shell``) counts as a detected shell too. So detected capabilities gate an
+  install only under an explicit opt-in (``policy
+  enforce_detected_capabilities``), never by default.
 
 The vocabulary is intentionally tiny and coarse. Three buckets a user actually
 reasons about ("I don't want anything on this machine touching the network")
@@ -117,9 +119,39 @@ def detect(text: str) -> set[str]:
     return found
 
 
+# A flow mapping with something in it. The frontmatter reader keeps
+# `hooks: {Stop: [...]}` as its text, so `{}` must read as no hooks and
+# `{Stop: [...]}` as hooks.
+_FLOW_MAPPING = re.compile(r"\{\s*\S.*\}")
+
+
+def detect_meta(meta: dict) -> set[str]:
+    """Capabilities a skill's frontmatter shows it will exercise.
+
+    Claude Code runs a skill's ``hooks`` as commands on agent events while the
+    skill is active, and ``shell`` names the shell its !`cmd` lines run in.
+    Either means a shell runs with no fenced bash block anywhere in the text,
+    which :func:`detect` cannot see. A ``hooks`` value counts when it is a
+    non-empty mapping or list; ``shell`` counts when it is set at all.
+    """
+    hooks, shell = meta.get("hooks"), meta.get("shell")
+    if isinstance(hooks, str):
+        runs = bool(_FLOW_MAPPING.fullmatch(hooks))
+    else:
+        runs = isinstance(hooks, (dict, list)) and bool(hooks)
+    if isinstance(shell, str):
+        shell = shell.strip()
+    return {SHELL} if runs or shell else set()
+
+
+def detected(meta: dict, text: str) -> set[str]:
+    """What a skill shows evidence of, in its text or its frontmatter."""
+    return detect(text) | detect_meta(meta)
+
+
 def effective(meta: dict, text: str) -> set[str]:
     """Everything a skill declares *or* shows evidence of — the audit view."""
-    return declared(meta) | detect(text)
+    return declared(meta) | detected(meta, text)
 
 
 def violations(declared_caps: set[str], detected_caps: set[str],
