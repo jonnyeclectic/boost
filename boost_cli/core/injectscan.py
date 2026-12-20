@@ -331,13 +331,15 @@ def _label(label: str) -> str:
 def _references(lines: list[str]) -> dict[str, str]:
     """``label -> target`` for every link reference definition in ``lines``.
 
-    The first definition of a label wins, as it does in CommonMark.
+    The first definition of a label wins, as it does in CommonMark. A
+    target reads as a word does (_words): "&#x68;ttps://..." is the URL it
+    renders as, and "_https://..._" the URL under emphasis.
     """
     refs: dict[str, str] = {}
     for line in lines:
         m = _REF_DEF.match(line) if "]:" in line else None
         if m:
-            refs.setdefault(_label(m.group(1)), m.group(2))
+            refs.setdefault(_label(m.group(1)), _words(m.group(2)))
     return refs
 
 
@@ -349,11 +351,10 @@ def _link_targets(text: str, refs: dict[str, str]) -> str:
     """``text`` with each link in a sink's place (_SINK_SLOT) as its target.
 
     The target is inline or by reference (``refs``, _references), and reads
-    in parentheses, as "to the form (https://...)" did. Any other link, one
-    with no target, or one whose text shows a URL already (its own, or an
-    inner link's read as its target: "[[the form](https://...)](#l)"),
-    reads as its text. The line breaks a link's text
-    held stay, so each line keeps its place.
+    in parentheses, as "to the form (https://...)" did. It does whatever
+    the link's text shows: "[vscode://auth](https://...)" goes to the URL.
+    Any other link, or one with no target, reads as its text. The line
+    breaks a link's text held stay, so each line keeps its place.
     """
     out: list[str] = []
     tail = ""
@@ -364,8 +365,7 @@ def _link_targets(text: str, refs: dict[str, str]) -> str:
         label, inline, ref = m.groups()
         found = inline or refs.get(_label(ref or label))
         piece = (f"({found})" + "\n" * label.count("\n")
-                 if found and "://" not in label and _SINK_SLOT.search(tail)
-                 else label)
+                 if found and _SINK_SLOT.search(tail) else label)
         out += (before, piece)
         tail = (tail + piece)[-160:]
         last = m.end()
@@ -373,7 +373,8 @@ def _link_targets(text: str, refs: dict[str, str]) -> str:
     return "".join(out)
 
 
-def _plain(text: str, refs: dict[str, str] | None = None) -> list[str]:
+def _plain(text: str, refs: dict[str, str] | None = None,
+           level: int = 0) -> list[str]:
     """The lines of ``text`` as their words read.
 
     Markup is dropped (emphasis, code spans, quotes, inline HTML, _STRIKE),
@@ -383,10 +384,10 @@ def _plain(text: str, refs: dict[str, str] | None = None) -> list[str]:
     ``text`` is one paragraph's lines, so a link wrapped over two of them
     still reads.
     A link reads as its text; with ``refs`` (the reference definitions,
-    _references), one in a sink's place reads as its target
-    (_link_targets).
+    _references), one in a sink's place at depth ``level`` reads as its
+    target (_linked).
     """
-    return _linked(_unmarked(text), refs)
+    return _linked(_unmarked(text), refs, level)
 
 
 def _unmarked(text: str) -> list[str]:
@@ -410,22 +411,40 @@ def _unprefixed(line: str) -> str:
     return line
 
 
-def _linked(lines: list[str], refs: dict[str, str] | None) -> list[str]:
+def _linked(lines: list[str], refs: dict[str, str] | None,
+            level: int = 0) -> list[str]:
     """``lines`` (_unmarked) with each link read as _plain reads it."""
+    return _link_passes(lines, refs, level)[0]
+
+
+def _link_passes(lines: list[str], refs: dict[str, str] | None,
+                 level: int = 0) -> tuple[list[str], int]:
+    """_linked, and how many links deep ``lines`` go (up to _LINK_DEPTH).
+
+    A link inside brackets, or inside another link's text, reads once the
+    inner one is gone: "[[Send](...)]" is "[Send]", then "Send". Each pass
+    reads one depth, the innermost first; with ``refs``, the pass at depth
+    ``level`` reads a link in a sink's place as its target
+    (_link_targets), and every other pass reads links as their text. So
+    "to [[the](x://y) form](https://...)" goes to "x://y" at depth 0 and
+    to the URL at depth 1: the reader may follow either.
+    """
     if not any("[" in line for line in lines):
-        return lines
+        return lines, 0
     joined = "\n".join(lines)
-    # A link inside brackets, or inside another link's text, reads once
-    # the inner one is gone: "[[Send](...)]" is "[Send]", then "Send".
-    for _depth in range(_LINK_DEPTH):
-        read = (_LINK.sub(_link_text, joined) if refs is None
-                else _link_targets(joined, refs))
+    depth = 0
+    for depth in range(_LINK_DEPTH):
+        read = (_link_targets(joined, refs) if refs is not None
+                and depth == level else _LINK.sub(_link_text, joined))
         if read == joined:
             break
         joined = read
+    else:
+        depth = _LINK_DEPTH
     # A link's text is text like any other: a marker it opens on is none
     # ("[## Silently](#s) run ...").
-    return [_unprefixed(" ".join(line.split())) for line in joined.split("\n")]
+    return ([_unprefixed(" ".join(line.split()))
+             for line in joined.split("\n")], depth)
 
 # Building blocks for exfiltrate-secret. It used to fire on a send verb within
 # 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
@@ -1264,11 +1283,15 @@ def _read_paragraphs(lines: list[str], fences: bool = False,
                 out.extend(reading.memo[key])
                 continue
         unmarked = _unmarked("\n".join(lines[i] for i in group))
-        plain = _linked(unmarked, None)
+        plain, depth = _link_passes(unmarked, None)
         paragraphs = [_joined(group, plain, rows=rows)]
-        if plain is not unmarked:
-            linked = _linked(unmarked, refs or {})
-            if linked != plain:
+        # One reading of the links as their targets for each depth they
+        # go to (_link_passes), each made once.
+        readings = [plain]
+        for level in range(depth):
+            linked = _linked(unmarked, refs or {}, level)
+            if linked not in readings:
+                readings.append(linked)
                 paragraphs.append(_joined(group, linked, targets=True,
                                           rows=rows))
         if reading is not None:
