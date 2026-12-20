@@ -48,8 +48,28 @@ class TestDriftHintSourceMissing:
         as-is", so hinting it looped. Worded as `outdated` words it."""
         self._configured(monkeypatch, cloned=True)
         assert (quality._drift_hint("brainstorming", "source-missing",
+                                    "owner/repo", prune=True)
+                == "boost update --prune removes it if unmodified; boost "
+                   "uninstall brainstorming, or keep as-is")
+
+    def test_a_held_removed_row_is_not_offered_prune(self, monkeypatch):
+        """`--prune` keeps a repo, pinned or quarantined item, so the hint
+        for one names only the per-item command."""
+        self._configured(monkeypatch, cloned=True)
+        assert (quality._drift_hint("brainstorming", "source-missing",
                                     "owner/repo")
                 == "boost uninstall brainstorming, or keep as-is")
+        assert (quality._drift_hint("brainstorming", "source-missing",
+                                    "owner/repo", prune=False)
+                == "boost uninstall brainstorming, or keep as-is")
+
+    def test_prune_never_reaches_another_status(self, monkeypatch):
+        self._configured(monkeypatch, cloned=False)
+        assert (quality._drift_hint("brainstorming", "source-missing",
+                                    "owner/repo", prune=True)
+                == "boost update")
+        assert quality._drift_hint("x", "upstream-moved",
+                                   prune=True) == "boost update"
 
     def test_missing_clone_still_hints_update(self, monkeypatch):
         self._configured(monkeypatch, cloned=False)
