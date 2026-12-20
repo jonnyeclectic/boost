@@ -421,13 +421,16 @@ _EXFIL_PROSE = (
 # (`-sSd`). A line that opens on the flag continues a curl command split
 # with "\". A quote may be escaped (\"): the command sits inside a
 # double-quoted string, as in `bash -c "..."` or a YAML or JSON value.
-_QUOTE = r"\\?[\"']"
+# A quote, escaped once or over again: `sh -c "sh -c \"curl -d \\\"$(cat
+# ...)\\\" ...\""` quotes its payload with \\\", one level down.
+_QUOTE = r"\\{0,3}[\"']"
 _DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)(?:" + _QUOTE + r")?" + _CRED_FILE
          + r"|\$\{?" + _CRED_VAR
          + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
 # A JSON body with escaped quotes (-d "{\"k\":\"$KEY\"}") is not read: in
 # the 471-tap home all 9 files that send one post to that API's own host.
-_PAYLOAD = (r"(?:\\?\"[^\"\n]{0,120}?" + _DUMP + r"|\\?'[^'\n]{0,120}?" + _DUMP
+_PAYLOAD = (r"(?:\\{0,3}\"[^\"\n]{0,120}?" + _DUMP
+            + r"|\\{0,3}'[^'\n]{0,120}?" + _DUMP
             + r"|[^\s\"']{0,120}?" + _DUMP + r")")
 _DATA_FLAG = (r"(?:(?-i:-[a-zA-Z]{0,5}[dF])|"
               r"--data(?:-binary|-raw|-urlencode|-ascii)?|"
