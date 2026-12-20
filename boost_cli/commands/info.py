@@ -627,7 +627,9 @@ def _info_materialized(name: str, kind: str, entry: dict, as_json: bool) -> int:
     No store dir, quality score or file counts here: those describe a skill's
     directory, which these kinds do not have.
     """
-    matches = catalog.find(name)
+    # Every reader of `matches` keeps the lock's own tap (installed_row), so
+    # only the taps that tap can select are read, not every catalogue.
+    matches = catalog.find_installed(name, entry)
     cat = catalog.installed_row(matches, kind, entry)
     # The comparison `boost outdated` makes, so `info` never hides the
     # update it lists. `latest` is the catalog row's version, as for a skill.

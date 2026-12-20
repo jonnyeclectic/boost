@@ -39,7 +39,9 @@ class TestLocalTarget:
         assert installscan.local_target(str(p)) == p
 
     def test_a_home_path_is_expanded(self, tmp_path, monkeypatch):
+        # expanduser reads HOME on POSIX and USERPROFILE on Windows.
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         assert installscan.local_target("~/skills/x") == \
             tmp_path / "skills" / "x"
         assert installscan.local_target("~") == tmp_path
@@ -61,8 +63,10 @@ class TestLocalTarget:
 
 class TestSpelledAsPath:
     @pytest.mark.parametrize("spelled", [
-        "./x", "../x", ".\\x", "..\\x", "~", "~/x", "/abs/x"])
+        "./x", "../x", ".\\x", "..\\x", "~", "~/x", "/abs/x", "\\abs\\x"])
     def test_a_path_spelling(self, spelled):
+        # `/abs/x` has no drive, so Windows does not call it absolute; it is
+        # still rooted, and no catalog name starts with a slash.
         assert installscan.spelled_as_path(spelled) is True
 
     @pytest.mark.parametrize("name", [

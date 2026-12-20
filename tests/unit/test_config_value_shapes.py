@@ -252,3 +252,53 @@ class TestCli:
                 if c["name"] == "config" and c["status"] == "issue"]
         assert msgs == config.shape_issues()
         assert len(msgs) == 2
+
+
+class TestListTapsReadsTheCachedRows:
+    """``registry.get`` runs ``list_taps`` once per lookup, 59-115 times in
+    one `boost health` or `boost drift`, and each call deep-copied every tap
+    row (472 on a real install) to read five fields from it. It now reads the
+    cached rows in place (:func:`config.peek`). That is safe only while no
+    ``Tap`` it returns holds a piece of the cache: the merged view keeps a row
+    only when its ``name`` and ``url`` are strings, and ``list_taps`` makes
+    the other three a bool and two strings."""
+
+    def test_no_copy_and_no_tap_reaches_the_cache(self, fresh, monkeypatch):
+        _write({"taps": [
+            GOOD, {"name": ["x"], "url": "u"}, {"name": "e/f", "url": {"a": 1}},
+            {"name": "c/d", "url": "/src/c", "curated": 1, "pin": "a" * 40,
+             "added_at": "2026-12-01T00:00:00Z"}]})
+        want = config.get("taps")            # also warms the cache
+        copies = []
+        real = config.deepcopy
+
+        def counted(x):
+            copies.append(x)
+            return real(x)
+
+        monkeypatch.setattr(config, "deepcopy", counted)
+        taps = registry.list_taps()
+        assert copies == []
+        assert [(t.name, t.url, t.curated, t.pin, t.added_at)
+                for t in taps] == [
+            ("a/b", "https://github.com/a/b", False, "", ""),
+            ("c/d", "/src/c", True, "a" * 40, "2026-12-01T00:00:00Z")]
+        for t in taps:
+            assert {type(v) for v in vars(t).values()} <= {str, bool}
+            for field in ("name", "url", "pin", "added_at"):
+                setattr(t, field, "changed")
+            t.curated = not t.curated
+        monkeypatch.setattr(config, "deepcopy", real)
+        assert config.get("taps") == want
+        assert [t.name for t in registry.list_taps()] == ["a/b", "c/d"]
+
+    def test_peek_is_the_cached_node_and_get_still_copies(self, fresh):
+        _write({"taps": [GOOD], "ai": {"model": "m"}})
+        node = config.peek("taps")
+        assert node is config.peek("taps")
+        assert node == [GOOD] == config.get("taps")
+        assert config.get("taps") is not node
+        assert config.peek("ai.model") == "m"
+        assert config.peek("ai.nope", "d") == "d"
+        assert config.peek("ai.model.deeper", "d") == "d"
+        assert config.peek("nope") is None

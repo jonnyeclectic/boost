@@ -267,6 +267,26 @@ class TestDirAliasesTheStore:
         assert "cursor" in agents.native_store_agents()
         assert aliased not in agents.sweep_dirs()
 
+    def test_known_agents_resolves_the_store_once(self, aliased, monkeypatch):
+        """One store resolve per table read, not one per row: the store is one
+        path, and `boost doctor` resolved it 8,750 times for 1,248 reads."""
+        calls = []
+        real = paths.store_dir
+
+        def counted():
+            calls.append(1)
+            return real()
+
+        monkeypatch.setattr(agents.paths, "store_dir", counted)
+        table = agents.known_agents()
+        assert len(calls) == 1
+        assert len(table) > 1
+        assert [n for n, s in table.items() if s["store_alias"]] == ["cursor"]
+        assert table["cursor"]["links_skills"] is False
+        # Per call, never once per process: `boost mcp` outlives a store move.
+        agents.known_agents()
+        assert len(calls) == 2
+
     def test_former_dir_that_is_the_store_is_not_swept(self, sandbox, aliased):
         _patch_row("cursor", dir=str(sandbox / "elsewhere" / "skills"))
         assert agents.known_agents()["cursor"]["store_alias"] is False
@@ -285,6 +305,45 @@ class TestDirAliasesTheStore:
         assert not (sandbox / ".agents" / "skills" / "tdd-workflow").exists()
         assert (sandbox / ".claude" / "skills" / "brainstorming").is_symlink()
         assert store.plan_issues(store.sync_plan()) == 0
+
+
+class TestStoreResolvedOncePerTable:
+    """:func:`agents.known_agents` resolves the store once, at the first row
+    that asks, and a store it cannot resolve reads as no row's dir."""
+
+    @pytest.mark.parametrize("exc", [OSError, RuntimeError])
+    def test_unresolvable_store_reads_every_row_as_not_the_store(
+            self, sandbox, monkeypatch, exc):
+        want = agents.known_agents()
+        calls = []
+
+        class Unresolvable:
+            def resolve(self):
+                calls.append(1)
+                raise exc("symlink loop")
+
+        monkeypatch.setattr(agents.paths, "store_dir", Unresolvable)
+        table = agents.known_agents()
+        assert table == want
+        assert len(table) > 1
+        assert not any(s["store_alias"] for s in table.values())
+        assert len(calls) == 1
+
+    def test_a_table_with_no_dir_never_asks_for_the_store(self, sandbox,
+                                                           monkeypatch,
+                                                           capsys):
+        # A relative BOOST_AGENTS_STORE raises from store_dir(). A table
+        # whose rows reach no alias check never asked it, so it must not
+        # raise now: resolving before the loop would.
+        names = list(config.get("agents"))
+        for name in names:
+            _patch_row(name, dir="")
+        monkeypatch.setenv("BOOST_AGENTS_STORE", "rel")
+        with pytest.raises(BoostError):
+            paths.store_dir()
+        assert agents.known_agents() == {}
+        err = capsys.readouterr().err
+        assert all("agents.%s has no dir" % n in err for n in names)
 
 
 class TestEnvMadeTheDirRelative:

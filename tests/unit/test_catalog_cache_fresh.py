@@ -288,13 +288,13 @@ class TestCacheCommit:
         st = tap.cache_file.stat()
         stamp = (st.st_mtime_ns, st.st_size)
         key = str(tap.cache_file)
-        catalog._ENTRY_CACHE[key] = (stamp, [], True, "2" * 40)
+        catalog._ENTRY_CACHE[key] = (stamp, [], True, "2" * 40, "2" * 40, 1)
         assert catalog._cache_commit(tap) == "2" * 40
         catalog._ENTRY_CACHE[key] = ((stamp[0] + 1, stamp[1]), [], True,
-                                     "2" * 40)
+                                     "2" * 40, "2" * 40, 1)
         assert catalog._cache_commit(tap) == "1" * 40
         catalog._ENTRY_CACHE[key] = ((stamp[0], stamp[1] + 1), [], True,
-                                     "2" * 40)
+                                     "2" * 40, "2" * 40, 1)
         assert catalog._cache_commit(tap) == "1" * 40
         assert full_reads == []
 

@@ -5210,7 +5210,7 @@ def _project_source(name: str, entry: dict) -> tuple[dict | None, str | None]:
         return None, None
     try:
         from . import catalog
-        matches = [e for e in catalog.find(name)
+        matches = [e for e in catalog.find_installed(name, entry)
                    if e["tap"] == tap_name and e.get("kind", "skill") == "skill"]
         return catalog.select_lock_source(matches, entry)
     except BoostError:
@@ -10128,7 +10128,10 @@ def _lock_source(name: str, tap_name: str, entry: dict,
     """
     from . import catalog
     try:
-        matches = [e for e in catalog.find(name) if e["tap"] == tap_name
+        # Narrowed by ``tap_name``, the tap this filter keeps, which both
+        # callers read from ``entry`` itself.
+        matches = [e for e in catalog.find_installed(name, {"tap": tap_name})
+                   if e["tap"] == tap_name
                    and (kind is None or e.get("kind", "skill") == kind)]
         return catalog.select_lock_source(matches, entry)
     except BoostError:

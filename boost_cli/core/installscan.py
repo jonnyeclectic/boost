@@ -108,11 +108,13 @@ def skill_files(sdir: Path) -> list[tuple[str, Path]]:
 
 
 #: How a TARGET spelled as a relative path starts (``.hidden`` is a name).
-_PATH_SPELLINGS = ("./", "../", ".\\", "..\\", "~")
+# A leading slash or backslash is rooted on every platform: Windows does not
+# call `/abs/x` absolute (it has no drive), and no catalog name starts with one.
+_PATH_SPELLINGS = ("./", "../", ".\\", "..\\", "~", "/", "\\")
 
 
 def spelled_as_path(target: str) -> bool:
-    """True when a TARGET can only mean a path: absolute, or starting
+    """True when a TARGET can only mean a path: absolute, rooted, or starting
     ``./``, ``../`` or ``~``. ``docs`` or ``frontend/test`` may be a path
     here and a catalog item too, which the caller has to settle."""
     return Path(target).is_absolute() or target.startswith(_PATH_SPELLINGS)

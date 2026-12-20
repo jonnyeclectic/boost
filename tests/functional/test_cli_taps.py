@@ -820,7 +820,11 @@ class TestTaps:
         (paths.cache_dir() / "commit_dates.json").unlink()
         data = json.loads(boost("taps", "--json").out)
         assert sorted(dated) == ["fixture-tap", "second-tap", "third-tap"]
-        assert sorted(logged) == ["fixture-tap", "second-tap"]
+        # Both clones share one SHA and are dated on worker threads, so the
+        # later one may find the day the earlier one just stored: one log or
+        # two, never one for the missing clone. (CI's 3.14 runner saw one.)
+        assert logged
+        assert set(logged) <= {"fixture-tap", "second-tap"}
         assert [t["name"] for t in data] == ["fixture-tap", "second-tap",
                                              "third-tap"]
         assert data[0]["pin"] == head
