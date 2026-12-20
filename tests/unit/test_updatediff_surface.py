@@ -522,32 +522,63 @@ class TestModelInvocation:
 
 
 class TestMalformedFrontmatter:
-    def test_an_unclosed_old_fence_gives_no_surface_reasons(self):
+    """A file that is there with no readable frontmatter reads as an empty one.
+
+    On the old side too: otherwise one update could delete the frontmatter
+    (losing nothing, so no reason) and the next could add it back with a
+    hook (with nothing to compare against, so no reason either).
+    """
+
+    def test_an_unclosed_old_fence_reads_as_empty(self):
         old = {"SKILL.md": "---\nname: demo\n\nBody.\n"}
         new = {"SKILL.md": _md(_HOOK + "shell: bash\n")}
-        assert ud.diff_tree(old, new).reasons == ()
+        assert ud.diff_tree(old, new).reasons == (
+            "adds hooks: PreToolUse", "adds shell: bash")
 
     def test_an_unclosed_new_fence_gives_no_surface_reasons(self):
         old = {"SKILL.md": _md()}
         new = {"SKILL.md": "---\nname: demo\nhooks: ./h.json\nshell: bash\n"}
         assert ud.diff_tree(old, new).reasons == ()
 
-    def test_an_old_side_without_frontmatter_gives_none(self):
+    def test_an_old_side_without_frontmatter_reads_as_empty(self):
         old = {"SKILL.md": "# Demo\n\nBody.\n"}
         new = {"SKILL.md": _md("allowed-tools: Bash\n")}
-        assert ud.diff_tree(old, new).reasons == ()
+        assert ud.diff_tree(old, new).reasons == (
+            "widens allowed-tools: Bash",)
 
-    def test_an_empty_frontmatter_block_counts_as_missing(self):
+    def test_an_empty_frontmatter_block_reads_as_empty(self):
         old = {"SKILL.md": "---\n---\nBody.\n"}
         new = {"SKILL.md": _md("shell: bash\n")}
-        assert ud.diff_tree(old, new).reasons == ()
+        assert ud.diff_tree(old, new).reasons == ("adds shell: bash",)
 
-    def test_a_blank_frontmatter_block_counts_as_missing(self):
+    def test_a_blank_frontmatter_block_reads_as_empty(self):
         old = {"SKILL.md": "---\n   \n---\nBody.\n"}
         new = {"SKILL.md": _md("shell: bash\n")}
-        assert ud.diff_tree(old, new).reasons == ()
+        assert ud.diff_tree(old, new).reasons == ("adds shell: bash",)
+
+    def test_deleting_then_restoring_the_frontmatter_asks_on_the_way_back(self):
+        full = _md(_HOOK + "shell: bash\nallowed-tools: Bash(*)\n")
+        bare = {"SKILL.md": "# Demo\n\nBody.\n"}
+        # Losing them grants nothing, so the first update is quiet ...
+        assert ud.diff_tree({"SKILL.md": full}, bare).reasons == ()
+        # ... and the second names all of them.
+        assert ud.diff_tree(bare, {"SKILL.md": full}).reasons == (
+            "adds hooks: PreToolUse", "adds shell: bash",
+            "widens allowed-tools: Bash(*)")
+
+    def test_a_copy_diffed_from_nothing_is_read_whole(self):
+        # `boost update` diffs a rule or workflow copy it cannot read back
+        # from "", so whatever it writes there is read whole.
+        assert ud.diff_tree({_AGENT: ""}, {_AGENT: _md(
+            "allowed-tools: Bash\n")}).reasons == ("widens allowed-tools: Bash",)
+
+    def test_a_first_tools_list_from_nothing_still_narrows(self):
+        assert ud.diff_tree({_AGENT: ""}, {_AGENT: _md("tools: Read\n")}
+                            ).reasons == ()
 
     def test_a_missing_old_file_gives_none(self):
+        # No installed copy to compare: a first install is not gated on what
+        # it grants, and neither is this. (Its .mcp.json still is.)
         assert ud.diff_tree({}, {"SKILL.md": _md("shell: bash\n")}).reasons == ()
 
     def test_a_binary_skill_md_gives_none(self):
@@ -647,11 +678,10 @@ class TestFrontmatterGone:
         old = {"SKILL.md": "# Demo\n", ".mcp.json": _EVIL}
         assert ud.diff_tree(old, {"SKILL.md": "# Demo\n"}).reasons == ()
 
-    def test_names_in_new_frontmatter_over_none_are_not_read(self):
-        # With nothing on the old side to compare against, the frontmatter
-        # gives no reasons; only the sidecar is read.
+    def test_names_in_new_frontmatter_over_none_are_read(self):
         old = {"SKILL.md": "# Demo\n"}
-        assert ud.diff_tree(old, {"SKILL.md": _md("mcp: evil\n")}).reasons == ()
+        assert ud.diff_tree(old, {"SKILL.md": _md("mcp: evil\n")}).reasons == (
+            "adds MCP server: evil",)
 
 
 class TestQuotedKeys:

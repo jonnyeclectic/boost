@@ -148,19 +148,17 @@ def _keys(meta: dict) -> dict:
 
 
 def _front(text: str | None) -> tuple[list[str], dict] | None:
-    """A file's frontmatter as ``(lines, parsed)``; None when it has none.
+    """A file's frontmatter as ``(lines, parsed)``; None for no file.
 
-    A fence that never closes reads as none (:func:`frontmatter.split`), and
-    so does an empty block: with nothing to compare against, every key would
-    look added. Blank and comment lines are dropped from ``lines``. Parsed
-    keys lose their quotes, which the parser keeps: ``"allowed-tools": x``
-    grants what ``allowed-tools: x`` does.
+    A file with no frontmatter, an empty one or one that never closes
+    (:func:`frontmatter.split`) reads as an empty one, ``([], {})``: what
+    it sets is nothing. Blank and comment lines are dropped from ``lines``.
+    Parsed keys lose their quotes, which the parser keeps:
+    ``"allowed-tools": x`` grants what ``allowed-tools: x`` does.
     """
     if text is None:
         return None
     block, _body = frontmatter.split(text)
-    if not block.strip():
-        return None
     lines = [ln.rstrip() for ln in block.splitlines()
              if ln.strip() and not ln.lstrip().startswith("#")]
     return lines, _keys(frontmatter.parse_block(block))
@@ -471,12 +469,14 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     any of them is never a reason. Every name is upstream text, so each is
     made printable.
 
-    A file that is still there with no frontmatter (none, empty or never
-    closed) reads as an empty one when it is the new side: it has lost
-    what it set, and a skill that was kept from the model no longer is.
-    As the old side there is nothing to compare against, so the frontmatter
-    gives no reasons. The ``.mcp.json`` is not frontmatter and is compared
-    either way. A file that is gone, or binary, loads nothing.
+    A file that is there with no frontmatter (none, empty or never closed)
+    reads as an empty one, on either side. As the new side it has lost
+    what it set: a skill that was kept from the model no longer is. As the
+    old side everything the new one sets is new; otherwise one update could
+    drop the frontmatter (losing nothing) and the next restore it with a
+    hook (against nothing). A file that is absent or binary on either side
+    gives no frontmatter reasons, as a first install gives none; the
+    ``.mcp.json`` is not frontmatter and is compared either way.
 
     Before any of that: a changed frontmatter that Claude Code would read
     differently from boost (:func:`_unread_reason`) is a reason of its own,
@@ -489,8 +489,6 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     """
     unread = _unread_reason(old_text, new_text)
     before, after = _front(old_text), _front(new_text)
-    if after is None and new_text is not None:
-        after = [], {}
     if before is None or after is None:
         before = after = [], {}
     (old_lines, old), (new_lines, new) = before, after
