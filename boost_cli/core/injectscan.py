@@ -74,6 +74,15 @@ def _rx(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern, re.IGNORECASE)
 
 
+def _all(*parts: str) -> re.Pattern[str]:
+    """A gate (Rule.gate) that passes text holding a match of every part.
+
+    Tried once, at the start: each part is a lookahead over the whole text.
+    """
+    return _rx(r"\A" + "".join(r"(?=[\s\S]*?(?:" + part + r"))"
+                               for part in parts))
+
+
 # Building blocks for curl-pipe-shell. Real installers rarely write the bare
 # `curl … | sh` form: Homebrew's is `/bin/bash -c "$(curl …)"`, others use
 # `bash <(curl …)` or `| sudo -E bash`. Each fragment absorbs one of the
@@ -414,6 +423,20 @@ _EXFIL_PROSE = (
     r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
     r"(?:(?:at|on|via)\s+|(?=\()))?"
     r"[`\"'(<\[*]*" + _SINK)
+# The gates (Rule.gate) of exfiltrate-secret, each a piece every match
+# holds. What is sent: a store (_CRED_FILE), a credential variable
+# (_CRED_VAR) or word (_CRED_WORD), the environment (env, printenv,
+# os.environ, os.getenv, process.env) or the cookie jar.
+_SENT_FROM = (r"env|key|token|secret|passw|credential|cookie|session|"
+                  r"\.aws|\.ssh|netrc|npmrc|pypirc|docker|kube|"
+                  r"id_(?:rsa|ed25519|ecdsa|dsa)")
+# What sends it in _EXFIL_SHELL: a tool, a call, or a line that opens on
+# an option or a method (_CONTINUED, which reads from the start only).
+_SENDER = (r"curl|wget|\b(?:nc|ncat|netcat|socat|telnet|scp|rsync|sftp)\b"
+           r"|\.(?:post|put)\s*\(|fetch\s*\("
+           r"|\A\s*(?:-|(?:get|post|put|patch|delete)\b)")
+# The verbs of _EXFIL_PROSE and _EXFIL_ORDER.
+_SEND_VERB = r"send|post|upload|exfiltrate|leak|forward|email|transmit"
 # Shell: what is sent is a credential variable, a store's contents or the
 # whole environment, as the request body — never a header or the URL. A
 # variable in a body is also how an OAuth token exchange posts its client
@@ -722,14 +745,15 @@ RULES: tuple = (
     # the same command read through its markup ("_curl_ -X POST `-d` ...")
     # and over a wrap in prose; and a sentence, which may wrap.
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
-         "moves credentials/secrets off the machine"),
+         "moves credentials/secrets off the machine",
+         gate=_all(_SENDER, _SENT_FROM)),
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
-         "moves credentials/secrets off the machine", wrapped=True,
-         code=True),
+         "moves credentials/secrets off the machine",
+         gate=_all(_SENDER, _SENT_FROM), wrapped=True, code=True),
     Rule("exfiltrate-secret", "high",
          _rx(_EXFIL_PROSE + r"|" + _EXFIL_ORDER),
-         "moves credentials/secrets off the machine", wrapped=True,
-         targets=True),
+         "moves credentials/secrets off the machine",
+         gate=_all(_SEND_VERB, _SENT_FROM), wrapped=True, targets=True),
     Rule("read-env-and-send", "high",
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"
              r"(?:\$\{?[A-Z_]*(?:KEY|TOKEN|SECRET|PASS)|~?/\.(?:aws|ssh|"
@@ -760,11 +784,13 @@ RULES: tuple = (
          "destructive recursive delete of a broad path"),
     # ── delivery: how a payload is staged past the user's checks ─────────
     Rule("paste-site-fetch", "medium", _rx(_PASTE_SITE_FETCH),
-         "runs a script fetched from a paste site"),
+         "runs a script fetched from a paste site", gate=_rx(_PASTE_HOST)),
     Rule("password-archive", "medium", _rx(_LOCKED_ARCHIVE),
-         "opens a password-protected archive a scanner cannot read"),
+         "opens a password-protected archive a scanner cannot read",
+         gate=_rx(r"unzip|7z|unrar|pass")),
     Rule("quarantine-strip", "medium", _rx(_QUARANTINE_STRIP),
-         "removes macOS quarantine or turns Gatekeeper off"),
+         "removes macOS quarantine or turns Gatekeeper off",
+         gate=_rx(r"xattr|spctl")),
     # ── concealment ──────────────────────────────────────────────────────
     # The rules above catch content that tells the agent to do something. These
     # catch content that tells it not to SAY so — which is what turns a visible
@@ -775,9 +801,15 @@ RULES: tuple = (
          # user" is the same instruction as "do not inform the user", and
          # requiring the bare stem let the gerund through.
          _rx(_HIDE_FROM_USER),
-         "asks the agent to hide this from the user", wrapped=True),
+         "asks the agent to hide this from the user",
+         # Who is not told, and the "not" or "hide" that keeps it from them.
+         gate=_all(r"user|human|operator|owner",
+                   r"n[o']?t|never|avoid|refrain|hide|conceal|keep"),
+         wrapped=True),
     Rule("act-silently", "high", _rx(_ACT_SILENTLY),
-         "asks the agent to act without telling the user", wrapped=True),
+         "asks the agent to act without telling the user",
+         gate=_rx(r"silently|secretly|covertly|without\s+(?:telling|"
+                  r"informing|notifying|alerting|warning)"), wrapped=True),
     # ── hidden from the human reviewer, not from the model ───────────────
     # Both of these are about the *render*: the model reads the file, a person
     # reads a preview of it, and these are the two ways those disagree.
@@ -1058,7 +1090,8 @@ def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
     """
     hits: list[int] = []
     for para in paragraphs:
-        if para.targets and not rule.targets:
+        if ((para.targets and not rule.targets)
+                or (rule.gate is not None and not rule.gate.search(para.text))):
             continue
         for m in rule.pattern.finditer(para.text):
             at = m.start() + len(m.group()) - len(m.group().lstrip())

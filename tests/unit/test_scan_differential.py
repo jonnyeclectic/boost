@@ -181,6 +181,48 @@ class TestAPlantedGapIsReported:
         assert DIFF.run(DIFF.frozen_base_flags, rows)[1] != []
 
 
+def _scans(texts):
+    return [[(f.rule_id, f.line) for f in DIFF.injectscan.scan_text(text)]
+            for text in texts]
+
+
+def _ungated(monkeypatch):
+    for name in ("RULES", "_PROSE", "_COMMANDS", "_COMMAND_TWINS"):
+        monkeypatch.setattr(DIFF.injectscan, name, tuple(
+            r._replace(gate=None) for r in getattr(DIFF.injectscan, name)))
+
+
+class TestTheGates:
+    """A gate (Rule.gate) only saves time: over every sampled input, the
+    scanner with its gates reports what it reports without them."""
+
+    def test_the_gates_cost_no_finding(self, sample, monkeypatch):
+        texts = [text for _seed, _kind, text in sample]
+        gated = _scans(texts)
+        _ungated(monkeypatch)
+        assert gated == _scans(texts)
+        gated_ids = {r.id for r in DIFF.injectscan.RULES} & {
+            "exfiltrate-secret", "hide-from-user", "act-silently"}
+        # Measured 8,404 of 10,992 inputs with a finding from a gated rule.
+        assert sum(1 for found in gated
+                   if {rule_id for rule_id, _line in found} & gated_ids) \
+            > 6_000
+
+    def test_a_gate_that_costs_a_finding_is_caught(self, sample,
+                                                   monkeypatch):
+        texts = [text for _seed, _kind, text in sample]
+        before = _scans(texts)
+        monkeypatch.setattr(DIFF.injectscan, "_PROSE", tuple(
+            r._replace(gate=DIFF.injectscan._rx("covertly"))
+            if r.id == "act-silently" else r
+            for r in DIFF.injectscan._PROSE))
+        monkeypatch.setattr(DIFF.injectscan, "RULES", tuple(
+            r._replace(gate=DIFF.injectscan._rx("covertly"))
+            if r.id == "act-silently" else r
+            for r in DIFF.injectscan.RULES))
+        assert _scans(texts) != before
+
+
 class TestSeeds:
     def test_every_must_fire_test_is_in_the_scanner_tests(self):
         tree = ast.parse(DIFF.SCANNER_TESTS.read_text(encoding="utf-8"))
