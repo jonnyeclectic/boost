@@ -1908,7 +1908,10 @@ class _Reach:
             self.down.append(host)
             self.failed.update(n for n, _ in self._wave[host])
             self.cause[host] = self._wave[host][0][1]
-        self._switch[host].throw()
+            # Under the lock: a worker whose tap finishes next records it
+            # here first, so its check of the switch before its next tap
+            # cannot fall between "down" and "thrown". Throwing only signals.
+            self._switch[host].throw()
 
     def throw_all(self) -> None:
         """Stop every tap: kill their network git, refuse any more."""

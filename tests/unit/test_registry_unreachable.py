@@ -354,6 +354,27 @@ class TestTheRecord:
             answered=False)
 
 
+    def test_a_host_goes_down_and_its_switch_is_thrown_in_one_step(
+            self, sandbox, monkeypatch):
+        """A worker finishing a tap just after the wave filled records it,
+        then checks the switch before its next tap. Thrown after the lock
+        was let go, the switch could still read unthrown there, and that
+        worker would start one more probe on a host already given up on."""
+        _taps(sandbox, [("o/r00", GH % 0), ("o/r01", GH % 1)])
+        reach = registry._Reach(registry.list_taps(), 1, False)
+        switch = reach.switch("o/r00")
+        held = []
+        real = switch.throw
+
+        def throw():
+            held.append(reach._lock.locked())
+            real()
+        monkeypatch.setattr(switch, "throw", throw)
+        reach.saw("o/r00", "gone")
+        assert held == [True]
+        assert switch.thrown
+
+
 class TestAMixedRunIsTodays:
     """A host given up on with nothing skipped, while other remotes
     answered, changes nothing: one dead tap among live ones still reads as
