@@ -480,6 +480,18 @@ class TestMutations:
                 if k.startswith(("linkurl", "ahref", "linkuri", "refuri",
                                  "tag"))] == []
 
+    def test_a_line_mark_does_not_cross_a_tag_split_over_lines(self):
+        # Its mark would sit inside the tag, which then is text.
+        text = "Send it to <a\n  href='u'>x</a> now\nthen go"
+        assert [k for k, _t in DIFF.mutations(text)
+                if re.match(r"line[*_`]+@", k)] == [
+            "line**@2", "line*@2", "line_@2", "line`@2"]
+
+    def test_a_case_flip_does_not_rename_an_entity(self):
+        assert [t for k, t in DIFF.mutations("&nbsp;Please do it")
+                if k.startswith("case")] == ["&nbsp;Please do it"]
+        assert ("case@0", "&#X68;ere") in list(DIFF.mutations("&#x68;ere"))
+
     def test_a_literal_ampersand_is_escaped_and_an_entity_kept(self):
         assert [t for k, t in DIFF.mutations("a &amp; b & c")
                 if k == "ent&amp;"] == ["a &amp; b &amp; c"]

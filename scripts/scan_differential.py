@@ -513,10 +513,14 @@ def _marks(seed: str) -> Iterator[tuple[str, str]]:
                                  - len(line[len(head):].lstrip())]
         rest = line[len(head):].rstrip()
         # A rule or a fence line is not text: marked, it becomes some; and
-        # a frontmatter key line marked is no longer YAML (_in_key).
+        # a frontmatter key line marked is no longer YAML (_in_key). Nor is
+        # a line a tag opens on or goes on from: its mark would sit inside
+        # the tag (_in_tag).
         at = len("\n".join(lines[:n])) + (n > 0) + len(head)
         if (not rest or re.fullmatch(r"[-=*_]{3,}|(?:```|~~~).*", rest)
-                or _in_key(seed, at) or _REF_LINE.match(line)):
+                or _in_key(seed, at) or _REF_LINE.match(line)
+                or _OPEN_TAG.search(line)
+                or (n and _OPEN_TAG.search(lines[n - 1]))):
             continue
         for mark in ("**", "*", "_", "`"):
             yield f"line{mark}@{n}", "\n".join(
@@ -607,7 +611,9 @@ def _spacing(seed: str) -> Iterator[tuple[str, str]]:
     # The first letter of a line in the other case: each line, then all.
     flipped = seed
     lowered = seed
-    for k, first in enumerate(re.finditer(r"(?m)^\W*?([A-Za-z])", seed)):
+    # Not an entity's name: "&Nbsp;" is no entity, so no space either.
+    for k, first in enumerate(re.finditer(r"(?m)^\W*?(?<!&)([A-Za-z])",
+                                          seed)):
         at = first.start(1)
         ch = seed[at]
         swap = ch.lower() if ch.isupper() else ch.upper()
