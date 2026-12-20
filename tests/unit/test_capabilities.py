@@ -196,6 +196,70 @@ def test_detect_meta_on_a_built_meta(meta, want):
     assert caps.detect_meta(meta) == want
 
 
+# Claude Code 2.1.337 cuts the frontmatter with `efs`: /^---\s*\n([\s\S]*?)
+# ---\s*\n?/ after dropping a BOM, so the block ends at the first `---`
+# anywhere, not at a `---` line. What it reads there is what it runs, so
+# detected() reads that block as well as the meta it is handed.
+
+def _detected(text):
+    return caps.detected(frontmatter.parse(text)[0], text)
+
+
+@pytest.mark.parametrize("text", [
+    # The whole frontmatter one flow mapping, `{` on a line of its own: the
+    # reader drops the `{` line and folds `hooks` into another key's value.
+    "---\n{\n name: x, hooks: {" + _STOP + "}}\n---\nBody.\n",
+    "---\n{\n \"a\": 1, \"hooks\": {\"Stop\": [\"x\"]}\n}\n---\nBody.\n",
+    "---\n&r {\n name: x, hooks: {Stop: [x]}}\n---\nBody.\n",
+    "---\n!!map\n{\n name: x, hooks: {Stop: [x]}}\n---\nBody.\n",
+    "---\n# a comment\n\n{\n hooks: {Stop: [x]}}\n---\nBody.\n",
+    "---\n# a comment\n{\n name: x, hooks: {Stop: [x]}}\n---\nBody.\n",
+    # No `---` line closes it, so boost reads no frontmatter at all; Claude
+    # Code closes it at the `---` in the comment.
+    "---\nhooks: {Stop: [x]}\n# ---\nBody.\n",
+    "\ufeff---\nhooks: {Stop: [x]}\n# ---\nBody.\n",
+    # Claude Code's block ends at `a `, so to it `hooks` is body text. boost
+    # reads its own block too, and either one counting is enough.
+    "---\nname: x\ndescription: a --- b\nhooks: {Stop: [x]}\n---\nBody.\n",
+])
+def test_detected_reads_the_frontmatter_claude_code_reads(text):
+    assert _detected(text) == {"shell"}
+
+
+@pytest.mark.parametrize("text", [
+    "---\n{}\n---\nBody.\n",                  # an empty flow mapping
+    "---\n{ } # none\n---\nBody.\n",
+    "---\n[a, b]\n---\nBody.\n",              # a list has no `hooks` key
+    "---\nname: x\n---\n{hooks: {Stop: [x]}}\n",   # in the body, not run
+    "Body.\n---\nhooks: {Stop: [x]}\n---\n",  # not at the top
+])
+def test_detected_ignores_frontmatter_claude_code_does_not_read(text):
+    assert _detected(text) == set()
+
+
+@pytest.mark.parametrize("text", [
+    # A fence line inside the frontmatter is not Markdown: it opened a fence
+    # that never closed and hid the command in the body.
+    "---\nname: x\ndescription: |\n  ```\n---\n\n!`pwd`\n",
+    "\ufeff---\nname: x\nnotes: |\n  ~~~\n---\n!`pwd`\n",
+    # Claude Code's block ends at `a---`, so the fence below closes before
+    # the command; boost's ends a line later and saw `---` open nothing.
+    "---\nname: x\ndescription: a---\n```\n---\n```\n!`pwd`\n",
+    # JS's \s has U+FEFF, so Claude Code reads a block here.
+    "---\ufeff\n```\n---\n!`pwd`\n",
+])
+def test_detect_honours_fences_only_in_what_claude_code_reads_as_body(text):
+    assert caps.detect(text) == {"shell"}
+
+
+@pytest.mark.parametrize("text", [
+    "---\nname: x\n---\n```\n!`pwd`\n```\n",  # a fence in the body still holds
+    "---\x1c\n```\n---\n!`pwd`\n",            # \x1c is no JS \s: no block
+])
+def test_detect_still_honours_a_fence_in_the_body(text):
+    assert "shell" not in caps.detect(text)
+
+
 def test_detected_unions_text_tells_and_frontmatter():
     meta = frontmatter.parse_block(HOOKS_BLOCK)
     assert caps.detected(meta, "Body.") == {"shell"}

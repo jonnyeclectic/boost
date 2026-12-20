@@ -25,8 +25,9 @@ Two signals, deliberately kept separate:
 What Claude Code runs was read off its 2.1.337 bundle, so the next person can
 re-check it against a newer release: ``OLe`` collects a skill's commands,
 matching ``VFr`` (the inline !`cmd`) on the text after ``rmt`` blanks plain
-code spans, and ``KFr`` (a ```` ```! ```` block, not read here); the
-frontmatter is parsed by ``Bun.YAML.parse``. See :data:`_INLINE_COMMAND` and
+code spans, and ``KFr`` (a ```` ```! ```` block, not read here). ``efs``
+cuts the frontmatter at the first ``---`` anywhere, and ``Bun.YAML.parse``
+reads it. See :data:`_INLINE_COMMAND` and
 :func:`detect_meta` for where boost reads more than that, and why.
 
 The vocabulary is intentionally tiny and coarse. Three buckets a user actually
@@ -37,7 +38,7 @@ from __future__ import annotations
 
 import re
 
-from . import imperative
+from . import frontmatter, imperative
 
 NETWORK = "network"
 SHELL = "shell"
@@ -89,14 +90,28 @@ _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
 # all of that but U+FEFF, which is added here. `rmt` only ever removes a match,
 # so skipping it reads more, never less. `(` and `:` are boost's own
 # additions, and also only read more. `^` is the start of the text: every
-# later line start follows a line break, which `\s` already matches.
-_INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s\ufeff(:]))!`[^`]+`")
+# later line start follows a line break, which `\s` already matches. The
+# command is a lookahead, so a match is the `!` alone: one read from inside
+# a fence, which can run lines on to the next backtick, cannot swallow a
+# command after the fence.
+_INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s\ufeff(:]))!(?=`[^`]+`)")
 
 # A Markdown line and its ending. CommonMark ends a line only at \n, \r\n or
 # \r. Python's splitlines also breaks at U+2028, \x85, \x1c and others, which
 # would let a run of backticks after one of them open a fence that no
 # Markdown reader sees.
 _MD_LINE = re.compile(r"([^\r\n]*)(?:\r\n|\r|\n|\Z)")
+
+# JS's `\s`, exactly: the two languages disagree on U+FEFF (JS only) and on
+# \x1c-\x1f and \x85 (Python only), and Claude Code's regexes are JS.
+_JS_SPACE = (r"[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f"
+             r"\u205f\u3000\ufeff]")
+
+# Claude Code's frontmatter, as `efs` (2.1.337) cuts it after dropping a BOM:
+# the opening `---`, then everything up to the first `---` anywhere, not only
+# on a line of its own. Where boost's reader closes the block can differ.
+_HOST_FRONTMATTER = re.compile(
+    r"---%s*\n([\s\S]*?)---%s*\n?" % (_JS_SPACE, _JS_SPACE))
 
 
 def declared(meta: dict) -> set[str]:
@@ -160,27 +175,31 @@ def _runs_inline_command(text: str) -> bool:
     is not counted. The match runs over the whole text, as Claude Code's
     does, and is judged by where its ``!`` sits.
     """
-    fenced = _fenced_spans(text)
+    fenced = _fenced_spans(text, _host_split(text)[1])
     return any(not any(start <= at < end for start, end in fenced)
                for at in _inline_commands(text))
 
 
 def _inline_commands(text: str):
-    """The offset of each ``!`` in ``text`` that starts an inline command.
+    """The offset of each ``!`` in ``text`` that starts an inline command."""
+    return (m.start() for m in _INLINE_COMMAND.finditer(text))
 
-    Each search starts one past the last match's ``!``, not past its end. A
-    match is up to the next backtick, which can be lines away, and a match
-    later dropped as fenced must not swallow a command after the fence.
+
+def _host_split(text: str) -> tuple[str, int]:
+    """Claude Code's frontmatter block in ``text``, and where its body starts.
+
+    ``("", 0)`` when it reads no frontmatter. A leading BOM is dropped first,
+    as Claude Code's ``EC`` does.
     """
-    pos = 0
-    while m := _INLINE_COMMAND.search(text, pos):
-        yield m.start()
-        pos = m.start() + 1
+    m = _HOST_FRONTMATTER.match(text, 1 if text.startswith("\ufeff") else 0)
+    return (m.group(1), m.end()) if m else ("", 0)
 
 
-def _fenced_spans(text: str) -> list[tuple[int, int]]:
+def _fenced_spans(text: str, body: int = 0) -> list[tuple[int, int]]:
     """The ``(start, end)`` offsets of each fenced block's inside.
 
+    Fences are read from offset ``body`` on: a fence line in the frontmatter
+    is YAML text, and read as Markdown it opened a fence that never closed.
     Only the lines between the fences count; the fence lines themselves
     are not code. A block closes on a run of its own character at least as
     long as the one that opened it, with nothing after it. An unclosed block
@@ -189,7 +208,7 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     """
     spans: list[tuple[int, int]] = []
     fence, start = "", 0
-    for m in _MD_LINE.finditer(text):
+    for m in _MD_LINE.finditer(text, body):
         f = imperative.FENCE_RE.match(m.group(1))
         if not fence:
             if f and not (f.group(1)[0] == "`" and "`" in f.group(2)):
@@ -282,9 +301,33 @@ def detect_meta(meta: dict) -> set[str]:
     return set()
 
 
+def _flow_root(block: str) -> bool:
+    """Whether a frontmatter ``block`` is one flow mapping holding something.
+
+    With its ``{`` on a line of its own, the reader drops that line and folds
+    a ``hooks`` key inside into another key's value, so :func:`detect_meta`
+    never sees it. Such a block counts whatever it holds.
+    """
+    lines = [line for line in block.splitlines()
+             if not line.lstrip().startswith("#")]
+    head = _KEY_PROPERTIES.sub("", " ".join(lines).strip())
+    return head.startswith("{") and not _EMPTY_TEXT.fullmatch(head)
+
+
 def detected(meta: dict, text: str) -> set[str]:
-    """What a skill shows evidence of, in its text or its frontmatter."""
-    return detect(text) | detect_meta(meta)
+    """What a skill shows evidence of, in its text or its frontmatter.
+
+    ``meta`` is boost's reading of the frontmatter. When ``text`` still holds
+    its frontmatter, the block Claude Code reads there (:func:`_host_split`)
+    is read too, since the two can end in different places: either counting
+    is enough.
+    """
+    block = _host_split(text)[0]
+    found = detect(text) | detect_meta(meta)
+    found |= detect_meta(frontmatter.parse_block(block))
+    if _flow_root(block):
+        found.add(SHELL)
+    return found
 
 
 def effective(meta: dict, text: str) -> set[str]:

@@ -269,6 +269,21 @@ def test_a_workflow_with_an_inline_command_over_two_lines_is_refused(
     assert "wfmulti" not in lockfile.installed_workflows()
 
 
+def test_a_fence_line_in_the_frontmatter_does_not_hide_a_command(
+        boost, fixture_tap_src, tmp_path, deny):
+    # The ``` inside the block scalar is YAML text. Read as Markdown, it
+    # opened a fence that never closed and hid the command in the body.
+    tap = _tap_with(fixture_tap_src, tmp_path, "fencefm",
+                    frontmatter_extra="notes: |\n  ```\n",
+                    body="Status: !`git status`\n")
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "fencefm", expect=1)
+    assert ("policy blocks installing fencefm: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "fencefm" not in lockfile.installed()
+
+
 def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
                                                    tmp_path):
     tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
