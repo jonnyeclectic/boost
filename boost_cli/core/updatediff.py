@@ -271,6 +271,83 @@ def _hooks_reason(old: dict, new: dict) -> str | None:
     return "%s hooks: %s" % (verb, _named(events)) if events else "%s hooks" % verb
 
 
+#: Claude Code's skill loader (2.1.337, ``bqi``) loads a skill with no hooks
+#: and no allowed-tools when a hook sits where it should not: one of these
+#: events as a top-level key (``E$i``), a hook nested in a top-level key it
+#: scans (``hye``/``Gwt``, three levels down), or a ``hooks`` block it
+#: refuses (``ZEe`` and the hooks schema).
+_GUARD_EVENTS = frozenset({"PreToolUse", "PermissionRequest",
+                           "PreSkillShellCommand"})
+_GUARD_UNSCANNED = frozenset({"metadata", "mcpServers", "lspServers"})
+
+
+def _events_at_top(value) -> bool:
+    """``E$i``: a guard event key holding something."""
+    return isinstance(value, dict) and any(
+        k in _GUARD_EVENTS and v is not None and v != []
+        for k, v in value.items())
+
+
+def _matcher_like(value) -> bool:
+    """``BYe``, leaving out its exemption for keys named after events (so it
+    trips at least as often as the host's)."""
+    if not isinstance(value, dict):
+        return False
+    hooks = value.get("hooks")
+    if isinstance(hooks, list):
+        return bool(hooks)
+    return isinstance(hooks, dict) and (
+        "matcher" in value or isinstance(hooks.get("type"), str))
+
+
+def _holds_hook(value, depth: int = 3) -> bool:
+    """``Gwt`` with every matcher counted: a hook within ``depth`` levels.
+
+    Counting every matcher makes its hook-entry exemption moot: the
+    mapping whose ``hooks`` list holds the entry already counts.
+    """
+    if _events_at_top(value) or _matcher_like(value):
+        return True
+    if depth == 0:
+        return False
+    if isinstance(value, list):
+        return any(_holds_hook(v, depth - 1) for v in value)
+    return isinstance(value, dict) and any(
+        k not in _GUARD_UNSCANNED and _holds_hook(v, depth - 1)
+        for k, v in value.items())
+
+
+def _guarded_by(meta: dict) -> dict:
+    """The top-level values that may trip the loader's guard.
+
+    Exact for the keys outside ``hooks`` (``hye``, with every matcher
+    counted); any non-null ``hooks`` block counts, since porting the hooks
+    schema to say when it is refused is not worth what it would certify.
+    """
+    return {k: v for k, v in meta.items() if v is not None and (
+        (k == "hooks" and v != []) or (k in _GUARD_EVENTS and v != [])
+        or (k != "hooks" and k not in _GUARD_UNSCANNED and _holds_hook(v)))}
+
+
+def _guard_reason(old: dict, new: dict, hooks_asked: bool) -> str | None:
+    """A change that may lift the loader's guard off hooks and allowed-tools.
+
+    Asked only when the old version may have tripped it, what the guard
+    reads changes (an order change does not count), and the new version
+    has allowed-tools to turn on, or hooks the hooks reason did not already
+    ask about: a removal is no gain to :func:`_hooks_reason`, but taking out
+    the entry the loader refused re-enables everything it held off.
+    """
+    was, now = _guarded_by(old), _guarded_by(new)
+    if not was or not (_gains(was, now) or _gains(now, was)):
+        return None
+    if not (hostview.tool_list(new.get("allowed-tools"))
+            or (new.get("hooks") and not hooks_asked)):
+        return None
+    return ("may turn hooks and allowed-tools back on: Claude Code may have "
+            "loaded the old version with neither")
+
+
 def _shell_reason(old: dict, new: dict) -> str | None:
     """``adds|changes shell[: VALUE]`` when the setting gains anything.
 
@@ -493,9 +570,11 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     if old is None or new is None:
         return [r for r in (unread, *_mcp_reasons([mine], old_sidecar,
                                                   new_sidecar)) if r]
+    hooks = _hooks_reason(old, new)
     reasons = [
         unread,
-        _hooks_reason(old, new),
+        hooks,
+        _guard_reason(old, new, hooks is not None),
         _shell_reason(old, new),
         *_mcp_reasons([mine, (old, new)], old_sidecar, new_sidecar,
                       (old, new) if agent else None),

@@ -280,3 +280,101 @@ class TestFromDisk:
         assert self._surface(tmp_path, old, new) == [
             _unread("allowed-tools: Bash #\x85allowed-tools: Read")]
 
+
+GUARD = ("may turn hooks and allowed-tools back on: Claude Code may have "
+         "loaded the old version with neither")
+
+
+class TestLoaderGuard:
+    """Claude Code's skill loader (``bqi``) drops a skill's hooks *and* its
+    allowed-tools when a hook sits where it should not: a ``PreToolUse``,
+    ``PermissionRequest`` or ``PreSkillShellCommand`` key at the top level,
+    one nested in any other key but ``metadata``/``mcpServers``/
+    ``lspServers``, or a ``hooks`` block it refuses. Undo that and the
+    unchanged ``allowed-tools`` line starts to count. Not in the fuzz's
+    oracle (it reads ``oWe`` directly), so pinned here from the bundle.
+    """
+
+    def test_dropping_a_top_level_event_key(self):
+        # host: allowed (Bash) -- E$i trips the guard on the old side.
+        old = SK % "allowed-tools: Bash\nPreToolUse: [x]\n"
+        assert _surface(old, SK % "allowed-tools: Bash\n") == [GUARD]
+
+    def test_dropping_a_hook_nested_in_another_key(self):
+        old = SK % ("allowed-tools: Bash\nextra:\n  PreToolUse:\n"
+                    "    - matcher: x\n")
+        assert _surface(old, SK % "allowed-tools: Bash\n") == [GUARD]
+
+    def test_removing_part_of_a_hooks_block(self):
+        # A removal is never a gain for the hooks reason, but an invalid
+        # entry may have been what kept the rest off.
+        old = SK % ("allowed-tools: Read\nhooks:\n  Stop:\n    - hooks:\n"
+                    "        - type: command\n          command: x\n  Bogus: 5\n")
+        new = SK % ("allowed-tools: Read\nhooks:\n  Stop:\n    - hooks:\n"
+                    "        - type: command\n          command: x\n")
+        assert _surface(old, new) == [GUARD]
+
+    # ── what is not a reason ──
+
+    def test_metadata_is_not_scanned(self):
+        old = SK % "allowed-tools: Bash\nmetadata:\n  PreToolUse: [x]\n"
+        assert _surface(old, SK % "allowed-tools: Bash\n") == []
+
+    def test_a_list_of_scalars_holds_no_hook(self):
+        old = SK % "allowed-tools: Bash\ntags: [a, b]\n"
+        assert _surface(old, SK % "allowed-tools: Bash\ntags: [a]\n") == []
+
+    def test_nothing_to_turn_back_on(self):
+        old = SK % "PreToolUse: [x]\n"
+        assert _surface(old, SK % "") == []
+
+    def test_an_unchanged_guard(self):
+        same = SK % "allowed-tools: Bash\nPreToolUse: [x]\n"
+        assert _surface(same, same.replace("body", "more")) == []
+
+
+class TestGuardReaders:
+    """The ports of ``E$i``, ``BYe`` and ``Gwt`` the guard reason rests on."""
+
+    @pytest.mark.parametrize("value, out", [
+        ({"PreToolUse": 1}, True), ({"PermissionRequest": "x"}, True),
+        ({"PreSkillShellCommand": [1]}, True), ({"PreToolUse": None}, False),
+        ({"PreToolUse": []}, False), ({"Stop": 1}, False), (["PreToolUse"], False),
+    ])
+    def test_events_at_top(self, value, out):
+        assert ud._events_at_top(value) is out
+
+    @pytest.mark.parametrize("value, out", [
+        ({"hooks": [1]}, True), ({"hooks": []}, False),
+        ({"matcher": "x", "hooks": {}}, True), ({"hooks": {"type": "command"}}, True),
+        ({"hooks": {"type": 1}}, False), ({"hooks": {"x": 1}}, False),
+        ({"hooks": "x", "matcher": "y"}, False), ("hooks", False),
+    ])
+    def test_matcher_like(self, value, out):
+        assert ud._matcher_like(value) is out
+
+    def test_a_hook_three_levels_down_counts(self):
+        assert ud._holds_hook([[[{"PreToolUse": 1}]]]) is True
+        assert ud._holds_hook({"a": {"b": {"c": {"PreToolUse": 1}}}}) is True
+
+    def test_a_fourth_level_does_not(self):
+        assert ud._holds_hook([[[[{"PreToolUse": 1}]]]]) is False
+        assert ud._holds_hook({"a": {"b": {"c": {"d": {"PreToolUse": 1}}}}}) is False
+
+    def test_unscanned_keys_are_skipped_at_every_level(self):
+        assert ud._holds_hook({"metadata": {"PreToolUse": 1}}) is False
+        assert ud._holds_hook({"other": {"PreToolUse": 1}}) is True
+        assert ud._holds_hook({"a": {"metadata": {"x": {"hooks": [1]}}}}) is False
+        assert ud._holds_hook({"a": {"mcpServers": {"hooks": [1]}}}) is False
+
+    def test_scalars_hold_no_hook(self):
+        assert ud._holds_hook("PreToolUse") is False
+        assert ud._holds_hook([1, "a", None]) is False
+
+    def test_guarded_by(self):
+        meta = {"hooks": {"Stop": []}, "PreToolUse": [1], "PermissionRequest": [],
+                "metadata": {"PreToolUse": 1}, "x": {"hooks": [1]}, "y": {"a": 1},
+                "z": None, "name": "n"}
+        assert ud._guarded_by(meta) == {"hooks": {"Stop": []}, "PreToolUse": [1],
+                                        "x": {"hooks": [1]}}
+        assert ud._guarded_by({"hooks": []}) == {}

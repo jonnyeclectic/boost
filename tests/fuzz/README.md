@@ -108,6 +108,12 @@ is not in `make check`. It exits 1 on either bar:
 | `plain_but_different` | `hostview.plain_block` accepts a side the host reads otherwise | **0** |
 | `fail_closed` | boost asks, the host grants nothing | reported |
 
+The oracle reads `allowed-tools` and `hooks` through `oWe` and the parsed
+block, not through the skill loader's guard (`bqi`), which loads a skill with
+neither when a hook sits where it should not; porting the hooks schema it
+checks is out of reach here. The gate asks whenever that guard may lift
+(`_guard_reason`), and `TestLoaderGuard` pins the cases from the bundle's code.
+
 Each mismatch class it has found is a case in
 `tests/unit/test_updatediff_hostview.py`, with the host's verdict recorded, so
 the normal suite holds the line without Bun; `test_diff_update_gate_fuzz.py`

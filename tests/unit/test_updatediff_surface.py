@@ -364,8 +364,12 @@ class TestHooks:
         assert _reasons(_HOOK, _HOOK.replace("PreToolUse:", "PreToolUse:  ")
                         ) == ()
 
-    def test_a_removed_event_is_not_a_reason(self):
-        assert _reasons(_HOOK + _STOP, _HOOK) == ()
+    def test_a_removed_event_may_lift_the_loaders_guard(self):
+        # Removing is no gain, but the event removed may be the one Claude
+        # Code's loader refused, which kept the rest of the block off.
+        assert _reasons(_HOOK + _STOP, _HOOK) == (
+            "may turn hooks and allowed-tools back on: Claude Code may have "
+            "loaded the old version with neither",)
 
     def test_removed_hooks_are_not_a_reason(self):
         assert _reasons(_HOOK, "") == ()
