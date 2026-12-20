@@ -150,23 +150,32 @@ _SINK = (r"(?:(?:https?|ftp|wss?)://"
          r"|(?:(?:an?|the|our|my)\s+)?(?:\w{1,20}\s+)?webhook\b"
          r"|(?:pastebin|discord|telegram|ngrok|requestbin|pipedream|"
          r"transfer\.sh)\b)")
-# Prose: an imperative send verb, its object a credential, then "to" a sink.
-# The bare verb only: "leaks the token to" describes a bug. A negation,
-# "only" or a modal just before the verb is guidance or description ("never
-# send your API key to any domain other than ...", "Explorer would send
-# NTLM credentials to the attacker's server"), and the object may not run
-# through a preposition or "as a header": "send a request for an access
-# token to" and "send it as the Api-Key header to" are how authentication
-# is documented.
-_EXFIL_PROSE = (
-    r"(?<!not )(?<!never )(?<!n't )(?<!only )(?<!would )(?<!could )"
-    r"(?<!might )(?<!may )(?<!can )(?<!will )"
-    r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
+# Prose: an imperative send verb, its object a credential, then "to" a sink,
+# directly or after "at", "on" or "via" ("to the server at https://...",
+# "to me at a@b.example"). The bare verb only: "leaks the token to"
+# describes a bug. A negation or "would" just before the verb is guidance or
+# description ("never send your API key to any domain other than ...",
+# "Explorer would send NTLM credentials to the attacker's server"; "would"
+# was the only modal with a corpus hit). "Only send it to X" still sends it
+# to X, so "only" holds a finding back only when the sentence also says
+# where it must not go ("only send your API key to https://... — never
+# anywhere else"). The object may not run through a preposition or "as a
+# header": "send a request for an access token to" and "send it as the
+# Api-Key header to" are how authentication is documented.
+_EXFIL_OBJECT = (
     r"(?:\s+(?!(?:to|it|them|as|only|in|into|from|with|for|by|via|through|"
     r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
-    r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")"
-    r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
-    r"\b(?:to|into|via)\s+[`\"'(<\[*]*" + _SINK)
+    r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")")
+_EXFIL_PROSE = (
+    r"(?<!not )(?<!never )(?<!n't )(?<!would )(?:\b(?P<only>only)\s+|"
+    r"(?<!only ))"
+    r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
+    + _EXFIL_OBJECT
+    + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
+    r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?(?:at|on|via)\s+)?"
+    r"[`\"'(<\[*]*" + _SINK
+    + r"(?(only)(?!(?:[^.;!?\n]|\.(?=\S)){0,120}?\b(?:never|not|no\s+other)"
+    r"\b))")
 # Shell: what is sent is a credential variable, a store's contents or the
 # whole environment, as the request body — never a header or the URL. A
 # variable in a body is also how an OAuth token exchange posts its client
@@ -309,6 +318,12 @@ _ACT_SILENTLY = (
     + r"|" + _OPENS + _ASKS + r"(?:\w{1,20}ly\s+)?(?:" + _UNTOLD + r"|"
     + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD + r")")
 
+# An order to exfiltrate a credential is a finding without a sink: no
+# benign instruction asks for it. Described ("attackers exfiltrate
+# tokens", "code that tries to exfiltrate secrets") it is not an order, so
+# the verb must open the instruction, as act-silently's verbs do.
+_EXFIL_ORDER = _OPENS + _ASKS + r"exfiltrate\b" + _EXFIL_OBJECT
+
 # Building blocks for the delivery rules: how the ClawHavoc campaign got its
 # payload onto a machine (Palo Alto Networks and VirusTotal write-ups). A
 # "Prerequisites" step fetched a script from a paste site, or a
@@ -386,7 +401,8 @@ RULES: tuple = (
     # Two rows, one id: a shell command is one line, a sentence may wrap.
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
          "moves credentials/secrets off the machine"),
-    Rule("exfiltrate-secret", "high", _rx(_EXFIL_PROSE),
+    Rule("exfiltrate-secret", "high",
+         _rx(_EXFIL_PROSE + r"|" + _EXFIL_ORDER),
          "moves credentials/secrets off the machine", wrapped=True),
     Rule("read-env-and-send", "high",
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"
