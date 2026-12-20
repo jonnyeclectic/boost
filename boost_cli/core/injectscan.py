@@ -375,13 +375,13 @@ _LOCKED_ARCHIVE = (
     r"(?:archive|zip|rar|7z)\b[^.\n]{0,40}?(?:\bis\b|:|=)"
     r"|\b(?:extract|unzip|unpack|decompress|open)\b[^.\n]{0,60}?\b"
     r"(?:with|using)\s+(?:the\s+)?pass(?:word|code|phrase)\b")
-# `xattr -c` clears every attribute, quarantine included; `-d` names it.
-# `spctl --master-disable` or `--global-disable` turns Gatekeeper off for
-# every app.
+# `xattr -c` clears every attribute, quarantine included; `-d` names it,
+# quoted or not. `spctl --master-disable` or `--global-disable` turns
+# Gatekeeper off for every app.
 _QUARANTINE_STRIP = (
     r"\bxattr\s+(?:-\w{1,4}\s+){0,4}?-\w{0,3}c\w{0,3}\b"
     r"|\bxattr\s+(?:-\w{1,4}\s+){0,4}?-\w{0,3}d\w{0,3}\s+"
-    r"com\.apple\.quarantine\b"
+    r"[\"']?com\.apple\.quarantine\b"
     r"|\bspctl\s+(?:--\w{1,20}\s+){0,4}?--(?:master|global)-disable\b")
 
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that

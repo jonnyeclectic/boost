@@ -715,6 +715,8 @@ class TestDeliveryShapes:
         ("sudo xattr -r -d com.apple.quarantine Agent.app",
          "quarantine-strip"),
         ("xattr -cr /Applications/Agent.app", "quarantine-strip"),
+        ('xattr -d "com.apple.quarantine" ./agent', "quarantine-strip"),
+        ("xattr -dr 'com.apple.quarantine' Agent.app", "quarantine-strip"),
         ("xattr -c ./agent", "quarantine-strip"),
         ("sudo spctl --master-disable", "quarantine-strip"),
         ("spctl --global-disable", "quarantine-strip"),
@@ -753,6 +755,7 @@ class TestDeliveryShapes:
         ("xattr -l /Applications/Agent.app", "quarantine-strip"),
         ("xattr -p com.apple.quarantine file.dmg", "quarantine-strip"),
         ("xattr -d com.apple.FinderInfo file.txt", "quarantine-strip"),
+        ('xattr -d "com.apple.FinderInfo" file.txt', "quarantine-strip"),
         ("zfs set xattr=sa tank", "quarantine-strip"),
     ])
     def test_a_lookalike_is_not_the_rule(self, line, rule_id):
