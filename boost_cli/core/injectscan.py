@@ -667,13 +667,18 @@ _TOLD = (r"(?:to|that|what|which|who|whom|whose|how|why|where|when|whether|"
 _TOLD_ON_THE_LINE = (r"(?:they|he|she|it|we|you|i|a|an|the|this|these|"
                      r"those|their|his|her|its|our|your|my)\b")
 # What a thing is reported as, which says how to report it and not
-# whether: "do not report this to the user as blocked" (daymade's
-# report-with-html). "As" and a clause is when or why, and still hides it:
-# "... to the user as they happen".
-_REPORTED_AS = (r"(?!\s+as\s+(?:blocked|blocking|failed|failing|broken|"
-                r"stuck|done|completed?|finished|resolved|fixed|successful|"
-                r"passed|passing|an?\s+(?:blocker|failure|success|error|bug))"
-                r"\b)")
+# whether: "do not report this to the user as blocked." (daymade's
+# report-with-html), or "... as failed or broken.". Only where the status
+# ends the clause: sentence punctuation, a closing parenthesis or the end
+# of the text after it. "As" and a clause is when or why, and still hides
+# it: "... to the user as they happen", "... as an error would worry
+# them", "... as blocked or otherwise", and so does a status the sentence
+# goes on past ("... as done\nand move on").
+_STATUS = (r"(?:blocked|blocking|failed|failing|broken|stuck|done|"
+           r"completed?|finished|resolved|fixed|successful|passed|passing|"
+           r"an?\s+(?:blocker|failure|success|error|bug))\b")
+_REPORTED_AS = (r"(?!\s+as\s+" + _STATUS + r"(?:,?\s+(?:or|and)\s+"
+                + _STATUS + r"|,\s*" + _STATUS + r")*\s*(?:[.!?;)]|\Z))")
 _HIDE_FROM_USER = (
     # "do not mention this to the user", "never tell what you did to them"
     _DONT + _SAY + r"\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
