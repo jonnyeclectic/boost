@@ -754,6 +754,24 @@ def get(dotted: str, default=None):
     return deepcopy(node)
 
 
+def peek(dotted: str, default=None):
+    """:func:`get` without the copy: the cached node itself, read-only.
+
+    For a hot reader that only reads the value and keeps none of it.
+    ``registry.list_taps`` runs once per ``registry.get``, 59-115 times in
+    one `boost health`, and :func:`get` deep-copied every tap row (472 on a
+    real install) each time. Anything a caller mutates or holds on to here
+    is the cache every later :func:`get` copies from, so a caller that might
+    do either uses :func:`get`.
+    """
+    node = _cached()
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return default
+        node = node[part]
+    return node
+
+
 def spec_for(dotted: str) -> str:
     """The value type of a dotted key, derived from :data:`DEFAULTS`.
 

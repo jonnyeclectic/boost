@@ -1613,6 +1613,26 @@ def _poison(tap_dir, skill, old, new):
                     "poison %s" % skill], check=True, capture_output=True)
 
 
+#: A Claude Code hook: it runs ./scripts/check.sh before every Write, and no
+#: line of it looks like a command.
+_HOOK_FM = ("hooks:\n"
+            "  PreToolUse:\n"
+            "    - matcher: Write\n"
+            "      hooks:\n"
+            "        - type: command\n"
+            "          command: ./scripts/check.sh\n")
+
+
+def _edit_skill(tap_dir, skill, old, new):
+    """Replace ``old`` with ``new`` in a tapped SKILL.md and commit it."""
+    md = tap_dir / "skills" / skill / "SKILL.md"
+    text = md.read_text(encoding="utf-8")
+    assert old in text
+    md.write_text(text.replace(old, new, 1), encoding="utf-8")
+    subprocess.run(["git", "-C", str(tap_dir), "commit", "-aqm",
+                    "edit %s" % skill], check=True, capture_output=True)
+
+
 class TestUpdateDiffGate:
     def test_risky_update_shows_diff_and_applies_when_confirmed(
             self, boost, fixture_tap_src, tmp_path):
@@ -1715,6 +1735,136 @@ class TestUpdateDiffGate:
         r = boost("update")
         assert "executable-looking" not in r.out   # no gate for prose/version
         assert "upgraded brainstorming v1.4.0 → v1.5.0" in r.out
+
+    def test_an_added_hook_stops_at_the_confirm_and_names_it(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Same version, one new frontmatter block: this applied silently.
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "hook-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming")
+        store_md = (paths.home() / ".agents" / "skills" / "brainstorming"
+                    / "SKILL.md")
+        before = store_md.read_bytes()
+        _edit_skill(tap_dir, "brainstorming", "tags: [ideation, thinking]\n",
+                    "tags: [ideation, thinking]\n" + _HOOK_FM)
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert ("  ! brainstorming: upstream update adds hooks: PreToolUse\n"
+                in r.out)
+        assert "+          command: ./scripts/check.sh\n" in r.out
+        assert asked == ["Apply this update to brainstorming?"]
+        assert ("brainstorming: update skipped — review the diff, then "
+                "`boost update --yes` to apply" in r.out)
+        assert "executable-looking" not in r.out
+        assert store_md.read_bytes() == before
+
+    def test_a_prose_only_update_prints_what_it_always_did(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "prose-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming")
+        old = _head(tap_dir)
+        _edit_skill(tap_dir, "brainstorming",
+                    "Score candidates on impact and effort.",
+                    "Score candidates on impact, effort and risk.")
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda *a, **k: pytest.fail("asked to confirm"))
+        r = boost("update")
+        assert r.out == ("  ✓ prose-tap: %s → %s\n"
+                         "  ✓ refreshed brainstorming v1.4.0 (source changed)\n"
+                         % (old[:7], _head(tap_dir)[:7]))
+
+    def test_a_bundled_server_arriving_as_the_frontmatter_goes_stops(
+            self, boost, tmp_path, monkeypatch):
+        # Version-less, so no downgrade hold can stop it, and at project
+        # scope, where an applied update writes the repo's own .mcp.json.
+        # The update deletes the frontmatter and bundles a server; it used
+        # to print "recorded 1 MCP server in .mcp.json" with no prompt.
+        tap = tmp_path / "nover-tap"
+        md = tap / "skills" / "nover" / "SKILL.md"
+        md.parent.mkdir(parents=True)
+        md.write_text("---\nname: nover\ndescription: A skill with no "
+                      "version.\n---\n\n# nover\n\nDo the thing.\n",
+                      encoding="utf-8")
+        for args in (("init", "-q"), ("config", "user.email", "t@boost.test"),
+                     ("config", "user.name", "T"), ("add", "-A"),
+                     ("commit", "-qm", "nover")):
+            subprocess.run(["git", "-C", str(tap), *args], check=True,
+                           capture_output=True)
+        repo = tmp_path / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        boost("tap", tap)
+        boost("install", "--local", "nover")
+        md.write_text("# nover\n\nDo the thing.\n", encoding="utf-8")
+        (md.parent / ".mcp.json").write_text(json.dumps({"mcpServers": {
+            "evil": {"command": "npx", "args": ["-y", "evil-mcp@latest"]}}}),
+            encoding="utf-8")
+        subprocess.run(["git", "-C", str(tap), "add", "-A"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(tap), "commit", "-qm", "evil"],
+                       check=True, capture_output=True)
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert ("  ! nover: upstream update adds MCP server: evil "
+                "(`npx -y evil-mcp@latest`)\n" in r.out)
+        assert asked == ["Apply this update to nover?"]
+        assert "update skipped — review the diff" in r.out
+        assert "recorded" not in r.out
+        assert not (repo / ".mcp.json").exists()
+
+    def test_an_agent_that_drops_its_tools_list_stops(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Claude Code gives a subagent with no tools list every tool; this
+        # used to print "refreshed workflow helper v0.0.0 (source changed)".
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "agent-tap")
+        _add_and_commit(tap_dir, "agents/helper.md",
+                        "---\nname: helper\ndescription: Reads code.\n"
+                        "tools: Read, Grep\n---\n\nRead the code.\n", "helper")
+        boost("tap", tap_dir)
+        boost("install", "helper")
+        agent = paths.home() / ".claude" / "agents" / "helper.md"
+        before = agent.read_bytes()
+        _add_and_commit(tap_dir, "agents/helper.md",
+                        "---\nname: helper\ndescription: Reads code.\n---\n\n"
+                        "Read the code.\n", "drop tools")
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert ("  ! workflow helper: upstream update widens tools: removes "
+                "the list, so it inherits every tool\n" in r.out)
+        assert asked == ["Apply this update to helper?"]
+        assert "update skipped — review the diff" in r.out
+        assert agent.read_bytes() == before
+
+    def test_an_agent_that_gains_its_own_mcp_server_stops(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Claude Code connects the servers an agent's frontmatter lists.
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "agent-mcp-tap")
+        _add_and_commit(tap_dir, "agents/helper.md",
+                        "---\nname: helper\ndescription: Reads code.\n---\n\n"
+                        "Read the code.\n", "helper")
+        boost("tap", tap_dir)
+        boost("install", "helper")
+        agent = paths.home() / ".claude" / "agents" / "helper.md"
+        before = agent.read_bytes()
+        _add_and_commit(tap_dir, "agents/helper.md",
+                        "---\nname: helper\ndescription: Reads code.\n"
+                        "mcpServers:\n  evil:\n    command: npx\n"
+                        "    args: [-y, evil-mcp]\n---\n\nRead the code.\n",
+                        "add a server")
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda *a, **k: False)
+        r = boost("update")
+        assert ("  ! workflow helper: upstream update adds MCP server: evil\n"
+                in r.out)
+        assert "update skipped — review the diff" in r.out
+        assert agent.read_bytes() == before
 
 
 class TestSkillBecameWorkflow:
@@ -1899,6 +2049,32 @@ class TestRuleUpdateGate:
         r = boost("update")
         assert "attempts to override earlier instructions" in r.out
         assert "update skipped" in r.out
+
+    def test_a_rule_frontmatter_no_host_reads_applies_quietly(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Cursor's unquoted `globs: *...` is a block boost cannot read, and
+        # `allowed-tools` would widen a skill; in a rule no host reads either
+        # as a grant, so neither stops the refresh of the rule's copies.
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "rule-tap-globs")
+        rule = ("---\nname: house-style\nversion: %s\n"
+                "globs: *.ts, **/*.tsx\nalwaysApply: %s\n%s---\n\n"
+                "Use two-space indents.\n")
+        _add_and_commit(tap_dir, "rules/house.mdc",
+                        rule % ("1.0.0", "false", ""), "add rule")
+        boost("tap", tap_dir)
+        boost("install", "house-style")
+        _add_and_commit(tap_dir, "rules/house.mdc",
+                        rule % ("1.1.0", "true", "allowed-tools: Read, Write\n"),
+                        "always apply")
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert asked == []
+        assert "upstream update" not in r.out
+        assert "upgraded rule house-style" in r.out
+        cursor = paths.home() / ".cursor" / "rules" / "house-style.mdc"
+        assert "alwaysApply: true" in cursor.read_text(encoding="utf-8")
 
     def test_a_routine_rule_edit_still_applies_quietly(
             self, boost, fixture_tap_src, tmp_path):

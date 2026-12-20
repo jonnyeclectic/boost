@@ -343,7 +343,11 @@ def list_taps() -> list[Tap]:
     # non-list scalar) would otherwise reach the comprehension and raise
     # TypeError. A malformed config should read as "no taps", never crash every
     # command that lists them.
-    taps = config.get("taps", []) or []
+    # `peek`, not `get`: read in place, never copied, because no Tap below
+    # holds a piece of a row. The merged view keeps a row only when its
+    # `name` and `url` are strings (config.tap_row_issue), and the other
+    # three fields are made a bool and two strings here.
+    taps = config.peek("taps", []) or []
     if not isinstance(taps, list):
         return []
     return [Tap(name=t["name"], url=t.get("url", ""),
