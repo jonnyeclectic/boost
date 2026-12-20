@@ -1583,13 +1583,14 @@ class TestRetireUserOnlyCopies:
 
     def test_a_dir_a_skill_took_is_never_touched(self, tap):
         _pre_fix(tap)
-        entry = lockfile.get_workflow("reviewer")
         lockfile.set_skill("reviewer", {"tap": "t"})
-        _store_copy().write_text("a skill's own text", encoding="utf-8")
-        store.retire_user_only_copies()
-        assert _store_copy().read_text(
-            encoding="utf-8") == "a skill's own text"
+        # The very text the workflow's row recorded: only ownership guards it.
+        assert store.retire_user_only_copies(dry=True) == []
+        assert store.retire_user_only_copies() == []
+        assert _store_copy().read_text(encoding="utf-8") == COPY
+        entry = lockfile.get_workflow("reviewer")
         assert store._copy_row(entry) is not None
+        assert "user_invoked_only" not in entry
 
     def test_sync_runs_it_and_its_preview_says_it(self, tap):
         _pre_fix(tap)

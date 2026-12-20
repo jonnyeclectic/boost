@@ -8103,13 +8103,16 @@ def retire_user_only_copies(dry: bool = False) -> list[str]:
     (:func:`_withhold`): an edited copy stays recorded, and is named. Its
     links go with a copy that goes.
 
-    Only a row from before :data:`USER_ONLY_FIELD` is asked, and its
-    installed text decides (:func:`_installed_raw`; a row whose text is gone
-    is left). A row with the field was written by an install that read the
-    key, so a copy it still records is one ``--as-skill`` forced or one
-    kept because it was edited. A copy the workflow does not own -- a skill
-    of that name took the dir -- is never touched. One line per workflow,
-    in the tense of ``dry``; the field is recorded on each row retired.
+    A row with :data:`USER_ONLY_FIELD` is not asked: an install that read
+    the key wrote it, so a copy it still records is one ``--as-skill``
+    forced or one kept because it was edited. Every other row with a copy
+    it owns and did not force is asked, and its installed text decides
+    (:func:`_installed_raw`; a row whose text is gone is left). That
+    includes every ordinary workflow's default copy, whose row never gets
+    the field, so each run reads one installed file per such workflow. A
+    copy the workflow does not own -- a skill of that name took the dir --
+    is never touched. One line per workflow, in the tense of ``dry``; the
+    field is recorded on each row retired.
     """
     from . import frontmatter, workflows
     lines = []

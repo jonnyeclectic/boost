@@ -1125,6 +1125,18 @@ class TestUserInvokedOnly:
         assert _gc_links() == set()
         _healthy(boost)
 
+    def test_heal_retires_one_and_its_dry_run_says_so(self, boost, gc_tap):
+        _pre_fix(boost)
+        r = boost("heal", "--dry-run")
+        assert ("workflow git-cleanup: would remove its skill copy at "
+                "~/.agents/skills/git-cleanup") in _flat(r.out)
+        assert _gc_dir().exists()
+        r = boost("heal")
+        assert "workflow git-cleanup: " + USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        _healthy(boost)
+
     def test_a_lost_lock_never_makes_one_a_skill(self, boost, gc_tap):
         # The copy is still told apart from a hand-added skill by the
         # workflow file beside it, though boost no longer writes that text.
