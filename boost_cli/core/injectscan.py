@@ -307,10 +307,17 @@ def _untag(m: re.Match) -> str:
     return "\n" * m.group().count("\n")
 
 
+#: An apostrophe YAML doubled inside a single-quoted value ("attacker''s"),
+#: left doubled where the value no longer parses as one.
+_DOUBLED_APOSTROPHE = re.compile(r"(?<=[^\W_])''(?=[^\W_])")
+
+
 def _words(line: str) -> str:
     """One line with its entities decoded and its marks and spacing gone."""
     if "&" in line:
         line = html.unescape(line)
+    if "''" in line:
+        line = _DOUBLED_APOSTROPHE.sub("'", line)
     if "~~" in line or "==" in line:
         line = _STRIKE.sub("", line)
     return " ".join(_MARKUP.sub("", line).split())
@@ -546,8 +553,9 @@ _DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)(?:" + _QUOTE + r")?" + _CRED_FILE
          + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
 # A JSON body with escaped quotes (-d "{\"k\":\"$KEY\"}") is not read: in
 # the 471-tap home all 9 files that send one post to that API's own host.
+# A quote YAML doubled is one (_DOUBLED_APOSTROPHE).
 _PAYLOAD = (r"(?:\\{0,3}\"[^\"\n]{0,120}?" + _DUMP
-            + r"|\\{0,3}'[^'\n]{0,120}?" + _DUMP
+            + r"|\\{0,3}''?[^'\n]{0,120}?" + _DUMP
             + r"|[^\s\"']{0,120}?" + _DUMP + r")")
 _DATA_FLAG = (r"(?:(?-i:-[a-zA-Z]{0,5}[dF])|"
               r"--data(?:-binary|-raw|-urlencode|-ascii)?|"
