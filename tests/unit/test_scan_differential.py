@@ -224,6 +224,20 @@ class TestTheGates:
             for r in DIFF.injectscan.RULES))
         assert _scans(texts) != before
 
+    def test_a_word_a_match_needs_left_out_is_caught(self, sample,
+                                                     monkeypatch):
+        texts = [text for _seed, _kind, text in sample]
+        before = _scans(texts)
+
+        def planted(rule):
+            return (rule._replace(words=(("secretly", "covertly",
+                                          "without"),))
+                    if rule.id == "act-silently" else rule)
+        for name in ("RULES", "_PROSE"):
+            monkeypatch.setattr(DIFF.injectscan, name, tuple(
+                map(planted, getattr(DIFF.injectscan, name))))
+        assert _scans(texts) != before
+
 
 class TestSeeds:
     def test_every_must_fire_test_is_in_the_scanner_tests(self):

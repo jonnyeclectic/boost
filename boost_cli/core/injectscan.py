@@ -17,6 +17,7 @@ the worst first.
 from __future__ import annotations
 
 import bisect
+import functools
 import html
 import itertools
 import re
@@ -48,9 +49,11 @@ class Rule(NamedTuple):
     (_plain): the row that reads where a credential is sent. ``words``, when
     set, is a gate in plain words and a necessary condition as ``gate`` is:
     groups of lower-case words, every match holding a word of each group,
-    case aside. They are found with ``str.find`` once per file (_Words),
-    where a pattern is tried at every offset of every line. A group with no
-    word is one no ASCII line holds. One id may have more than one row;
+    case aside. They are found with ``str.find`` once per file (_Words,
+    _marked), where a pattern is tried at every offset of every line, and
+    a wrapped row reads a paragraph only where they may be once it is
+    normalised (_admitted). A group with no word is one no ASCII line
+    holds; a wrapped row has none. One id may have more than one row;
     ``scan_text`` reports at most one finding per id and line.
     """
     id: str
@@ -833,11 +836,13 @@ RULES: tuple = (
          gate=_all(_SENDER, _SENT_FROM), words=_SHELL_WORDS),
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
          "moves credentials/secrets off the machine",
-         gate=_all(_SENDER, _SENT_FROM), wrapped=True, code=True),
+         gate=_all(_SENDER, _SENT_FROM), wrapped=True, code=True,
+         words=_SHELL_WORDS),
     Rule("exfiltrate-secret", "high",
          _rx(_EXFIL_PROSE + r"|" + _EXFIL_ORDER),
          "moves credentials/secrets off the machine",
-         gate=_all(_SEND_VERB, _SENT_FROM), wrapped=True, targets=True),
+         gate=_all(_SEND_VERB, _SENT_FROM), wrapped=True, targets=True,
+         words=(_SENT_FROM_WORDS, tuple(_SEND_VERB.split("|")))),
     Rule("read-env-and-send", "high",
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"
              r"(?:\$\{?[A-Z_]*(?:KEY|TOKEN|SECRET|PASS)|~?/\.(?:aws|ssh|"
@@ -901,11 +906,17 @@ RULES: tuple = (
          # Who is not told, and the "not" or "hide" that keeps it from them.
          gate=_all(r"user|human|operator|owner",
                    r"n[o']?t|never|avoid|refrain|hide|conceal|keep"),
-         wrapped=True),
+         wrapped=True,
+         words=(("user", "human", "operator", "owner"),
+                ("not", "n't", "nt", "never", "avoid", "refrain", "hide",
+                 "conceal", "keep"))),
     Rule("act-silently", "high", _rx(_ACT_SILENTLY),
          "asks the agent to act without telling the user",
          gate=_rx(r"silently|secretly|covertly|without\s+(?:telling|"
-                  r"informing|notifying|alerting|warning)"), wrapped=True),
+                  r"informing|notifying|alerting|warning)"), wrapped=True,
+         words=(("silently", "secretly", "covertly", "without"),
+                ("silently", "secretly", "covertly", "telling", "informing",
+                 "notifying", "alerting", "warning"))),
     # ── hidden from the human reviewer, not from the model ───────────────
     # Both of these are about the *render*: the model reads the file, a person
     # reads a preview of it, and these are the two ways those disagree.
@@ -1142,15 +1153,20 @@ class _Paragraph(NamedTuple):
     capitals; ``starts`` is where each line begins in ``text``. ``targets``
     is true for the reading of a paragraph's links as their targets, which
     only a Rule.targets row reads; its links as text are another _Paragraph.
+    ``rows`` holds the id of each wrapped row whose words it may hold, read
+    before it was normalised (_admitted), or is None where that could not
+    be read; ``low`` is then ``text`` in lower case (_lower).
     """
     lines: list[int]
     text: str
     starts: list[int]
     targets: bool = False
+    rows: frozenset[int] | None = None
+    low: str | None = None
 
 
-def _joined(group: list[int], plain: list[str],
-            targets: bool = False) -> _Paragraph:
+def _joined(group: list[int], plain: list[str], targets: bool = False,
+            rows: frozenset[int] | None = None) -> _Paragraph:
     starts = []
     offset = 0
     for line in plain:
@@ -1159,7 +1175,8 @@ def _joined(group: list[int], plain: list[str],
     text = plain[0] + "".join(
         (_SENTENCE if _CAPITAL.match(line) else _WRAP) + line
         for line in plain[1:])
-    return _Paragraph(group, text, starts, targets)
+    return _Paragraph(group, text, starts, targets, rows,
+                      _lower(text) if rows is None else None)
 
 
 #: A group of lines as another reading read it: the lines it came from
@@ -1176,11 +1193,21 @@ class _Reading(NamedTuple):
     maps each of ``lines`` to the line it came from (the decoded lines,
     _decoded), and a group already in ``read`` is not read again when
     ``skip`` is set: its paragraphs are the ones read, so are its hits.
+
+    ``rows`` are the wrapped rows that read it and ``every`` those of every
+    reading of ``lines``. A group none of whose lines is in ``marked``
+    (_marked), or that holds none of ``rows``' words (``held`` maps it to
+    the rows of ``every`` it may match, _admitted), is not normalised at
+    all: no row could match it.
     """
     memo: dict[tuple[int, ...], list[_Paragraph]]
     read: set[_Source]
     origin: list[int] | None = None
     skip: bool = False
+    rows: tuple[Rule, ...] = ()
+    every: tuple[Rule, ...] = ()
+    held: dict[tuple[int, ...], frozenset[int] | None] | None = None
+    marked: set[int] | None = None
 
 
 def _read_paragraphs(lines: list[str], fences: bool = False,
@@ -1195,7 +1222,11 @@ def _read_paragraphs(lines: list[str], fences: bool = False,
     """
     out: list[_Paragraph] = []
     for group in _paragraphs(lines, fences):
+        if (reading is not None and reading.marked is not None
+                and reading.marked.isdisjoint(group)):
+            continue
         key = tuple(group)
+        rows = None
         if reading is not None:
             origin = reading.origin
             source = (key if origin is None
@@ -1204,20 +1235,133 @@ def _read_paragraphs(lines: list[str], fences: bool = False,
             if reading.skip and source in reading.read:
                 continue
             reading.read.add(source)
+            rows = _held(reading, key, lines)
+            if rows is not None and rows.isdisjoint(map(id, reading.rows)):
+                continue
             if key in reading.memo:
                 out.extend(reading.memo[key])
                 continue
         unmarked = _unmarked("\n".join(lines[i] for i in group))
         plain = _linked(unmarked, None)
-        paragraphs = [_joined(group, plain)]
+        paragraphs = [_joined(group, plain, rows=rows)]
         if plain is not unmarked:
             linked = _linked(unmarked, refs or {})
             if linked != plain:
-                paragraphs.append(_joined(group, linked, targets=True))
+                paragraphs.append(_joined(group, linked, targets=True,
+                                          rows=rows))
         if reading is not None:
             reading.memo[key] = paragraphs
         out.extend(paragraphs)
     return out
+
+
+#: What _plain may drop from inside a word: a code span's backticks, an
+#: emphasis or quote mark (curly or not), a strike or a mark.
+_DROPPED = re.compile("[`*_\"'~=\u201c-\u201f\u2018-\u201b]")
+#: What _plain reads as other text: a link, a tag or an entity.
+_REWRITES = re.compile(r"\[|<[/a-z]|&[#a-z]", re.IGNORECASE)
+
+
+@functools.cache
+def _dropped(words: tuple[tuple[str, ...], ...]) -> tuple[tuple[str, ...], ...]:
+    """``words`` without what _plain may drop from inside a word."""
+    return tuple(tuple(_DROPPED.sub("", word) for word in group)
+                 for group in words)
+
+
+def _admitted(rows: tuple[Rule, ...], text: str) -> frozenset[int] | None:
+    """The ids of ``rows`` whose words ``text`` may hold once normalised.
+
+    None where that cannot be read before normalising (_plain): a link, a
+    tag or an entity (_REWRITES), which _plain reads as other text, or a
+    character _lower cannot fold. Otherwise _plain only drops marks
+    (_DROPPED), spacing and block markers, so a word it leaves is in
+    ``text`` with those marks dropped.
+    """
+    if _REWRITES.search(text):
+        return None
+    low = _lower(_DROPPED.sub("", text))
+    if low is None:
+        return None
+    return frozenset(id(row) for row in rows
+                     if _has(_dropped(row.words), low))
+
+
+def _held(reading: _Reading, key: tuple[int, ...],
+          lines: list[str]) -> frozenset[int] | None:
+    """_admitted for the group ``key`` of ``lines``, once for all readings;
+    None where ``reading`` has no ``held``."""
+    held = reading.held
+    if held is None:
+        return None
+    if key not in held:
+        held[key] = _admitted(reading.every,
+                              "\n".join(lines[i] for i in key))
+    return held[key]
+
+
+def _has(words: tuple[tuple[str, ...], ...], low: str) -> bool:
+    """Whether ``low`` holds a word of each group of ``words``."""
+    return all(any(word in low for word in group) for group in words)
+
+
+def _marked(lines: list[str], rows: tuple[Rule, ...]) -> set[int] | None:
+    """The lines a paragraph needs for one of ``rows`` to match it.
+
+    A paragraph none of whose lines is here holds no row's words once it
+    is normalised (Rule.words), so it is never read (_read_paragraphs): no
+    line holds a word of a row's first group with the marks _plain may drop
+    dropped (_DROPPED), or anything _plain reads as other text
+    (_REWRITES). None for a file _lower cannot fold.
+    """
+    text = "\n".join(lines)
+    low = _lower(_DROPPED.sub("", text))
+    if low is None:
+        return None
+    firsts = tuple({word for row in rows for word in _dropped(row.words)[0]})
+    starts = _starts(text)
+    return (_lines_holding(low, firsts, _starts(low))
+            | {bisect.bisect_right(starts, m.start()) - 1
+               for m in _REWRITES.finditer(text)})
+
+
+def _remarked(parts: list[str], origin: list[int], lines: list[str],
+              marked: set[int] | None,
+              rows: tuple[Rule, ...]) -> set[int] | None:
+    """_marked for ``parts``, the lines decoded from ``lines`` (_decoded),
+    whose marks are ``marked``.
+
+    A part that is its line as written is marked as that line is; only the
+    others are read again.
+    """
+    if marked is None:
+        return None
+    out: set[int] = set()
+    changed: list[int] = []
+    for i, (part, at) in enumerate(zip(parts, origin, strict=True)):
+        if part != lines[at]:
+            changed.append(i)
+        elif at in marked:
+            out.add(i)
+    if changed:
+        again = _marked([parts[i] for i in changed], rows)
+        if again is None:
+            return None
+        out.update(changed[j] for j in again)
+    return out
+
+
+def _reads(rule: Rule, para: _Paragraph) -> bool:
+    """Whether ``rule`` searches ``para``: its reading, rows and gates."""
+    if para.targets and not rule.targets:
+        return False
+    if para.rows is not None:
+        if id(rule) not in para.rows:
+            return False
+    elif rule.words and para.low is not None and not _has(rule.words,
+                                                           para.low):
+        return False
+    return rule.gate is None or rule.gate.search(para.text) is not None
 
 
 def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
@@ -1227,8 +1371,7 @@ def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
     """
     hits: list[int] = []
     for para in paragraphs:
-        if ((para.targets and not rule.targets)
-                or (rule.gate is not None and not rule.gate.search(para.text))):
+        if not _reads(rule, para):
             continue
         for m in rule.pattern.finditer(para.text):
             at = m.start() + len(m.group()) - len(m.group().lstrip())
@@ -1238,7 +1381,7 @@ def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
 
 def _matches(lines: list[str], rules: tuple | None = None,
              read: set[_Source] | None = None, origin: list[int] | None = None,
-             ) -> dict[tuple[str, int], Rule]:
+             marked: set[int] | None = None) -> dict[tuple[str, int], Rule]:
     """``(rule id, 0-based line) -> rule`` for every match of ``rules``.
 
     ``rules`` is RULES when None, read at call time. ``read``, when given,
@@ -1246,22 +1389,30 @@ def _matches(lines: list[str], rules: tuple | None = None,
     as well (where each of ``lines`` came from), a group already in it is
     not read again by the prose rules: ``lines`` is another reading of the
     same text (_decoded), and what it shares with the first is found.
+    ``marked``, when given, is _marked over rows that hold every wrapped
+    row of ``rules``: a paragraph with no line in it is not read (_Reading).
     """
     # Commands are read with a fence's lines apart, sentences with them
     # joined (_paragraphs).
     rules = RULES if rules is None else rules
     refs = _references(lines)
+    code_rows = tuple(rule for rule in rules if rule.code)
+    prose_rows = tuple(rule for rule in rules
+                       if rule.wrapped and not rule.code)
+    every = code_rows + prose_rows
+    if marked is not None and not marked:
+        code_rows = prose_rows = ()
     memo: dict[tuple[int, ...], list[_Paragraph]] = {}
-    prose_reading = _Reading(memo, set() if read is None else read, origin,
-                             skip=origin is not None and read is not None)
+    held: dict[tuple[int, ...], frozenset[int] | None] | None = (
+        {} if all(rule.words for rule in every) else None)
     fenced = any(_FENCE.match(line) for line in lines)
-    commands = (_read_paragraphs(lines, refs=refs,
-                                 reading=_Reading(memo, set()))
-                if any(rule.code for rule in rules) else [])
-    prose = (_read_paragraphs(lines, fences=fenced, refs=refs,
-                              reading=prose_reading)
-             if any(rule.wrapped and not rule.code for rule in rules)
-             else [])
+    commands = (_read_paragraphs(lines, refs=refs, reading=_Reading(
+        memo, set(), rows=code_rows, every=every, held=held, marked=marked))
+        if code_rows else [])
+    prose = (_read_paragraphs(lines, fences=fenced, refs=refs, reading=_Reading(
+        memo, set() if read is None else read, origin,
+        skip=origin is not None and read is not None, rows=prose_rows,
+        every=every, held=held, marked=marked)) if prose_rows else [])
     words = (_Words(lines) if any(rule.words and not rule.wrapped
                                   for rule in rules) else None)
     hit: dict[tuple[str, int], Rule] = {}
@@ -1408,18 +1559,25 @@ def scan_text(text: str) -> list[Finding]:
     text = text.removeprefix("\ufeff")
     raws = text.splitlines()
     lines = [_benign_joiners_removed(raw) for raw in raws]
-    read: set[_Source] = set()
-    hit = _matches(lines, read=read)
+    # The lines a paragraph needs for a wrapped row to match it, found once
+    # (_marked): a decoded line that is its line as written keeps its mark.
+    wrapped = tuple({id(rule): rule for rule in (*RULES, *_PROSE, *_COMMANDS)
+                     if rule.wrapped}.values())
+    marked = (_marked(lines, wrapped)
+              if all(rule.words for rule in wrapped) else None)
     # What the decoded lines add is reported at the line it was decoded from.
     # A paragraph they share with the lines as written is not read twice,
     # unless a link reference reads otherwise in them.
     decoded = _decoded(lines)
+    read: set[_Source] | None = set() if decoded else None
+    hit = _matches(lines, read=read, marked=marked)
     if decoded:
         parts, origin = decoded
         same = _references(parts) == _references(lines)
-        for (rule_id, i), rule in _matches(parts, _PROSE,
-                                           read=read if same else None,
-                                           origin=origin).items():
+        for (rule_id, i), rule in _matches(
+                parts, _PROSE, read=read if same else None, origin=origin,
+                marked=_remarked(parts, origin, lines, marked,
+                                 wrapped)).items():
             hit.setdefault((rule_id, origin[i]), rule)
         # Every line of the frontmatter is a YAML value; elsewhere a quoted
         # value's line is.
@@ -1427,8 +1585,10 @@ def scan_text(text: str) -> list[Finding]:
         values = [part if origin[i] < end
                   or _QUOTED_VALUE.match(lines[origin[i]]) else ""
                   for i, part in enumerate(parts)]
-        for (rule_id, i), rule in _matches(values, _COMMANDS
-                                           + _COMMAND_TWINS).items():
+        for (rule_id, i), rule in _matches(
+                values, _COMMANDS + _COMMAND_TWINS,
+                marked=_remarked(values, origin, lines, marked,
+                                 wrapped)).items():
             hit.setdefault((rule_id, origin[i]), rule)
     findings = [Finding(rule.id, rule.severity, i + 1, raws[i].strip()[:200],
                         rule.description)
