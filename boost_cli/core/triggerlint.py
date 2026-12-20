@@ -101,7 +101,7 @@ _CJK = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf"
 CHARS_PER_WORD = 2
 #: A letter outside the Latin script (Basic Latin to Latin Extended-B, and
 #: Latin Extended Additional, which holds Vietnamese).
-_NON_LATIN = re.compile(r"[^\W\d_\u0000-ɏḀ-ỿ]")
+_NON_LATIN = re.compile(r"[^\W\d_\u0000-\u024f\u1e00-\u1eff]")
 
 _NO_WHEN_NOTE = 'no when-clause ("Use when ...") — an agent may never pick it'
 _NAME_ONLY_NOTE = "description only repeats the name — say what it does"

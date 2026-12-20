@@ -249,6 +249,27 @@ class TestCjkByCharacter:
     def test_the_constant(self):
         assert triggerlint.CHARS_PER_WORD == 2
 
+    # Both ends of every block counted: Hangul Jamo, Hiragana to Katakana,
+    # compatibility Jamo, Han extension A, unified Han, Hangul syllables,
+    # compatibility ideographs, halfwidth Katakana.
+    @pytest.mark.parametrize("code", [
+        0x1100, 0x11ff, 0x3041, 0x30ff, 0x3131, 0x318e, 0x3400, 0x4dbf,
+        0x4e00, 0x9fff, 0xac00, 0xd7a3, 0xf900, 0xfaff, 0xff66, 0xff9f],
+        ids=hex)
+    def test_each_block_counts_by_character(self, code):
+        assert notes(description="Use when " + chr(code) * 16) == []
+        assert notes(description="Use when " + chr(code) * 15) == [
+            _cjk_thin(0, 15)]
+
+    @pytest.mark.parametrize("code", [0x10ff, 0x1200, 0x303f, 0x3100,
+                                      0xa000, 0xd7b0, 0xfb00, 0xffa0],
+                             ids=hex)
+    def test_just_outside_a_block_is_not_counted(self, code):
+        # A run of sixteen letters there is one word, and of symbols or
+        # unassigned points none: thin either way.
+        assert [n["kind"] for n in notes(
+            description="Use when " + chr(code) * 16)] == [triggerlint.THIN]
+
     @pytest.mark.parametrize("text", [HAN, KANA, HANGUL], ids=SCRIPTS)
     def test_sixteen_characters_are_eight_words(self, text):
         assert notes(description="Use when " + text) == []
@@ -355,8 +376,8 @@ class TestOtherScripts:
         "Систематичний рефакторинг коду на основі методології Мартіна "
         "Фаулера. Використовуйте, коли користувачі просять рефакторити код.",
         # luongnv89/claude-howto, Persian, cut short.
-        "نوشتن پیش‌نویس پست وبلاگ از ایده‌ها و منابع. زمانی استفاده "
-        "شود که کاربر می‌خواهد پست وبلاگ بنویسد."],
+        "نوشتن پیش\u200cنویس پست وبلاگ از ایده\u200cها و منابع. زمانی استفاده "
+        "شود که کاربر می\u200cخواهد پست وبلاگ بنویسد."],
         ids=["zh", "uk", "fa"])
     def test_text_mostly_in_another_script_gets_no_note(self, desc):
         assert notes(description=desc) == []
@@ -385,6 +406,26 @@ class TestOtherScripts:
             note(triggerlint.NO_WHEN, NO_WHEN),
             note(triggerlint.THIN, "description has 4 content words, fewer "
                  "than 8 — say more about what it does")]
+
+    @pytest.mark.parametrize("desc", [
+        "Prüft Änderungen für Übersetzungen",   # Latin-1 Supplement
+        "Łączy źródła współdzielone ręcznie",     # Latin Extended-A
+        "Șterge țintele dintr-o ședință"],        # Latin Extended-B
+        ids=["de", "pl", "ro"])
+    def test_accented_latin_is_latin(self, desc):
+        assert [n["kind"] for n in notes(description=desc)] == [
+            triggerlint.NO_WHEN, triggerlint.THIN]
+
+    @pytest.mark.parametrize("version", [
+        "2.0", "".join(chr(0xff10 + int(d)) for d in "2024")],
+        ids=["ascii", "fullwidth"])
+    def test_digits_are_not_another_script(self, version):
+        # pdf and a number against two words' worth of CJK: no more of it
+        # is in another script than in Latin, so it is noted. Fullwidth
+        # digits sit outside the Latin blocks and are still not letters.
+        assert [n["kind"] for n in notes(
+            description="PDF %s 处理工具" % version)] == [
+            triggerlint.NO_WHEN, triggerlint.THIN]
 
     def test_latin_script_in_another_language_is_read_as_english(self):
         # A limit, pinned so it is not mistaken for coverage: "cuando" is not
