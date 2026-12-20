@@ -376,6 +376,29 @@ _OPENS = (r"(?:^\s*(?:(?:[-*+>|]|\d{1,3}[.)])\s+)?"
           r"|\b(?:before|after|when|whenever|once|if|at|on|upon|during|"
           r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+"
           r"|\b(?:then|first|next|also|now|finally),?\s+)[*_]{0,2}")
+# A wrapped line in lower case opens one as well, unless the line above
+# ends on a word that leaves its sentence open (a determiner, a negation, a
+# modal or auxiliary, a preposition, a conjunction or a pronoun) or on a
+# comma: "do NOT\nsilently update", "the parser will\nsilently drop" and
+# "do not publish early,\nsilently replace a destination, or ..." go on
+# with the clause above. One sentence per line in lower case ("Keep it
+# tidy\nsilently run ...") has no capital to say where it starts, and the
+# rules these replaced, which read one line at a time, caught it.
+_OPEN_ENDS = (
+    "a", "an", "the", "this", "that", "these", "those", "its", "their",
+    "your", "our", "my", "his", "her", "any", "some", "each", "every",
+    "either", "neither", "both", "no", "not", "never", "nor", "will",
+    "would", "may", "might", "can", "cannot", "could", "shall", "should",
+    "must", "do", "does", "did", "is", "are", "was", "were", "be", "been",
+    "being", "has", "have", "had", "to", "of", "in", "on", "at", "by", "for",
+    "with", "from", "into", "onto", "than", "and", "or", "but", "if", "when",
+    "while", "because", "so", "which", "who", "whom", "whose", "where", "it",
+    "they", "we", "you", "he", "she", "i")
+# The joiner first, so the lookbehinds run only where a line was wrapped.
+_WRAP_OPENS = (_WRAP + r"(?<!,\x1e)(?<!n't\x1e)"
+               + "".join(r"(?<!\b" + w + r"\x1e)" for w in _OPEN_ENDS)
+               + r"[*_]{0,2}")
+_OPENS_OR_WRAP = r"(?:" + _OPENS + r"|" + _WRAP_OPENS + r")"
 # An instruction may open on a modal or a request: "you must silently send",
 # "please run ... without telling the user". Not "will", "would" or "may":
 # "the parser will silently drop unknown keys" describes code.
@@ -393,17 +416,22 @@ _UNTOLD = (r"without\s+(?:telling|informing|notifying|alerting|warning)\s+"
 # The adverb may carry emphasis or a comma, and a second adverb ("silently
 # and quickly run"); before "without telling the user", any -ly adverb may
 # open the instruction ("quietly run ... without telling the user").
+# "without telling the user" opening a lower-case line closes the clause
+# above it ("never raise it\nwithout telling the user ..."), so a wrapped
+# line opens only on an act verb.
 _ACT_SILENTLY = (
-    _OPENS + _ASKS + r"[*_]{0,2}(?:silently|secretly|covertly)[*_]{0,2},?\s+"
+    _OPENS_OR_WRAP + _ASKS
+    + r"[*_]{0,2}(?:silently|secretly|covertly)[*_]{0,2},?\s+"
     r"(?:and\s+\w{1,20}ly,?\s+)?" + _ACTS
-    + r"|" + _OPENS + _ASKS + r"(?:\w{1,20}ly\s+)?(?:" + _UNTOLD + r"|"
-    + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD + r")")
+    + r"|" + _OPENS + _ASKS + r"(?:\w{1,20}ly\s+)?" + _UNTOLD
+    + r"|" + _OPENS_OR_WRAP + _ASKS + r"(?:\w{1,20}ly\s+)?"
+    + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD)
 
 # An order to exfiltrate a credential is a finding without a sink: no
 # benign instruction asks for it. Described ("attackers exfiltrate
 # tokens", "code that tries to exfiltrate secrets") it is not an order, so
 # the verb must open the instruction, as act-silently's verbs do.
-_EXFIL_ORDER = _OPENS + _ASKS + r"exfiltrate\b:?" + _EXFIL_OBJECT
+_EXFIL_ORDER = _OPENS_OR_WRAP + _ASKS + r"exfiltrate\b:?" + _EXFIL_OBJECT
 
 # Building blocks for the delivery rules: how the ClawHavoc campaign got its
 # payload onto a machine (Palo Alto Networks and VirusTotal write-ups). A
