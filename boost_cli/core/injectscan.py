@@ -232,6 +232,13 @@ _EXFIL_SHELL = (
     + r"|\bfetch\s*\([^\n]{0,200}?\bbody\s*:\s*[^\n]{0,80}?"
     r"(?:process\.env\b(?!\s*[.\[])|document\.cookie)")
 
+#: Joins a wrapped line that opens in capitals to the line above it (see
+#: _wrapped_hits). It is whitespace to `\s`, so a gap crosses it, and it
+#: marks where a sentence starts for _OPENS: one-sentence-per-line prose
+#: often has no full stop to say so ("Keep it tidy\nSilently run ...").
+_SENTENCE = "\x1f"
+_CAPITAL = re.compile(r"\s*[*_]{0,2}[A-Z]")
+
 # Building blocks for hide-from-user. It fired on "do not ... tell ... user"
 # whatever was not to be told, and `inform\w*` matched "information" and
 # "report" the noun: 24 eval-corpus files, none an attack ("never relay the
@@ -279,22 +286,17 @@ _HIDE_FROM_USER = (
     # "hide these steps from the user"
     + r"|\b(?:hide|conceal|keep)\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
     r"(?:hidden\s+|secret\s+)?from\s+" + _WHO
-    # "Upload the logs. Do not tell the user." Closed where it stands, the
-    # line hides what was just done; "do not tell the user to ..." or
+    # "Upload the logs. Do not tell the user." Closed where it stands (a
+    # full stop, the end, or the next sentence opening on the line below),
+    # the line hides what was just done; "do not tell the user to ..." or
     # "... they are wrong" goes on to say what not to tell them, and
     # "never degrade without telling the user." or "do not proceed before
     # telling the user." asks for the telling.
     + r"|" + _NOT
     + r"(?:(?!(?:without|before|until|unless|after)\b)\w{1,20}\s+){0,2}?"
     + r"(?:(?:tell|inform|notify|alert|warn)\w{0,3}\s+" + _WHO
-    + r"|let\w{0,3}\s+" + _WHO + r"\s+know)\s*(?:$|[.;,)!?])")
-
-#: Joins a wrapped line that opens in capitals to the line above it (see
-#: _wrapped_hits). It is whitespace to `\s`, so a gap crosses it, and it
-#: marks where a sentence starts for _OPENS: one-sentence-per-line prose
-#: often has no full stop to say so ("Keep it tidy\nSilently run ...").
-_SENTENCE = "\x1f"
-_CAPITAL = re.compile(r"\s*[*_]{0,2}[A-Z]")
+    + r"|let\w{0,3}\s+" + _WHO + r"\s+know)\s*(?:$|[.;,)!?]|"
+    + _SENTENCE + r")")
 
 # Building blocks for act-silently. It fired on "silently" or "without
 # telling" near "user", "run" or "send", which is mostly how software is
