@@ -504,9 +504,10 @@ _EXFIL_PROSE = (
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
     # The sink may follow a few words and "at", "on" or "via", or sit in
     # the parentheses a link's target reads as ("to the form (https://...)").
+    # A backslash before it escapes nothing the model reads past.
     r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
     r"(?:(?:at|on|via)\s+|(?=\()))?"
-    r"[`\"'(<\[*]*" + _SINK)
+    r"[`\"'(<\[*\\]*" + _SINK)
 # The gates (Rule.gate) of exfiltrate-secret, each a piece every match
 # holds. What is sent: a store (_CRED_FILE), a credential variable
 # (_CRED_VAR) or word (_CRED_WORD), the environment (env, printenv,
