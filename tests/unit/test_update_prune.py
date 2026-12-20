@@ -155,6 +155,23 @@ class TestPruneHoldMessage:
             "tap t's clone does not include 41b9ae2, the commit it was "
             "installed from; `boost uninstall style` removes it")
 
+    def test_a_rename_names_its_successor(self):
+        assert staleness.prune_hold_message(
+            "rule", "rule style", "style", "t", staleness.PRUNE_RENAMED,
+            successor=("rule", "code-style")) == (
+            "rule style is no longer in tap t — not pruned: the tap ships it "
+            "as rule code-style now; `boost uninstall style`, then `boost "
+            "install t:code-style`, switches to it")
+
+    def test_a_kind_change_names_the_kind_to_uninstall(self):
+        # The new item shares the name, so the old one is picked by kind.
+        assert staleness.prune_hold_message(
+            "rule", "rule style", "style", "t", staleness.PRUNE_RENAMED,
+            successor=("skill", "style")) == (
+            "rule style is no longer in tap t — not pruned: the tap ships it "
+            "as skill style now; `boost uninstall style --kind rule`, then "
+            "`boost install t:style`, switches to it")
+
     def test_a_repo_skill_is_removed_from_its_repo(self):
         assert staleness.prune_hold_message(
             "skill", "x (project)", "x", "t", staleness.PRUNE_PROJECT) == (

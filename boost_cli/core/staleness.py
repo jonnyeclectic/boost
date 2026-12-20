@@ -263,8 +263,8 @@ def prunable(entry: dict, *, configured: bool, cloned: bool, behind: bool,
 
 
 def prune_hold_message(kind: str, label: str, name: str, tap: str,
-                       reason: str, *, pin: str = "",
-                       commit: str = "") -> str:
+                       reason: str, *, pin: str = "", commit: str = "",
+                       successor: tuple[str, str] | None = None) -> str:
     """Why `boost update --prune` left ``label`` alone, with the way past it.
 
     ``reason`` is one of :func:`prunable`'s. Each remedy is the one command
@@ -280,8 +280,21 @@ def prune_hold_message(kind: str, label: str, name: str, tap: str,
     `update --force`, which moves it and drops the pin; an unpinned one
     whose history lost the commit has nothing to move, so it gets the
     removal.
+
+    ``successor``, ``(kind, name)`` of what the tap ships the item as now
+    (:func:`catalog.rename_successor`), words :data:`PRUNE_RENAMED` as the
+    switch, as :func:`renamed_message` does; under the same name it is
+    another kind, so the old one is named by ``--kind``.
     """
     remove = "`boost uninstall %s` removes it" % name
+    renamed = "the tap catalogues its file under another name; %s" % remove
+    if successor is not None:
+        now_kind, now = successor
+        renamed = ("the tap ships it as %s %s now; `boost uninstall %s%s`, "
+                   "then `boost install %s:%s`, switches to it"
+                   % (now_kind, now, name,
+                      " --kind %s" % kind if now_kind != kind else "",
+                      tap, now))
     behind = ("tap %s is pinned at %s, which its clone cannot show descends "
               "from %s, the commit it was installed from; `boost update "
               "--force %s` moves the tap to its latest commit and drops the "
@@ -295,8 +308,7 @@ def prune_hold_message(kind: str, label: str, name: str, tap: str,
         PRUNE_BEHIND: behind,
         PRUNE_SHIPPED: "the file it was installed from is still in the tap, "
                        "so it may only have been renamed; %s" % remove,
-        PRUNE_RENAMED: "the tap catalogues its file under another name; %s"
-                       % remove,
+        PRUNE_RENAMED: renamed,
         PRUNE_PROJECT: ("it is installed in a repo; `boost uninstall --local "
                         "%s` there removes it" % name if kind == "skill"
                         else "it is installed in a repo; %s" % remove),

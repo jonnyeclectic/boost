@@ -502,3 +502,110 @@ class TestPinnedBehindTheInstall:
             "  ! rule house-style is no longer in tap tap — leaving as-is\n"
             "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
             "  ✓ nothing to refresh — all taps pinned\n" % old[:7], "", 0)
+
+
+STYLE = "---\ndescription: Style guide\n---\n\nUse spaces.\n"
+
+
+@pytest.fixture
+def renamed(boost, tap):
+    """`tap` plus rule `style`, named by its file, installed. Returns the
+    tap's working tree."""
+    (tap / "rules" / "style.mdc").write_text(STYLE, encoding="utf-8")
+    _git(tap, "add", "-A")
+    _git(tap, "commit", "-qm", "style")
+    boost("update")
+    boost("install", "style")
+    return tap
+
+
+def _rename_all(tap_dir):
+    """Upstream moves all three files under new names, bytes unchanged
+    but for the skill's own `name`."""
+    _git(tap_dir, "mv", "rules/style.mdc", "rules/code-style.mdc")
+    _git(tap_dir, "mv", "commands/ship-it.md", "commands/ship.md")
+    _git(tap_dir, "mv", "skills/brainstorming", "skills/ideation")
+    md = tap_dir / "skills" / "ideation" / "SKILL.md"
+    md.write_text(md.read_text(encoding="utf-8").replace(
+        "name: brainstorming", "name: ideation"), encoding="utf-8")
+    _git(tap_dir, "commit", "-aqm", "rename")
+
+
+def _renamed_msg(label, name, kind, now, flag=""):
+    return ("%s is no longer in tap tap — not pruned: the tap ships it as %s "
+            "%s now; `boost uninstall %s%s`, then `boost install tap:%s`, "
+            "switches to it" % (label, kind, now, name, flag, now))
+
+
+class TestRenamedUpstream:
+    def test_each_kind_is_held_and_names_its_successor(self, boost, renamed):
+        _rename_all(renamed)
+        r = boost("update", "--prune")
+        said = _flat(r.out)
+        assert _renamed_msg("brainstorming", SKILL, "skill",
+                            "ideation") in said
+        assert _renamed_msg("rule style", "style", "rule",
+                            "code-style") in said
+        assert _renamed_msg("workflow ship-it", WORKFLOW, "workflow",
+                            "ship") in said
+        assert "pruned" not in said.replace("not pruned", "")
+        lock = _lock()
+        assert SKILL in lock["skills"]
+        assert "style" in lock["rules"]
+        assert WORKFLOW in lock["workflows"]
+
+    def test_the_named_commands_switch_to_it(self, boost, renamed):
+        _rename_all(renamed)
+        boost("update", "--prune")
+        boost("uninstall", "style")
+        boost("install", "tap:code-style")
+        assert "code-style" in _lock()["rules"]
+        assert "style" not in _lock()["rules"]
+
+    def test_a_rule_that_became_a_skill_is_held(self, boost, renamed):
+        (renamed / "skills" / "style").mkdir()
+        (renamed / "skills" / "style" / "SKILL.md").write_text(
+            STYLE, encoding="utf-8")
+        _git(renamed, "rm", "-q", "rules/style.mdc")
+        _git(renamed, "add", "-A")
+        _git(renamed, "commit", "-qm", "now a skill")
+        r = boost("update", "--prune")
+        assert _renamed_msg("rule style", "style", "skill", "style",
+                            " --kind rule") in _flat(r.out)
+        assert "style" in _lock()["rules"]
+        boost("uninstall", "style", "--kind", "rule")
+        boost("install", "tap:style")
+        assert "style" in _lock()["skills"]
+
+    def test_an_edited_successor_is_no_rename(self, boost, renamed):
+        # Different bytes are a different item: the old one went.
+        _git(renamed, "mv", "rules/style.mdc", "rules/code-style.mdc")
+        (renamed / "rules" / "code-style.mdc").write_text(
+            STYLE + "And tabs.\n", encoding="utf-8")
+        _git(renamed, "commit", "-aqm", "rewrite")
+        r = boost("update", "--prune")
+        assert "pruned rule style — no longer in tap tap" in r.out
+
+    def test_update_without_prune_is_unchanged(self, boost, renamed):
+        _rename_all(renamed)
+        r = boost("update")
+        assert (_shas(r.out), r.err, r.rc) == (
+            "  ✓ tap: OLD → NEW\n"
+            "  ! brainstorming is no longer in tap tap — leaving as-is\n"
+            "  ! rule style is no longer in tap tap — leaving as-is\n"
+            "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
+            "  ✓ everything up to date\n", "", 0)
+
+    def test_update_without_prune_is_unchanged_for_a_kind_change(
+            self, boost, renamed):
+        (renamed / "skills" / "style").mkdir()
+        (renamed / "skills" / "style" / "SKILL.md").write_text(
+            STYLE, encoding="utf-8")
+        _git(renamed, "rm", "-q", "rules/style.mdc")
+        _git(renamed, "add", "-A")
+        _git(renamed, "commit", "-qm", "now a skill")
+        r = boost("update")
+        assert (_shas(r.out), r.err, r.rc) == (
+            "  ✓ tap: OLD → NEW\n"
+            "  ! rule style is no longer in tap tap — leaving as-is\n"
+            "  ✓ everything up to date\n", "", 0)

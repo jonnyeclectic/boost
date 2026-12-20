@@ -2025,6 +2025,69 @@ def renamed_row(lk: dict, kind: str, entries: Iterable[dict]) -> dict | None:
                  and e.get("skill_md") == src), None)
 
 
+def rename_successor(lk: dict, kind: str, name: str, entries: Iterable[dict],
+                     root: Path, installed: Path | None = None,
+                     shas: dict[str, str | None] | None = None
+                     ) -> dict | None:
+    """The row of ``lk``'s tap that ships what was installed as ``name``
+    (a ``kind``) under another name or kind, or None.
+
+    For `boost update --prune`, which must not remove an item its tap moved
+    rather than dropped. :func:`renamed_row` only finds a row at the file the
+    lock recorded; an upstream `git mv` leaves nothing there. Three
+    witnesses, first match wins:
+
+    - the same name as another kind (a rule that became a skill);
+    - a rule or workflow file under ``root`` (the tap's clone) whose text
+      hashes to the lock's ``sha256``, the recipe install records, so a
+      file moved upstream matches byte for byte. Skill files are not read
+      for it: a tap's thousands of SKILL.md would be hashed for one rule;
+    - a row whose ``content`` digest is the ``installed`` SKILL.md's
+      description and body under that row's own name. A skill renamed
+      upstream moves its directory and changes its frontmatter `name`, so
+      no file of it hashes the same; what it says still does.
+
+    ``entries`` is the catalogue; only rows of ``lk``'s tap count. A missing
+    ``sha256`` or ``content`` matches nothing: two absences are not a match.
+    ``shas`` memoises each file's digest across calls, keyed by path.
+    """
+    bare = split_name(name)[1]
+    rows = [e for e in entries
+            if e.get("tap") == lk.get("tap")
+            and not (e.get("name") == bare
+                     and (e.get("kind") or KIND_SKILL) == kind)]
+    moved = next((e for e in rows if e.get("name") == bare), None)
+    if moved is not None:
+        return moved
+    want = lk.get("sha256") if lk.get("source_file") else None
+    memo: dict[str, str | None] = {} if shas is None else shas
+    files = [e for e in rows if (e.get("kind") or KIND_SKILL) != KIND_SKILL]
+    for e in files if want else []:
+        path = str(root / str(e.get("skill_md") or ""))
+        if path not in memo:
+            memo[path] = _text_sha(Path(path))
+        if memo[path] == want:
+            return e
+    parsed = _read(installed) if installed is not None else None
+    if parsed is None:
+        return None
+    meta, body = parsed
+    desc = _description(meta, body)
+    return next((e for e in rows if e.get("content")
+                 and e["content"] == _content_digest(str(e.get("name")),
+                                                     desc, body)), None)
+
+
+def _text_sha(path: Path) -> str | None:
+    """sha256 of ``path``'s text as install records a rule or workflow's
+    source (``read_text``, so CRLF is folded), or None if unreadable."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def lock_source_present(lk: dict, root: Path) -> bool:
     """Whether the file lock row ``lk`` was installed from is still under
     ``root``, its tap's clone.
