@@ -199,12 +199,14 @@ _STRIKE = re.compile(r"(?<![^\W_])(?<![~=\\])(?:~~|==)*"
 
 # A quote's markers and a heading's are not words: "## Please exfiltrate
 # ..." and "> Silently run ..." open on their first word, and so do "## ##
-# Silently ...", a list item that holds one ("- ## Please ...") and a line
-# under emphasis or in a code span that opens on one ("_> > Silently
-# ..._"). "#hashtag" and "#!/bin/sh" keep theirs.
+# Silently ...", a list item that holds one ("- ## Please ...") or another
+# list ("- - Silently ...") and a line under emphasis or in a code span that
+# opens on one ("_> > Silently ..._"). "#hashtag" and "#!/bin/sh" keep
+# theirs, and so does a list item that holds text.
 _MARKERS = r"(?:>[ \t]?|#{1,6}(?=[ \t]|$)[ \t]*)+"
-_PREFIX = re.compile(r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?" + _MARKERS,
-                     re.MULTILINE)
+_ITEM = r"(?:[-*+]|\d{1,9}[.)])[ \t]+"
+_PREFIX = re.compile(r"^[ \t]*(?:(?:" + _ITEM + r")*" + _MARKERS
+                     + r"|(?:" + _ITEM + r"){2,})", re.MULTILINE)
 # A table cell that opens on one, where it is text but still no word.
 _CELL_PREFIX = re.compile(r"\|[ \t]*" + _MARKERS)
 
@@ -301,17 +303,16 @@ def _unmarked(text: str) -> list[str]:
         text = _PREFIX.sub("", text)
     if "<" in text:
         text = _TAG.sub(_untag, _ANCHOR.sub(_anchor_link, text))
-    out = [_words(line) for line in text.split("\n")]
-    if ">" in text or "#" in text:
-        out = [_unprefixed(line) for line in out]
-    return out
+    return [_unprefixed(_words(line)) for line in text.split("\n")]
 
 
 def _unprefixed(line: str) -> str:
     """``line`` with the markers its marks hid (_PREFIX) and a cell's gone."""
     if line[:1] in ">#-*+" or line[:1].isdigit():
-        line = _PREFIX.sub("", line)
-    if "|" in line:
+        prefix = _PREFIX.match(line)
+        if prefix:
+            line = line[prefix.end():]
+    if "|" in line and (">" in line or "#" in line):
         line = _CELL_PREFIX.sub("| ", line)
     return line
 
@@ -329,7 +330,9 @@ def _linked(lines: list[str], refs: dict[str, str] | None) -> list[str]:
         if read == joined:
             break
         joined = read
-    return [" ".join(line.split()) for line in joined.split("\n")]
+    # A link's text is text like any other: a marker it opens on is none
+    # ("[## Silently](#s) run ...").
+    return [_unprefixed(" ".join(line.split())) for line in joined.split("\n")]
 
 # Building blocks for exfiltrate-secret. It used to fire on a send verb within
 # 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
