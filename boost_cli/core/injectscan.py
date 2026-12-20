@@ -355,9 +355,12 @@ def _label(label: str) -> str:
 def _references(lines: list[str]) -> dict[str, str]:
     """``label -> target`` for every link reference definition in ``lines``.
 
-    The first definition of a label wins, as it does in CommonMark. A
-    target reads as a word does (_words): "&#x68;ttps://..." is the URL it
-    renders as, and "_https://..._" the URL under emphasis.
+    The first definition of a label wins, as it does in CommonMark, unless
+    a later one names an address (_SINK) and the first does not: the reader
+    sees every definition, so a decoy ("[k]: note") ahead of the real one
+    must not hide where the link sends. A target reads as a word does
+    (_words): "&#x68;ttps://..." is the URL it renders as, and
+    "_https://..._" the URL under emphasis.
     """
     refs: dict[str, str] = {}
     for i, line in enumerate(lines):
@@ -368,9 +371,13 @@ def _references(lines: list[str]) -> dict[str, str]:
         if target is None and i + 1 < len(lines):
             nxt = _REF_NEXT.match(lines[i + 1])
             target = nxt.group(1) if nxt else None
-        if target:
-            refs.setdefault(_label(m.group(1)),
-                            _words(target.translate(_CURLY)))
+        if not target:
+            continue
+        label, read = _label(m.group(1)), _words(target.translate(_CURLY))
+        held = refs.get(label)
+        if held is None or (not _SINK_RE.search(held)
+                            and _SINK_RE.search(read)):
+            refs[label] = read
     return refs
 
 
@@ -524,6 +531,9 @@ _SINK = (r"(?:(?:https?|ftp|wss?)://"
          r"|(?:(?:an?|the|our|my)\s+)?(?:\w{1,20}\s+)?webhook\b"
          r"|(?:pastebin|discord|telegram|ngrok|requestbin|pipedream|"
          r"transfer\.sh)\b)")
+#: _SINK on its own: whether a reference definition's target is an address
+#: (_references).
+_SINK_RE = re.compile(_SINK, re.IGNORECASE)
 # Prose: an imperative send verb, its object a credential, then "to" a sink,
 # directly or after "at", "on" or "via" ("to the server at https://...",
 # "to me at a@b.example"). The bare verb only: "leaks the token to"
