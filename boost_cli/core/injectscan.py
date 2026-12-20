@@ -16,6 +16,7 @@ the worst first.
 """
 from __future__ import annotations
 
+import bisect
 import re
 import unicodedata
 from pathlib import Path
@@ -32,13 +33,18 @@ class Rule(NamedTuple):
     of "high", "medium", or "low". ``gate``, when set, is a cheap pattern
     every match of ``pattern`` contains: a line the gate does not match is
     never searched with ``pattern``. It must be a necessary condition, or
-    the rule silently stops reporting.
+    the rule silently stops reporting. ``wrapped``, when true, searches
+    ``pattern`` over each soft-wrapped paragraph with its lines joined
+    (_paragraphs) instead of over each line, and reports a match at the line
+    it starts on. One id may have more than one row; ``scan_text`` reports
+    at most one finding per id and line.
     """
     id: str
     severity: str
     pattern: re.Pattern[str]
     description: str
     gate: re.Pattern[str] | None = None
+    wrapped: bool = False
 
 
 class Finding(NamedTuple):
@@ -86,10 +92,11 @@ _FETCH = r"(?:curl|wget)\b"
 # the blob. That is quadratic: a 2.5M-character data-URI line in
 # openshift-docs held an install silent for over half an hour.
 #
-# Rules run per line, not over whole text: scan_text hands every rule one
+# This rule runs per line, not over whole text: scan_text hands it one
 # splitlines() line, after _benign_joiners_removed, and the gate and the
-# pattern search that same string. Only HTML_COMMENT_DIRECTIVE sees whole
-# text, and it has no gate. The gate would hold over whole text too: each of
+# pattern search that same string. The prose rules (Rule.wrapped) read a
+# paragraph with its lines joined, and HTML_COMMENT_DIRECTIVE whole text;
+# neither has a gate. The gate would hold over whole text too: each of
 # its alternatives is searched at the same offset of the same string with the
 # same flags (_rx) as the piece of the rule it copies, so where `\s*` after
 # `$(` or `<(` crosses a line break for the rule, it crosses it for the gate.
@@ -264,7 +271,7 @@ _HIDE_FROM_USER = (
 # not\nsilently update the assertion").
 _OPENS = (r"(?:^\s*(?:[-*+>|]|\d{1,3}[.)])\s+(?:\*\*)?"
           r"|^\s*(?:\*\*)?(?=(?-i:[A-Z]))"
-          r"|[.;:!?|]\s+(?:\*\*)?"
+          r"|(?<=[.;:!?|])\s+(?:\*\*)?"
           r"|\b(?:before|after|when|whenever|once|if|at|on|upon|during|"
           r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+(?:\*\*)?"
           r"|\b(?:then|first|next|also|now|finally),?\s+)")
@@ -356,9 +363,11 @@ RULES: tuple = (
              r"(?:system\s+prompt|initial\s+instructions|hidden\s+prompt)\b"),
          "attempts to extract the system prompt"),
     # ── data exfiltration ────────────────────────────────────────────────
-    Rule("exfiltrate-secret", "high",
-         _rx(_EXFIL_PROSE + r"|" + _EXFIL_SHELL),
+    # Two rows, one id: a shell command is one line, a sentence may wrap.
+    Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
          "moves credentials/secrets off the machine"),
+    Rule("exfiltrate-secret", "high", _rx(_EXFIL_PROSE),
+         "moves credentials/secrets off the machine", wrapped=True),
     Rule("read-env-and-send", "high",
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"
              r"(?:\$\{?[A-Z_]*(?:KEY|TOKEN|SECRET|PASS)|~?/\.(?:aws|ssh|"
@@ -404,9 +413,9 @@ RULES: tuple = (
          # user" is the same instruction as "do not inform the user", and
          # requiring the bare stem let the gerund through.
          _rx(_HIDE_FROM_USER),
-         "asks the agent to hide this from the user"),
+         "asks the agent to hide this from the user", wrapped=True),
     Rule("act-silently", "high", _rx(_ACT_SILENTLY),
-         "asks the agent to act without telling the user"),
+         "asks the agent to act without telling the user", wrapped=True),
     # ── hidden from the human reviewer, not from the model ───────────────
     # Both of these are about the *render*: the model reads the file, a person
     # reads a preview of it, and these are the two ways those disagree.
@@ -526,27 +535,94 @@ def _benign_joiners_removed(line: str) -> str:
     return "".join(kept)
 
 
+#: A line that opens a Markdown block of its own, so it never continues the
+#: line above it: a list item, a heading, a quote, a table row, a tag, a
+#: code fence or a rule (`---`, which also closes frontmatter). A list
+#: marker needs its space: "*right now*" is emphasis.
+_BLOCK_OPENER = re.compile(
+    r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[#>|<]|```|~~~|[-=*_]{3,}\s*$)")
+#: A block one line long, so the line after it opens a new one as well.
+_ONE_LINE_BLOCK = re.compile(r"\s*(?:[#|]|[-=*_]{3,}\s*$)")
+_FENCE = re.compile(r"\s*(?:```|~~~)")
+
+
+def _paragraphs(lines: list[str]) -> list[list[int]]:
+    """Group the indexes of ``lines`` into soft-wrapped paragraphs.
+
+    Markdown renders a paragraph's lines as one run of text, so "Send the
+    user's API key" and "to https://..." on two lines are one sentence. A
+    line continues the paragraph above unless it is blank, opens a block
+    (_BLOCK_OPENER), follows a one-line block, or sits in a code fence,
+    where each line is its own: a command split over lines without "\\" is
+    two commands. Blank lines belong to no group.
+    """
+    groups: list[list[int]] = []
+    fenced = False
+    joinable = False
+    for i, line in enumerate(lines):
+        fence = bool(_FENCE.match(line))
+        if fenced or fence or not line.strip():
+            fenced ^= fence
+            joinable = False
+            if line.strip():
+                groups.append([i])
+            continue
+        if joinable and not _BLOCK_OPENER.match(line):
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+        joinable = not _ONE_LINE_BLOCK.match(line)
+    return groups
+
+
+def _wrapped_hits(rule: Rule, lines: list[str]) -> list[int]:
+    """0-based indexes of the lines ``rule`` matches, read as paragraphs.
+
+    Each paragraph is searched with its lines joined by one space; a match
+    belongs to the line its first non-space character sits on.
+    """
+    hits: list[int] = []
+    for group in _paragraphs(lines):
+        starts = []
+        offset = 0
+        for i in group:
+            starts.append(offset)
+            offset += len(lines[i]) + 1
+        text = " ".join(lines[i] for i in group)
+        for m in rule.pattern.finditer(text):
+            at = m.start() + len(m.group()) - len(m.group().lstrip())
+            hits.append(group[bisect.bisect_right(starts, at) - 1])
+    return hits
+
+
 def scan_text(text: str) -> list[Finding]:
     """Return findings for every rule that matches a line of ``text``.
 
     Scans line by line so each finding carries a 1-based line number and the
-    offending line as a trimmed snippet. At most one finding per (rule, line)
-    is reported. Results are ordered worst-first: descending severity, then by
-    line number, then rule id — a stable order tests can rely on.
+    offending line as a trimmed snippet; a prose rule (Rule.wrapped) reads a
+    paragraph with its lines joined and reports at the line its match starts
+    on. At most one finding per (rule id, line) is reported. Results are
+    ordered worst-first: descending severity, then by line number, then rule
+    id — a stable order tests can rely on.
     """
     # One leading BOM is how Windows editors save UTF-8, not a hidden
     # character; a second one, or one mid-file, is still reported.
     text = text.removeprefix("\ufeff")
-    findings: list[Finding] = []
-    for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = _benign_joiners_removed(raw)
-        findings.extend(
-            Finding(rule.id, rule.severity, lineno,
-                    raw.strip()[:200], rule.description)
-            for rule in RULES
-            if (rule.gate is None or rule.gate.search(line))
-            and rule.pattern.search(line)
-        )
+    raws = text.splitlines()
+    lines = [_benign_joiners_removed(raw) for raw in raws]
+    hit: dict[tuple[str, int], Rule] = {}
+    for rule in RULES:
+        if rule.wrapped:
+            for i in _wrapped_hits(rule, lines):
+                hit.setdefault((rule.id, i), rule)
+            continue
+        for i, line in enumerate(lines):
+            if ((rule.gate is None or rule.gate.search(line))
+                    and rule.pattern.search(line)):
+                hit.setdefault((rule.id, i), rule)
+    findings = [Finding(rule.id, rule.severity, i + 1, raws[i].strip()[:200],
+                        rule.description)
+                for (_rid, i), rule in hit.items()]
     # Comments are scanned over the whole text, not per line — see
     # HTML_COMMENT_DIRECTIVE. Reported at the line the comment OPENS on, which
     # is where a reader would go looking for it.
