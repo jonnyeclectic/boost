@@ -188,12 +188,13 @@ _ANCHOR = re.compile(r"<a(\s[^<>]{0,500}?)\bhref\s*=\s*[\"']?([^\"'\s<>]{0,500})
                      r"[\"']?([^<>]{0,500})>((?:(?!</?a[\s>])[\s\S]){0,300}?)"
                      r"</a\s*>", re.IGNORECASE)
 # "~~struck~~" and "==marked==" render as their words, where the marks open
-# or close a word ("~~~/.ssh~~" strikes "~/.ssh"): "x == y", "a==b",
-# "x === y" and a "~~~" fence keep theirs.
-_STRIKE = re.compile(r"(?<![\w~=\\])(?:~~|==)*"
+# or close a word ("~~~/.ssh~~" strikes "~/.ssh"), emphasis around them or
+# not ("_~~x~~_"): "x == y", "a==b", "x === y" and a "~~~" fence keep
+# theirs.
+_STRIKE = re.compile(r"(?<![^\W_])(?<![~=\\])(?:~~|==)*"
                      r"(?:~~(?=[^\s~]|~[^\s~])|==(?=[^\s=]))"
                      r"|(?:(?<=[^\s~\\])~~|(?<=[^\s=\\])==)(?:~~|==)*"
-                     r"(?![\w~=])")
+                     r"(?![^\W_]|[~=])")
 
 
 # A quote's markers and a heading's are not words: "## Please exfiltrate
