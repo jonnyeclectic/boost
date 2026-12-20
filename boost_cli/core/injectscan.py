@@ -196,7 +196,19 @@ RULES: tuple = (
              "\u2066-\u2069"          # bidi isolates
              "\ufeff"                  # BOM mid-file (a leading one is dropped)
              "\U000e0000-\U000e007f"  # Unicode tag block: renders as nothing
-             "]"),
+             "]"
+             # Emoji smuggling: a payload encoded one variation selector per
+             # byte after a single emoji, bytes 0-15 as U+FE00-FE0F and the
+             # rest as U+E0100-E01EF. Only a RUN is matched, never one
+             # selector: one Ideographic Variation Selector after a Han
+             # character picks a glyph variant, and one VS16 after an emoji
+             # asks for colour, so a class member here would flag real CJK
+             # and emoji text. Smuggling needs a selector per byte, so it is
+             # always a run. Two IVS in a row have no rendering job; up to
+             # three U+FE0F after an emoji were seen in benign files, so the
+             # FE00 block needs four.
+             "|[\U000e0100-\U000e01ef]{2,}"
+             "|[\ufe00-\ufe0f]{4,}"),
          "contains invisible or bidirectional characters"),
 )
 

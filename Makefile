@@ -10,7 +10,7 @@ PYTEST    := $(VENV)/bin/pytest
 # pinned taps out of the developer's real ~/.boost.
 EVAL_HOME := $(CURDIR)/.eval-home
 
-.PHONY: venv test unit functional smoke coverage patch-coverage mutation lint check demo carousel clean-test eval eval-natural eval-ai eval-rec eval-stats eval-explain eval-tools evals evals-baseline evals-golden evals-online audit dist-check bdd bench bench-cli fuzz post-deploy
+.PHONY: venv test unit functional smoke coverage patch-coverage mutation lint check demo carousel clean-test eval eval-natural eval-ai eval-rec eval-stats eval-explain eval-tools eval-scan evals evals-baseline evals-golden evals-online audit dist-check bdd bench bench-cli fuzz post-deploy
 
 # Every tool comes from a hash-pinned requirements/*.txt — the same files CI
 # installs (see scripts/lock_toolchain.py). pip enforces the hashes, so a dev
@@ -212,6 +212,17 @@ eval-explain:
 # and OUT of `check`; degrades cleanly when no host is on PATH.
 eval-tools:
 	$(PY) scripts/eval_tools.py --runs 3
+
+# Scanner precision and recall: injectscan over every SKILL.md in the pinned
+# corpus, each HIGH rule held under the benign-rate ceiling recorded in
+# tests/eval/scan_baseline.json, and every labelled rule required to catch each
+# fixture in tests/eval/scan_malicious/. Opt-in and out of `check`: it needs
+# the network to build the corpus. Regenerate the baseline after a pin move
+# from the checkout root with
+# `BOOST_HOME="$PWD/.eval-home" python3 scripts/eval_scan.py --write-baseline`.
+eval-scan:
+	PYTHON=$(PY) BOOST_HOME=$(EVAL_HOME) bash scripts/ensure_eval_corpus.sh
+	BOOST_HOME=$(EVAL_HOME) $(PY) scripts/eval_scan.py
 
 # Retrieval-quality gate over the HERMETIC golden set: recall@5/@10, MRR, and
 # nDCG@5/@10 with graded (3/2/1) relevance, plus a paired-bootstrap regression

@@ -220,6 +220,9 @@ evals stay out of `check` and all degrade cleanly:
   move with the row in both directions. `test_corpus_prose.py` holds the four
   figures above to the row.
 - `make eval-stats` — Tier 1b `ranx` paired-t-test between engines (`--stats`).
+- `make eval-scan` — `injectscan` over every SKILL.md in the pinned corpus: per-rule
+  HIGH/MED rates, HIGH rules held under the ceilings in `tests/eval/scan_baseline.json`,
+  and recall 1.0 on the labelled `tests/eval/scan_malicious/` fixtures.
 - `make eval-explain` — Tier 2c `ragas` faithfulness for `boost explain`; needs
   the `[eval]` extra **and** a judge key (`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`
   with `langchain-anthropic`) plus boost AI to generate the explanations.
