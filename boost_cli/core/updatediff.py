@@ -37,12 +37,13 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from . import frontmatter, injectscan, mcpdecl
+from . import frontmatter, hostview, injectscan, mcpdecl
 from .output import plain
 from .util import BINARY_SNIFF, IGNORED
 
@@ -103,7 +104,8 @@ _SKILL_MD = "SKILL.md"
 #: How many names one reason lists before it counts the rest.
 _NAMES_MAX = 5
 
-#: How long a quoted launch command may be before it is shortened.
+#: How long a quoted launch command, a frontmatter line or one name may be
+#: before it is shortened.
 _SHOWN_MAX = 80
 
 #: The tool-list keys, each with whether leaving it out grants every tool.
@@ -117,12 +119,28 @@ _TOOL_KEYS = (("allowed-tools", False), ("tools", True))
 _NO_MODEL_KEY = "disable-model-invocation"
 
 
-def _named(items: Iterable[str]) -> str:
-    """``a, b, c`` from upstream text, printable, and at most five of them."""
-    names = [plain(i) for i in items]
-    more = len(names) - _NAMES_MAX
-    return ", ".join(names[:_NAMES_MAX]) + (
+def _shown(text: str) -> str:
+    """``text`` made printable and cut to one short line."""
+    shown = plain(text)
+    if len(shown) > _SHOWN_MAX:
+        shown = shown[:_SHOWN_MAX - 1] + "…"
+    return shown
+
+
+def _listed(shown: list[str]) -> str:
+    """``a, b, c`` from names already shown, at most five of them."""
+    more = len(shown) - _NAMES_MAX
+    return ", ".join(shown[:_NAMES_MAX]) + (
         " and %d more" % more if more > 0 else "")
+
+
+def _named(items: Iterable[str]) -> str:
+    """``a, b, c`` from upstream text, each shortened, at most five of them.
+
+    Each name is cut like a quoted line: one upstream tool entry 200,000
+    characters long made a prompt line that long.
+    """
+    return _listed([_shown(i) for i in items])
 
 
 #: A key between matching quotes, and what sits inside them.
@@ -132,8 +150,8 @@ _QUOTED = re.compile(r"""(['"])(.*)\1""", re.DOTALL)
 def _key(raw: str) -> str:
     """A frontmatter key as YAML reads it: ``"tools"`` is ``tools``.
 
-    A double-quoted key is decoded, escapes and all: YAML reads
-    ``"allowed\\x2dtools"`` as ``allowed-tools``, and so does Claude Code.
+    For boost's own parser, which keeps the quotes. A double-quoted key is
+    decoded, escapes and all: ``"allowed\\x2dtools"`` is ``allowed-tools``.
     """
     raw = raw.strip()
     m = _QUOTED.fullmatch(raw)
@@ -149,55 +167,7 @@ def _keys(meta: dict) -> dict:
             for k, v in meta.items()}
 
 
-def _front(text: str | None) -> tuple[list[str], dict] | None:
-    """A file's frontmatter as ``(lines, parsed)``; None for no file.
-
-    A file with no frontmatter, an empty one or one that never closes
-    (:func:`frontmatter.split`) reads as an empty one, ``([], {})``: what
-    it sets is nothing. Blank and comment lines are dropped from ``lines``.
-    Parsed keys lose their quotes, which the parser keeps:
-    ``"allowed-tools": x`` grants what ``allowed-tools: x`` does.
-    """
-    if text is None:
-        return None
-    block, _body = frontmatter.split(text)
-    lines = [ln.rstrip() for ln in block.splitlines()
-             if ln.strip() and not ln.lstrip().startswith("#")]
-    return lines, _keys(frontmatter.parse_block(block))
-
-
 # ── frontmatter boost cannot read the way the host does ──────────────────
-
-#: What JS ``\s`` matches, which is not what Python's does: JS adds U+FEFF
-#: and leaves out ``\x1c``-``\x1f`` and ``\x85``. Under Python's, ``---``
-#: then U+FEFF opened no fence where Claude Code opens one.
-_JS_SPACE = ("[\t\n\v\f\r    -    "
-             " 　﻿]")
-
-#: Claude Code's frontmatter fence, as its own bundle (2.1.337) writes it
-#: (``wV``), with JS ``\s`` spelled out. The block ends at the first ``---``
-#: anywhere, where boost's ends on a line that is ``---`` or ``...``; a line
-#: like `` ...`` therefore ends it for boost and not for Claude Code.
-#: Match it only through :func:`_host_block`, which has the bundle's guard.
-_HOST_FENCE = re.compile(r"---%s*\n([\s\S]*?)---%s*\n?" % (_JS_SPACE,
-                                                            _JS_SPACE))
-
-#: A top-level line boost reads as YAML does: a plain or quoted key, then a
-#: value (if any). Group 1 is the value. A plain key runs to the first
-#: colon, spaces and all: a lazy key then ``\s*`` before the colon re-read
-#: every space for every one, and a 200,000-space line took 40 s.
-_KEY_LINE = re.compile(
-    r"""(?:"(?:[^"\\]|\\.)*"\s*|'(?:[^']|'')*'\s*|\w[^:]*):(?:\s+(.*))?""")
-
-#: How a value opens when YAML reads it as an anchor or a tag.
-_ANCHOR_OR_TAG = ("&", "!")
-
-#: An anchor YAML defines and an alias to one (group 1 is the name), each
-#: wherever it sits on a line: Bun's YAML reads ``{"k":&a x}`` and
-#: ``{"k":*a}`` with no space before either. A name runs to a space or a
-#: flow indicator.
-_ANCHOR = re.compile(r"&([^\s\[\]{},]+)")
-_ALIAS = re.compile(r"\*([^\s\[\]{},]+)")
 
 #: Why the update changes frontmatter the gate cannot account for.
 _UNREAD = "changes frontmatter boost cannot fully read: %s"
@@ -208,138 +178,78 @@ def _nonblank(block: str) -> list[str]:
     return [ln.rstrip() for ln in block.splitlines() if ln.strip()]
 
 
-def _host_block(text: str) -> str | None:
-    """The frontmatter block as Claude Code cuts it; None for none.
-
-    Its own guard (``efs``) comes first: with no ``---`` past the opening
-    one there is no block, and the regex alone would retry the search from
-    every newline of the opening run, which took 100 s over ``---`` and
-    200,000 newlines.
-    """
-    text = text.removeprefix(frontmatter.BOM)
-    if text.find("---", 3) < 0:
-        return None
-    m = _HOST_FENCE.match(text)
-    return m.group(1) if m else None
-
-
-def _views(text: str | None) -> tuple[list[str], list[str]]:
+def _cuts(text: str | None) -> tuple[str | None, str]:
     """The frontmatter as Claude Code cuts it, then as boost does."""
     if text is None:
-        return [], []
-    return (_nonblank(_host_block(text) or ""),
-            _nonblank(frontmatter.split(text)[0]))
-
-
-def _read_as_yaml(head: str) -> bool:
-    """True if boost reads this top-level line the way YAML does."""
-    if head == "-" or head.startswith("- "):
-        return True
-    m = _KEY_LINE.fullmatch(head)
-    return m is not None and not (m.group(1) or "").startswith(_ANCHOR_OR_TAG)
-
-
-def _first_unread(lines: list[str]) -> str | None:
-    """The first line of ``lines`` boost does not read as YAML.
-
-    At the top level, an allow-list rather than a list of tricks: a plain
-    or quoted key whose value opens with no anchor or tag, or a list item
-    (comments are skipped). Anything else (an explicit ``? key``, a ``{``
-    root, ``<<:``, ``&a key:``, ``!!str key:``) can hold a key boost never
-    sees. On any line, an alias to an anchor the block defines: boost keeps
-    ``*t`` as text, and what it stands for is the anchor's value. With no
-    anchor of that name no parser reads it as one, which is why Cursor's
-    unquoted ``globs: **/*.ts`` reads as itself.
-    """
-    body = [ln for ln in lines if not ln.lstrip().startswith("#")]
-    anchors = {m.group(1) for ln in body for m in _ANCHOR.finditer(ln)}
-    top = min((_indent(ln) for ln in body), default=0)
-    return next((ln.strip() for ln in body
-                 if (_indent(ln) == top and not _read_as_yaml(ln.strip()))
-                 or any(m.group(1) in anchors for m in _ALIAS.finditer(ln))),
-                None)
-
-
-def _shown(text: str) -> str:
-    """``text`` made printable and cut to one short line."""
-    shown = plain(text)
-    if len(shown) > _SHOWN_MAX:
-        shown = shown[:_SHOWN_MAX - 1] + "…"
-    return shown
+        return None, ""
+    return hostview.host_block(text), frontmatter.split(text)[0]
 
 
 def _unread_reason(old_text: str | None, new_text: str | None) -> str | None:
-    """Why the new frontmatter may grant what the other reasons cannot see.
+    """Why boost cannot vouch for what the new frontmatter grants.
 
-    Only when the update changes the frontmatter: a file that has always
-    held a line boost cannot model does not ask on every prose edit.
+    Only when the update changes the frontmatter, byte for byte, as either
+    reader cuts it: a file that has always held a block boost cannot read
+    does not ask on every prose edit. Then either side counts. A new block
+    outside :func:`hostview.plain_block` may be read otherwise by the host,
+    and an old one leaves nothing to compare the new one against. So does a
+    block the two cut at different lines (boost installs from its own cut).
     """
-    host, mine = after = _views(new_text)
-    if after == _views(old_text):
+    if new_text is None:
         return None
-    if host != mine:
-        return _UNREAD % "Claude Code ends it at a different line"
-    line = _first_unread(host)
-    return _UNREAD % ("`%s`" % _shown(line)) if line is not None else None
+    cuts = {"old": _cuts(old_text), "new": _cuts(new_text)}
+    if cuts["old"] == cuts["new"]:
+        return None
+    for side, text in (("new", new_text), ("old", old_text)):
+        if text is None:
+            continue
+        host, mine = cuts[side]
+        if _nonblank(host or "") != _nonblank(mine):
+            return _UNREAD % "Claude Code ends it at a different line"
+        line = hostview.unplain_line(host or "")
+        if line is not None:
+            return _UNREAD % ("`%s`" % _shown(line.strip()))
+    return None
 
 
-def _indent(line: str) -> int:
-    """How many leading spaces ``line`` has."""
-    return len(line) - len(line.lstrip())
+def _read(text: str) -> dict | None:
+    """What a file's frontmatter sets, as the host reads it; None if unsure.
 
-
-def _sections(lines: list[str], items: bool = False) -> dict[str, list[str]]:
-    """``{key: [inline value, *deeper lines]}`` for the shallowest keys.
-
-    Read from the text rather than the parsed frontmatter, which keeps one
-    level of nesting: a hook's ``command:`` sits four levels down and parses
-    away, so a swapped command compared equal. A list item at a key's own
-    indent (``key:`` then ``- x``, which YAML allows) belongs to that key.
-
-    With ``items``, a list item at the shallowest indent is an entry of its
-    own instead, named by what precedes its colon: ``- github`` and
-    ``- github:`` (with its spec below) are both ``github``.
+    No block (none, empty, or a fence that never closes) sets nothing.
     """
-    if not lines:
-        return {}
-    top = min(_indent(ln) for ln in lines)
-    out: dict[str, list[str]] = {}
-    cur: list[str] | None = None
-    for ln in lines:
-        head = ln.strip()
-        if items and _indent(ln) == top and head.startswith("-"):
-            key, _, rest = head.removeprefix("-").partition(":")
-            cur = out[_key(key)] = [rest.strip()]
-        elif _indent(ln) == top and ":" in head and not head.startswith("-"):
-            key, _, rest = head.partition(":")
-            cur = out[_key(key)] = [rest.strip()]
-        elif cur is not None:
-            cur.append(ln)
-    return out
+    block = hostview.host_block(text)
+    return {} if block is None else hostview.read_plain(block)
 
 
-def _gains(old: list[str], new: list[str]) -> bool:
-    """True if ``new`` holds a line ``old`` does not — never for a removal."""
-    return any(ln.strip() for ln in _added_lines("\n".join(old),
-                                                 "\n".join(new)))
+def _boost_reads(text: str) -> dict:
+    """The frontmatter as boost's own installer reads it (``mcp:`` names)."""
+    return _keys(frontmatter.parse(text)[0])
 
 
-def _block_reason(key: str, old: dict[str, list[str]],
-                  new: dict[str, list[str]], what: str) -> str | None:
-    """``adds|changes KEY[: what]`` when ``key``'s block gained a line."""
-    before, after = old.get(key), new.get(key)
-    if after is None or not _gains(before or [], after):
-        return None
-    verb = "adds" if before is None else "changes"
-    return "%s %s: %s" % (verb, key, what) if what else "%s %s" % (verb, key)
+# ── what the update adds, on the values the host reads ───────────────────
+
+def _canon(value) -> str:
+    return json.dumps(value, sort_keys=True)
 
 
-def _hook_events(old: dict[str, list[str]],
-                 new: dict[str, list[str]]) -> list[str]:
-    """The hook events whose block the update adds to, in file order."""
-    before = _sections(old.get("hooks", [])[1:])
-    return [event for event, lines in _sections(new.get("hooks", [])[1:]).items()
-            if _gains(before.get(event, []), lines)]
+def _gains(old, new) -> bool:
+    """True if ``new`` holds something ``old`` does not.
+
+    A mapping gains with a key ``old`` lacks or a value that gains; a list
+    with an item (compared whole) no item of ``old`` equals; a scalar by
+    differing. Removing something, or reordering a list, never gains:
+    but a hook that moved under another event, or whose command changed,
+    is an item the old list does not hold.
+    """
+    if new is None:
+        return False
+    if isinstance(new, list):
+        had = {_canon(x) for x in old} if isinstance(old, list) else set()
+        return any(_canon(x) not in had for x in new)
+    if isinstance(new, dict):
+        was = old if isinstance(old, dict) else {}
+        return any(k not in was or _gains(was[k], v) for k, v in new.items())
+    return _canon(new) != _canon(old)
 
 
 def _shown_value(value) -> str:
@@ -349,104 +259,87 @@ def _shown_value(value) -> str:
     return plain(value)
 
 
-def _tool_entries(value) -> list[str]:
-    """A tool list's entries, in order, each once.
+def _hooks_reason(old: dict, new: dict) -> str | None:
+    """``adds|changes hooks[: EVENTS]`` when the hooks gain anything."""
+    before, after = old.get("hooks"), new.get("hooks")
+    if not _gains(before, after):
+        return None
+    was = before if isinstance(before, dict) else {}
+    events = ([e for e, v in after.items() if _gains(was.get(e), v)]
+              if isinstance(after, dict) else [])
+    verb = "adds" if "hooks" not in old else "changes"
+    return "%s hooks: %s" % (verb, _named(events)) if events else "%s hooks" % verb
 
-    A string or a list, split on commas and whitespace outside parentheses:
-    ``Bash(git add:*)`` is one entry, and a flow list has already split
-    ``Bash(a, b)`` in two, so its items are joined before splitting.
+
+def _shell_reason(old: dict, new: dict) -> str | None:
+    """``adds|changes shell[: VALUE]`` when the setting gains anything.
+
+    Any value counts, not only the two the host recognises: one it does
+    not becomes bash, and boost does not second-guess that here.
     """
-    if value is None or isinstance(value, dict):
-        return []
-    items = value if isinstance(value, list) else [value]
-    entries: list[str] = []
-    depth, cur = 0, ""
-    for ch in ", ".join(str(i) for i in items):
-        if ch == "(":
-            depth += 1
-        elif ch == ")" and depth:
-            depth -= 1
-        if depth == 0 and (ch == "," or ch.isspace()):
-            entries.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    return list(dict.fromkeys(e for e in (*entries, cur) if e))
+    if not _gains(old.get("shell"), new.get("shell")):
+        return None
+    verb = "adds" if "shell" not in old else "changes"
+    what = _shown_value(new.get("shell"))
+    return "%s shell: %s" % (verb, what) if what else "%s shell" % verb
 
 
 def _tools_reason(key: str, absent_is_all: bool, old: dict, new: dict,
                   agent: bool = False) -> str | None:
     """``widens KEY: …`` naming the entries the update adds.
 
-    An agent whose list the update removes inherits every tool, which widens
-    it however short the list was.
+    Each list is read as Claude Code reads it (``Q``/``Bf``). An agent whose
+    list the update removes inherits every tool, which widens it however
+    short the list was.
     """
-    if absent_is_all and key not in old:
+    if absent_is_all and (key not in old
+                          or "*" in (hostview.tool_list(old[key]) or [])):
+        # No list, or one naming `*` (which `spt` reads as none): the agent
+        # already had every tool.
         return None
     if absent_is_all and agent and key not in new:
         return "widens %s: removes the list, so it inherits every tool" % key
-    had = set(_tool_entries(old.get(key)))
-    gained = [t for t in _tool_entries(new.get(key)) if t not in had]
+    had = set(hostview.tool_list(old.get(key)) or [])
+    gained = [t for t in dict.fromkeys(hostview.tool_list(new.get(key)) or [])
+              if t not in had]
     return "widens %s: %s" % (key, _named(gained)) if gained else None
 
 
 #: Where Claude Code (2.1.337) reads a deny list. A skill or a command reads
-#: ``disallowed-tools ?? disallowedTools`` (``qUe``), so the first, unless
-#: it is null, hides the second. An agent reads ``disallowedTools`` alone,
-#: in each of its three loaders (an agent file, a plugin's, ``--agents``),
-#: through ``spt``, which drops a list holding ``*`` altogether.
+#: ``disallowed-tools ?? disallowedTools`` (``qUe``): the first unless it is
+#: null. An agent reads ``disallowedTools`` alone, in each of its three
+#: loaders (an agent file, a plugin's, ``--agents``), through ``spt``, which
+#: drops a list holding ``*`` altogether.
 _DENY_KEY, _AGENT_DENY_KEY = "disallowed-tools", "disallowedTools"
 
 
-def _denied_before(meta: dict) -> list[str]:
-    """What a skill's deny list held, read the way that denies the most.
-
-    Both keys count. Whether the host read the second depends on whether
-    the first is null, and boost cannot always tell: ``key:``,
-    ``key: ""`` and ``key: # note`` are null, a string and null to Bun,
-    and ``""``, ``""`` and ``# note`` to boost.
-    """
-    return [*_tool_entries(meta.get(_DENY_KEY)),
-            *_tool_entries(meta.get(_AGENT_DENY_KEY))]
+def _skill_denies(meta: dict) -> list[str]:
+    """A skill's deny list, as ``qUe`` reads it."""
+    value = meta.get(_DENY_KEY)
+    if value is None:
+        value = meta.get(_AGENT_DENY_KEY)
+    return hostview.tool_list(value) or []
 
 
-def _deny_entries(value) -> list[str]:
-    """A deny list's entries, or none when it holds ``*``.
-
-    ``spt`` takes such a list away from an agent; what a skill does with
-    one is not established, so it is read the same safe way.
-    """
-    entries = _tool_entries(value)
-    return [] if "*" in entries else entries
+def _agent_denies(meta: dict) -> list[str]:
+    """An agent's deny list, as ``spt`` reads it."""
+    if _AGENT_DENY_KEY not in meta:
+        return []
+    got = hostview.tool_list(meta[_AGENT_DENY_KEY])
+    return [] if got is None or "*" in got else got
 
 
-def _denied_after(meta: dict) -> list[str]:
-    """What a skill's deny list holds, read the way that denies the least.
-
-    The first key hides the second whenever it is there at all.
-    """
-    key = _DENY_KEY if _DENY_KEY in meta else _AGENT_DENY_KEY
-    return _deny_entries(meta.get(key))
-
-
-def _deny_reason(old: dict, new: dict, old_blocks: dict[str, list[str]],
-                 new_blocks: dict[str, list[str]],
-                 agent: bool = False) -> str | None:
+def _deny_reason(old: dict, new: dict, agent: bool = False) -> str | None:
     """``re-allows tools: …`` naming the entries the update takes off.
 
     Read as a skill reads it, and, for a rule's or workflow's own copy, as
-    an agent does too, since a copy may be either. Only when the text of a
-    deny key changes: a pair boost cannot tell apart must not ask on every
-    other edit.
+    an agent does too, since a copy may be either.
     """
-    if all(old_blocks.get(k) == new_blocks.get(k)
-           for k in (_DENY_KEY, _AGENT_DENY_KEY)):
-        return None
-    pairs = [(_denied_before(old), set(_denied_after(new)))]
-    if agent:
-        pairs.append((_tool_entries(old.get(_AGENT_DENY_KEY)),
-                      set(_deny_entries(new.get(_AGENT_DENY_KEY)))))
-    gone = dict.fromkeys(t for was, now in pairs for t in was if t not in now)
+    readers = (_skill_denies, _agent_denies) if agent else (_skill_denies,)
+    gone: dict[str, None] = {}
+    for read in readers:
+        now = set(read(new))
+        gone.update(dict.fromkeys(t for t in read(old) if t not in now))
     return "re-allows tools: %s" % _named(gone) if gone else None
 
 
@@ -458,20 +351,22 @@ def _launch(spec) -> tuple:
 
 
 def _server(name: str, spec) -> str:
-    """``name (`command args`)``, or the url, or the bare name."""
+    """``name (`command args`)``, or the url, or the bare name; each part
+    shortened on its own."""
     shown = ""
     if isinstance(spec, dict):
         shown = _shown(mcpdecl.command_line(spec)
                        or str(spec.get("url") or "").strip())
-    return "%s (`%s`)" % (name, shown) if shown else name
+    return "%s (`%s`)" % (_shown(name), shown) if shown else _shown(name)
 
 
 def _servers_reason(verb: str, servers: list[str]) -> str | None:
-    """``VERB MCP server(s): …`` for the servers listed, or None for none."""
+    """``VERB MCP server(s): …`` for the servers listed (each already
+    shown by :func:`_server`), or None for none."""
     if not servers:
         return None
     return "%s MCP server%s: %s" % (verb, "" if len(servers) == 1 else "s",
-                                    _named(servers))
+                                    _listed(servers))
 
 
 #: Where an agent's own frontmatter lists the MCP servers it connects to:
@@ -479,64 +374,79 @@ def _servers_reason(verb: str, servers: list[str]) -> str | None:
 _AGENT_SERVER_KEYS = ("mcpServers", "mcp_servers")
 
 
-def _agent_servers(old: dict[str, list[str]], new: dict[str, list[str]],
-                   ) -> tuple[list[str], list[str], list[str | None]]:
-    """``(added, changed, unnamed)`` for an agent's own server blocks.
+def _server_entries(value) -> dict:
+    """``{name: spec}`` for a servers value: a mapping, or a list of names
+    (``- github``) and one-key mappings (``- github: {command: …}``)."""
+    if isinstance(value, dict):
+        return {str(k): v for k, v in value.items()}
+    out: dict = {}
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, str):
+            out[item] = None
+        elif isinstance(item, dict) and len(item) == 1:
+            out.update((str(k), v) for k, v in item.items())
+    return out
 
-    Read as text, the way hooks are, since a server's command sits deeper
-    than the frontmatter parser keeps: a new entry (``name:`` or
-    ``- name``, which may be all there is of it) is an addition, and one
-    that gains any line is a change. A block that gains a line no named
-    entry holds, a flow mapping or list on the key's own line, gives
-    ``adds|changes KEY`` instead.
+
+def _agent_servers(old: dict, new: dict,
+                   ) -> tuple[list[str], list[str], list[str]]:
+    """``(added, changed, unnamed)`` for an agent's own servers.
+
+    A new entry is an addition and one that gains anything a change. A
+    value that gains where no entry has a name (a scalar, a list of
+    mappings) gives ``adds|changes KEY`` instead.
     """
     added: list[str] = []
     changed: list[str] = []
-    unnamed: list[str | None] = []
+    unnamed: list[str] = []
     for key in _AGENT_SERVER_KEYS:
-        was = _sections(old.get(key, [])[1:], items=True)
-        now = _sections(new.get(key, [])[1:], items=True)
-        names = [n for n, lines in now.items()
-                 if n and (n not in was or _gains(was[n], lines))]
-        added += [n for n in names if n not in was]
-        changed += [n for n in names if n in was]
+        if not _gains(old.get(key), new.get(key)):
+            continue
+        was = _server_entries(old.get(key))
+        names = [n for n, spec in _server_entries(new.get(key)).items()
+                 if n not in was or _gains(was[n], spec)]
+        added += [_shown(n) for n in names if n not in was]
+        changed += [_shown(n) for n in names if n in was]
         if not names:
-            unnamed.append(_block_reason(key, old, new, ""))
+            unnamed.append("%s %s" % ("adds" if key not in old else "changes", key))
     return added, changed, unnamed
 
 
-def _mcp_reasons(old: dict, new: dict, old_sidecar: str | None,
+def _mcp_reasons(readings: list[tuple[dict, dict]], old_sidecar: str | None,
                  new_sidecar: str | None,
-                 blocks: tuple[dict, dict] | None = None) -> list[str | None]:
+                 agent: tuple[dict, dict] | None = None) -> list[str | None]:
     """A server the update declares, and one whose launch it changes.
 
+    ``readings`` holds the old and new frontmatter once per reader: boost's
+    own, which is what install offers to register from ``mcp:``, and the
+    host's when the block is plain. A server either one finds counts.
     A change counts only when the new launch has something in it: a server
     reduced to a bare name has lost its command, which is a narrowing.
-    ``blocks`` (an agent copy's old and new :func:`_sections`) adds the
-    servers the agent's own frontmatter lists (:func:`_agent_servers`).
+    ``agent`` (an agent copy's old and new frontmatter, as the host reads
+    it) adds the servers the agent's own frontmatter lists.
     """
-    before = {row["name"]: row["spec"]
-              for row in mcpdecl.servers_for(old, old_sidecar)}
     added: list[str] = []
     changed: list[str] = []
-    for row in mcpdecl.servers_for(new, new_sidecar):
-        name, spec = row["name"], row["spec"]
-        if name not in before:
-            added.append(_server(name, spec))
-        elif _launch(spec) != _launch(before[name]) and any(_launch(spec)):
-            changed.append(_server(name, spec))
-    unnamed: list[str | None] = []
-    if blocks is not None:
-        more_added, more_changed, unnamed = _agent_servers(*blocks)
+    for old, new in readings:
+        before = {row["name"]: row["spec"]
+                  for row in mcpdecl.servers_for(old, old_sidecar)}
+        for row in mcpdecl.servers_for(new, new_sidecar):
+            name, spec = row["name"], row["spec"]
+            if name not in before:
+                into, shown = added, _server(name, spec)
+            elif _launch(spec) != _launch(before[name]) and any(_launch(spec)):
+                into, shown = changed, _server(name, spec)
+            else:
+                continue
+            if shown not in into:
+                into.append(shown)
+    unnamed: list[str] = []
+    if agent is not None:
+        more_added, more_changed, unnamed = _agent_servers(*agent)
         added += more_added
         changed += more_changed
     return [_servers_reason("adds", added), _servers_reason("changes", changed),
             *unnamed]
-
-
-def _is_true(value) -> bool:
-    """True for ``true`` however it is spelled or quoted."""
-    return str(value).strip().lower() == "true"
 
 
 def _surface_reasons(old_text: str | None, new_text: str | None,
@@ -553,6 +463,12 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     of the others is never a reason, and adding to a deny list is not
     either. Every name is upstream text, so each is made printable.
 
+    Each is decided on the values Claude Code reads (:mod:`hostview`): the
+    block it cuts, read only when it is plain, through ports of its own
+    value readers. A changed block that is not plain on either side is the
+    one reason :func:`_unread_reason` gives instead, since what it grants
+    is exactly what boost cannot see; the ``.mcp.json`` is still compared.
+
     A file that is there with no frontmatter (none, empty or never closed)
     reads as an empty one, on either side. As the new side it has lost
     what it set: a skill that was kept from the model no longer is. As the
@@ -562,35 +478,33 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     gives no frontmatter reasons, as a first install gives none; the
     ``.mcp.json`` is not frontmatter and is compared either way.
 
-    Before any of that: a changed frontmatter that Claude Code would read
-    differently from boost (:func:`_unread_reason`) is a reason of its own,
-    because what it grants is exactly what the others cannot see.
-
     ``agent`` marks a rule's or workflow's own copy rather than a SKILL.md:
     there a subagent's ``tools`` list restricts it, so removing the list
     widens it, and its ``mcpServers`` connect when it runs. In a SKILL.md
     no host reads either key that way.
     """
     unread = _unread_reason(old_text, new_text)
-    before, after = _front(old_text), _front(new_text)
-    if before is None or after is None:
-        before = after = [], {}
-    (old_lines, old), (new_lines, new) = before, after
-    old_blocks, new_blocks = _sections(old_lines), _sections(new_lines)
+    old: dict | None = {}
+    new: dict | None = {}
+    mine: tuple[dict, dict] = ({}, {})
+    if old_text is not None and new_text is not None:
+        old, new = _read(old_text), _read(new_text)
+        mine = (_boost_reads(old_text), _boost_reads(new_text))
+    if old is None or new is None:
+        return [r for r in (unread, *_mcp_reasons([mine], old_sidecar,
+                                                  new_sidecar)) if r]
     reasons = [
         unread,
-        _block_reason("hooks", old_blocks, new_blocks,
-                      _named(_hook_events(old_blocks, new_blocks))),
-        _block_reason("shell", old_blocks, new_blocks,
-                      _shown_value(new.get("shell"))),
-        *_mcp_reasons(old, new, old_sidecar, new_sidecar,
-                      (old_blocks, new_blocks) if agent else None),
+        _hooks_reason(old, new),
+        _shell_reason(old, new),
+        *_mcp_reasons([mine, (old, new)], old_sidecar, new_sidecar,
+                      (old, new) if agent else None),
         *(_tools_reason(key, absent_is_all, old, new, agent)
           for key, absent_is_all in _TOOL_KEYS),
-        _deny_reason(old, new, old_blocks, new_blocks, agent),
+        _deny_reason(old, new, agent),
         ("makes it model-invocable: %s is no longer true" % _NO_MODEL_KEY
-         if _is_true(old.get(_NO_MODEL_KEY))
-         and not _is_true(new.get(_NO_MODEL_KEY)) else None),
+         if hostview.truthy(old.get(_NO_MODEL_KEY))
+         and not hostview.truthy(new.get(_NO_MODEL_KEY)) else None),
     ]
     return [r for r in reasons if r]
 

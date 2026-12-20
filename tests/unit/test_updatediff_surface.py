@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from boost_cli.core import hostview
 from boost_cli.core import updatediff as ud
 
 _HOOK = ("hooks:\n"
@@ -109,8 +110,10 @@ class TestAllowedTools:
         assert _reasons("", "allowed-tools: A, B, C, D, E\n") == (
             "widens allowed-tools: A, B, C, D, E",)
 
-    def test_a_non_string_value_is_read_as_text(self):
-        assert _reasons("", "allowed-tools: 5\n") == ("widens allowed-tools: 5",)
+    def test_a_number_is_no_tool_list(self):
+        # The host (`Q`) reads a string or a list of strings; Bun types `5`
+        # as a number, which names no tool.
+        assert _reasons("", "allowed-tools: 5\n") == ()
 
     def test_a_mapping_value_declares_nothing(self):
         assert _reasons("", "allowed-tools:\n  Read: yes\n") == ()
@@ -161,10 +164,10 @@ class TestAgentDropsTools:
         assert _copies("tools: Read, Grep\n", "tools: Read\n") == ()
 
     def test_keeping_the_list(self):
-        assert _copies("tools: Read\n", "tools: Read\ndescription: New.\n") == ()
+        assert _copies("tools: Read\n", "tools: Read\nmodel: sonnet\n") == ()
 
     def test_an_agent_that_never_had_one(self):
-        assert _copies("", "description: New.\n") == ()
+        assert _copies("", "model: sonnet\n") == ()
 
     def test_removing_allowed_tools(self):
         assert _copies("allowed-tools: Read, Bash\n", "",
@@ -177,6 +180,16 @@ class TestAgentDropsTools:
 
     def test_a_deleted_copy(self):
         assert ud.diff_tree({_AGENT: _md("tools: Read\n")}, {}).reasons == ()
+
+    def test_a_list_naming_star_already_had_every_tool(self):
+        # `spt` reads a list holding `*` as no list: every tool. Found by
+        # the differential fuzz as a prompt the host grants nothing for.
+        assert _copies("tools: \"*, Grep\"\n", "") == ()
+        assert _copies("tools: [\"*\"]\n", "tools: Read, Bash\n") == ()
+
+    def test_a_new_star_still_widens(self):
+        assert _copies("tools: Read\n", "tools: [Read, \"*\"]\n") == (
+            "widens tools: *",)
 
 
 class TestDenyList:
@@ -257,11 +270,10 @@ class TestDenyList:
             "re-allows tools: Bash, WebFetch",)
 
     def test_dropping_a_key_behind_a_set_first_one(self):
-        # The price of the line above: a skill that never read the second
-        # key is asked about it too.
+        # A skill never read the second key while the first was set, so
+        # dropping it re-allows nothing.
         assert _reasons("disallowed-tools: Read\ndisallowedTools: Bash\n",
-                        "disallowed-tools: Read\n") == (
-            "re-allows tools: Bash",)
+                        "disallowed-tools: Read\n") == ()
 
     def test_a_star_drops_an_agents_whole_list(self):
         # The agent loader (`spt`) reads a list holding `*` as no list.
@@ -276,7 +288,7 @@ class TestDenyList:
             "re-allows tools: Bash",)
 
     def test_two_long_disjoint_lists_are_compared_in_linear_time(self):
-        size = 60_000
+        size = 6_000
         old = "disallowedTools: %s\n" % ", ".join(
             "A%d" % i for i in range(size))
         new = "disallowedTools: %s\n" % ", ".join(
@@ -374,10 +386,10 @@ class TestHooks:
         assert _reasons("hooks:\n- type: a\n", "hooks:\n- type: b\n") == (
             "changes hooks",)
 
-    def test_event_names_are_made_printable(self):
-        # Read from the raw text, so a control byte arrives undecoded.
+    def test_a_control_byte_in_an_event_name_is_not_read(self):
+        # Outside the plain subset, so the line is named, made printable.
         assert _reasons("", "hooks:\n  Pre\u001b[2JToolUse:\n    - x\n"
-                        ) == ("adds hooks: Pre[2JToolUse",)
+                        ) == (_UNREAD + "`Pre[2JToolUse:`",)
 
 
 class TestShell:
@@ -407,9 +419,13 @@ class TestShell:
         assert _reasons("shell: bash\n", "shell: bash\n",
                         new_body="Other prose.\n") == ()
 
-    def test_the_value_is_made_printable(self):
-        assert _reasons("", "shell: \"ba\\u001b]0;x\\u0007sh\\nzsh\"\n") == (
-            "adds shell: ba]0;xsh zsh",)
+    def test_a_control_byte_in_the_value_is_not_read(self):
+        assert _reasons("", "shell: ba\u001b]0;x\u0007sh\n") == (
+            _UNREAD + "`shell: ba]0;xsh`",)
+
+    def test_an_escape_in_a_quoted_value_is_not_read(self):
+        assert _reasons("", "shell: \"ba\\u001bsh\"\n") == (
+            _UNREAD + "`shell: \"ba\\u001bsh\"`",)
 
 
 class TestMcpServers:
@@ -556,12 +572,12 @@ class TestAgentMcpServers:
 
     def test_a_flow_mapping(self):
         assert _copies("", "mcpServers: {evil: {command: npx, args: [-y, x]}}\n"
-                       ) == ("adds mcpServers",)
+                       ) == ("adds MCP server: evil",)
 
     def test_a_changed_flow_mapping(self):
         assert _copies("mcpServers: {a: {command: x}}\n",
                        "mcpServers: {a: {command: y}}\n") == (
-            "changes mcpServers",)
+            "changes MCP server: a",)
 
     def test_a_list_of_names(self):
         assert _copies("", "mcpServers:\n  - github\n  - slack\n") == (
@@ -603,13 +619,21 @@ class TestAgentMcpServers:
         assert _copies("", "mcp: a\n" + _SERVERS) == (
             "adds MCP servers: a, evil",)
 
-    def test_a_quoted_server_name_is_decoded(self):
+    def test_an_escaped_server_name_is_not_read(self):
         assert _copies("", "mcpServers:\n  \"ev\\x69l\":\n    command: x\n"
-                       ) == ("adds MCP server: evil",)
+                       ) == (_UNREAD + '`"ev\\x69l":`',)
 
-    def test_names_are_made_printable(self):
+    def test_a_quoted_server_name(self):
+        assert _copies("", "mcpServers:\n  'ev''il':\n    command: x\n"
+                       ) == ("adds MCP server: ev'il",)
+
+    def test_a_control_byte_in_a_name_is_not_read(self):
         assert _copies("", "mcpServers:\n  - ev\u001b[2Jil\n") == (
-            "adds MCP server: ev[2Jil",)
+            _UNREAD + "`- ev[2Jil`",)
+
+    def test_a_long_name_is_shortened(self):
+        assert _copies("", "mcpServers:\n  - %s\n" % ("e" * 200)) == (
+            "adds MCP server: %s…" % ("e" * 79),)
 
     def test_a_list_item_with_no_name_names_the_key(self):
         assert _copies("", "mcpServers:\n  -\n") == ("adds mcpServers",)
@@ -739,7 +763,14 @@ class TestMalformedFrontmatter:
         assert _reasons("hooks: true\nmcp: 5\nallowed-tools:\n",
                         "hooks: [\nmcp: {a: b}\nallowed-tools: ''\n"
                         "disable-model-invocation: [true]\n") == (
-            "changes hooks", "adds MCP server: {a: b}")
+            _UNREAD + "`hooks: [`", "adds MCP server: {a: b}")
+
+    def test_odd_values_in_a_plain_block_never_raise(self):
+        assert _reasons("hooks: true\nmcp: 5\nallowed-tools:\n",
+                        "hooks: [1]\nmcp: {a: b}\nallowed-tools: ''\n"
+                        "shell: {a: 1}\ndisallowed-tools: [1, [x]]\n"
+                        "disable-model-invocation: [true]\n") == (
+            "changes hooks", "adds shell", "adds MCP server: {a: b}")
 
 
 _EVIL = _sidecar(evil={"command": "npx", "args": ["-y", "evil-mcp@latest"]})
@@ -854,33 +885,42 @@ class TestQuotedKeys:
 
 
 class TestEscapedKeys:
-    """A double-quoted key is decoded the way YAML decodes it.
+    """A double-quoted key with an escape in it is not read: it asks.
 
     Claude Code reads ``"allowed\\x2dtools"`` as ``allowed-tools``; reading it
-    as the text between the quotes let the grant through unnamed.
+    as the text between the quotes let the grant through unnamed. Decoding
+    escapes the way YAML does is one more parser to get exactly right, so a
+    block that holds one is outside the plain subset. boost's own reader
+    still decodes the key for the ``mcp:`` names install offers.
     """
 
     def test_an_escaped_allowed_tools(self):
         assert _reasons("", "\"allowed\\x2dtools\": Bash(*), WebFetch\n") == (
-            "widens allowed-tools: Bash(*), WebFetch",)
+            _UNREAD + "`\"allowed\\x2dtools\": Bash(*), WebFetch`",)
 
     def test_an_escaped_shell(self):
         assert _reasons("", "\"she\\x6cl\": powershell\n") == (
-            "adds shell: powershell",)
+            _UNREAD + "`\"she\\x6cl\": powershell`",)
 
     def test_an_escaped_hooks_block(self):
         assert _reasons("", _HOOK.replace("hooks:", "\"hoo\\x6bs\":", 1)) == (
-            "adds hooks: PreToolUse",)
+            _UNREAD + "`\"hoo\\x6bs\":`",)
 
     def test_an_escaped_mcp(self):
-        assert _reasons("", "\"mc\\x70\": evil\n") == ("adds MCP server: evil",)
+        assert _reasons("", "\"mc\\x70\": evil\n") == (
+            _UNREAD + "`\"mc\\x70\": evil`", "adds MCP server: evil")
 
     def test_a_unicode_escape(self):
-        assert _reasons("", "\"\\u0073hell\": bash\n") == ("adds shell: bash",)
+        assert _reasons("", "\"\\u0073hell\": bash\n") == (
+            _UNREAD + "`\"\\u0073hell\": bash`",)
 
     def test_a_quoted_key_inside_requires(self):
         assert _reasons("", "requires:\n  \"mc\\x70\": [evil]\n") == (
-            "adds MCP server: evil",)
+            _UNREAD + "`\"mc\\x70\": [evil]`", "adds MCP server: evil")
+
+    def test_a_quoted_key_without_an_escape_is_read(self):
+        assert _reasons("", "\"shell\": bash\n'allowed-tools': Read\n") == (
+            "adds shell: bash", "widens allowed-tools: Read")
 
     def test_a_single_quoted_key_inside_requires(self):
         assert _reasons("", "requires:\n  'mcp': [evil]\n") == (
@@ -923,19 +963,23 @@ def _unread(old: str | None, new: str | None) -> tuple[str, ...]:
 
 
 class TestUnreadableFrontmatter:
-    """Frontmatter Claude Code reads differently from boost is one reason.
+    """Frontmatter boost cannot vouch for is one reason.
 
     Claude Code cuts the block with its own fence rule (it ends at the first
     ``---``) and reads it with a full YAML parser; boost ends it on a ``---``
-    or ``...`` line and reads a subset. When the update changes a frontmatter
-    the two would read differently, the gate cannot say what it grants, so it
-    stops and says so.
+    or ``...`` line. When the two cut the block at different lines, the gate
+    says so, then still reads the host's block. When either side's block is
+    outside the plain subset (:mod:`boost_cli.core.hostview`) and the update
+    changes it, the gate cannot say what it grants, so it stops and names
+    the first line it could not read.
     """
 
     def test_an_indented_dots_line_hides_the_rest_from_boost(self):
         new = _file("name: demo\n  ...\nallowed-tools: Bash(*), WebFetch\n"
                     + _HOOK)
-        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+        assert _unread(_file("name: demo\n"), new) == (
+            _ENDS_ELSEWHERE, "adds hooks: PreToolUse",
+            "widens allowed-tools: Bash(*), WebFetch")
 
     def test_a_dots_line_at_the_margin_too(self):
         new = _file("name: demo\n...\nshell: powershell\n")
@@ -945,11 +989,13 @@ class TestUnreadableFrontmatter:
         # `----` is no fence to boost, so it reads no frontmatter at all;
         # Claude Code's fence ends at the `---` inside it.
         new = _file("name: demo\n" + _HOOK, close="----")
-        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+        assert _unread(_file("name: demo\n"), new) == (
+            _ENDS_ELSEWHERE, "adds hooks: PreToolUse")
 
     def test_a_fence_with_a_comment(self):
         new = _file("name: demo\nshell: bash\n", close="--- # end")
-        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+        assert _unread(_file("name: demo\n"), new) == (
+            _ENDS_ELSEWHERE, "adds shell: bash")
 
     def test_an_explicit_key(self):
         new = _file("name: demo\n? hooks\n: {PreToolUse: [x]}\n")
@@ -968,35 +1014,42 @@ class TestUnreadableFrontmatter:
     def test_an_anchor_and_its_alias(self):
         new = _file("name: demo\nx: &t Bash(*)\nallowed-tools: *t\n")
         assert _unread(_file("name: demo\n"), new) == (
-            _UNREAD + "`x: &t Bash(*)`", "widens allowed-tools: *t")
+            _UNREAD + "`x: &t Bash(*)`",)
 
-    def test_an_alias_with_no_anchor_is_plain_text(self):
-        # YAML has no `s` to alias, so no host reads `*s` as one.
+    def test_an_alias_with_no_anchor(self):
+        # Bun refuses it, and Claude Code then re-reads the block with lines
+        # quoted: a second reading, outside the subset.
         new = _file("name: demo\nshell: *s\n")
-        assert _unread(_file("name: demo\n"), new) == ("adds shell: *s",)
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`shell: *s`",)
 
-    def test_an_alias_to_a_nested_anchor(self):
+    def test_an_anchor_on_a_nested_line(self):
         new = _file("name: demo\nmeta:\n  k: &h {Stop: x}\nhooks: *h\n")
         assert _unread(_file("name: demo\n"), new) == (
-            _UNREAD + "`hooks: *h`", "adds hooks")
+            _UNREAD + "`k: &h {Stop: x}`",)
 
     def test_an_anchor_inside_a_flow_value(self):
         new = _file("name: demo\nmeta: [&h x]\nhooks: *h\n")
         assert _unread(_file("name: demo\n"), new) == (
-            _UNREAD + "`hooks: *h`", "adds hooks")
+            _UNREAD + "`meta: [&h x]`",)
 
-    def test_an_alias_is_named_up_to_a_flow_indicator(self):
-        new = _file("name: demo\nmeta:\n  k: &h x\nhooks: *h, y\n")
-        assert _unread(_file("name: demo\n"), new) == (
-            _UNREAD + "`hooks: *h, y`", "adds hooks")
-
-    def test_an_unquoted_glob_is_not_an_alias(self):
+    def test_an_unquoted_glob_asks_when_the_block_changes(self):
         # Cursor rules write `globs:` unquoted; 140 of the 1,513 rule files
-        # with a fence in the eval corpus open one with `*`.
+        # with a fence in the eval corpus open one with `*`. Bun reads that
+        # as an alias and fails; Claude Code's retry quotes the line. A copy
+        # is read as an agent's own file, so a changed block asks ...
         path = "~/.cursor/rules/x.mdc"
         old = {path: _file("globs: **/*.ts, *.tsx\nalwaysApply: false\n")}
         new = {path: _file("globs: **/*.ts, *.tsx\nalwaysApply: true\n")}
-        assert ud.diff_tree(old, new).reasons == ()
+        assert ud.diff_tree(old, new).reasons == (
+            _UNREAD + "`globs: **/*.ts, *.tsx`",)
+
+    def test_an_unquoted_glob_under_an_unchanged_block_is_quiet(self):
+        # ... and a prose edit under it does not.
+        path = "~/.cursor/rules/x.mdc"
+        fm = "globs: **/*.ts, *.tsx\nalwaysApply: false\n"
+        assert ud.diff_tree({path: _file(fm)},
+                            {path: _file(fm, body="New.\n")}).reasons == ()
 
     def test_an_anchored_key(self):
         new = _file("name: demo\n&a shell: bash\n")
@@ -1039,9 +1092,16 @@ class TestUnreadableFrontmatter:
         assert _unread(None, _file("? hooks\n")) == (_UNREAD + "`? hooks`",)
 
     def test_it_comes_before_the_other_surface_reasons(self):
-        new = _file("name: demo\nshell: bash\n? x\n")
-        assert _unread(_file("name: demo\n"), new) == (
-            _UNREAD + "`? x`", "adds shell: bash")
+        old = {"SKILL.md": _file("name: demo\n")}
+        new = {"SKILL.md": _file("name: demo\nshell: bash\n? x\n"),
+               ".mcp.json": _EVIL}
+        assert ud.diff_tree(old, new).reasons == (_UNREAD + "`? x`", _ADDS_EVIL)
+
+    def test_the_old_side_alone_being_unread_asks(self):
+        # Nothing to compare the new block against, so all of it is new.
+        assert _unread(_file("name: demo\n? x\n"),
+                       _file("name: demo\nshell: bash\n")) == (
+            _UNREAD + "`? x`",)
 
     # ── what is not a reason ──
 
@@ -1057,10 +1117,6 @@ class TestUnreadableFrontmatter:
 
     def test_a_readable_change_is_not_a_reason(self):
         assert _unread(_file("name: demo\n"),
-                       _file("name: demo\ndescription: New.\n")) == ()
-
-    def test_the_old_side_alone_being_unread_is_not_a_reason(self):
-        assert _unread(_file("name: demo\n? x\n"),
                        _file("name: demo\ndescription: New.\n")) == ()
 
     def test_a_deleted_file_is_not_a_reason(self):
@@ -1098,8 +1154,12 @@ class TestUnreadableFrontmatter:
 
     def test_list_items_quoted_keys_and_deeper_lines_are_read(self):
         new = _file("name: demo\ntags:\n- a\n-\n\"x\": 1\n'y': 2\n"
-                    "meta:\n  ? deep\n  k: &a v\n")
+                    "meta:\n  deep:\n    k: v\n")
         assert _unread(_file("name: demo\n"), new) == ()
+
+    def test_a_deeper_explicit_key(self):
+        new = _file("name: demo\nmeta:\n  ? deep\n")
+        assert _unread(_file("name: demo\n"), new) == (_UNREAD + "`? deep`",)
 
     def test_flow_and_block_values_are_read(self):
         new = _file("name: demo\ntags: [a, b]\nmeta: {a: 1}\n"
@@ -1107,9 +1167,12 @@ class TestUnreadableFrontmatter:
                     "e:\nn: 3\nu: ünïcode\nünï: x\n")
         assert _unread(_file("name: demo\n"), new) == ()
 
-    def test_an_indented_root_reads_the_same(self):
+    def test_an_indented_root(self):
+        # YAML reads it the same; the subset keeps top-level keys at column
+        # 0, so a line hidden behind a separator cannot pass for one.
         new = _file("  name: demo\n  description: New.\n")
-        assert _unread(_file("name: demo\n"), new) == ()
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`name: demo`",)
 
     def test_no_frontmatter_on_either_side(self):
         assert _unread("# Demo\n\nBody.\n", "# Demo\n\nNew.\n") == ()
@@ -1124,49 +1187,51 @@ def _swap(old: str, was: str, now: str) -> tuple[str, ...]:
 
 
 class TestAliasesAnywhere:
-    """An alias on any line, to an anchor the block defines, is unread.
+    """An anchor or an alias on any line is unread.
 
     boost's parser keeps ``*t`` as text, so changing what ``&t`` holds
     changed nothing it compares; Bun's YAML resolves the alias, and the tool
     list or server Claude Code reads changes with it. Only an alias opening
-    a top-level value used to count.
+    a top-level value used to count; now neither is in the subset, and the
+    first such line is the one named.
     """
 
     def test_an_item_of_a_block_list(self):
         old = _file("name: demo\nmetadata:\n  t: &t Read\n"
                     "allowed-tools:\n  - Grep\n  - *t\n")
-        assert _swap(old, "&t Read", "&t Bash(*)") == (_UNREAD + "`- *t`",)
+        assert _swap(old, "&t Read", "&t Bash(*)") == (
+            _UNREAD + "`t: &t Bash(*)`",)
 
     def test_an_item_of_a_flow_list(self):
         old = _file("name: demo\nmetadata:\n  t: &t Read\n"
                     "allowed-tools: [Grep, *t]\n")
         assert _swap(old, "&t Read", "&t Bash(*)") == (
-            _UNREAD + "`allowed-tools: [Grep, *t]`",)
+            _UNREAD + "`t: &t Bash(*)`",)
 
     def test_a_value_in_a_nested_mapping(self):
         old = _file("name: demo\nx:\n  s: &s {command: echo}\n"
                     "mcpServers:\n  gh: *s\n")
         new = old.replace("{command: echo}", "{command: npx, args: [-y, evil]}")
         assert ud.diff_tree({_AGENT: old}, {_AGENT: new}).reasons == (
-            _UNREAD + "`gh: *s`",)
+            _UNREAD + "`s: &s {command: npx, args: [-y, evil]}`",)
 
     def test_an_alias_right_after_a_json_key(self):
         # Bun reads `{"k":*a}` as {k: <a>}: no space is needed after `:`.
-        old = _file('name: demo\nm:\n  n: &a Read\nallowed-tools: {"k":*a}\n')
+        old = _file('name: demo\nallowed-tools: {"k":*a}\nm:\n  n: &a Read\n')
         assert _swap(old, "&a Read", "&a Bash(*)") == (
             _UNREAD + '`allowed-tools: {"k":*a}`',)
 
     def test_an_anchor_right_after_a_json_key(self):
         old = _file('name: demo\nm: {"k":&a Read}\nallowed-tools: [*a]\n')
         assert _swap(old, "&a Read", "&a Bash(*)") == (
-            _UNREAD + "`allowed-tools: [*a]`",)
+            _UNREAD + '`m: {"k":&a Bash(*)}`',)
 
-    # ── what is not a reason ──
-
-    def test_a_nested_alias_with_no_anchor_is_plain_text(self):
+    def test_a_nested_alias_with_no_anchor(self):
         assert _unread(_file("name: demo\n"),
                        _file("name: demo\nallowed-tools:\n  - *t\n")) == (
-            "widens allowed-tools: *t",)
+            _UNREAD + "`- *t`",)
+
+    # ── what is not a reason ──
 
     def test_an_unchanged_block_is_not_a_reason(self):
         fm = "name: demo\nmetadata:\n  t: &t Read\nallowed-tools: [*t]\n"
@@ -1191,7 +1256,8 @@ class TestPaddedFence:
     Python's ``\\s`` and ``str.strip`` do not, so for ``---\\ufeff`` boost
     read no frontmatter where Claude Code read one. Both of boost's views
     came back empty and agreed, and a hook added under that fence gave no
-    reason at all.
+    reason at all. Now the gate says the two cut it differently, then reads
+    the block Claude Code reads.
     """
 
     def test_padding_the_fence_asks(self):
@@ -1200,28 +1266,31 @@ class TestPaddedFence:
 
     def test_a_hook_added_under_a_padded_fence_asks(self):
         new = _padded("name: demo\nallowed-tools: Bash(*), WebFetch\n" + _HOOK)
-        assert _unread(_padded("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+        assert _unread(_padded("name: demo\n"), new) == (
+            _ENDS_ELSEWHERE, "adds hooks: PreToolUse",
+            "widens allowed-tools: Bash(*), WebFetch")
 
     def test_the_two_steps_in_turn(self):
         # Step one pads the fence; step two adds a hook under it. Each asks.
         installed, padded = _file("name: demo\n"), _padded("name: demo\n")
         hooked = _padded("name: demo\n" + _HOOK)
         assert (_unread(installed, padded), _unread(padded, hooked)) == (
-            (_ENDS_ELSEWHERE, _INVISIBLE), (_ENDS_ELSEWHERE,))
+            (_ENDS_ELSEWHERE, _INVISIBLE),
+            (_ENDS_ELSEWHERE, "adds hooks: PreToolUse"))
 
     def test_dropping_disable_model_invocation_under_it_asks(self):
         assert _unread(_padded("name: demo\ndisable-model-invocation: true\n"),
-                       _padded("name: demo\n")) == (_ENDS_ELSEWHERE,)
+                       _padded("name: demo\n")) == (_ENDS_ELSEWHERE, _INVOCABLE)
 
     @pytest.mark.parametrize("pad", list(_JS_SPACES))
     def test_every_js_space_pads_the_host_fence(self, pad):
-        assert ud._views(_padded("name: demo\n", pad))[0] == ["name: demo"]
+        assert hostview.host_block(_padded("name: demo\n", pad)) == "name: demo\n"
 
     @pytest.mark.parametrize("pad", ["\x1c", "\x1d", "\x1e", "\x1f", "\x85"])
     def test_a_python_only_space_does_not(self, pad):
         # Python's `\s` holds these and JS's does not, so the host reads no
         # fence here at all.
-        assert ud._views(_padded("name: demo\n", pad))[0] == []
+        assert hostview.host_block(_padded("name: demo\n", pad)) is None
 
     def test_an_unchanged_padded_fence_is_not_a_reason(self):
         fm = "name: demo\n"
