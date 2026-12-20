@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import array
 import contextlib
+import gc
 import hashlib
 import json
 import math
@@ -31,7 +32,7 @@ import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
@@ -165,6 +166,21 @@ _ALIAS_RE = re.compile(
     % "|".join(re.escape(k)
                for k in sorted(SYMBOL_ALIASES, key=len, reverse=True)))
 
+#: Every :data:`SYMBOL_ALIASES` surface contains one of these, so a folded
+#: text holding none of them is one :data:`_ALIAS_RE` cannot change, and
+#: :func:`tokenize` skips the pass. The regex ran over every document of
+#: every tap, and on a 471-tap install only 3,614 of 52,023 texts held a
+#: surface it could rewrite; `#` alone would not do, since 49,742 Markdown
+#: bodies have a heading. A substring test runs in C. A new alias needs its
+#: guard here, and `tests/unit/test_rag.py` fails until it has one.
+_ALIAS_GUARDS = ("c#", "f#", "c++", "objective")
+
+#: A run of two or more token characters. Greedy, so each match is a whole
+#: run, which is exactly what splitting on ``[^a-z0-9]+`` and dropping the
+#: 1-character pieces kept, in the same order, without building the pieces
+#: the filter threw away.
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+
 
 #: The combining-mark blocks `fold_text` strips after NFKD. A range class
 #: rather than a per-character ``unicodedata.combining`` test because this runs
@@ -205,10 +221,11 @@ def tokenize(text: str) -> list[str]:
     That is the same false positive prose already gives BM25, and the eval
     gate is what says whether it costs anything measurable.
     """
-    lowered = _ALIAS_RE.sub(lambda m: " %s " % SYMBOL_ALIASES[m.group(0)],
-                            fold_text(text))
-    return [t for t in re.split(r"[^a-z0-9]+", lowered)
-            if len(t) >= 2 and t not in _STOPWORDS]
+    lowered = fold_text(text)
+    if any(g in lowered for g in _ALIAS_GUARDS):
+        lowered = _ALIAS_RE.sub(
+            lambda m: " %s " % SYMBOL_ALIASES[m.group(0)], lowered)
+    return [t for t in _TOKEN_RE.findall(lowered) if t not in _STOPWORDS]
 
 
 def dropped_terms(text: str) -> list[str]:
@@ -322,15 +339,47 @@ def _tap_paths() -> dict[str, Path]:
     return {t.name: t.path for t in registry.list_taps()}
 
 
+#: What a cache file starts with when an editor saved it with a UTF-8 BOM.
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def _memo_fields(t: registry.Tap) -> tuple[object, object] | None:
+    """The raw ``commit`` and ``format`` of a tap's cache from catalog's memo
+    (:func:`catalog.cache_fields`), or ``None`` to parse the file instead.
+
+    A stale-index search has just parsed every cache through
+    ``catalog.all_entries``, and :func:`_tap_commits` and :func:`_tap_formats`
+    then parsed each of them whole again for one value: 0.35-0.45 s of the
+    2.1 s a 471-tap install waited after a ``boost update`` that moved no
+    tap. The memo was filled by ``jsonstate.read_object``, which reads past
+    a UTF-8 BOM, and the parse here reads ``utf-8``, which does not: such a
+    file records no commit or format here. So a file that starts with one is
+    left to that parse, and the answer stays the parse's in every case.
+    """
+    fields = catalog.cache_fields(t)
+    if fields is None:
+        return None
+    try:
+        with t.cache_file.open("rb") as f:
+            head = f.read(len(_UTF8_BOM))
+    except OSError:
+        return None
+    return None if head == _UTF8_BOM else fields
+
+
 def _tap_commits() -> dict[str, str]:
     """Map safe tap name -> the commit its cache was built from."""
     commits: dict[str, str] = {}
     for t in registry.list_taps():
         commit = ""
-        # ValueError covers both invalid JSON and bytes that are not UTF-8.
-        with contextlib.suppress(OSError, ValueError):
-            data = json.loads(t.cache_file.read_text(encoding="utf-8"))
-            commit = str(data.get("commit") or "")
+        fields = _memo_fields(t)
+        if fields is not None:
+            commit = str(fields[0] or "")
+        else:
+            # ValueError covers both invalid JSON and bytes that are not UTF-8.
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads(t.cache_file.read_text(encoding="utf-8"))
+                commit = str(data.get("commit") or "")
         if not commit and t.is_cloned:
             commit = gitutil.head_commit(t.path)
         commits[t.safe_name] = commit
@@ -357,11 +406,16 @@ def _tap_formats() -> dict[str, int]:
     """
     formats: dict[str, int] = {}
     for t in registry.list_taps():
-        with contextlib.suppress(OSError, ValueError):
-            data = json.loads(t.cache_file.read_text(encoding="utf-8"))
-            fmt = data.get("format") if isinstance(data, dict) else None
-            if isinstance(fmt, int) and not isinstance(fmt, bool):
-                formats[t.safe_name] = fmt
+        fields = _memo_fields(t)
+        if fields is not None:
+            fmt = fields[1]
+        else:
+            fmt = None
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads(t.cache_file.read_text(encoding="utf-8"))
+                fmt = data.get("format") if isinstance(data, dict) else None
+        if isinstance(fmt, int) and not isinstance(fmt, bool):
+            formats[t.safe_name] = fmt
     return formats
 
 
@@ -972,6 +1026,28 @@ def _reuse(old: dict, keep_safe: set
     return _carry(old, keep_safe) or (None, None)
 
 
+@contextlib.contextmanager
+def _collector_paused() -> Iterator[None]:
+    """Run the block with Python's cyclic garbage collector off.
+
+    Making and saving the documents of a full build allocates tens of
+    millions of containers that all stay alive (a per-document term-count
+    dict, ~17M postings on a 471-tap install), and none of them can be in a
+    reference cycle. Each time a generation filled, the collector walked
+    every one of them and freed nothing. Reference counting still frees
+    everything that is dropped. The previous state comes back on every way
+    out, and a collector already off stays off: it is one switch for the
+    whole process, and the `boost mcp` server builds inside a long-lived one.
+    """
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was:
+            gc.enable()
+
+
 def build(entries: list[dict] | None = None, force: bool = False) -> dict:
     """(Re)build the full-content index, reusing unchanged taps.
 
@@ -1014,10 +1090,11 @@ def build(entries: list[dict] | None = None, force: bool = False) -> dict:
         kept = []
     fresh = [e for e in entries
              if e["tap"].replace("/", "__") not in reused_safe]
-    docs = kept + _make_docs(fresh, tap_paths)
-
-    saved = _save(docs, commits, stamps, formats,
-                  carried=None if carried is None else (len(kept), carried))
+    with _collector_paused():
+        docs = kept + _make_docs(fresh, tap_paths)
+        saved = _save(docs, commits, stamps, formats,
+                      carried=None if carried is None
+                      else (len(kept), carried))
     reindexed = sorted({e["tap"] for e in fresh})
     # `reindexed` names taps by their real name ("owner/repo"); `reused_safe`
     # is keyed by the safe name ("owner__repo") that `_tap_commits` uses to
@@ -1076,15 +1153,24 @@ def _encode_plist(plist: Sequence[Sequence[int]], prev: int = 0) -> bytes:
     so it is refused rather than silently corrupting every later doc id.
     """
     out = bytearray()
+    append = out.append
     for doc, tf in plist:
-        if doc < prev:
+        gap = doc - prev
+        if gap < 0:
             raise ValueError("posting doc ids must ascend: %d after %d"
                              % (doc, prev))
-        for v in (doc - prev, tf):
-            while v >= 0x80:
-                out.append((v & 0x7F) | 0x80)
-                v >>= 7
-            out.append(v)
+        if gap < 0x80 and tf < 0x80:
+            # Each is its own one-byte varint. Most postings land here (see
+            # the share of gaps and tfs under 128 above), and skip building
+            # a tuple and looping over it.
+            append(gap)
+            append(tf)
+        else:
+            for v in (gap, tf):
+                while v >= 0x80:
+                    append((v & 0x7F) | 0x80)
+                    v >>= 7
+                append(v)
         prev = doc
     return bytes(out)
 
@@ -1113,7 +1199,7 @@ def _decode_plist(blob: bytes) -> list[list[int]]:
     return out
 
 
-def _write_postings(postings: dict[str, list[list[int]]],
+def _write_postings(postings: Mapping[str, Sequence[Sequence[int]]],
                     carried: dict[str, Carried] | None = None) -> None:
     """Persist the term -> [(doc, tf)] map to SQLite, replacing any existing one.
 
@@ -1177,7 +1263,7 @@ def _write_postings(postings: dict[str, list[list[int]]],
     tmp.replace(final)          # atomic swap, same as the JSON half
 
 
-def _merged_rows(postings: dict[str, list[list[int]]],
+def _merged_rows(postings: Mapping[str, Sequence[Sequence[int]]],
                  carried: dict[str, Carried]
                  ) -> Iterator[tuple[str, int, bytes, int]]:
     """``(term, df, blob, last_doc)`` for every term, carried ones first.
@@ -1199,7 +1285,7 @@ def _merged_rows(postings: dict[str, list[list[int]]],
 
 
 def _fill_postings(con: sqlite3.Connection,
-                   postings: dict[str, list[list[int]]],
+                   postings: Mapping[str, Sequence[Sequence[int]]],
                    carried: dict[str, Carried] | None = None) -> None:
     """Create and fill the postings schema on an empty connection.
 
@@ -1407,7 +1493,9 @@ def _save(docs: list[dict], commits: dict[str, str],
     have replaced it, and this build's JSON half would then describe another
     build's postings.
     """
-    postings: dict[str, list[list[int]]] = defaultdict(list)
+    # Tuples, not lists: the collector stops tracking a tuple that holds only
+    # ints, and a full build makes ~17M of these.
+    postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
     meta_docs: list[dict] = []
     total_len = 0
     metadata_only = 0
@@ -1416,7 +1504,7 @@ def _save(docs: list[dict], commits: dict[str, str],
     for doc_id, d in enumerate(docs):
         if doc_id >= first_new:
             for term, tf in d["tf"].items():
-                postings[term].append([doc_id, tf])
+                postings[term].append((doc_id, tf))
         total_len += d["l"]
         # `.get`, because a document reused from the previous index carries
         # whatever it was written with, and a hand-built one (several tests)
