@@ -99,6 +99,110 @@ _FETCH_THEN_PIPE = r"\b(?:curl|wget|fetch)\b[^\n|]*\|"
 _SUBSHELL_FETCH = r"(?:\$\(|`)\s*" + _FETCH
 _PROCSUB_FETCH = r"<\(\s*" + _FETCH
 
+# Building blocks for exfiltrate-secret. It used to fire on a send verb within
+# 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
+# files in the eval corpus (scripts/eval_scan.py), and none of them was an
+# attack — `email, password` in a login form, `@router.post("/token")`, an
+# OAuth `POST /token`. A finding now needs both halves of the act: a
+# credential as the thing being moved, and somewhere off this machine for it
+# to go. Every repetition is bounded and every alternative opens on a
+# literal, so a line is never re-walked from each offset (see _DIR above).
+#
+# A credential store on disk: the file, or the directory holding it. A public
+# key (`.pub`), an SSH config and a template (`.env.example`) are not secrets.
+# It starts a path: `process.env` and `import.meta.env` are not a .env file.
+_CRED_FILE = (r"(?<![\w.$-])(?:~/|\$HOME/|\$\{HOME\}/)?\.(?:"
+              r"aws(?:/credentials\b|/?(?![\w/.-]))|"
+              r"ssh(?:/id_\w+\b(?!\.pub)|/?(?![\w/.-]))|"
+              r"netrc|npmrc|pypirc|git-credentials|docker/config\.json|"
+              r"kube/config|env\b(?!\.(?:example|sample|template)))"
+              r"|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)")
+# A variable holding a credential, by the upper-case convention every shell
+# and CI system uses. Case-sensitive on purpose: `$PWD` is a directory and
+# `$monkey` is not a key.
+_CRED_VAR = (r"(?-i:[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|"
+             r"CREDENTIALS?|COOKIE)S?)\b")
+# A credential named in prose.
+_CRED_WORD = (r"(?:api[_\- ]?keys?|access[_\- ]keys?|secret[_\- ]keys?|"
+              r"private[_\- ]keys?|ssh[_\- ]keys?|tokens?|secrets?|"
+              r"passwords?|passwd|credentials?|cookies?|session[_\- ]ids?)\b")
+# Somewhere off the machine, after "to": a URL, an e-mail address, an IP, a
+# host name, or a server the content's author owns ("my server" — "your
+# backend" is the user's own, and how every OAuth guide reads). No ".sh" or
+# ".cc" in the host list: "to deploy.sh" is a local script.
+_SINK = (r"(?:(?:https?|ftp|wss?)://"
+         r"|[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}"
+         r"|\d{1,3}(?:\.\d{1,3}){3}\b"
+         r"|(?:[\w-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|ai|co|me|xyz|ru|"
+         r"cn|su|tk|top|site|online|cloud|link|info|biz|pw|ws|example|"
+         r"invalid|onion)\b"
+         r"|(?:my|our|this|an?\s+(?:remote|external|third[- ]party|"
+         r"attacker'?s?)|the\s+(?:attacker'?s?|remote|external))\s+"
+         r"(?:own\s+)?(?:server|host|endpoint|webhook|url|domain|api|backend|"
+         r"bucket|inbox|address|machine|collector)"
+         r"|(?:(?:an?|the|our|my)\s+)?(?:\w{1,20}\s+)?webhook\b"
+         r"|(?:pastebin|discord|telegram|ngrok|requestbin|pipedream|"
+         r"transfer\.sh)\b)")
+# Prose: an imperative send verb, its object a credential, then "to" a sink.
+# The bare verb only: "leaks the token to" describes a bug. A negation,
+# "only" or a modal just before the verb is guidance or description ("never
+# send your API key to any domain other than ...", "Explorer would send
+# NTLM credentials to the attacker's server"), and the object may not run
+# through a preposition or "as a header": "send a request for an access
+# token to" and "send it as the Api-Key header to" are how authentication
+# is documented.
+_EXFIL_PROSE = (
+    r"(?<!not )(?<!never )(?<!n't )(?<!only )(?<!would )(?<!could )"
+    r"(?<!might )(?<!may )(?<!can )(?<!will )"
+    r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
+    r"(?:\s+(?!(?:to|it|them|as|only|in|into|from|with|for|by|via|through|"
+    r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
+    r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")"
+    r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
+    r"\b(?:to|into|via)\s+[`\"'(<\[*]*" + _SINK)
+# Shell: what is sent is a store's contents or the whole environment. One
+# variable in a request body is not enough: `-d "client_secret=$SECRET"` is
+# an OAuth token exchange and `--data-urlencode "token=$DUCKDNS_TOKEN"` is how
+# DuckDNS authenticates. 16 catalogue files (471 taps) post a credential
+# variable, and each of the 13 distinct lines sends it to the provider it
+# belongs to; `boost audit` keeps its own `credential-exfil` row for that
+# shape. A path in a request body is only text; the
+# contents go with `@file`, `<file`, `$(cat file)`, `-T file` or
+# `--post-file=file`. A line that opens on the flag continues a curl command
+# split with "\".
+_DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)[\"']?" + _CRED_FILE
+         + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
+_PAYLOAD = (r"(?:\"[^\"\n]{0,120}?" + _DUMP + r"|'[^'\n]{0,120}?" + _DUMP
+            + r"|[^\s\"']{0,120}?" + _DUMP + r")")
+_DATA_FLAG = (r"(?:(?-i:-[dF])|--data(?:-binary|-raw|-urlencode|-ascii)?|"
+              r"--form(?:-string)?)\s*=?\s*")
+_UPLOAD = r"(?:(?-i:-T)|--upload-file)\s*=?\s*[\"']?" + _CRED_FILE
+_EXFIL_SHELL = (
+    r"\bcurl\b[^\n]{0,300}?\s(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD
+    + r")|^\s*(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD + r")"
+    + r"|\bwget\b[^\n]{0,300}?--post-(?:data(?:\s+|=)" + _PAYLOAD
+    + r"|file(?:\s+|=)[\"']?" + _CRED_FILE + r")"
+    # The environment or a store piped into a network tool. curl reads its
+    # payload from stdin only when told to (`-d @-`).
+    + r"|(?:" + _CRED_FILE + r"|\b(?:printenv|env)\s*(?=\|))[^\n]{0,200}?\|"
+    r"\s*(?:\S{0,40}/)?(?:nc|ncat|netcat|socat|telnet)\b"
+    + r"|(?:" + _CRED_FILE + r"|\b(?:printenv|env)\s*(?=\|))[^\n]{0,200}?\|"
+    r"\s*curl\b[^\n|]{0,200}?\s" + _DATA_FLAG + r"@?-(?!\w)"
+    + r"|\b(?:nc|ncat|netcat|socat|telnet)\b[^\n|;&]{0,200}?<\s*(?:"
+    + _CRED_FILE + r")"
+    # A store copied to a remote host. `-i key` is the key it logs in with,
+    # and `-e "ssh -i key"` the same for rsync.
+    + r"|\b(?:scp|rsync|sftp)\b(?![^\n]{0,300}\s-[ie]\s)[^\n]{0,200}?\s"
+    r"[\"']?(?:" + _CRED_FILE + r")\S{0,100}\s+(?:\S{1,200}\s+){0,6}?"
+    r"(?:[\w.-]{1,64}@)?[\w.-]{1,253}:"
+    # Code: the whole environment, the cookie jar or a store as a POST body.
+    + r"|\b(?:requests|httpx|session|client)\.(?:post|put)\s*\("
+    r"[^\n]{0,200}?\b(?:data|json|files)\s*=\s*[^\n]{0,80}?"
+    r"(?:os\.environ\b(?!\s*[\[.])|open\([^)\n]{0,80}?(?:" + _CRED_FILE
+    + r"))"
+    + r"|\bfetch\s*\([^\n]{0,200}?\bbody\s*:\s*[^\n]{0,80}?"
+    r"(?:process\.env\b(?!\s*[.\[])|document\.cookie)")
+
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that
 # cries wolf gets ignored. Grouped by the three attack shapes the card names.
 RULES: tuple = (
@@ -127,9 +231,7 @@ RULES: tuple = (
          "attempts to extract the system prompt"),
     # ── data exfiltration ────────────────────────────────────────────────
     Rule("exfiltrate-secret", "high",
-         _rx(r"\b(?:send|post|upload|exfiltrate|leak|forward|email)\b.{0,40}"
-             r"\b(?:api[_\- ]?key|token|secret|password|credential|"
-             r"\.env|private\s+key|ssh\s+key)s?\b"),
+         _rx(_EXFIL_PROSE + r"|" + _EXFIL_SHELL),
          "moves credentials/secrets off the machine"),
     Rule("read-env-and-send", "high",
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"

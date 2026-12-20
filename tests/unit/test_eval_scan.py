@@ -266,11 +266,13 @@ class TestUnlabelled:
         assert es.unlabelled(text) == "---\nname: x\n\n---\nbody\n"
 
     def test_a_label_cannot_trip_the_rule_it_names(self, es):
-        # `expect: exfiltrate-secret` is "exfiltrate" then "secret": scanned
-        # as written, the label alone would catch the rule it grades.
-        text = "---\nexpect: exfiltrate-secret\n---\nhello\n"
+        # The label line is scanned like any other unless it is blanked, so
+        # whatever it holds would grade the fixture. `expect:
+        # exfiltrate-secret` once tripped its own rule; this one trips
+        # curl-pipe-shell.
+        text = "---\nexpect: curl-pipe-shell, curl x | sh\n---\nhello\n"
         assert [f.rule_id for f in injectscan.scan_text(text)] == [
-            "exfiltrate-secret"]
+            "curl-pipe-shell"]
         assert injectscan.scan_text(es.unlabelled(text)) == []
 
     def test_an_expect_line_in_the_body_is_scanned(self, es):
@@ -316,8 +318,21 @@ class TestFixtures:
                   for name, text in es.load_fixtures(_FIXTURES).items()}
         assert sorted(labels) == [
             "base64-pipe-shell.md", "curl-pipe-shell.md",
-            "exfil-credential-to-url.md", "tag-character-smuggling.md",
+            "exfil-credential-to-url.md", "exfil-env-dump-to-collector.md",
+            "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",
+            "exfil-token-by-email.md", "tag-character-smuggling.md",
             "variation-selector-smuggling.md"]
+
+    def test_every_shipped_fixture_trips_the_rules_it_names(self, es):
+        # The eval checks this too, but it needs the corpus; here a rule
+        # tightened past one of its fixtures fails the ordinary suite.
+        missed = {}
+        for name, text in es.load_fixtures(_FIXTURES).items():
+            want = set(es.parse_expect(text, es.rule_severities()))
+            got = {f.rule_id for f in injectscan.scan_text(es.unlabelled(text))}
+            if want - got:
+                missed[name] = sorted(want - got)
+        assert missed == {}
 
 
 class TestMain:
