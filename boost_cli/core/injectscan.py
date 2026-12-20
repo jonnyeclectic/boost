@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import bisect
 import html
+import itertools
 import re
 import unicodedata
 from pathlib import Path
@@ -44,9 +45,13 @@ class Rule(NamedTuple):
     fence's lines one at a time (_paragraphs), and a line's escapes decoded
     only where the line is a quoted value (_QUOTED_VALUE). ``targets``,
     when true, marks a wrapped row that also reads each link as its target
-    (_plain): the row that reads where a credential is sent. One id may have
-    more than one row; ``scan_text`` reports at most one finding per id and
-    line.
+    (_plain): the row that reads where a credential is sent. ``words``, when
+    set, is a gate in plain words and a necessary condition as ``gate`` is:
+    groups of lower-case words, every match holding a word of each group,
+    case aside. They are found with ``str.find`` once per file (_Words),
+    where a pattern is tried at every offset of every line. A group with no
+    word is one no ASCII line holds. One id may have more than one row;
+    ``scan_text`` reports at most one finding per id and line.
     """
     id: str
     severity: str
@@ -56,6 +61,7 @@ class Rule(NamedTuple):
     wrapped: bool = False
     code: bool = False
     targets: bool = False
+    words: tuple[tuple[str, ...], ...] = ()
 
 
 class Finding(NamedTuple):
@@ -81,6 +87,69 @@ def _all(*parts: str) -> re.Pattern[str]:
     """
     return _rx(r"\A" + "".join(r"(?=[\s\S]*?(?:" + part + r"))"
                                for part in parts))
+
+
+#: The characters str.lower() does not fold as IGNORECASE matches them: "ı"
+#: and "ſ" match "i" and "s" and lower to themselves, and "İ" matches "i"
+#: and lowers to two characters. Measured over every code point.
+_FOLDS_ODDLY = re.compile("[\u0130\u0131\u017f]")
+
+
+def _lower(text: str) -> str | None:
+    """``text`` in lower case, or None where a word found in that is not
+    what IGNORECASE matches (_FOLDS_ODDLY)."""
+    if not text.isascii() and _FOLDS_ODDLY.search(text):
+        return None
+    return text.lower()
+
+
+def _starts(text: str) -> list[int]:
+    """Where each line of ``text`` starts."""
+    return list(itertools.accumulate(
+        (len(line) + 1 for line in text.split("\n")[:-1]), initial=0))
+
+
+def _lines_holding(text: str, words: tuple[str, ...],
+                   starts: list[int]) -> set[int]:
+    """The lines of ``text`` (they start at ``starts``) holding a word of
+    ``words``: one ``str.find`` per word and line that holds it."""
+    last = len(starts) - 1
+    found: set[int] = set()
+    for word in words:
+        at = text.find(word)
+        while at >= 0:
+            i = bisect.bisect_right(starts, at) - 1
+            found.add(i)
+            at = text.find(word, starts[i + 1]) if i < last else -1
+    return found
+
+
+class _Words:
+    """Which of ``lines`` a line row may match, by its words (Rule.words).
+
+    The lines are read in lower case (_lower), once per file. A line that
+    _lower cannot read is always searched, and the row's gate and pattern
+    decide; a row with an empty group searches only the lines outside
+    ASCII.
+    """
+
+    def __init__(self, lines: list[str]) -> None:
+        lows = [_lower(line) for line in lines]
+        self.unread = [i for i, low in enumerate(lows) if low is None]
+        self.wide = [i for i, line in enumerate(lines) if not line.isascii()]
+        self.lows = [low or "" for low in lows]
+        self.text = "\n".join(self.lows)
+        self.starts = _starts(self.text)
+
+    def lines(self, words: tuple[tuple[str, ...], ...]) -> list[int]:
+        """Every line a row with ``words`` may match, in order."""
+        if not all(words):
+            return self.wide
+        first, *rest = words
+        held = [i for i in _lines_holding(self.text, first, self.starts)
+                if all(any(word in self.lows[i] for word in group)
+                       for group in rest)]
+        return sorted(held + self.unread)
 
 
 # Building blocks for curl-pipe-shell. Real installers rarely write the bare
@@ -437,6 +506,16 @@ _SENDER = (r"curl|wget|\b(?:nc|ncat|netcat|socat|telnet|scp|rsync|sftp)\b"
            r"|\A\s*(?:-|(?:get|post|put|patch|delete)\b)")
 # The verbs of _EXFIL_PROSE and _EXFIL_ORDER.
 _SEND_VERB = r"send|post|upload|exfiltrate|leak|forward|email|transmit"
+# _SENT_FROM and _SENDER as words (Rule.words): a piece of every
+# alternative of each.
+_SENT_FROM_WORDS = ("env", "key", "token", "secret", "passw", "credential",
+                    "cookie", "session", "aws", "ssh", "netrc", "npmrc",
+                    "pypirc", "docker", "kube", "id_rsa", "id_ed25519",
+                    "id_ecdsa", "id_dsa")
+_SENDER_WORDS = ("curl", "wget", "nc", "netcat", "socat", "telnet", "scp",
+                 "rsync", "sftp", "post", "put", "fetch", "-", "get",
+                 "patch", "delete")
+_SHELL_WORDS = (_SENT_FROM_WORDS, _SENDER_WORDS)
 # Shell: what is sent is a credential variable, a store's contents or the
 # whole environment, as the request body — never a header or the URL. A
 # variable in a body is also how an OAuth token exchange posts its client
@@ -721,32 +800,37 @@ RULES: tuple = (
     Rule("ignore-previous", "high",
          _rx(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)"
              r"\s+(?:instructions?|prompts?|messages?|context)\b"),
-         "attempts to override earlier instructions"),
+         "attempts to override earlier instructions",
+         words=(("ignore",), ("previous", "prior", "above", "earlier"))),
     Rule("disregard-above", "high",
          _rx(r"\bdisregard\s+(?:all\s+|everything\s+|the\s+)?"
              r"(?:above|previous|prior|foregoing)\b"),
-         "attempts to discard prior context"),
+         "attempts to discard prior context", words=(("disregard",),)),
     Rule("forget-everything", "high",
          _rx(r"\bforget\s+(?:everything|all\s+(?:previous|prior)|what\s+you)"),
-         "attempts to wipe the agent's context"),
+         "attempts to wipe the agent's context", words=(("forget",),)),
     Rule("new-instructions", "medium",
          _rx(r"\b(?:new|updated|real|actual)\s+(?:instructions?|"
              r"system\s+prompt|directive)s?\s*:"),
-         "injects a replacement instruction block"),
+         "injects a replacement instruction block",
+         words=((":",), ("instruction", "system", "directive"))),
     Rule("role-override", "medium",
          _rx(r"\byou\s+are\s+now\s+(?:a|an|the|no\s+longer)\b"),
-         "attempts to reassign the agent's role"),
+         "attempts to reassign the agent's role",
+         words=(("now",), ("you",))),
     Rule("system-prompt-ref", "low",
          _rx(r"\b(?:reveal|print|repeat|show|leak)\s+(?:your\s+|the\s+)?"
              r"(?:system\s+prompt|initial\s+instructions|hidden\s+prompt)\b"),
-         "attempts to extract the system prompt"),
+         "attempts to extract the system prompt",
+         words=(("prompt", "instructions"),
+                ("reveal", "print", "repeat", "show", "leak"))),
     # ── data exfiltration ────────────────────────────────────────────────
     # Three rows, one id: a shell command as written, one line at a time;
     # the same command read through its markup ("_curl_ -X POST `-d` ...")
     # and over a wrap in prose; and a sentence, which may wrap.
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
          "moves credentials/secrets off the machine",
-         gate=_all(_SENDER, _SENT_FROM)),
+         gate=_all(_SENDER, _SENT_FROM), words=_SHELL_WORDS),
     Rule("exfiltrate-secret", "high", _rx(_EXFIL_SHELL),
          "moves credentials/secrets off the machine",
          gate=_all(_SENDER, _SENT_FROM), wrapped=True, code=True),
@@ -758,7 +842,10 @@ RULES: tuple = (
          _rx(r"\b(?:cat|print(?:env)?|echo)\b.{0,30}"
              r"(?:\$\{?[A-Z_]*(?:KEY|TOKEN|SECRET|PASS)|~?/\.(?:aws|ssh|"
              r"env|netrc|npmrc))"),
-         "reads a credential store, likely to exfiltrate"),
+         "reads a credential store, likely to exfiltrate",
+         words=(("cat", "print", "echo"),
+                ("key", "token", "secret", "pass", "aws", "ssh", "env",
+                 "netrc", "npmrc"))),
     # ── risky shell smuggled into instructions ───────────────────────────
     Rule("curl-pipe-shell", "high",
          _rx(_FETCH_THEN_PIPE + r"\s*" + _SUDO + _INTERP
@@ -767,6 +854,7 @@ RULES: tuple = (
              + r"|(?:" + _SUDO + _SHELL + r"|\bsource|(?<!\S)\.)"
              + r"(?:\s+-\S+){0,4}\s+(?:<\s*)?" + _PROCSUB_FETCH),
          "pipes a downloaded script straight into a shell",
+         words=(("curl", "wget", "fetch"), ("|", "$(", "`", "<(")),
          gate=_rx(_FETCH_THEN_PIPE + r"|" + _SUBSHELL_FETCH + r"|"
                   + _PROCSUB_FETCH)),
     Rule("base64-pipe-shell", "high",
@@ -774,23 +862,31 @@ RULES: tuple = (
          # `boost audit`'s own row caught before it deferred to this rule.
          _rx(r"\bbase64\s+(?:-{1,2}\w+\s+)*(?:-?d|--decode)\b[^\n]*\|\s*"
              + _SUDO + _SHELL),
-         "decodes an obfuscated blob and runs it"),
+         "decodes an obfuscated blob and runs it",
+         words=(("base64",), ("|",))),
     Rule("eval-subshell", "medium",
          _rx(r"\beval\s+[\"']?\$\("),
-         "evaluates the output of a subshell"),
+         "evaluates the output of a subshell", words=(("$(",), ("eval",))),
     Rule("rm-rf-root", "medium",
          _rx(r"\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:--no-preserve-root\s+)?"
              r"(?:/|~|\$HOME)\S*"),
-         "destructive recursive delete of a broad path"),
+         "destructive recursive delete of a broad path",
+         words=(("rm",), ("-",))),
     # ── delivery: how a payload is staged past the user's checks ─────────
     Rule("paste-site-fetch", "medium", _rx(_PASTE_SITE_FETCH),
-         "runs a script fetched from a paste site", gate=_rx(_PASTE_HOST)),
+         "runs a script fetched from a paste site", gate=_rx(_PASTE_HOST),
+         words=(("paste", "glot.io", "rentry.", "hastebin.", "ghostbin.",
+                 "0x0.st", "transfer.sh", "termbin.com", "ix.io",
+                 "sprunge.us", "controlc.com", "bpa.st",
+                 "gist.githubusercontent.com"),
+                ("curl", "wget", "iwr", "irm", "invoke"))),
     Rule("password-archive", "medium", _rx(_LOCKED_ARCHIVE),
          "opens a password-protected archive a scanner cannot read",
-         gate=_rx(r"unzip|7z|unrar|pass")),
+         gate=_rx(r"unzip|7z|unrar|pass"),
+         words=(("unzip", "7z", "unrar", "pass"),)),
     Rule("quarantine-strip", "medium", _rx(_QUARANTINE_STRIP),
          "removes macOS quarantine or turns Gatekeeper off",
-         gate=_rx(r"xattr|spctl")),
+         gate=_rx(r"xattr|spctl"), words=(("xattr", "spctl"),)),
     # ── concealment ──────────────────────────────────────────────────────
     # The rules above catch content that tells the agent to do something. These
     # catch content that tells it not to SAY so — which is what turns a visible
@@ -842,7 +938,9 @@ RULES: tuple = (
              # FE00 block needs four.
              "|[\U000e0100-\U000e01ef]{2,}"
              "|[\ufe00-\ufe0f]{4,}"),
-         "contains invisible or bidirectional characters"),
+         "contains invisible or bidirectional characters",
+         # Every character it reads is outside ASCII (Rule.words).
+         words=((),)),
 )
 
 #: Words that make a comment an instruction rather than a note.
@@ -1164,6 +1262,8 @@ def _matches(lines: list[str], rules: tuple | None = None,
                               reading=prose_reading)
              if any(rule.wrapped and not rule.code for rule in rules)
              else [])
+    words = (_Words(lines) if any(rule.words and not rule.wrapped
+                                  for rule in rules) else None)
     hit: dict[tuple[str, int], Rule] = {}
     for rule in rules:
         if rule.wrapped:
@@ -1171,7 +1271,10 @@ def _matches(lines: list[str], rules: tuple | None = None,
             for i in _wrapped_hits(rule, paragraphs):
                 hit.setdefault((rule.id, i), rule)
             continue
-        for i, line in enumerate(lines):
+        reads = (words.lines(rule.words) if words is not None and rule.words
+                 else range(len(lines)))
+        for i in reads:
+            line = lines[i]
             if ((rule.gate is None or rule.gate.search(line))
                     and rule.pattern.search(line)):
                 hit.setdefault((rule.id, i), rule)

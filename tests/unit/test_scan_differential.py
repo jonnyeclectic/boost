@@ -189,12 +189,14 @@ def _scans(texts):
 def _ungated(monkeypatch):
     for name in ("RULES", "_PROSE", "_COMMANDS", "_COMMAND_TWINS"):
         monkeypatch.setattr(DIFF.injectscan, name, tuple(
-            r._replace(gate=None) for r in getattr(DIFF.injectscan, name)))
+            r._replace(gate=None, words=())
+            for r in getattr(DIFF.injectscan, name)))
 
 
 class TestTheGates:
-    """A gate (Rule.gate) only saves time: over every sampled input, the
-    scanner with its gates reports what it reports without them."""
+    """A gate (Rule.gate, Rule.words) only saves time: over every sampled
+    input, the scanner with its gates reports what it reports without
+    them."""
 
     def test_the_gates_cost_no_finding(self, sample, monkeypatch):
         texts = [text for _seed, _kind, text in sample]
