@@ -86,13 +86,23 @@ class TestWhenClause:
         "Use this to read them.", "Use it for invoices.", "Use for invoices.",
         "Use if invoices arrive.", "Ask if the user sends one.",
         "Triggers on invoice uploads.", "Use\n  when reading them.",
-        "USE THIS TO READ THEM."])
+        "USE THIS TO READ THEM.", "Use this skill for invoices.",
+        "Use this skill to read them.", "Use it skill if invoices arrive.",
+        "Use this\n  skill\n  for invoices."])
     def test_each_clause_form_counts(self, clause):
         assert notes(description=self.PLAIN + " " + clause) == []
 
+    def test_the_catalogue_use_this_skill_for(self):
+        # Microck/ordinary-claude-skills langgraph-docs, verbatim.
+        assert notes(description="Use this skill for requests related to "
+                     "LangGraph in order to fetch relevant documentation to "
+                     "provide accurate, up-to-date guidance.") == []
+
     @pytest.mark.parametrize("text", [
         "Documents the user model.", "Helps reuse to cut builds.",
-        "The usefulness of forms.", "Somewhen soon.", "Use those for forms."])
+        "The usefulness of forms.", "Somewhen soon.", "Use those for forms.",
+        "Use those skill for forms.", "Use this skills for forms.",
+        "Use skill for forms.", "Use this skill daily."])
     def test_near_misses_do_not_count(self, text):
         assert notes(description=self.PLAIN + " " + text) == [
             note(triggerlint.NO_WHEN, NO_WHEN)]

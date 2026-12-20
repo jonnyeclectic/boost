@@ -6,9 +6,8 @@ An agent decides whether to load a skill from its listing text alone: the
 ``description``, with ``when_to_use`` appended, cut at :data:`listing.CAP`
 characters by Claude Code (see :mod:`listing`). A description that says what
 a skill is but never when to use it often never fires. Of the 38,764 skill
-descriptions in boost's catalogue, 9,959 (25.7%) match none of :data:`WHEN`
-— the regex that measured it, except that any run of whitespace now stands
-for its spaces. Four notes:
+descriptions in boost's catalogue, 9,894 (25.5%) match none of :data:`WHEN`
+as it stands. Four notes:
 
 * :data:`NO_WHEN`: no when-clause anywhere. A non-empty ``when_to_use``
   is a when-clause whatever its wording.
@@ -47,10 +46,11 @@ THIN = "thin-description"
 PUSHY = "selection-pushing"
 #: Fewer content words than this is a thin description.
 MIN_CONTENT_WORDS = 8
-#: A when-clause: "use when", "whenever", "use this to", "if the user",
-#: "triggers on". Whitespace is ``\s+`` because a folded YAML line keeps its
-#: line break.
-WHEN = re.compile(r"\bwhen(?:ever)?\b|\buse(?:\s+(?:this|it))?\s+(?:for|to|if)\b"
+#: A when-clause: "use when", "whenever", "use this to", "use this skill
+#: for", "if the user", "triggers on". Whitespace is ``\s+`` because a folded
+#: YAML line keeps its line break.
+WHEN = re.compile(r"\bwhen(?:ever)?\b"
+                  r"|\buse(?:\s+(?:this|it)(?:\s+skill)?)?\s+(?:for|to|if)\b"
                   r"|\bif\s+the\s+user\b|\btrigger", re.IGNORECASE)
 #: Phrasing that presses an agent to pick the skill. "must use it only
 #: when", "sparingly" or "with care" narrows rather than presses. "for any
