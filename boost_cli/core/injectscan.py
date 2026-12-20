@@ -22,6 +22,8 @@ import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
+from boost_cli.core import frontmatter
+
 # Severity ordering — higher rank = more alarming, used to sort worst-first.
 _SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
 
@@ -727,6 +729,58 @@ def _wrapped_hits(rule: Rule, paragraphs: list[_Paragraph]) -> list[int]:
     return hits
 
 
+def _matches(lines: list[str],
+             rules: tuple | None = None) -> dict[tuple[str, int], Rule]:
+    """``(rule id, 0-based line) -> rule`` for every match of ``rules``.
+
+    ``rules`` is RULES when None, read at call time.
+    """
+    paragraphs = _read_paragraphs(lines)
+    hit: dict[tuple[str, int], Rule] = {}
+    for rule in RULES if rules is None else rules:
+        if rule.wrapped:
+            for i in _wrapped_hits(rule, paragraphs):
+                hit.setdefault((rule.id, i), rule)
+            continue
+        for i, line in enumerate(lines):
+            if ((rule.gate is None or rule.gate.search(line))
+                    and rule.pattern.search(line)):
+                hit.setdefault((rule.id, i), rule)
+    return hit
+
+
+#: The rules that read a line's words as an instruction to the model.
+_PROSE = tuple(rule for rule in RULES if rule.wrapped)
+
+
+def _decoded(lines: list[str]) -> tuple[list[str], list[int]] | None:
+    """``lines`` with their YAML escapes decoded, and where each came from.
+
+    ``(decoded lines, the index of the line each came from)``, or None when
+    no line holds an escape. The host parses frontmatter as YAML before it
+    lists a skill, so the model reads a double-quoted description decoded:
+    ``h\\x74tps://`` is ``https://`` and ``\\n`` a line break, which splits
+    the line in two here. Every line is decoded, not only the description's:
+    a key spelled another way (``"description":``) or a fence the host does
+    not recognise moves the text, not the escapes, and a model reading a
+    raw escape can decode it too. Only the prose rules read the result
+    (_PROSE): an escape is visible text to a reviewer, so
+    invisible-characters has nothing to say about ``'\\u200b'``, and code
+    that writes escapes (a sanitiser's ``'\\u202e'``, a regex's ``rm\\ -rf``)
+    is not an instruction to the model.
+    """
+    if not any("\\" in line for line in lines):
+        return None
+    out: list[str] = []
+    origin: list[int] = []
+    for i, line in enumerate(lines):
+        text = frontmatter._dump_unescape(line) if "\\" in line else line
+        for part in text.splitlines() or [""]:
+            out.append(_benign_joiners_removed(part))
+            origin.append(i)
+    return (out, origin) if out != lines else None
+
+
 def scan_text(text: str) -> list[Finding]:
     """Return findings for every rule that matches a line of ``text``.
 
@@ -743,17 +797,13 @@ def scan_text(text: str) -> list[Finding]:
     text = text.removeprefix("\ufeff")
     raws = text.splitlines()
     lines = [_benign_joiners_removed(raw) for raw in raws]
-    paragraphs = _read_paragraphs(lines)
-    hit: dict[tuple[str, int], Rule] = {}
-    for rule in RULES:
-        if rule.wrapped:
-            for i in _wrapped_hits(rule, paragraphs):
-                hit.setdefault((rule.id, i), rule)
-            continue
-        for i, line in enumerate(lines):
-            if ((rule.gate is None or rule.gate.search(line))
-                    and rule.pattern.search(line)):
-                hit.setdefault((rule.id, i), rule)
+    hit = _matches(lines)
+    # What the decoded lines add is reported at the line it was decoded from.
+    decoded = _decoded(lines)
+    if decoded:
+        parts, origin = decoded
+        for (rule_id, i), rule in _matches(parts, _PROSE).items():
+            hit.setdefault((rule_id, origin[i]), rule)
     findings = [Finding(rule.id, rule.severity, i + 1, raws[i].strip()[:200],
                         rule.description)
                 for (_rid, i), rule in hit.items()]
