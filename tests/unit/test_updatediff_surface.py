@@ -248,6 +248,45 @@ class TestDenyList:
                        "disallowed-tools: Read\n") == (
             "re-allows tools: Bash",)
 
+    def test_a_first_key_holding_only_a_comment_is_null(self):
+        # Bun reads `key: # note` as null, so `??` reads the second key;
+        # boost reads the text `# note`. The installed side counts both.
+        assert _reasons("disallowed-tools: # note\n"
+                        "disallowedTools: Bash, WebFetch\n",
+                        "disallowed-tools: # note\n") == (
+            "re-allows tools: Bash, WebFetch",)
+
+    def test_dropping_a_key_behind_a_set_first_one(self):
+        # The price of the line above: a skill that never read the second
+        # key is asked about it too.
+        assert _reasons("disallowed-tools: Read\ndisallowedTools: Bash\n",
+                        "disallowed-tools: Read\n") == (
+            "re-allows tools: Bash",)
+
+    def test_a_star_drops_an_agents_whole_list(self):
+        # The agent loader (`spt`) reads a list holding `*` as no list.
+        assert _copies("disallowedTools: Bash, WebFetch\n",
+                       "disallowedTools: Bash, WebFetch, *\n") == (
+            "re-allows tools: Bash, WebFetch",)
+
+    def test_a_star_in_a_skills_list_counts_as_none(self):
+        # What a skill does with `*` is not established, so the safe way.
+        assert _reasons("disallowed-tools: [Bash]\n",
+                        "disallowed-tools: [Bash, \"*\"]\n") == (
+            "re-allows tools: Bash",)
+
+    def test_two_long_disjoint_lists_are_compared_in_linear_time(self):
+        size = 60_000
+        old = "disallowedTools: %s\n" % ", ".join(
+            "A%d" % i for i in range(size))
+        new = "disallowedTools: %s\n" % ", ".join(
+            "B%d" % i for i in range(size))
+        start = time.perf_counter()
+        reasons = ud._surface_reasons(_md(old), _md(new))
+        assert time.perf_counter() - start < 1
+        assert reasons == ["re-allows tools: A0, A1, A2, A3, A4 and %d more"
+                           % (size - 5)]
+
     def test_it_comes_after_the_tool_lists(self):
         assert _reasons("disallowedTools: Bash\ndisable-model-invocation: true\n",
                         "allowed-tools: Read\n") == (
@@ -276,10 +315,6 @@ class TestDenyList:
         # A skill reads either spelling.
         assert _reasons("disallowedTools: Bash\n",
                         "disallowed-tools: Bash\n") == ()
-
-    def test_a_skill_dropping_the_key_behind_a_set_first_one(self):
-        assert _reasons("disallowed-tools: Read\ndisallowedTools: Bash\n",
-                        "disallowed-tools: Read\n") == ()
 
     def test_an_unchanged_ambiguous_pair_with_another_edit(self):
         fm = "disallowed-tools:\ndisallowedTools: Bash\n"

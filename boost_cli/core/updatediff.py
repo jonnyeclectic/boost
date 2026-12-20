@@ -391,20 +391,33 @@ def _tools_reason(key: str, absent_is_all: bool, old: dict, new: dict,
 
 
 #: Where Claude Code (2.1.337) reads a deny list. A skill or a command reads
-#: ``disallowed-tools ?? disallowedTools`` (``qUe``), so the first, once it
-#: is there, hides the second; an agent reads ``disallowedTools`` alone.
+#: ``disallowed-tools ?? disallowedTools`` (``qUe``), so the first, unless
+#: it is null, hides the second. An agent reads ``disallowedTools`` alone,
+#: in each of its three loaders (an agent file, a plugin's, ``--agents``),
+#: through ``spt``, which drops a list holding ``*`` altogether.
 _DENY_KEY, _AGENT_DENY_KEY = "disallowed-tools", "disallowedTools"
 
 
 def _denied_before(meta: dict) -> list[str]:
     """What a skill's deny list held, read the way that denies the most.
 
-    ``key:`` (null) falls through to the second key and ``key: ""`` does
-    not, and boost parses both as ``""``; so an empty first key falls
-    through here.
+    Both keys count. Whether the host read the second depends on whether
+    the first is null, and boost cannot always tell: ``key:``,
+    ``key: ""`` and ``key: # note`` are null, a string and null to Bun,
+    and ``""``, ``""`` and ``# note`` to boost.
     """
-    return (_tool_entries(meta.get(_DENY_KEY))
-            or _tool_entries(meta.get(_AGENT_DENY_KEY)))
+    return [*_tool_entries(meta.get(_DENY_KEY)),
+            *_tool_entries(meta.get(_AGENT_DENY_KEY))]
+
+
+def _deny_entries(value) -> list[str]:
+    """A deny list's entries, or none when it holds ``*``.
+
+    ``spt`` takes such a list away from an agent; what a skill does with
+    one is not established, so it is read the same safe way.
+    """
+    entries = _tool_entries(value)
+    return [] if "*" in entries else entries
 
 
 def _denied_after(meta: dict) -> list[str]:
@@ -413,7 +426,7 @@ def _denied_after(meta: dict) -> list[str]:
     The first key hides the second whenever it is there at all.
     """
     key = _DENY_KEY if _DENY_KEY in meta else _AGENT_DENY_KEY
-    return _tool_entries(meta.get(key))
+    return _deny_entries(meta.get(key))
 
 
 def _deny_reason(old: dict, new: dict, old_blocks: dict[str, list[str]],
@@ -429,10 +442,10 @@ def _deny_reason(old: dict, new: dict, old_blocks: dict[str, list[str]],
     if all(old_blocks.get(k) == new_blocks.get(k)
            for k in (_DENY_KEY, _AGENT_DENY_KEY)):
         return None
-    pairs = [(_denied_before(old), _denied_after(new))]
+    pairs = [(_denied_before(old), set(_denied_after(new)))]
     if agent:
         pairs.append((_tool_entries(old.get(_AGENT_DENY_KEY)),
-                      _tool_entries(new.get(_AGENT_DENY_KEY))))
+                      set(_deny_entries(new.get(_AGENT_DENY_KEY)))))
     gone = dict.fromkeys(t for was, now in pairs for t in was if t not in now)
     return "re-allows tools: %s" % _named(gone) if gone else None
 
