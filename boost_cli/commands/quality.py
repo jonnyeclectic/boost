@@ -49,6 +49,7 @@ from ..core import (
     specrules,
     staleness,
     store,
+    triggerlint,
     usage,
     util,
 )
@@ -1972,8 +1973,22 @@ def cmd_lint(argv):
                          "format, a name that differs from its directory, "
                          "description over 1024 or compatibility over 500 "
                          "chars; keys outside the spec are noted")
+    ap.add_argument("--triggers", action="store_true",
+                    help="also note descriptions that can make an agent "
+                         "miss the skill or pick it wrongly: no when-clause, "
+                         "one Claude Code cuts off, under 8 content words, "
+                         "or phrasing such as \"always use this\" that "
+                         "pushes it onto requests it does not fit")
+    ap.add_argument("--strict", action="store_true",
+                    help="with --triggers, fail a skill that has trigger "
+                         "notes")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
-    args = ap.parse_args(argv)
+    # `--t` and `--s` were unique prefixes of --tap and --spec before
+    # --triggers and --strict existed; they keep meaning those.
+    args = ap.parse_args(cliparse.keep_abbrevs(
+        argv, {"--t": "--tap", "--s": "--spec"}))
+    if args.strict and not args.triggers:
+        ap.error("--strict needs --triggers")
 
     targets: list[tuple[str, Path]] = []
     skipped: list[dict] = []
@@ -2048,10 +2063,14 @@ def cmd_lint(argv):
             notes.append(mismatch)
         if sdir in below:
             notes.append(below[sdir])
-        results.append({"name": name, "score": score, "notes": notes,
-                        "errors": errors, "path": str(sdir)})
+        row = {"name": name, "score": score, "notes": notes,
+               "errors": errors, "path": str(sdir)}
+        if args.triggers:
+            row["triggers"] = triggerlint.check(sdir)
+        results.append(row)
 
-    failed = [r for r in results if r["score"] < args.min_score or r["errors"]]
+    failed = [r for r in results if r["score"] < args.min_score or r["errors"]
+              or (args.strict and r["triggers"])]
     if args.json:
         print(json.dumps({"min": args.min_score, "skills": results,
                           "skipped": skipped, "failed": len(failed)}))
@@ -2065,12 +2084,14 @@ def cmd_lint(argv):
                             out.role("%d/100" % r["score"], score_role)))
         for e in r["errors"]:
             print("    " + out.role("error: " + e, "danger"))
-        for n in r["notes"]:
+        for n in r["notes"] + [t["note"] for t in r.get("triggers", ())]:
             print("    " + out.role(n, "muted"))
     _print_skipped(skipped)
     if failed:
-        out.warn("%d of %d skill%s below %d or with errors"
-                 % (len(failed), len(results), _s(len(results)), args.min_score))
+        out.warn("%d of %d skill%s below %d%s"
+                 % (len(failed), len(results), _s(len(results)), args.min_score,
+                    ", with errors or with trigger notes" if args.strict
+                    else " or with errors"))
         return 1
     out.ok("%d skill%s %s lint (min %d)"
            % (len(results), _s(len(results)),
