@@ -97,13 +97,21 @@ class Located(NamedTuple):
 def skill_files(sdir: Path) -> list[tuple[str, Path]]:
     """``(relative posix path, path)`` for every file a scan reads under a
     skill directory: SKILL.md first, then each SCAN_SUFFIXES file in sorted
-    order. Empty when ``sdir`` is not a directory."""
+    order. Empty when ``sdir`` is not a directory.
+
+    Only the top-level SKILL.md is special, and only in being listed first:
+    one further down (``docs/SKILL.md``, or each skill of a ``skills/`` dir
+    audited as a path) is Markdown the copy carries like any other, so it is
+    read. When that nested file is also a catalog item of its own, its
+    findings are reported under both: installing the parent lands it, and
+    folding it into one of the two would hide it from an audit of the other.
+    """
     if not sdir.is_dir():
         return []
-    files = [sdir / SKILL_MD] if (sdir / SKILL_MD).is_file() else []
+    top = sdir / SKILL_MD
+    files = [top] if top.is_file() else []
     files += [p for p in sorted(sdir.rglob("*"))
-              if p.is_file() and p.suffix in SCAN_SUFFIXES
-              and p.name != SKILL_MD]
+              if p.is_file() and p.suffix in SCAN_SUFFIXES and p != top]
     return [(p.relative_to(sdir).as_posix(), p) for p in files]
 
 

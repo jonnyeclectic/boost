@@ -181,10 +181,32 @@ class TestSkillFiles:
         (d / "scripts" / "x.sh").write_text("", encoding="utf-8")
         assert [r for r, _p in installscan.skill_files(d)] == ["scripts/x.sh"]
 
-    def test_a_nested_skill_md_is_not_double_counted(self, tmp_path):
-        res = _bundle(tmp_path, {"sub/SKILL.md": ""})
+    def test_the_top_skill_md_once_and_nested_ones_read(self, tmp_path):
+        """Only the top-level SKILL.md is special (it is listed first, once).
+        One below it is a Markdown file the copy carries like any other: a
+        name filter that dropped SKILL.md at every depth let a payload in
+        ``docs/SKILL.md`` pass every scan as clean."""
+        res = _bundle(tmp_path, {"sub/SKILL.md": "", "a/b/SKILL.md": "",
+                                 "sub/notes.md": ""})
         assert [r for r, _p in installscan.skill_files(res.dest)] == [
-            "SKILL.md"]
+            "SKILL.md", "a/b/SKILL.md", "sub/SKILL.md", "sub/notes.md"]
+
+    def test_a_dir_of_skills_lists_each_nested_skill_md(self, tmp_path):
+        """``boost audit ./skills``: no SKILL.md on top, one per skill."""
+        d = tmp_path / "skills"
+        for name in ("deploy", "build"):
+            (d / name).mkdir(parents=True)
+            (d / name / "SKILL.md").write_text("x", encoding="utf-8")
+        assert installscan.skill_files(d) == [
+            ("build/SKILL.md", d / "build" / "SKILL.md"),
+            ("deploy/SKILL.md", d / "deploy" / "SKILL.md")]
+
+    def test_a_payload_in_a_nested_skill_md_is_found_on_install(self,
+                                                                tmp_path):
+        res = _bundle(tmp_path, {"docs/SKILL.md": "x\n" + INJECTION})
+        found = installscan.findings_for(res, injectscan)
+        assert [(f.path, f.line, f.severity) for f in found] == [
+            ("docs/SKILL.md", 2, "high")]
 
     def test_a_missing_dir_lists_nothing(self, tmp_path):
         assert installscan.skill_files(tmp_path / "absent") == []
