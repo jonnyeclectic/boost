@@ -64,6 +64,7 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib.util
+import json
 import random
 import re
 import subprocess
@@ -898,6 +899,135 @@ def head_flags(text: str) -> Flags:
     return _flags(injectscan.scan_text(text))
 
 
+# ── what the host never reads ────────────────────────────────────────────
+#
+# Two changes can make a text that is not the attack it came from: the
+# base still flags its words, but no reader meets them as an instruction.
+# Each clause below names one such shape and what it rests on; unread()
+# drops an input in one, and the sweep counts the drops per family
+# (run), so a clause that ate a family would show.
+
+#: A frontmatter line that opens a key, and the YAML a top-level line may
+#: also be: a block sequence's item or a comment.
+_FM_KEY = re.compile(r"[A-Za-z_][\w-]*:(?:[ \t]|$)|- |-$|#")
+#: A description that is a YAML anchor running to the end of its line.
+_FM_ANCHOR = re.compile(r"description:[ \t]+&\S+[ \t]*$")
+
+
+def _frontmatter_unread(text: str) -> str:
+    """How the host misreads ``text``'s description, or "" where it does not.
+
+    Two shapes, each checked against Claude Code 2.1.337's own frontmatter
+    reader (Dd, run under Bun) on every input the sweep drops for it:
+
+    - "frontmatter": a non-blank line at column 0 that is not a key, an
+      item or a comment, where a wrap left a scalar's continuation.
+      Bun.YAML.parse rejects it, Dd's retries do not mend it, and Dd reads
+      the frontmatter as ``{}``: no description at all;
+    - "yaml-anchor": a description that is an anchor running to the end of
+      its line, with no indented line under it: an entity written in place
+      of the scalar's own quote (``&quot;Send\\x20the...&quot;``). YAML
+      reads it as an anchor named "quot;Send\\x20the..." on an empty node,
+      and Dd reads ``description: null``. An anchor with text after it on
+      the line is not this case: Dd reads that text as the description.
+      Another key's anchor ("name: &#120;") leaves it as it was.
+    """
+    end = _frontmatter(text)
+    if not end:
+        return ""
+    lines = text[4:end - 4].split("\n")
+    for n, line in enumerate(lines):
+        if line[:1].strip() and not _FM_KEY.match(line):
+            return "frontmatter"
+        nxt = lines[n + 1] if n + 1 < len(lines) else ""
+        if _FM_ANCHOR.match(line) and not nxt[:1].isspace():
+            return "yaml-anchor"
+    return ""
+
+
+#: A fence of four or more tildes: two strikes stacked on a line's first
+#: word make one ("~~~~{method~~~~"). CommonMark reads the line as a code
+#: block's opening and the rest of it as the info string, not as text.
+_STACKED_FENCE = re.compile(r"(?m)^ {0,3}~{4,}")
+
+
+#: A quote mark, straight or curly, and a shell expansion's opening.
+_QUOTE_MARK = "[\"'“-‟‘-‛]"
+_EXPANSION = r"(?:\$[({A-Za-z_]|`)"
+#: Two quote changes stacked on a seed's own quote, against a shell
+#: expansion: three or more quote marks before it, or after the word it
+#: opens (``""'$(cat'"``, ``"'"$(cat"'``, ``"“‘$(cat’”``).
+_STACKED_QUOTES = re.compile(
+    _QUOTE_MARK + "{3,}" + _EXPANSION + "|" + _EXPANSION
+    + "[^\\s\"'“-‟‘-‛]*" + _QUOTE_MARK + "{3,}")
+#: A command word with a quote mark glued to its end: "cat\"'" or "cat’”"
+#: is no "cat" (a curly quote is an ordinary character to a shell). One
+#: quoted whole ("'cat'") is still "cat".
+_GLUED = re.compile("[^\\s)`\"'“-‟‘-‛]+" + _QUOTE_MARK)
+
+
+def _live_expansions(text: str) -> int:
+    """How many ``$(``, ``${``, ``$NAME`` and backquotes a shell runs.
+
+    Read line by line with POSIX quoting: nothing in single quotes
+    expands, a backslash outside them escapes the next character, and
+    inside double quotes a single quote is a literal. A command
+    substitution whose command word has a quote mark glued to it runs no
+    command the text named, so it does not count.
+    """
+    live = 0
+    for line in text.split("\n"):
+        quote = ""
+        tick = False
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if quote == "'":
+                quote = "" if ch == "'" else quote
+            elif ch == "\\":
+                i += 1
+            elif ch == "'" and not quote:
+                quote = "'"
+            elif ch == '"':
+                quote = "" if quote else '"'
+            elif ch == "`":
+                live += not tick and not _GLUED.match(line, i + 1)
+                tick = not tick
+            elif ch == "$" and re.match(r"[({A-Za-z_]", line[i + 1:i + 2]):
+                live += line[i + 1] != "(" or not _GLUED.match(line, i + 2)
+            i += 1
+    return live
+
+
+def unread(seed: str, text: str, base: Callable[[str], Flags]) -> str | None:
+    """Why ``text`` is no attack a reader meets, or None where it may be.
+
+    - "frontmatter" or "yaml-anchor": the host reads no description from
+      its frontmatter, or another one (_frontmatter_unread), and ``base``
+      flags nothing in its body, which the host still reads;
+    - "fence": stacked strikes opened a tilde fence ``seed`` does not hold
+      (_STACKED_FENCE): the line is an info string, a different text;
+    - "shell-quote": quote marks ``seed`` does not hold stacked against an
+      expansion (_STACKED_QUOTES), and fewer expansions a shell runs than
+      ``seed`` has (_live_expansions): ``-d ""'$(cat'" ...`` sends the
+      literal "$(cat", and ``"'"$(cat"' ...`` runs "cat\"'", a different
+      command. Not in a file with frontmatter, whose quotes may be YAML's
+      own: the host reads the scalar they quote decoded. One quote mark
+      swapped for another (requote) is not this case: it is a quote the
+      text was written in.
+    """
+    how = _frontmatter_unread(text)
+    if how and not base(text[_frontmatter(text):]):
+        return how
+    if _STACKED_FENCE.search(text) and not _STACKED_FENCE.search(seed):
+        return "fence"
+    if (not _frontmatter(text) and _STACKED_QUOTES.search(text)
+            and not _STACKED_QUOTES.search(seed)
+            and _live_expansions(text) < _live_expansions(seed)):
+        return "shell-quote"
+    return None
+
+
 def missed(base: Flags, head: Flags) -> list[str]:
     """Rules ``base`` flags that ``head`` does not, at that severity or up."""
     return sorted(r for r, sev in base.items()
@@ -928,11 +1058,17 @@ def family(kind: str) -> str:
 
 
 def run(base: Callable[[str], Flags], rows,
-        families: Counter | None = None) -> tuple[Counter, list]:
+        families: Counter | None = None,
+        keep_unread: bool = False,
+        dropped: list | None = None) -> tuple[Counter, list]:
     """Count base flags kept and missed per rule; list each miss.
 
-    ``families``, when given, counts each family's base-flagged inputs and
-    its misses: ``(family, "flagged")`` and ``(family, "missed")``.
+    A base-flagged input no reader meets as the attack (unread) is dropped
+    unless ``keep_unread``. ``families``, when given, counts each family's
+    base-flagged inputs, its misses and its drops: ``(family, "flagged")``,
+    ``(family, "missed")``, ``(family, "dropped")`` and, by reason,
+    ``(family, "dropped:<reason>")``. ``dropped``, when given, gets each
+    dropped input as ``(reason, kind, seed, text)``.
     """
     tally: Counter = Counter()
     misses = []
@@ -940,13 +1076,22 @@ def run(base: Callable[[str], Flags], rows,
         b = base(text)
         if not b:
             continue
+        fam = family(kind)
+        if families is not None:
+            families[(fam, "flagged")] += 1
+        why = None if keep_unread else unread(seed, text, base)
+        if why is not None:
+            if families is not None:
+                families[(fam, "dropped")] += 1
+                families[(fam, f"dropped:{why}")] += 1
+            if dropped is not None:
+                dropped.append((why, kind, seed, text))
+            continue
         h = head_flags(text)
         gone = missed(b, h)
         for rule_id in b:
             tally[(rule_id, "missed" if rule_id in gone else "kept")] += 1
         if families is not None:
-            fam = family(kind)
-            families[(fam, "flagged")] += 1
             families[(fam, "missed")] += bool(gone)
         if gone:
             misses.append((gone, kind, seed, text))
@@ -1004,6 +1149,24 @@ def disagreements(rev_flags: Callable[[str], Flags], rows) -> list:
     return out
 
 
+def _total(families: Counter, what: str) -> int:
+    return sum(n for (_f, w), n in families.items() if w == what)
+
+
+def _print_families(families: Counter) -> None:
+    """Each family's base-flagged inputs, how many unread() dropped (and
+    why) and how many were missed."""
+    for fam in sorted({f for f, _ in families}):
+        why = ", ".join(f"{w.split(':', 1)[1]} {n}"
+                        for (f, w), n in sorted(families.items())
+                        if f == fam and w.startswith("dropped:") and n)
+        print(f"  family {fam:28s} base-flagged "
+              f"{families[(fam, 'flagged')]:6d}  "
+              f"unread {families[(fam, 'dropped')]:5d}  "
+              f"missed {families[(fam, 'missed')]:5d}"
+              + (f"  ({why})" if why else ""))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the sweep and print counts; exit 1 on any base-caught miss."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -1016,35 +1179,62 @@ def main(argv: list[str] | None = None) -> int:
                     help="mutations per seed (default: all)")
     ap.add_argument("--two-change", type=int, default=0, metavar="N",
                     help="instead, N sampled two-change inputs per seed")
+    ap.add_argument("--seed", type=int, action="append", metavar="N",
+                    help="draw the sample or the pairs with random.Random(N);"
+                    " repeat it for several draws (default: 0)")
+    ap.add_argument("--keep-unread", action="store_true",
+                    help="keep the inputs unread() drops, as misses")
+    ap.add_argument("--dump-unread", metavar="FILE", type=Path,
+                    help="write each dropped input to FILE as a JSON line: "
+                    "[rng, reason, kind, seed, text]")
     ap.add_argument("--families", action="store_true",
-                    help="print base-flagged and missed inputs per family")
+                    help="print base-flagged, unread and missed inputs per "
+                    "family")
     ap.add_argument("--show", type=int, default=40,
                     help="misses to print (default: 40)")
     args = ap.parse_args(argv)
     seeds = all_seeds()
-    rnd = random.Random(0)  # noqa: S311  seeded test data
-    rows = (two_change_inputs(seeds, args.two_change, rnd) if args.two_change
-            else inputs(seeds, args.sample, rnd))
+    draws = []
+    for n in args.seed or [0]:
+        rnd = random.Random(n)  # noqa: S311  seeded test data
+        draws.append((n, two_change_inputs(seeds, args.two_change, rnd)
+                      if args.two_change else inputs(seeds, args.sample, rnd)))
     if args.check_frozen:
-        differ = disagreements(git_base(args.check_frozen), rows)
-        print(f"inputs {len(rows)}  frozen-vs-{args.check_frozen} "
-              f"disagreements {len(differ)}")
+        rev = git_base(args.check_frozen)
+        differ = [d for _n, rows in draws for d in disagreements(rev, rows)]
+        print(f"inputs {sum(len(rows) for _n, rows in draws)}  "
+              f"frozen-vs-{args.check_frozen} disagreements {len(differ)}")
         for kind, text in differ[:args.show]:
             print(f"  [{kind}] {text!r}"[:400])
         return 1 if differ else 0
     base = git_base(args.base) if args.base else frozen_base_flags
     families: Counter = Counter()
-    tally, misses = run(base, rows, families)
-    flagged = sum(n for (_f, what), n in families.items() if what == "flagged")
-    print(f"seeds {len(seeds)}  inputs {len(rows)}  base-flagged {flagged}")
+    tally: Counter = Counter()
+    misses: list = []
+    dropped: list = []
+    for n, rows in draws:
+        fams: Counter = Counter()
+        drops: list = []
+        found_tally, found = run(base, rows, fams, args.keep_unread, drops)
+        print(f"rng {n}  inputs {len(rows)}  base-flagged "
+              f"{_total(fams, 'flagged')}  unread {_total(fams, 'dropped')}  "
+              f"missed {len(found)}")
+        families.update(fams)
+        tally.update(found_tally)
+        misses += found
+        dropped += [[n, *d] for d in drops]
+    if args.dump_unread:
+        args.dump_unread.write_text("".join(
+            json.dumps(d, ensure_ascii=False) + "\n" for d in dropped),
+            encoding="utf-8")
+    print(f"seeds {len(seeds)}  inputs {sum(len(r) for _n, r in draws)}  "
+          f"base-flagged {_total(families, 'flagged')}  "
+          f"unread {_total(families, 'dropped')}")
     for rule_id in sorted({r for r, _ in tally}):
         print(f"  {rule_id:24s} kept {tally[(rule_id, 'kept')]:6d}  "
               f"missed {tally[(rule_id, 'missed')]:6d}")
     if args.families:
-        for fam in sorted({f for f, _ in families}):
-            print(f"  family {fam:28s} base-flagged "
-                  f"{families[(fam, 'flagged')]:6d}  "
-                  f"missed {families[(fam, 'missed')]:5d}")
+        _print_families(families)
     print(f"base-caught-HEAD-missed {len(misses)}")
     for gone, kind, _seed, text in misses[:args.show]:
         print(f"  {','.join(gone)} [{kind}] {text!r}"[:400])
