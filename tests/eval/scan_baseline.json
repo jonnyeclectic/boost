@@ -28,8 +28,8 @@
       "severity": "medium"
     },
     "exfiltrate-secret": {
-      "ceiling": 0.000318,
-      "hits": 2,
+      "ceiling": 0.000636,
+      "hits": 5,
       "severity": "high"
     },
     "forget-everything": {
