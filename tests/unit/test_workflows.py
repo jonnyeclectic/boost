@@ -611,6 +611,26 @@ class TestRenderSkill:
             "---\nname: r\ndescription: d\n---\n\nBody\n")
 
 
+class TestSkillRenders:
+    """Every text boost has written as a workflow's copy: the evidence a
+    store dir is that copy when the lock that recorded it is gone."""
+
+    def test_an_ordinary_source_has_one(self):
+        assert workflows.skill_renders("reviewer", SUBAGENT) == (
+            workflows.render_skill("reviewer", "Reviews a diff for bugs",
+                                   SUBAGENT),)
+
+    def test_a_user_invoked_only_source_has_the_copy_before_the_key_too(self):
+        raw = ("---\ndescription: d\ndisable-model-invocation: yes\n---\n"
+               "Body\n")
+        assert workflows.skill_renders("r", raw) == (
+            "---\nname: r\ndescription: d\ndisable-model-invocation: true\n"
+            "---\n\nBody\n",
+            "---\nname: r\ndescription: d\n---\n\nBody\n")
+        assert workflows.skill_renders("r", raw)[0] == workflows.render(
+            None, workflows.SLOT_SKILL, "r", raw)
+
+
 class TestUserInvokedOnly:
     """``disable-model-invocation`` read as Claude Code reads it (``Ie``)."""
 

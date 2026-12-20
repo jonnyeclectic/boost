@@ -1334,6 +1334,29 @@ class TestUserOnlySkillCopy:
         assert (paths.store_dir() / "wf" / "SKILL.md").read_text(
             encoding="utf-8") == "mine"
 
+    @pytest.mark.parametrize("text", [OLD_TEXT, DMI_TEXT])
+    def test_a_lost_locks_copy_is_claimed_and_removed_with_its_link(
+            self, sandbox, text):
+        d = _copy_on_disk("wf", text)
+        (_agent_dir("windsurf") / "wf").symlink_to(d)
+        assert store._skill_copy("wf", "agents", DMI_RAW, None, None,
+                                 "user") == (None, USER_ONLY)
+        assert not d.exists()
+        assert not os.path.lexists(_agent_dir("windsurf") / "wf")
+
+    @pytest.mark.parametrize("change", ["text", "file", "skill", "flag"])
+    def test_anything_else_at_the_dir_is_left(self, sandbox, change):
+        d = _copy_on_disk("wf", OLD_TEXT + ("x" if change == "text" else ""))
+        if change == "file":
+            (d / "notes.md").write_text("n", encoding="utf-8")
+        if change == "skill":
+            lockfile.set_skill("wf", {"tap": "t"})
+        # an explicit no writes nothing and claims nothing
+        flag = False if change == "flag" else None
+        store._skill_copy("wf", "agents", DMI_RAW, None, flag, "user")
+        assert (d / "SKILL.md").read_text(encoding="utf-8").startswith(
+            OLD_TEXT)
+
     def test_a_namespaced_command_says_it_is_namespaced(self, sandbox):
         assert store._skill_copy("frontend/wf", "commands", DMI_RAW, None,
                                  None, "user") == (

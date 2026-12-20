@@ -1373,11 +1373,33 @@ def render_skill(name: str, description: str, raw: str) -> str:
     source's ``yes``, ``On`` or ``1`` is Claude Code's reading, not every
     host's.
     """
-    head = frontmatter.dump(
-        {"name": name, "description": description,
-         **({NO_MODEL_KEY: True}
-            if user_invoked_only(frontmatter.parse(raw)[0]) else {})})
+    return _skill_text(name, description, raw,
+                       user_invoked_only(frontmatter.parse(raw)[0]))
+
+
+def _skill_text(name: str, description: str, raw: str, keep_key: bool) -> str:
+    """:func:`render_skill`'s text, with ``disable-model-invocation: true``
+    kept or not as ``keep_key`` says."""
+    head = frontmatter.dump({"name": name, "description": description,
+                             **({NO_MODEL_KEY: True} if keep_key else {})})
     return "%s\n\n%s" % (head, _skill_body(raw))
+
+
+def skill_renders(name: str, raw: str) -> tuple[str, ...]:
+    """Every text boost has written as ``name``'s skill copy of ``raw``.
+
+    What it writes now (:func:`render_skill`, as the skill slot of
+    :func:`render` does), and for a user-invoked-only source also the copy
+    boost wrote by default before it read the key, which lacks it. A store
+    dir holding exactly either is that workflow's copy, never a hand-added
+    skill: with the lock gone, the second is what an older install left.
+    """
+    meta = frontmatter.parse(raw)[0]
+    desc = str(meta.get("description") or "").strip()
+    if not user_invoked_only(meta):
+        return (_skill_text(name, desc, raw, False),)
+    return (_skill_text(name, desc, raw, True),
+            _skill_text(name, desc, raw, False))
 
 
 #: Claude Code's agent name in the config, the one target whose subagent

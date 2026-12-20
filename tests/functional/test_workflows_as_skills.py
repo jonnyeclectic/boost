@@ -1125,6 +1125,38 @@ class TestUserInvokedOnly:
         assert _gc_links() == set()
         _healthy(boost)
 
+    def test_a_lost_lock_never_makes_one_a_skill(self, boost, gc_tap):
+        # The copy is still told apart from a hand-added skill by the
+        # workflow file beside it, though boost no longer writes that text.
+        _pre_fix(boost)
+        paths.lockfile_path().unlink()
+        assert store.workflow_copy_evidence("git-cleanup") == (
+            paths.home() / ".claude" / "commands" / "git-cleanup.md")
+        r = boost("heal", expect=None)
+        assert "git-cleanup as a local skill" not in _flat(r.out + r.err)
+        assert lockfile.get_skill("git-cleanup") is None
+        assert not os.path.lexists(paths.home() / ".claude" / "skills"
+                                   / "git-cleanup")
+        # The remedy doctor names re-records the workflow, and takes the
+        # copy and its links back, as the default would now.
+        r = boost("install", "git-cleanup")
+        assert USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        assert store.sync_plan()["workflow_copies"] == []
+        _healthy(boost)
+
+    def test_a_lost_lock_leaves_a_copy_that_is_not_exactly_boosts(
+            self, boost, gc_tap):
+        _pre_fix(boost)
+        paths.lockfile_path().unlink()
+        (_gc_dir() / "SKILL.md").write_text(GC_OLD + "mine\n",
+                                            encoding="utf-8")
+        assert store.workflow_copy_evidence("git-cleanup") is None
+        boost("install", "git-cleanup")
+        assert (_gc_dir() / "SKILL.md").read_text(
+            encoding="utf-8") == GC_OLD + "mine\n"
+
     def test_reinstall_retires_one(self, boost, gc_tap):
         _pre_fix(boost)
         r = boost("reinstall", "git-cleanup")

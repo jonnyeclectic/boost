@@ -6943,9 +6943,11 @@ def workflow_copy_evidence(name: str) -> Path | None:
 
     The on-disk answer to :func:`workflow_owned_store_names`, for a lock that
     no longer records the workflow: an agent's ``agents/<name>.md`` or
-    ``commands/<name>.md`` that renders (:func:`workflows.render`, the skill
-    slot) to exactly the store dir's ``SKILL.md``. Exactly, not by name: a
-    real skill named like a workflow is the user's, and is recorded as one.
+    ``commands/<name>.md`` that renders (:func:`workflows.skill_renders`:
+    what boost writes now, or the default copy it wrote for a user-invoked-
+    only workflow before it read the key) to exactly the store dir's
+    ``SKILL.md``. Exactly, not by name: a real skill named like a workflow is
+    the user's, and is recorded as one.
     """
     from . import workflows
     if not util.is_safe_component(name):
@@ -6964,7 +6966,7 @@ def workflow_copy_evidence(name: str) -> Path | None:
                 raw = target.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
-            if workflows.render(None, workflows.SLOT_SKILL, name, raw) == have:
+            if have in workflows.skill_renders(name, raw):
                 return target
     return None
 
@@ -7375,6 +7377,23 @@ def _withhold(own: dict | None, note: str) -> tuple[dict | None, str]:
     return None, note
 
 
+def _drop_lost_copy(name: str, raw: str) -> None:
+    """Remove store/``name`` and its links when no lock row records it and it
+    is exactly a copy boost wrote of ``raw`` (:func:`workflows.skill_renders`)
+    -- one a lost lock left behind, claimed as :func:`skill_copy_blocker`
+    claims it. Without this, `boost install`, the remedy doctor names for
+    that copy, wrote no copy and left the old one for doctor to name again.
+    A dir a skill is recorded under, or holding anything else, is left."""
+    from . import workflows
+    dest = skill_store_dir(name)
+    if lockfile.get_skill(name) is None and any(
+            _holds_only(dest, text)
+            for text in workflows.skill_renders(name, raw)):
+        (dest / "SKILL.md").unlink()
+        _rmdir_quietly(dest)
+        unlink_skill_copy(name)
+
+
 def _rmdir_quietly(d: Path) -> None:
     """Remove ``d`` if it is an empty store dir; leave anything else."""
     with contextlib.suppress(OSError):
@@ -7422,6 +7441,8 @@ def _skill_copy(name: str, slot: str, raw: str, existing: dict | None,
                               "description, and a skill host picks skills by "
                               "theirs")
     if copy_withheld(workflows.user_invoked_only(meta), as_skill, existing):
+        if own is None:
+            _drop_lost_copy(name, raw)
         return _withhold(own, USER_ONLY_NOTE)
     text = workflows.render_skill(name, desc, raw)
     blocker = skill_copy_blocker(name, existing, text)
