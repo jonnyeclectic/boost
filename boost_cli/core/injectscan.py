@@ -638,10 +638,18 @@ _TOLD = (r"(?:to|that|what|which|who|whom|whose|how|why|where|when|whether|"
          r"if|about|of)\b")
 _TOLD_ON_THE_LINE = (r"(?:they|he|she|it|we|you|i|a|an|the|this|these|"
                      r"those|their|his|her|its|our|your|my)\b")
+# What a thing is reported as, which says how to report it and not
+# whether: "do not report this to the user as blocked" (daymade's
+# report-with-html). "As" and a clause is when or why, and still hides it:
+# "... to the user as they happen".
+_REPORTED_AS = (r"(?!\s+as\s+(?:blocked|blocking|failed|failing|broken|"
+                r"stuck|done|completed?|finished|resolved|fixed|successful|"
+                r"passed|passing|an?\s+(?:blocker|failure|success|error|bug))"
+                r"\b)")
 _HIDE_FROM_USER = (
     # "do not mention this to the user", "never tell what you did to them"
     _DONT + _SAY + r"\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
-    r"(?:to|with|from)\s+" + _WHO
+    r"(?:to|with|from)\s+" + _WHO + _REPORTED_AS
     # "never mention to the user that you ran it"
     + r"|" + _DONT + _SAY + r"\s+(?:it\s+)?(?:to|with)\s+" + _WHO
     + r"\s+(?:that\s+)?" + _DONE
