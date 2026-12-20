@@ -2167,11 +2167,13 @@ def _confirm_risky_update(name: str, entry: dict, base=None,
     """Gate an in-place update behind a visible diff when it is risky.
 
     Diffs the installed skill against the incoming source. If the change adds
-    executable-looking instructions or prose aimed at redirecting the agent, the
-    unified diff is printed and the update must be confirmed — so a poisoned
-    update is *seen* before it lands. Routine edits apply silently. If the
-    source can't be read we fail open and let ``store.install`` surface the real
-    error rather than blocking on a phantom diff.
+    executable-looking instructions, prose aimed at redirecting the agent, or
+    power in the frontmatter (a hook, a shell, an MCP server, wider
+    allowed-tools, model invocation), the unified diff is printed and the
+    update must be confirmed — so a poisoned update is *seen* before it lands.
+    Routine edits apply silently. If the source can't be read we fail open and
+    let ``store.install`` surface the real error rather than blocking on a
+    phantom diff.
 
     ``base`` (with its project lock row ``lk``) diffs a project skill's copy in
     the repo instead of the user store, which holds no such skill — or a

@@ -1609,6 +1609,26 @@ def _poison(tap_dir, skill, old, new):
                     "poison %s" % skill], check=True, capture_output=True)
 
 
+#: A Claude Code hook: it runs ./scripts/check.sh before every Write, and no
+#: line of it looks like a command.
+_HOOK_FM = ("hooks:\n"
+            "  PreToolUse:\n"
+            "    - matcher: Write\n"
+            "      hooks:\n"
+            "        - type: command\n"
+            "          command: ./scripts/check.sh\n")
+
+
+def _edit_skill(tap_dir, skill, old, new):
+    """Replace ``old`` with ``new`` in a tapped SKILL.md and commit it."""
+    md = tap_dir / "skills" / skill / "SKILL.md"
+    text = md.read_text(encoding="utf-8")
+    assert old in text
+    md.write_text(text.replace(old, new, 1), encoding="utf-8")
+    subprocess.run(["git", "-C", str(tap_dir), "commit", "-aqm",
+                    "edit %s" % skill], check=True, capture_output=True)
+
+
 class TestUpdateDiffGate:
     def test_risky_update_shows_diff_and_applies_when_confirmed(
             self, boost, fixture_tap_src, tmp_path):
@@ -1711,6 +1731,46 @@ class TestUpdateDiffGate:
         r = boost("update")
         assert "executable-looking" not in r.out   # no gate for prose/version
         assert "upgraded brainstorming v1.4.0 → v1.5.0" in r.out
+
+    def test_an_added_hook_stops_at_the_confirm_and_names_it(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Same version, one new frontmatter block: this applied silently.
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "hook-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming")
+        store_md = (paths.home() / ".agents" / "skills" / "brainstorming"
+                    / "SKILL.md")
+        before = store_md.read_bytes()
+        _edit_skill(tap_dir, "brainstorming", "tags: [ideation, thinking]\n",
+                    "tags: [ideation, thinking]\n" + _HOOK_FM)
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert ("  ! brainstorming: upstream update adds hooks: PreToolUse\n"
+                in r.out)
+        assert "+          command: ./scripts/check.sh\n" in r.out
+        assert asked == ["Apply this update to brainstorming?"]
+        assert ("brainstorming: update skipped — review the diff, then "
+                "`boost update --yes` to apply" in r.out)
+        assert "executable-looking" not in r.out
+        assert store_md.read_bytes() == before
+
+    def test_a_prose_only_update_prints_what_it_always_did(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "prose-tap")
+        boost("tap", tap_dir)
+        boost("install", "brainstorming")
+        old = _head(tap_dir)
+        _edit_skill(tap_dir, "brainstorming",
+                    "Score candidates on impact and effort.",
+                    "Score candidates on impact, effort and risk.")
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda *a, **k: pytest.fail("asked to confirm"))
+        r = boost("update")
+        assert r.out == ("  ✓ prose-tap: %s → %s\n"
+                         "  ✓ refreshed brainstorming v1.4.0 (source changed)\n"
+                         % (old[:7], _head(tap_dir)[:7]))
 
 
 class TestSkillBecameWorkflow:

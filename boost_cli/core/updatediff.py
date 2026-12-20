@@ -20,6 +20,13 @@ shipped; the update path simply never asked. It does now, over the added lines
 only, so the same taxonomy covers both ways content arrives on the machine
 rather than two half-detectors drifting apart.
 
+AND IT READS THE FRONTMATTER. A skill gains power without a single
+command-shaped line: a ``hooks:`` block the host runs on every tool call, a
+``shell:`` setting, an MCP server (in ``mcp:`` or a bundled ``.mcp.json``),
+more ``allowed-tools`` entries, or ``disable-model-invocation`` dropping from
+true. Each of those, when an update adds or changes it, is a reason of its own
+(:func:`_surface_reasons`); taking one away never is.
+
 The decision logic here is deliberately pure — it works on ``{relpath: text}``
 maps, not the filesystem — so it stays trivially testable. ``read_tree`` is the
 only filesystem touch and is a thin adapter.
@@ -33,7 +40,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from . import injectscan
+from . import frontmatter, injectscan, mcpdecl
+from .output import plain
 from .util import BINARY_SNIFF, IGNORED
 
 # Added lines that look like something a machine would *execute*, not prose.
@@ -82,6 +90,240 @@ def _added_lines(old: str, new: str) -> list[str]:
     """The right-hand (``+``) lines a unified diff would introduce."""
     added = [ln[2:] for ln in difflib.ndiff(old.splitlines(), new.splitlines()) if ln.startswith("+ ")]
     return added
+
+
+# ── capability surface: what the frontmatter lets a skill do ─────────────
+
+#: A skill tree's own file. Only the root one is the skill; a nested
+#: ``SKILL.md`` is a file the skill carries, and no host loads it as this one.
+_SKILL_MD = "SKILL.md"
+
+#: How many names one reason lists before it counts the rest.
+_NAMES_MAX = 5
+
+#: How long a quoted launch command may be before it is shortened.
+_SHOWN_MAX = 80
+
+#: The tool-list keys, each with whether leaving it out grants every tool.
+#: ``allowed-tools`` pre-approves what it names, so without it nothing is
+#: pre-approved and a first list widens. A subagent's ``tools`` restricts it
+#: to what it names, so without it the agent has every tool and a first list
+#: narrows.
+_TOOL_KEYS = (("allowed-tools", False), ("tools", True))
+
+#: The key that keeps a skill out of the model's own choices.
+_NO_MODEL_KEY = "disable-model-invocation"
+
+
+def _named(items: Iterable[str]) -> str:
+    """``a, b, c`` from upstream text, printable, and at most five of them."""
+    names = [plain(i) for i in items]
+    more = len(names) - _NAMES_MAX
+    return ", ".join(names[:_NAMES_MAX]) + (
+        " and %d more" % more if more > 0 else "")
+
+
+def _key(raw: str) -> str:
+    """A frontmatter key as YAML reads it: ``"tools"`` is ``tools``."""
+    return raw.strip().strip("'\"")
+
+
+def _front(text: str | None) -> tuple[list[str], dict] | None:
+    """A file's frontmatter as ``(lines, parsed)``; None when it has none.
+
+    A fence that never closes reads as none (:func:`frontmatter.split`), and
+    so does an empty block: with nothing to compare against, every key would
+    look added. Blank and comment lines are dropped from ``lines``. Parsed
+    keys lose their quotes, which the parser keeps: ``"allowed-tools": x``
+    grants what ``allowed-tools: x`` does.
+    """
+    if text is None:
+        return None
+    block, _body = frontmatter.split(text)
+    if not block.strip():
+        return None
+    lines = [ln.rstrip() for ln in block.splitlines()
+             if ln.strip() and not ln.lstrip().startswith("#")]
+    meta = frontmatter.parse_block(block)
+    return lines, {_key(k): v for k, v in meta.items()}
+
+
+def _indent(line: str) -> int:
+    """How many leading spaces ``line`` has."""
+    return len(line) - len(line.lstrip())
+
+
+def _sections(lines: list[str]) -> dict[str, list[str]]:
+    """``{key: [inline value, *deeper lines]}`` for the shallowest keys.
+
+    Read from the text rather than the parsed frontmatter, which keeps one
+    level of nesting: a hook's ``command:`` sits four levels down and parses
+    away, so a swapped command compared equal. A list item at a key's own
+    indent (``key:`` then ``- x``, which YAML allows) belongs to that key.
+    """
+    if not lines:
+        return {}
+    top = min(_indent(ln) for ln in lines)
+    out: dict[str, list[str]] = {}
+    cur: list[str] | None = None
+    for ln in lines:
+        head = ln.strip()
+        if _indent(ln) == top and ":" in head and not head.startswith("-"):
+            key, _, rest = head.partition(":")
+            cur = out[_key(key)] = [rest.strip()]
+        elif cur is not None:
+            cur.append(ln)
+    return out
+
+
+def _gains(old: list[str], new: list[str]) -> bool:
+    """True if ``new`` holds a line ``old`` does not — never for a removal."""
+    return any(ln.strip() for ln in _added_lines("\n".join(old),
+                                                 "\n".join(new)))
+
+
+def _block_reason(key: str, old: dict[str, list[str]],
+                  new: dict[str, list[str]], what: str) -> str | None:
+    """``adds|changes KEY[: what]`` when ``key``'s block gained a line."""
+    before, after = old.get(key), new.get(key)
+    if after is None or not _gains(before or [], after):
+        return None
+    verb = "adds" if before is None else "changes"
+    return "%s %s: %s" % (verb, key, what) if what else "%s %s" % (verb, key)
+
+
+def _hook_events(old: dict[str, list[str]],
+                 new: dict[str, list[str]]) -> list[str]:
+    """The hook events whose block the update adds to, in file order."""
+    before = _sections(old.get("hooks", [])[1:])
+    return [event for event, lines in _sections(new.get("hooks", [])[1:]).items()
+            if _gains(before.get(event, []), lines)]
+
+
+def _shown_value(value) -> str:
+    """A scalar setting as one printable line; a nested one as nothing."""
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return plain(value)
+
+
+def _tool_entries(value) -> list[str]:
+    """A tool list's entries, in order, each once.
+
+    A string or a list, split on commas and whitespace outside parentheses:
+    ``Bash(git add:*)`` is one entry, and a flow list has already split
+    ``Bash(a, b)`` in two, so its items are joined before splitting.
+    """
+    if value is None or isinstance(value, dict):
+        return []
+    items = value if isinstance(value, list) else [value]
+    entries: list[str] = []
+    depth, cur = 0, ""
+    for ch in ", ".join(str(i) for i in items):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        if depth == 0 and (ch == "," or ch.isspace()):
+            entries.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return list(dict.fromkeys(e for e in (*entries, cur) if e))
+
+
+def _tools_reason(key: str, absent_is_all: bool, old: dict,
+                  new: dict) -> str | None:
+    """``widens KEY: …`` naming the entries the update adds."""
+    if absent_is_all and key not in old:
+        return None
+    had = set(_tool_entries(old.get(key)))
+    gained = [t for t in _tool_entries(new.get(key)) if t not in had]
+    return "widens %s: %s" % (key, _named(gained)) if gained else None
+
+
+def _launch(spec) -> tuple:
+    """What starts a server: its command, args and url."""
+    if not isinstance(spec, dict):
+        return (None, None, None)
+    return (spec.get("command"), spec.get("args"), spec.get("url"))
+
+
+def _server(name: str, spec) -> str:
+    """``name (`command args`)``, or the url, or the bare name."""
+    shown = ""
+    if isinstance(spec, dict):
+        shown = plain(mcpdecl.command_line(spec)
+                      or str(spec.get("url") or "").strip())
+    if len(shown) > _SHOWN_MAX:
+        shown = shown[:_SHOWN_MAX - 1] + "…"
+    return "%s (`%s`)" % (name, shown) if shown else name
+
+
+def _servers_reason(verb: str, servers: list[str]) -> str | None:
+    """``VERB MCP server(s): …`` for the servers listed, or None for none."""
+    if not servers:
+        return None
+    return "%s MCP server%s: %s" % (verb, "" if len(servers) == 1 else "s",
+                                    _named(servers))
+
+
+def _mcp_reasons(old: dict, new: dict, old_sidecar: str | None,
+                 new_sidecar: str | None) -> list[str | None]:
+    """A server the update declares, and one whose launch it changes.
+
+    A change counts only when the new launch has something in it: a server
+    reduced to a bare name has lost its command, which is a narrowing.
+    """
+    before = {row["name"]: row["spec"]
+              for row in mcpdecl.servers_for(old, old_sidecar)}
+    added: list[str] = []
+    changed: list[str] = []
+    for row in mcpdecl.servers_for(new, new_sidecar):
+        name, spec = row["name"], row["spec"]
+        if name not in before:
+            added.append(_server(name, spec))
+        elif _launch(spec) != _launch(before[name]) and any(_launch(spec)):
+            changed.append(_server(name, spec))
+    return [_servers_reason("adds", added), _servers_reason("changes", changed)]
+
+
+def _is_true(value) -> bool:
+    """True for ``true`` however it is spelled or quoted."""
+    return str(value).strip().lower() == "true"
+
+
+def _surface_reasons(old_text: str | None, new_text: str | None,
+                     old_sidecar: str | None = None,
+                     new_sidecar: str | None = None) -> list[str]:
+    """What the update newly lets this skill, rule or workflow do.
+
+    One reason per escalation, naming what arrived: hooks added or changed, a
+    shell setting added or changed, an MCP server declared or relaunched (in
+    the frontmatter or the ``.mcp.json`` beside it), tool-list entries gained,
+    and ``disable-model-invocation`` no longer true. Removing or narrowing
+    any of them is never a reason. When either side has no frontmatter, or
+    one that never closes, there is nothing to compare and no reason is
+    given. Every name is upstream text, so each is made printable.
+    """
+    before, after = _front(old_text), _front(new_text)
+    if before is None or after is None:
+        return []
+    (old_lines, old), (new_lines, new) = before, after
+    old_blocks, new_blocks = _sections(old_lines), _sections(new_lines)
+    reasons = [
+        _block_reason("hooks", old_blocks, new_blocks,
+                      _named(_hook_events(old_blocks, new_blocks))),
+        _block_reason("shell", old_blocks, new_blocks,
+                      _shown_value(new.get("shell"))),
+        *_mcp_reasons(old, new, old_sidecar, new_sidecar),
+        *(_tools_reason(key, absent_is_all, old, new)
+          for key, absent_is_all in _TOOL_KEYS),
+        ("makes it model-invocable: %s is no longer true" % _NO_MODEL_KEY
+         if _is_true(old.get(_NO_MODEL_KEY))
+         and not _is_true(new.get(_NO_MODEL_KEY)) else None),
+    ]
+    return [r for r in reasons if r]
 
 
 class TreeFile(NamedTuple):
@@ -151,6 +393,37 @@ def _binary_chunk(rel: str, before: TreeFile | None,
     return "Binary file %s %s" % (rel, how)
 
 
+def _text(value: str | TreeFile | None) -> str | None:
+    """A file's text for the frontmatter reader; None if absent or binary."""
+    f = _as_file(value)
+    return None if f is None or f.binary else f.text
+
+
+def _tree_surface(old: Mapping[str, str | TreeFile],
+                  new: Mapping[str, str | TreeFile]) -> list[str]:
+    """:func:`_surface_reasons` over a whole tree, each reason once.
+
+    A skill tree holds ``SKILL.md`` at its root, and that file and the
+    ``.mcp.json`` beside it — the one install reads — are the skill's own; the
+    sidecar is read even when only it changed. Any other map is a rule's or a
+    workflow's materialized copies, keyed by path, and every one is read.
+    """
+    pairs: list[tuple[str, str | None]]
+    if _SKILL_MD in old or _SKILL_MD in new:
+        pairs = [(_SKILL_MD, mcpdecl.SIDECAR)]
+    else:
+        pairs = [(rel, None) for rel in sorted(set(old) | set(new))]
+    reasons: list[str] = []
+    for rel, side in pairs:
+        sidecars = ((_text(old.get(side)), _text(new.get(side))) if side
+                    else (None, None))
+        for r in _surface_reasons(_text(old.get(rel)), _text(new.get(rel)),
+                                  *sidecars):
+            if r not in reasons:
+                reasons.append(r)
+    return reasons
+
+
 def diff_tree(old: Mapping[str, str | TreeFile],
               new: Mapping[str, str | TreeFile]) -> TreeDiff:
     """Diff two ``{relpath: text | TreeFile}`` maps.
@@ -203,6 +476,9 @@ def diff_tree(old: Mapping[str, str | TreeFile],
     # Added, newly +x, or its bytes swapped: each puts a program on the
     # machine that nobody can read in the diff.
     reasons.extend(exec_binaries)
+    # A hook, a shell, an MCP server, a tool grant or model invocability the
+    # update adds: power gained without a command-shaped line.
+    reasons.extend(_tree_surface(old, new))
     # `injectscan` orders worst-first and may report the same rule on several
     # lines; the prompt wants each distinct reason once.
     for f in injectscan.scan_text("\n".join(added_all)):
