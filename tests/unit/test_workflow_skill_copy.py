@@ -1437,6 +1437,21 @@ class TestUserOnlyInstall:
         with pytest.raises(AlreadyInstalled):
             store.install(_dmi_wf(tap), as_skill=True)
 
+    def test_as_skill_over_a_row_from_before_the_field_is_a_change(self, tap):
+        # The row cannot say the workflow is user-invoked only; the
+        # catalogue's frontmatter does, so the forced copy is not refused as
+        # "already installed" behind the default one that is about to go.
+        from boost_cli.errors import AlreadyInstalled, BoostError
+        _pre_fix(tap)
+        assert "user_invoked_only" not in lockfile.get_workflow("reviewer")
+        with pytest.raises(BoostError) as err:
+            store.install(_dmi_wf(tap), as_skill=True)
+        assert not isinstance(err.value, AlreadyInstalled)
+        assert "--as-skill --force" in (err.value.hint or "")
+        # The same request without the frontmatter is the old no-op.
+        with pytest.raises(AlreadyInstalled):
+            store.install(_dmi_wf(tap) | {"meta": {}}, as_skill=True)
+
     def test_a_reinstall_retires_a_default_copy_and_its_links(self, tap):
         _pre_fix(tap)
         assert self._links() == {"windsurf", "antigravity"}
