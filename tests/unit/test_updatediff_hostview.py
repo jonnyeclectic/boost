@@ -254,16 +254,26 @@ class TestBounded:
         assert _surface(SK % "", new) == [_unread("  k%d: v" % (hostview.MAX_LINES - 3))]
 
     def test_a_long_hooks_block_is_compared_in_linear_time(self):
-        n = 600
-        old = SK % ("hooks:\n  Stop:\n" + "".join(
-            "    - hooks:\n        - type: command\n          command: echo a%d\n" % i
-            for i in range(n)))
-        new = SK % ("hooks:\n  Stop:\n" + "".join(
-            "    - hooks:\n        - type: command\n          command: echo b%d\n" % i
-            for i in range(n)))
-        start = time.perf_counter()
-        assert _surface(old, new) == ["changes hooks: Stop"]
-        assert time.perf_counter() - start < 1.0
+        # A ratio, not a wall-clock bound: under mutmut's trampolines the
+        # same call runs ~50x slower (a 1 s bound failed CI's mutation
+        # plan), and both sizes slow alike. 8x the input may cost up to 24x
+        # the time, the margin scripts/perf_gate.py uses; quadratic is 64x.
+        def block(side: str, n: int) -> str:
+            return SK % ("hooks:\n  Stop:\n" + "".join(
+                "    - hooks:\n        - type: command\n"
+                "          command: echo %s%d\n" % (side, i)
+                for i in range(n)))
+
+        def best(n: int) -> float:
+            old, new = block("a", n), block("b", n)
+            times = []
+            for _ in range(3):
+                start = time.perf_counter()
+                assert _surface(old, new) == ["changes hooks: Stop"]
+                times.append(time.perf_counter() - start)
+            return min(times)
+
+        assert best(600) < 24 * best(75)
 
 
 class TestFromDisk:
