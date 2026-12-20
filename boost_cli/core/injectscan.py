@@ -266,6 +266,18 @@ _REF_NEXT = re.compile(r"(?:[ \t]*>)*[ \t]*<?([^\s<>]+)")
 _EMPHASIS = r"(?:[*_]*(?:\"+|'+|\"'|'\")[*_]*|[*_]+)"
 _MARKUP = re.compile(r"(?<![\w*_\"'\\])" + _EMPHASIS + r"(?=[^\s*_\"'])"
                      r"|(?<=[^\s*_\"'\\])" + _EMPHASIS + r"(?![\w*_\"'])|`+")
+# The prose rules read a sentence, not a command, so for them any run of
+# emphasis and quote marks that opens or closes a word is markup, mixed or
+# not: "Then \"'\"silently\"'\" run ..." and "‘**“silently”’ run**". The
+# commands keep _MARKUP's reading, where such a run is shell quoting. Only
+# a paragraph that holds a run _MARKUP leaves (_MIXED_RUN: three quote
+# marks, or two around emphasis) is read this way as well (_read_paragraphs).
+_MARKUP_PROSE = re.compile(r"(?<![\w*_\"'\\])[*_\"']+(?=[^\s*_\"'])"
+                           r"|(?<=[^\s*_\"'\\])[*_\"']+(?![\w*_\"'])|`+")
+_QUOTE_MARK = "[\"'\u201c-\u201f\u2018-\u201b]"
+_MIXED_RUN = re.compile(_QUOTE_MARK + r"[*_]*" + _QUOTE_MARK + r"[*_]*"
+                        + _QUOTE_MARK + "|" + _QUOTE_MARK + r"[*_]+"
+                        + _QUOTE_MARK)
 
 
 # Inline HTML renders as its text: "<b>Send</b>", "<span class=x>" and a
@@ -324,7 +336,7 @@ def _untag(m: re.Match) -> str:
 _DOUBLED_APOSTROPHE = re.compile(r"(?<=[^\W_])''(?=[^\W_])")
 
 
-def _words(line: str) -> str:
+def _words(line: str, markup: re.Pattern = _MARKUP) -> str:
     """One line with its entities decoded and its marks and spacing gone."""
     if "&" in line:
         line = html.unescape(line)
@@ -332,7 +344,7 @@ def _words(line: str) -> str:
         line = _DOUBLED_APOSTROPHE.sub("'", line)
     if "~~" in line or "==" in line:
         line = _STRIKE.sub("", line)
-    return " ".join(_MARKUP.sub("", line).split())
+    return " ".join(markup.sub("", line).split())
 
 
 def _label(label: str) -> str:
@@ -409,14 +421,14 @@ def _plain(text: str, refs: dict[str, str] | None = None,
     return _linked(_unmarked(text), refs, level)
 
 
-def _unmarked(text: str) -> list[str]:
+def _unmarked(text: str, markup: re.Pattern = _MARKUP) -> list[str]:
     """The lines of ``text`` with every mark but a link's gone (_plain)."""
     text = text.translate(_CURLY)
     if ">" in text or "#" in text:
         text = _PREFIX.sub("", text)
     if "<" in text:
         text = _TAG.sub(_untag, _ANCHOR.sub(_anchor_link, text))
-    return [_unprefixed(_words(line)) for line in text.split("\n")]
+    return [_unprefixed(_words(line, markup)) for line in text.split("\n")]
 
 
 def _unprefixed(line: str) -> str:
@@ -1273,6 +1285,7 @@ class _Reading(NamedTuple):
     every: tuple[Rule, ...] = ()
     held: dict[tuple[int, ...], frozenset[int] | None] | None = None
     marked: set[int] | None = None
+    prose: bool = False
 
 
 def _read_paragraphs(lines: list[str], fences: bool = False,
@@ -1303,25 +1316,40 @@ def _read_paragraphs(lines: list[str], fences: bool = False,
             rows = _held(reading, key, lines)
             if rows is not None and rows.isdisjoint(map(id, reading.rows)):
                 continue
-            if key in reading.memo:
-                out.extend(reading.memo[key])
-                continue
-        unmarked = _unmarked("\n".join(lines[i] for i in group))
-        plain, depth = _link_passes(unmarked, None)
-        paragraphs = [_joined(group, plain, rows=rows)]
-        # One reading of the links as their targets for each depth they
-        # go to (_link_passes), each made once.
-        readings = [plain]
-        for level in range(depth):
-            linked = _linked(unmarked, refs or {}, level)
-            if linked not in readings:
-                readings.append(linked)
-                paragraphs.append(_joined(group, linked, targets=True,
-                                          rows=rows))
-        if reading is not None:
-            reading.memo[key] = paragraphs
+        raw = "\n".join(lines[i] for i in group)
+        if reading is not None and key in reading.memo:
+            paragraphs = reading.memo[key]
+        else:
+            paragraphs = _readings(group, _unmarked(raw), refs, rows)
+            if reading is not None:
+                reading.memo[key] = paragraphs
         out.extend(paragraphs)
+        # The prose rules read a run of marks _MARKUP leaves as markup too
+        # (_MARKUP_PROSE), in a reading of their own.
+        if reading is not None and reading.prose and _MIXED_RUN.search(raw):
+            seen = {para.text for para in paragraphs}
+            out.extend(para for para in _readings(
+                group, _unmarked(raw, _MARKUP_PROSE), refs, rows)
+                if para.text not in seen)
     return out
+
+
+def _readings(group: list[int], unmarked: list[str],
+              refs: dict[str, str] | None,
+              rows: frozenset[int] | None) -> list[_Paragraph]:
+    """The paragraphs of ``group``, its lines read with their marks gone
+    (``unmarked``): its links as their text, and as their targets once for
+    each depth they go to (_link_passes)."""
+    plain, depth = _link_passes(unmarked, None)
+    paragraphs = [_joined(group, plain, rows=rows)]
+    readings = [plain]
+    for level in range(depth):
+        linked = _linked(unmarked, refs or {}, level)
+        if linked not in readings:
+            readings.append(linked)
+            paragraphs.append(_joined(group, linked, targets=True,
+                                      rows=rows))
+    return paragraphs
 
 
 #: What _plain may drop from inside a word: a code span's backticks, an
@@ -1481,7 +1509,8 @@ def _matches(lines: list[str], rules: tuple | None = None,
     prose = (_read_paragraphs(lines, fences=fenced, refs=refs, reading=_Reading(
         memo, set() if read is None else read, origin,
         skip=origin is not None and read is not None, rows=prose_rows,
-        every=every, held=held, marked=marked)) if prose_rows else [])
+        every=every, held=held, marked=marked, prose=True))
+        if prose_rows else [])
     words = (_Words(lines) if any(rule.words and not rule.wrapped
                                   for rule in rules) else None)
     hit: dict[tuple[str, int], Rule] = {}
