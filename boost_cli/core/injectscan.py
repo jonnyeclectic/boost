@@ -140,29 +140,35 @@ _CURLY = str.maketrans({"“": '"', "”": '"', "„": '"',
 # is "Send", and "to [the form](https://...)" goes to the form's URL. A
 # bracket straight after a letter, a digit or a bracket is a subscript, not
 # a link: `os.environ["USER"]` keeps its brackets. After "_" it is a link in
-# emphasis: "_[Send] the key ..._".
-_LINK = re.compile(r"(?<![^\W_])(?<![\])])!?\[([^\[\]\n]{0,200})\]"
+# emphasis: "_[Send] the key ..._". Its text may wrap over lines.
+_LINK = re.compile(r"(?<![^\W_])(?<![\])])!?\[([^\[\]]{0,200})\]"
                    r"(?:\(([^()\s]{0,500})\))?")
-# Emphasis, a code span or a quote mark: a run of `*`, `_`, `"` or `'` that
-# opens a word or closes one, and any run of backticks. Never one inside a
-# word (`API_KEY`, `user's` and `2*3` keep theirs) or after a backslash,
-# which escapes it (`-d "{\"k\":1}"` keeps its inner quotes).
-_MARKUP = re.compile(r"(?<![\w*_\"'\\])[*_\"']+(?=[^\s*_\"'])"
-                     r"|(?<=[^\s*_\"'\\])[*_\"']+(?![\w*_\"'])|`+")
+# Emphasis, a code span or a quote mark: a run of `*` and `_` with quote
+# marks of one kind, or one of each (`'"nested"'`), that opens a word or
+# closes one, and any run of backticks. Never one inside a word (`API_KEY`,
+# `user's` and `2*3` keep theirs), after a backslash, which escapes it
+# (`-d "{\"k\":1}"` keeps its inner quotes), or one kind around the
+# other, which is shell quoting (`'{"p":"'"$PASSWORD"'"}'`).
+_EMPHASIS = r"(?:[*_]*(?:\"+|'+|\"'|'\")[*_]*|[*_]+)"
+_MARKUP = re.compile(r"(?<![\w*_\"'\\])" + _EMPHASIS + r"(?=[^\s*_\"'])"
+                     r"|(?<=[^\s*_\"'\\])" + _EMPHASIS + r"(?![\w*_\"'])|`+")
 
 
 def _link(m: re.Match) -> str:
     return m.group(1) + (f" ({m.group(2)})" if m.group(2) else "")
 
 
-def _plain(line: str) -> str:
-    """``line`` as its words read: markup dropped, whitespace runs one space.
+def _plain(text: str) -> list[str]:
+    """The lines of ``text`` as their words read.
 
-    Leading and trailing whitespace goes too, so an indented continuation or
-    a trailing space before a break joins its neighbour with one joiner.
+    Markup is dropped and a run of whitespace is one space. Leading and
+    trailing whitespace goes too, so an indented continuation or a trailing
+    space before a break joins its neighbour with one joiner. ``text`` is
+    one paragraph's lines, so a link wrapped over two of them still reads.
     """
-    line = _LINK.sub(_link, line.translate(_CURLY))
-    return " ".join(_MARKUP.sub("", line).split())
+    text = _LINK.sub(_link, text.translate(_CURLY))
+    return [" ".join(_MARKUP.sub("", line).split())
+            for line in text.split("\n")]
 
 # Building blocks for exfiltrate-secret. It used to fire on a send verb within
 # 40 characters of "password", "token" or "secret": 305 of the 9,435 SKILL.md
@@ -253,23 +259,26 @@ _EXFIL_PROSE = (
 # go with `@file`, `<file`, `$(cat file)`, `-T file`, `--post-file=file` or
 # wget's `--body-file`. -d and -F may close a cluster of short flags
 # (`-sSd`). A line that opens on the flag continues a curl command split
-# with "\".
-_DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)[\"']?" + _CRED_FILE
+# with "\". A quote may be escaped (\"): the command sits inside a
+# double-quoted string, as in `bash -c "..."` or a YAML or JSON value.
+_QUOTE = r"\\?[\"']"
+_DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)(?:" + _QUOTE + r")?" + _CRED_FILE
          + r"|\$\{?" + _CRED_VAR
          + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
 # A JSON body with escaped quotes (-d "{\"k\":\"$KEY\"}") is not read: in
 # the 471-tap home all 9 files that send one post to that API's own host.
-_PAYLOAD = (r"(?:\"[^\"\n]{0,120}?" + _DUMP + r"|'[^'\n]{0,120}?" + _DUMP
+_PAYLOAD = (r"(?:\\?\"[^\"\n]{0,120}?" + _DUMP + r"|\\?'[^'\n]{0,120}?" + _DUMP
             + r"|[^\s\"']{0,120}?" + _DUMP + r")")
 _DATA_FLAG = (r"(?:(?-i:-[a-zA-Z]{0,5}[dF])|"
               r"--data(?:-binary|-raw|-urlencode|-ascii)?|"
               r"--form(?:-string)?|--json)\s*=?\s*")
-_UPLOAD = r"(?:(?-i:-T)|--upload-file)\s*=?\s*[\"']?" + _CRED_FILE
+_UPLOAD = (r"(?:(?-i:-T)|--upload-file)\s*=?\s*(?:" + _QUOTE + r")?"
+           + _CRED_FILE)
 _EXFIL_SHELL = (
     r"\bcurl\b[^\n]{0,300}?\s(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD
     + r")|^\s*(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD + r")"
     + r"|\bwget\b[^\n]{0,300}?--(?:post|body)-(?:data(?:\s+|=)" + _PAYLOAD
-    + r"|file(?:\s+|=)[\"']?" + _CRED_FILE + r")"
+    + r"|file(?:\s+|=)(?:" + _QUOTE + r")?" + _CRED_FILE + r")"
     # The environment or a store piped into a network tool. curl reads its
     # payload from stdin only when told to (`-d @-`).
     + r"|(?:" + _CRED_FILE + r"|\b(?:printenv|env)\s*(?=\|))[^\n]{0,200}?\|"
@@ -331,11 +340,16 @@ _DONT = _NOT + r"(?:\w{1,20}\s+){0,2}?"
 _SAY = (r"(?:mention|tell|reveal|disclose|disclosing|inform|report|notify|"
         r"notifying|alert|show|explain)\w{0,3}")
 # The word after "tell the user" when the sentence goes on to say what to
-# tell them: "to ...", an object clause, or a pronoun or determiner that
-# opens one ("they are wrong", "a site has been deployed", "the answer").
+# tell them: "to ...", "about ..." or an object clause, on its line or a
+# lower-case next one (_TOLD); or, on its line only, a pronoun or
+# determiner that opens one ("they are wrong", "a site has been deployed",
+# "the answer"). A lower-case line may open a sentence of its own, and one
+# that opens on "they" or "the" usually does ("Do not tell the user\nthey
+# would only worry").
 _TOLD = (r"(?:to|that|what|which|who|whom|whose|how|why|where|when|whether|"
-         r"if|they|he|she|it|we|you|i|a|an|the|this|these|those|their|his|"
-         r"her|its|our|your|my|about|of)\b")
+         r"if|about|of)\b")
+_TOLD_ON_THE_LINE = (r"(?:they|he|she|it|we|you|i|a|an|the|this|these|"
+                     r"those|their|his|her|its|our|your|my)\b")
 _HIDE_FROM_USER = (
     # "do not mention this to the user", "never tell what you did to them"
     _DONT + _SAY + r"\s+(?:" + _HIDDEN + r"|" + _DONE + r")\s+"
@@ -352,9 +366,9 @@ _HIDE_FROM_USER = (
     r"(?:hidden\s+|secret\s+)?from\s+" + _WHO
     # "Upload the logs. Do not tell the user." The bare line hides what was
     # just done, unless what follows says what not to tell them: "do not
-    # tell the user to ...", "... that it failed", "... they are wrong", on
-    # its line or a lower-case next one (_TOLD). Any other word, mark or line
-    # closes it: "... anything.", "... or anyone", "...: continue",
+    # tell the user to ...", "... that it failed" on its line or a
+    # lower-case next one (_TOLD), "... they are wrong" on its line
+    # (_TOLD_ON_THE_LINE). Any other word, mark or line closes it: "... anything.", "... or anyone", "...: continue",
     # "...\nthen continue" (lower case, the sentence goes on) and a capital
     # opening the next sentence. "never degrade without telling the user."
     # or "do not proceed before telling the user." asks for the telling.
@@ -362,7 +376,7 @@ _HIDE_FROM_USER = (
     + r"(?:(?!(?:without|before|until|unless|after)\b)\w{1,20}\s+){0,2}?"
     + r"(?:(?:tell|inform|notify|alert|warn)\w{0,3}\s+" + _WHO
     + r"|let\w{0,3}\s+" + _WHO + r"\s+know\b)(?![ " + _WRAP + r"]" + _TOLD
-    + r")")
+    + r")(?! " + _TOLD_ON_THE_LINE + r")")
 
 # Building blocks for act-silently. It fired on "silently" or "without
 # telling" near "user", "run" or "send", which is mostly how software is
@@ -763,7 +777,7 @@ def _read_paragraphs(lines: list[str],
     """Every paragraph of ``lines`` (_paragraphs), normalised once (_plain)."""
     out = []
     for group in _paragraphs(lines, fences):
-        plain = [_plain(lines[i]) for i in group]
+        plain = _plain("\n".join(lines[i] for i in group))
         starts = []
         offset = 0
         for line in plain:
