@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ..errors import BoostError
-from . import frontmatter, output, util
+from . import frontmatter, hostview, output, util
 
 SLOT_COMMANDS = "commands"
 SLOT_AGENTS = "agents"
@@ -1315,6 +1315,23 @@ def skill_description(slot: str, meta: dict) -> str | None:
     return desc or None
 
 
+#: The key an author sets to keep a command, agent or skill out of the
+#: model's own choices: only the user invokes it.
+NO_MODEL_KEY = "disable-model-invocation"
+
+
+def user_invoked_only(meta: dict) -> bool:
+    """Whether the workflow's author marked it user-invoked only.
+
+    Read as Claude Code reads the key (:func:`hostview.truthy`, its ``Ie``):
+    ``true``, or ``1``/``true``/``yes``/``on`` in any case and trimmed, or the
+    number 1. Such a workflow gets no skill copy by default -- a skill host
+    invokes a skill on its own -- and one forced with ``--as-skill`` keeps
+    the key (:func:`render_skill`).
+    """
+    return hostview.truthy(meta.get(NO_MODEL_KEY))
+
+
 def _skill_body(raw: str) -> str:
     """``raw`` after its frontmatter, byte for byte; all of it when it has none.
 
@@ -1348,8 +1365,18 @@ def render_skill(name: str, description: str, raw: str) -> str:
     ``name`` is the store dir's name, never the source's ``name:``: a skill
     host keys a skill by the two agreeing, and the dir is what boost records.
     The body is unchanged (:func:`_skill_body`).
+
+    One more key is kept: ``disable-model-invocation`` when the source is
+    user-invoked only (:func:`user_invoked_only`). Such a copy exists only
+    because ``--as-skill`` forced it, and a host that honours the key must
+    still keep it from the model. It is written as a literal ``true``: the
+    source's ``yes``, ``On`` or ``1`` is Claude Code's reading, not every
+    host's.
     """
-    head = frontmatter.dump({"name": name, "description": description})
+    head = frontmatter.dump(
+        {"name": name, "description": description,
+         **({NO_MODEL_KEY: True}
+            if user_invoked_only(frontmatter.parse(raw)[0]) else {})})
     return "%s\n\n%s" % (head, _skill_body(raw))
 
 
