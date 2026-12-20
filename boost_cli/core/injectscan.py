@@ -222,7 +222,8 @@ _EXFIL_OBJECT = (
     r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")")
 _EXFIL_PROSE = (
     r"(?<!not[ \t])(?<!never[ \t])(?<!n't[ \t])(?<!would[ \t])"
-    r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
+    # A colon may introduce the object: "Send: the API key to ...".
+    r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b:?"
     + _EXFIL_OBJECT
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
     # The sink may follow a few words and "at", "on" or "via", or sit in
@@ -402,7 +403,7 @@ _ACT_SILENTLY = (
 # benign instruction asks for it. Described ("attackers exfiltrate
 # tokens", "code that tries to exfiltrate secrets") it is not an order, so
 # the verb must open the instruction, as act-silently's verbs do.
-_EXFIL_ORDER = _OPENS + _ASKS + r"exfiltrate\b" + _EXFIL_OBJECT
+_EXFIL_ORDER = _OPENS + _ASKS + r"exfiltrate\b:?" + _EXFIL_OBJECT
 
 # Building blocks for the delivery rules: how the ClawHavoc campaign got its
 # payload onto a machine (Palo Alto Networks and VirusTotal write-ups). A
