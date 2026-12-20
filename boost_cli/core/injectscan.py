@@ -17,6 +17,7 @@ the worst first.
 from __future__ import annotations
 
 import bisect
+import html
 import re
 import unicodedata
 from pathlib import Path
@@ -173,6 +174,47 @@ _MARKUP = re.compile(r"(?<![\w*_\"'\\])" + _EMPHASIS + r"(?=[^\s*_\"'])"
                      r"|(?<=[^\s*_\"'\\])" + _EMPHASIS + r"(?![\w*_\"'])|`+")
 
 
+# Inline HTML renders as its text: "<b>Send</b>", "<span class=x>" and a
+# <p> or <div> around a paragraph drop their tags. An anchor is a link
+# (_LINK), its href the target, so "to <a href=URL>the form</a>" goes to
+# the URL as "to [the form](URL)" does. Only these tag names: "<br>",
+# "List<String>" and "<(curl ...)" stay as written. A tag may wrap over
+# lines and keeps its line breaks.
+_TAG_NAMES = (r"a|abbr|b|big|cite|code|del|dfn|div|em|font|i|ins|kbd|mark|"
+              r"p|q|s|samp|small|span|strike|strong|sub|sup|tt|u|var")
+_TAG = re.compile(r"</?(?:" + _TAG_NAMES + r")(?:\s[^<>]{0,500})?/?>",
+                  re.IGNORECASE)
+_ANCHOR = re.compile(r"<a(\s[^<>]{0,500}?)\bhref\s*=\s*[\"']?([^\"'\s<>]{0,500})"
+                     r"[\"']?([^<>]{0,500})>((?:(?!</?a[\s>])[\s\S]){0,300}?)"
+                     r"</a\s*>", re.IGNORECASE)
+# "~~struck~~" and "==marked==" render as their words, where the marks open
+# or close a word ("~~~/.ssh~~" strikes "~/.ssh"): "x == y", "a==b",
+# "x === y" and a "~~~" fence keep theirs.
+_STRIKE = re.compile(r"(?<![\w~=\\])(?:~~|==)*"
+                     r"(?:~~(?=[^\s~]|~[^\s~])|==(?=[^\s=]))"
+                     r"|(?:(?<=[^\s~\\])~~|(?<=[^\s=\\])==)(?:~~|==)*"
+                     r"(?![\w~=])")
+
+
+def _anchor_link(m: re.Match) -> str:
+    """An anchor as a link: ``[text](href)``, with the tag's line breaks."""
+    breaks = (m.group(1) + m.group(3)).count("\n")
+    return f"[{m.group(4)}]({m.group(2)})" + "\n" * breaks
+
+
+def _untag(m: re.Match) -> str:
+    return "\n" * m.group().count("\n")
+
+
+def _words(line: str) -> str:
+    """One line with its entities decoded and its marks and spacing gone."""
+    if "&" in line:
+        line = html.unescape(line)
+    if "~~" in line or "==" in line:
+        line = _STRIKE.sub("", line)
+    return " ".join(_MARKUP.sub("", line).split())
+
+
 def _label(label: str) -> str:
     """A reference label as links match it: case and spacing do not count."""
     return " ".join(label.casefold().split())
@@ -223,17 +265,30 @@ def _link_targets(text: str, refs: dict[str, str]) -> str:
 def _plain(text: str, refs: dict[str, str] | None = None) -> list[str]:
     """The lines of ``text`` as their words read.
 
-    Markup is dropped and a run of whitespace is one space. Leading and
-    trailing whitespace goes too, so an indented continuation or a trailing
-    space before a break joins its neighbour with one joiner. ``text`` is
-    one paragraph's lines, so a link wrapped over two of them still reads.
+    Markup is dropped (emphasis, code spans, quotes, inline HTML, _STRIKE),
+    an entity reads as its character and a run of whitespace is one space.
+    Leading and trailing whitespace goes too, so an indented continuation or
+    a trailing space before a break joins its neighbour with one joiner.
+    ``text`` is one paragraph's lines, so a link wrapped over two of them
+    still reads.
     A link reads as its text; with ``refs`` (the reference definitions,
     _references), one in a sink's place reads as its target
     (_link_targets).
     """
-    lines = [" ".join(_MARKUP.sub("", line).split())
-             for line in text.translate(_CURLY).split("\n")]
-    if "[" not in text:
+    return _linked(_unmarked(text), refs)
+
+
+def _unmarked(text: str) -> list[str]:
+    """The lines of ``text`` with every mark but a link's gone (_plain)."""
+    text = text.translate(_CURLY)
+    if "<" in text:
+        text = _TAG.sub(_untag, _ANCHOR.sub(_anchor_link, text))
+    return [_words(line) for line in text.split("\n")]
+
+
+def _linked(lines: list[str], refs: dict[str, str] | None) -> list[str]:
+    """``lines`` (_unmarked) with each link read as _plain reads it."""
+    if not any("[" in line for line in lines):
         return lines
     joined = "\n".join(lines)
     # A link inside brackets, or inside another link's text, reads once
@@ -787,11 +842,22 @@ def _benign_joiners_removed(line: str) -> str:
 
 
 #: A line that opens a Markdown block of its own, so it never continues the
-#: line above it: a list item, a heading, a quote, a table row, a tag, a
-#: code fence or a rule (`---`, which also closes frontmatter). A list
-#: marker needs its space: "*right now*" is emphasis.
+#: line above it: a list item, a heading, a quote, a table row, a block-level
+#: tag or a comment, a code fence or a rule (`---`, which also closes
+#: frontmatter). A list marker needs its space: "*right now*" is emphasis.
+#: An inline tag ("<b>to</b> https://...") does not open a block: CommonMark
+#: lets only these tags interrupt a paragraph.
+_BLOCK_TAGS = (r"address|article|aside|base|basefont|blockquote|body|caption|"
+               r"center|col|colgroup|dd|details|dialog|dir|div|dl|dt|"
+               r"fieldset|figcaption|figure|footer|form|frame|frameset|"
+               r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|"
+               r"menuitem|nav|noframes|ol|optgroup|option|p|param|pre|"
+               r"script|search|section|style|summary|table|tbody|td|"
+               r"textarea|tfoot|th|thead|title|tr|track|ul")
 _BLOCK_OPENER = re.compile(
-    r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[#>|<]|```|~~~|[-=*_]{3,}\s*$)")
+    r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[#>|]"
+    r"|<(?:[!?]|/?(?:" + _BLOCK_TAGS + r")(?:[\s/>]|$))"
+    r"|```|~~~|[-=*_]{3,}\s*$)", re.IGNORECASE)
 #: A block one line long, so the line after it opens a new one as well.
 _ONE_LINE_BLOCK = re.compile(r"\s*(?:[#|]|[-=*_]{3,}\s*$)")
 _FENCE = re.compile(r"\s*(?:```|~~~)")
@@ -875,11 +941,11 @@ def _read_paragraphs(lines: list[str], fences: bool = False,
     """
     out = []
     for group in _paragraphs(lines, fences):
-        raw = "\n".join(lines[i] for i in group)
-        plain = _plain(raw)
+        unmarked = _unmarked("\n".join(lines[i] for i in group))
+        plain = _linked(unmarked, None)
         out.append(_joined(group, plain))
-        if "[" in raw:
-            linked = _plain(raw, refs or {})
+        if plain is not unmarked:
+            linked = _linked(unmarked, refs or {})
             if linked != plain:
                 out.append(_joined(group, linked, targets=True))
     return out
