@@ -349,7 +349,42 @@ class TestLoaderGuard:
                     "        - type: command\n          command: x\n")
         assert _surface(old, new) == [GUARD]
 
+    # bqi skips only a falsy hooks value (`if(!e.hooks)`); [] is truthy in
+    # JS and fails the hooks record schema, as does any list and any other
+    # truthy value that is not a mapping. Read with the bundle's own bqi
+    # (its zod schema linked out of the binary): [], [[]], "x", 5 and true
+    # guard; {} and {Stop: []} do not.
+
+    @pytest.mark.parametrize("before", ["[]", "[[]]", "x", "5", "true", "[a]"])
+    @pytest.mark.parametrize("after", ["", "hooks: {}\n", "hooks: ~\n"])
+    def test_lifting_a_hooks_value_the_schema_refuses(self, before, after):
+        # host: allowed (Bash) -- the old version loaded with no allowed-tools
+        old = SK % ("allowed-tools: Bash\nhooks: %s\n" % before)
+        assert _surface(old, SK % ("allowed-tools: Bash\n" + after)) == [GUARD]
+
+    def test_an_event_the_guard_refuses_becoming_one_it_takes(self):
+        # host: allowed (Bash) -- `PreToolUse: {}` is a guard event that is
+        # not a list; `PreToolUse: []` is an empty list of matchers
+        old = SK % "allowed-tools: Bash\nhooks:\n  PreToolUse: {}\n"
+        new = SK % "allowed-tools: Bash\nhooks:\n  PreToolUse: []\n"
+        assert _surface(old, new) == [GUARD]
+
     # ── what is not a reason ──
+
+    def test_a_refused_hooks_value_kept_as_it_was(self):
+        same = SK % "allowed-tools: Bash\nhooks: []\n"
+        assert _surface(same, SK % "allowed-tools: Bash, Read\nhooks: []\n") == [
+            "widens allowed-tools: Read"]
+        assert _surface(SK % "allowed-tools: Bash\nhooks: [a, b]\n",
+                        SK % "allowed-tools: Bash\nhooks: [b, a]\n") == []
+        assert _surface(SK % "allowed-tools: Bash\nhooks: [a, a]\n",
+                        SK % "allowed-tools: Bash\nhooks: [a]\n") == []
+
+    @pytest.mark.parametrize("falsy", ["false", "0", "''", "~"])
+    def test_a_falsy_hooks_value_is_skipped_by_the_loader(self, falsy):
+        # host: nothing -- `if(!e.hooks)` loads the skill as it is
+        old = SK % ("allowed-tools: Bash\nhooks: %s\n" % falsy)
+        assert _surface(old, SK % "allowed-tools: Bash\n") == []
 
     def test_metadata_is_not_scanned(self):
         old = SK % "allowed-tools: Bash\nmetadata:\n  PreToolUse: [x]\n"
@@ -412,4 +447,18 @@ class TestGuardReaders:
                 "z": None, "name": "n"}
         assert ud._guarded_by(meta) == {"hooks": {"Stop": []}, "PreToolUse": [1],
                                         "x": {"hooks": [1]}}
-        assert ud._guarded_by({"hooks": []}) == {}
+
+    @pytest.mark.parametrize("value", [[], [[]], "x", 5, True, {}, {"a": 1}])
+    def test_any_truthy_hooks_value_may_guard(self, value):
+        assert ud._guarded_by({"hooks": value}) == {"hooks": value}
+
+    @pytest.mark.parametrize("value", [None, False, 0, ""])
+    def test_a_falsy_one_does_not(self, value):
+        assert ud._guarded_by({"hooks": value}) == {}
+
+    def test_unordered_ignores_order_and_repeats_and_nothing_else(self):
+        assert ud._unordered({"a": [2, 1, 1], "b": {"c": [[]]}, "d": "x"}) == {
+            "a": ["1", "2"], "b": {"c": ["[]"]}, "d": "x"}
+        assert ud._unordered([]) == []
+        assert ud._unordered({}) == {}
+        assert ud._unordered([{"k": [1]}, "s"]) == ['"s"', '{"k": ["1"]}']

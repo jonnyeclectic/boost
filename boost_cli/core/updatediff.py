@@ -321,25 +321,44 @@ def _guarded_by(meta: dict) -> dict:
     """The top-level values that may trip the loader's guard.
 
     Exact for the keys outside ``hooks`` (``hye``, with every matcher
-    counted); any non-null ``hooks`` block counts, since porting the hooks
-    schema to say when it is refused is not worth what it would certify.
+    counted). A ``hooks`` value counts when JS reads it as true, since
+    ``bqi`` skips only a falsy one: any list (``[]`` included) and any
+    other value that is not a mapping fail the hooks record schema, and
+    a mapping may, which porting ``ZEe`` and the schema to decide is not
+    worth what it would certify.
     """
     return {k: v for k, v in meta.items() if v is not None and (
-        (k == "hooks" and v != []) or (k in _GUARD_EVENTS and v != [])
+        (k == "hooks" and (isinstance(v, (list, dict)) or bool(v)))
+        or (k in _GUARD_EVENTS and v != [])
         or (k != "hooks" and k not in _GUARD_UNSCANNED and _holds_hook(v)))}
+
+
+def _unordered(value):
+    """``value`` with each list's items made a sorted set of their JSON.
+
+    So comparing two of them ignores the order and repeats of list items,
+    which no reader of the guard counts, and nothing else: an empty list
+    and an empty mapping stay apart (``_gains`` sees no gain either way).
+    """
+    if isinstance(value, dict):
+        return {k: _unordered(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return sorted({_canon(_unordered(v)) for v in value})
+    return value
 
 
 def _guard_reason(old: dict, new: dict, hooks_asked: bool) -> str | None:
     """A change that may lift the loader's guard off hooks and allowed-tools.
 
     Asked only when the old version may have tripped it, what the guard
-    reads changes (an order change does not count), and the new version
-    has allowed-tools to turn on, or hooks the hooks reason did not already
-    ask about: a removal is no gain to :func:`_hooks_reason`, but taking out
-    the entry the loader refused re-enables everything it held off.
+    reads changes (an order change does not count; ``[]`` becoming ``{}``
+    does), and the new version has allowed-tools to turn on, or hooks the
+    hooks reason did not already ask about: a removal is no gain to
+    :func:`_hooks_reason`, but taking out the entry the loader refused
+    re-enables everything it held off.
     """
     was, now = _guarded_by(old), _guarded_by(new)
-    if not was or not (_gains(was, now) or _gains(now, was)):
+    if not was or _canon(_unordered(was)) == _canon(_unordered(now)):
         return None
     if not (hostview.tool_list(new.get("allowed-tools"))
             or (new.get("hooks") and not hooks_asked)):
