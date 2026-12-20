@@ -357,6 +357,31 @@ def test_a_release_does_not_read_the_body_as_frontmatter(
     assert not lockfile.installed()["refbody"].get("quarantined")
 
 
+# Claude Code reads !`cmd` with no notion of a fence, so a command inside
+# one runs too: Anthropic's security-review puts all four of its commands in
+# bare ``` fences. Each of these installed under a strict deny on shell.
+# dashtilde and dashfence are why the fence rule could not be kept: Claude
+# Code ends their frontmatter at a `---` inside a line, and the ~~~ or ```
+# that boost still read as YAML opened a fence that hid the command.
+@pytest.mark.parametrize("name, text", [
+    ("fenced", "---\nname: fenced\ndescription: a test skill\n---\n\n"
+               "```\n!`git diff --name-only origin/HEAD...`\n```\n"),
+    ("dashtilde", "---\nname: dashtilde\ndescription: Lint --- then fix\n"
+                  "notes: |\n  ~~~\n---\nStatus: !`git status`\n"),
+    ("dashfence", "---\nname: dashfence\ndescription: a test skill\n"
+                  "notes: |\n  foo --- bar\n  ```\n---\n"
+                  "Status: !`git status`\n"),
+])
+def test_a_command_in_a_fence_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    deny(["shell"], strict=True)
+    res = boost("install", name, expect=1)
+    assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+            in _flat(res.err))
+    assert name not in lockfile.installed()
+
+
 def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
                                                    tmp_path):
     tap = _tap_with(fixture_tap_src, tmp_path, "hooky",

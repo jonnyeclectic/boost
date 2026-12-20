@@ -25,9 +25,10 @@ Two signals, deliberately kept separate:
 What Claude Code runs was read off its 2.1.337 bundle, so the next person can
 re-check it against a newer release: ``OLe`` collects a skill's commands,
 matching ``VFr`` (the inline !`cmd`) on the text after ``rmt`` blanks plain
-code spans, and ``KFr`` (a ```` ```! ```` block, not read here). ``efs``
-cuts the frontmatter at the first ``---`` anywhere, and ``Bun.YAML.parse``
-reads it. See :data:`_INLINE_COMMAND` and
+code spans, and ``KFr`` (a ```` ```! ```` block, not read here). Neither has
+any notion of a fenced code block, so a command inside one runs, and boost
+counts it. ``efs`` cuts the frontmatter at the first ``---`` anywhere, and
+``Bun.YAML.parse`` reads it. See :data:`_INLINE_COMMAND` and
 :func:`detect_meta` for where boost reads more than that, and why.
 
 The vocabulary is intentionally tiny and coarse. Three buckets a user actually
@@ -38,7 +39,7 @@ from __future__ import annotations
 
 import re
 
-from . import frontmatter, imperative
+from . import frontmatter
 
 NETWORK = "network"
 SHELL = "shell"
@@ -90,17 +91,9 @@ _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
 # all of that but U+FEFF, which is added here. `rmt` only ever removes a match,
 # so skipping it reads more, never less. `(` and `:` are boost's own
 # additions, and also only read more. `^` is the start of the text: every
-# later line start follows a line break, which `\s` already matches. The
-# command is a lookahead, so a match is the `!` alone: one read from inside
-# a fence, which can run lines on to the next backtick, cannot swallow a
-# command after the fence.
+# later line start follows a line break, which `\s` already matches. A fence
+# does not stop it, as it does not stop Claude Code.
 _INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s\ufeff(:]))!(?=`[^`]+`)")
-
-# A Markdown line and its ending. CommonMark ends a line only at \n, \r\n or
-# \r. Python's splitlines also breaks at U+2028, \x85, \x1c and others, which
-# would let a run of backticks after one of them open a fence that no
-# Markdown reader sees.
-_MD_LINE = re.compile(r"([^\r\n]*)(?:\r\n|\r|\n|\Z)")
 
 # JS's `\s`, exactly: the two languages disagree on U+FEFF (JS only) and on
 # \x1c-\x1f and \x85 (Python only), and Claude Code's regexes are JS.
@@ -158,75 +151,23 @@ def detect(text: str) -> set[str]:
 
     Advisory: a match means "this looks like it uses X", not "it is allowed to".
     Used for audit/info and, only under the opt-in strict flag, for enforcement.
-    ``text`` is the file as written, frontmatter and all.
     """
-    return _detect(text, _host_split(text)[1])
-
-
-def _detect(text: str, body: int) -> set[str]:
-    """:func:`detect`, with fences read from offset ``body`` on."""
     found: set[str] = set()
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
-    if _runs_inline_command(text, body):
+    if _INLINE_COMMAND.search(text):
         found.add(SHELL)
     return found
 
 
-def _runs_inline_command(text: str, body: int) -> bool:
-    """Whether ``text`` holds a Claude Code !`cmd` outside fenced code.
+def _host_block(text: str) -> str:
+    """The frontmatter block Claude Code reads in ``text``, or ``""``.
 
-    A fenced block holds examples, so a command whose ``!`` sits inside one
-    is not counted. The match runs over the whole text, as Claude Code's
-    does, and is judged by where its ``!`` sits. Fences are read from
-    offset ``body`` on (:func:`_fenced_spans`).
-    """
-    fenced = _fenced_spans(text, body)
-    return any(not any(start <= at < end for start, end in fenced)
-               for at in _inline_commands(text))
-
-
-def _inline_commands(text: str):
-    """The offset of each ``!`` in ``text`` that starts an inline command."""
-    return (m.start() for m in _INLINE_COMMAND.finditer(text))
-
-
-def _host_split(text: str) -> tuple[str, int]:
-    """Claude Code's frontmatter block in ``text``, and where its body starts.
-
-    ``("", 0)`` when it reads no frontmatter. A leading BOM is dropped first,
-    as Claude Code's ``EC`` does.
+    A leading BOM is dropped first, as Claude Code's ``EC`` does.
     """
     m = _HOST_FRONTMATTER.match(text, 1 if text.startswith("\ufeff") else 0)
-    return (m.group(1), m.end()) if m else ("", 0)
-
-
-def _fenced_spans(text: str, body: int = 0) -> list[tuple[int, int]]:
-    """The ``(start, end)`` offsets of each fenced block's inside.
-
-    Fences are read from offset ``body`` on: a fence line in the frontmatter
-    is YAML text, and read as Markdown it opened a fence that never closed.
-    Only the lines between the fences count; the fence lines themselves
-    are not code. A block closes on a run of its own character at least as
-    long as the one that opened it, with nothing after it. An unclosed block
-    runs to the end of the text. A backtick fence whose info string holds a
-    backtick is not a fence (CommonMark), so ```` ``` `x` ```` opens nothing.
-    """
-    spans: list[tuple[int, int]] = []
-    fence, start = "", 0
-    for m in _MD_LINE.finditer(text, body):
-        f = imperative.FENCE_RE.match(m.group(1))
-        if not fence:
-            if f and not (f.group(1)[0] == "`" and "`" in f.group(2)):
-                fence, start = f.group(1), m.end()
-        elif (f and f.group(1)[0] == fence[0]
-              and len(f.group(1)) >= len(fence) and not f.group(2).strip()):
-            spans.append((start, m.start()))
-            fence = ""
-    if fence:
-        spans.append((start, len(text)))
-    return spans
+    return m.group(1) if m else ""
 
 
 # The strings a frontmatter value can read as and still provably hold nothing:
@@ -327,16 +268,16 @@ def detected(meta: dict, text: str, *, raw: bool = True) -> set[str]:
     ``meta`` is boost's reading of the frontmatter. ``text`` is the file as
     written, unless ``raw`` is False: then it is the body boost's reader
     left once it split the frontmatter off. Raw text is also cut where
-    Claude Code cuts it (:func:`_host_split`), and the block it reads there
+    Claude Code cuts it (:func:`_host_block`), and the block it reads there
     is read too, since the two can end in different places: either counting
-    is enough. A body is never cut again. One that opens with a ``---`` rule
-    is Markdown, and cut as frontmatter it moved where fences start, hiding
-    a command, and read a link definition as a key nobody can name.
+    is enough. A body is never cut again: one that opens with a ``---`` rule
+    is Markdown, and cut as frontmatter it read a link definition as a key
+    nobody can name.
     """
+    found = detect(text) | detect_meta(meta)
     if not raw:
-        return _detect(text, 0) | detect_meta(meta)
-    block, body = _host_split(text)
-    found = _detect(text, body) | detect_meta(meta)
+        return found
+    block = _host_block(text)
     found |= detect_meta(frontmatter.parse_block(block))
     if _flow_root(block):
         found.add(SHELL)

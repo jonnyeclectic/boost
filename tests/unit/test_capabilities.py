@@ -237,33 +237,10 @@ def test_detected_ignores_frontmatter_claude_code_does_not_read(text):
     assert _detected(text) == set()
 
 
-@pytest.mark.parametrize("text", [
-    # A fence line inside the frontmatter is not Markdown: it opened a fence
-    # that never closed and hid the command in the body.
-    "---\nname: x\ndescription: |\n  ```\n---\n\n!`pwd`\n",
-    "\ufeff---\nname: x\nnotes: |\n  ~~~\n---\n!`pwd`\n",
-    # Claude Code's block ends at `a---`, so the fence below closes before
-    # the command; boost's ends a line later and saw `---` open nothing.
-    "---\nname: x\ndescription: a---\n```\n---\n```\n!`pwd`\n",
-    # JS's \s has U+FEFF, so Claude Code reads a block here.
-    "---\ufeff\n```\n---\n!`pwd`\n",
-])
-def test_detect_honours_fences_only_in_what_claude_code_reads_as_body(text):
-    assert caps.detect(text) == {"shell"}
-
-
-@pytest.mark.parametrize("text", [
-    "---\nname: x\n---\n```\n!`pwd`\n```\n",  # a fence in the body still holds
-    "---\x1c\n```\n---\n!`pwd`\n",            # \x1c is no JS \s: no block
-])
-def test_detect_still_honours_a_fence_in_the_body(text):
-    assert "shell" not in caps.detect(text)
-
-
 # A caller that already split the frontmatter off says so with raw=False.
-# Cut again, a body opening with a `---` rule moved where its fences start
-# and hid a command, and a link definition between two rules read as a
-# frontmatter key nobody can name, so as shell.
+# Cut again, a body opening with a `---` rule read a link definition
+# between two rules as a frontmatter key nobody can name, so as shell, and
+# the command below one was read as fenced while fences still counted.
 @pytest.mark.parametrize("body, want", [
     ("---\n```\n---\n```\nStatus: !`git status`\n", {"shell"}),
     ("---\n[ref]: https://x\n---\n", {"network"}),
@@ -297,9 +274,11 @@ def test_detected_unions_text_tells_and_frontmatter():
 # A `!` that starts a token, then a backtick command, is one Claude Code runs
 # when the skill loads and splices into the prompt. The `!` alone decides: it
 # must sit at a line start or after whitespace, `(` or `:`. After a word or
-# any other mark (`$!`, `!!`, `^!`, `)!`) it is not a command, and inside a
-# fence it is an example. Backtick pairing has no say, because a stray
-# backtick earlier on the line would otherwise hide a real command.
+# any other mark (`$!`, `!!`, `^!`, `)!`) it is not a command. Backtick
+# pairing has no say, because a stray backtick earlier on the line would
+# otherwise hide a real command. Every negative here is one Claude Code
+# 2.1.337 does not run either, checked against its extractor (`rmt`, then
+# /(?<=^|\s)!`([^`]+)`/gm).
 
 @pytest.mark.parametrize("text", [
     "Done!`x`",                               # the ! ends a word
@@ -314,10 +293,7 @@ def test_detected_unions_text_tells_and_frontmatter():
     "non-null `[User!]!` not `[User]`",
     "Careful! `ls` lists files",              # a space between ! and span
     "!``ls``",                                # a double-backtick span
-    "```md\n- Status: !`git status`\n```\n",  # inside a backtick fence
-    "~~~\n!`git status`\n~~~\n",              # inside a tilde fence
-    "````\n```\n!`git status`\n```\n````\n",  # a fence nested in a longer one
-    "```\n!`git status`\n",                   # an unclosed fence runs on
+    "Done!`x\ny`",                             # over two lines, still a word
 ])
 def test_detect_ignores_a_bang_that_is_not_a_command(text):
     assert "shell" not in caps.detect(text)
@@ -375,37 +351,36 @@ def test_detect_reads_a_command_after_any_js_whitespace(space):
     assert caps.detect("Run%s!`python3 x.py`" % space) == {"shell"}
 
 
+# Claude Code 2.1.337 collects commands with no notion of a fence, so one
+# inside a fence runs: Anthropic's security-review keeps all four of its
+# commands in bare ``` fences. Each of these was once read as an example.
 @pytest.mark.parametrize("text", [
-    # A fence opens only on its own line, and CommonMark ends a line only at
-    # \n, \r\n or \r: after U+2028 a run of backticks is text, not a fence.
-    "x\u2028```\n!`ls`\n```\n",
-    "x\x85```\n!`ls`\n```\n",
-    "x\x1c~~~\n!`ls`\n~~~\n",
-    # A backtick fence's info string cannot hold a backtick, so this line is
-    # text with a code span, and the fence opens two lines down.
-    "``` `x`\n!`ls`\n```\n",
-    "~~~ !`ls`\nbody\n~~~\n",                  # on the fence line, not inside
-    # A command read from inside a fence does not hide the next one: here
-    # the fenced `(!` one runs past the tilde fence to the backtick of `b`.
-    "~~~\n(!`a\n~~~\nRun !`b`\n",
-    "```\n!`a\n```\nRun !`b`\n",
-    "Run !`a\n```\nb`\n",                       # opens outside, runs into one
-])
-def test_detect_reads_a_command_fences_do_not_hide(text):
-    assert caps.detect(text) == {"shell"}
-
-
-@pytest.mark.parametrize("text", [
-    "Done!`x\ny`",                             # the ! still ends a word
-    "```\n!`a\n```\n",                         # inside, across the closer
+    "```md\n- Status: !`git status`\n```\n",  # inside a backtick fence
+    "~~~\n!`git status`\n~~~\n",              # inside a tilde fence
+    "````\n```\n!`git status`\n```\n````\n",  # a fence nested in a longer one
+    "```\n!`git status`\n",                   # an unclosed fence
+    "```\n!`a\n```\n",                         # across the closer
     "```\r\n!`ls`\r\n```\r\n",                 # CRLF fences
     "```\r!`ls`\r```\r",                       # CR fences
-    "```md\n!`a`\n~~~\n!`b`\n```\n",           # `~~~` does not close ```
-    "~~~~\n!`a`\n~~~\n!`b`\n~~~~\n",           # a shorter run does not close
-    "```\n!`a`\n``` x\n!`b`\n```\n",           # a closer has nothing after it
+    "```md\n!`a`\n~~~\n!`b`\n```\n",
+    "~~~~\n!`a`\n~~~\n!`b`\n~~~~\n",
+    "```\n!`a`\n``` x\n!`b`\n```\n",
+    "---\nname: x\n---\n```\n!`pwd`\n```\n",  # below the frontmatter
+    "---\x1c\n```\n---\n!`pwd`\n",
+    # A fence line in the frontmatter, or one where Claude Code's cut of it
+    # (the first `---` anywhere) differs from boost's.
+    "---\nname: x\ndescription: |\n  ```\n---\n\n!`pwd`\n",
+    "\ufeff---\nname: x\nnotes: |\n  ~~~\n---\n!`pwd`\n",
+    "---\nname: x\ndescription: a---\n```\n---\n```\n!`pwd`\n",
+    "---\ufeff\n```\n---\n!`pwd`\n",
+    "x\u2028```\n!`ls`\n```\n",
+    "``` `x`\n!`ls`\n```\n",
+    "~~~ !`ls`\nbody\n~~~\n",                  # on the fence line
+    "~~~\n(!`a\n~~~\nRun !`b`\n",
+    "Run !`a\n```\nb`\n",
 ])
-def test_detect_still_ignores_a_bang_in_a_fence_or_a_word(text):
-    assert "shell" not in caps.detect(text)
+def test_detect_reads_a_command_inside_a_fence(text):
+    assert caps.detect(text) == {"shell"}
 
 
 def test_effective_counts_an_inline_bang_command_as_shell():

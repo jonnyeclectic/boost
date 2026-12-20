@@ -34,7 +34,7 @@ _NUMBERED_RE = re.compile(r"^\d+[.)]\s+")
 
 # A fenced-code delimiter: up to three spaces of indent, then a run of three
 # or more backticks or tildes (CommonMark).
-FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def _scan(body: str) -> list[str | None]:
@@ -45,7 +45,7 @@ def _scan(body: str) -> list[str | None]:
     kept: list[str | None] = []
     fence = ""
     for line in body.splitlines():
-        m = FENCE_RE.match(line)
+        m = _FENCE_RE.match(line)
         if fence:
             if (m and m.group(1)[0] == fence[0]
                     and len(m.group(1)) >= len(fence) and not m.group(2).strip()):
@@ -95,7 +95,7 @@ _TITLE_RE = re.compile(
 # blockquote, a heading or a list item. Or a line that is markup and no
 # words: an HTML comment, a tag alone (``</Tool_Usage>``), a thematic break
 # (``---``, ``* * *``), a setext heading's underline (``===``) or a comment
-# closer (``-->``), a fence indented too deep for ``FENCE_RE`` to open a
+# closer (``-->``), a fence indented too deep for ``_FENCE_RE`` to open a
 # block (four spaces, then ```json), or a stray backtick. Or an elision:
 # ``…`` alone, or ``...`` alone or followed by whitespace. ``_SENTENCE_END`` cuts
 # ``... (continues)`` to its ``...``, so that line never gave a word.
