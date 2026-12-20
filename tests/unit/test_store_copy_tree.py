@@ -219,3 +219,63 @@ def test_a_link_to_a_tap_dir_is_copied_with_its_own_links_judged(tap,
     assert _read(out / "tapfile.py") == "print('hi')\n"
     assert not os.path.lexists(out / "bad")
     assert not os.path.lexists(out / "esc.txt")
+
+
+@symlinks
+def test_two_skills_linking_each_other_are_copied_once_each(tap, tmp_path):
+    """``s/peer -> ../t`` and ``t/peer -> ../s``: each link leads out of the
+    directory it is in, so the per-directory ancestor test never fired and
+    the copy recursed until the path was too long for the filesystem."""
+    root, src = tap
+    _write(root / "skills" / "t" / "SKILL.md", "t\n")
+    (src / "peer").symlink_to(os.path.join(os.pardir, "t"))
+    (root / "skills" / "t" / "peer").symlink_to(os.path.join(os.pardir, "s"))
+    dst = tmp_path / "out"
+    assert store._copy_tree(src, dst, root) == [
+        "peer/peer → ../s loops back over the skill"]
+    assert _read(dst / "peer" / "SKILL.md") == "t\n"
+    assert not os.path.lexists(dst / "peer" / "peer")
+
+
+@symlinks
+def test_a_loop_among_linked_dirs_stops_where_it_closes(tap, tmp_path):
+    """The loop need not pass through the skill: ``c -> d -> c``."""
+    root, src = tap
+    _write(root / "shared" / "c" / "c.md", "c\n")
+    _write(root / "shared" / "d" / "d.md", "d\n")
+    (src / "x").symlink_to(os.path.join(os.pardir, os.pardir, "shared", "c"))
+    (root / "shared" / "c" / "y").symlink_to(os.path.join(os.pardir, "d"))
+    (root / "shared" / "d" / "z").symlink_to(os.path.join(os.pardir, "c"))
+    dst = tmp_path / "out"
+    assert store._copy_tree(src, dst, root) == [
+        "x/y/z → ../c loops back over a directory already being copied"]
+    assert _read(dst / "x" / "c.md") == "c\n"
+    assert _read(dst / "x" / "y" / "d.md") == "d\n"
+    assert not os.path.lexists(dst / "x" / "y" / "z")
+
+
+@symlinks
+def test_a_link_to_a_parent_of_a_linked_dir_loops_back(tap, tmp_path):
+    root, src = tap
+    _write(root / "shared" / "lib" / "util.py", "X = 1\n")
+    (src / "lib").symlink_to(
+        os.path.join(os.pardir, os.pardir, "shared", "lib"))
+    (root / "shared" / "lib" / "up").symlink_to(os.pardir)
+    dst = tmp_path / "out"
+    assert store._copy_tree(src, dst, root) == [
+        "lib/up → .. loops back over a directory already being copied"]
+    assert not os.path.lexists(dst / "lib" / "up")
+
+
+@symlinks
+def test_two_links_to_one_dir_are_both_copied(tap, tmp_path):
+    """Only a loop is cut: a diamond lands twice, as each name leads to it."""
+    root, src = tap
+    _write(root / "shared" / "lib" / "util.py", "X = 1\n")
+    for name in ("one", "two"):
+        (src / name).symlink_to(
+            os.path.join(os.pardir, os.pardir, "shared", "lib"))
+    dst = tmp_path / "out"
+    assert store._copy_tree(src, dst, root) == []
+    assert _read(dst / "one" / "util.py") == "X = 1\n"
+    assert _read(dst / "two" / "util.py") == "X = 1\n"

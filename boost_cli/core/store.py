@@ -2503,7 +2503,8 @@ def _restore_old_copy(old: Path, dest: Path) -> None:
 _COPY_IGNORE = shutil.ignore_patterns(*sorted(util.IGNORED))
 
 
-def _copy_tree(src: Path, dst: Path, within: Path | None) -> list[str]:
+def _copy_tree(src: Path, dst: Path, within: Path | None,
+               _copying: tuple[str, ...] = ()) -> list[str]:
     """Copy ``src`` to ``dst`` without following a link out of ``within``.
 
     ``copytree`` with its default ``symlinks=False`` follows every link, so a
@@ -2520,8 +2521,17 @@ def _copy_tree(src: Path, dst: Path, within: Path | None) -> list[str]:
       returned says which and why. With ``within`` None there is no bound:
       a local import copies what the user's own links lead to, as it always
       did.
+
+    A directory link is also skipped when its target holds a directory this
+    copy is already being made from (``_copying``: the skill, then each
+    linked directory entered to reach ``src``). Testing ``src`` alone missed
+    a loop through another directory, ``s/peer -> ../t`` beside
+    ``t/peer -> ../s``, and the copy recursed until the path was too long
+    for the filesystem. Two links to one directory are not a loop, and each
+    is copied.
     """
     src_real = os.path.realpath(src)
+    copying = (*_copying, src_real)
     root = None if within is None else os.path.realpath(within)
     escaping: list[Path] = []
 
@@ -2558,13 +2568,17 @@ def _copy_tree(src: Path, dst: Path, within: Path | None) -> list[str]:
         elif root is not None and not _inside(target, root):
             skipped.append("%s leads outside the tap" % shown)
         elif Path(target).is_dir():
-            if _inside(src_real, target):
-                # A link to an ancestor of the skill: copying it copies the
-                # skill into itself, without end.
+            if _inside(copying[0], target):
+                # A link to the skill or an ancestor of it: copying it copies
+                # the skill into itself, without end.
                 skipped.append("%s loops back over the skill" % shown)
+            elif any(_inside(d, target) for d in copying):
+                skipped.append("%s loops back over a directory already being "
+                               "copied" % shown)
             else:
                 skipped += ["%s/%s" % (rel, s) for s in
-                            _copy_tree(Path(target), dst / rel, within)]
+                            _copy_tree(Path(target), dst / rel, within,
+                                       copying)]
         else:
             shutil.copy2(target, dst / rel)
     return skipped
