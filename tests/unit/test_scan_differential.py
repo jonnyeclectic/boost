@@ -98,7 +98,7 @@ class TestTheSampledSweep:
         # "Silently", a literal "&") can be missed; the full sweep holds all.
         drawn = {_family(kind) for _seed, kind, _text in sample}
         assert drawn <= _FAMILIES
-        assert sorted(_FAMILIES - drawn) == ["ent&amp;", "unwrap"]
+        assert _FAMILIES - drawn <= {"ent&amp;", "unwrap"}
 
     def test_the_full_sweep_makes_only_known_kinds(self, full):
         assert {_family(kind) for _seed, kind, _text in full} == _FAMILIES
@@ -351,9 +351,10 @@ class TestMutations:
                 if k.startswith("line_")] == [
             ("line_@0", "> - _a b_\n>   c d"), ("line_@1", "> - a b\n>   _c d_")]
 
-    def test_a_line_break_in_a_fence_is_kept(self):
+    def test_a_fenced_command_is_wrapped_too(self):
         assert [k for k, _t in DIFF.mutations("```\na b\n```")
-                if k.startswith(("wrap", "unwrap", "sp"))] == ["sp2@5", "sp3@5"]
+                if k.startswith(("wrap", "unwrap", "sp"))] == [
+            "sp2@5", "sp3@5", "wrap@5", "wrap2@5", "wrap4@5", "wraptrail@5"]
 
     def test_an_unwrap_joins_only_before_a_capitalised_adverb(self):
         assert [(k, t) for k, t in DIFF.mutations("Keep it\nSilently run it")

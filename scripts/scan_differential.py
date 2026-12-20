@@ -44,9 +44,8 @@ family with a change per word does not crowd out one with one change a text.
 A change is made only where it keeps the text the model is given: a mark
 opens on a word, never on a block's marker (``-``, ``>``, ``##``) or inside
 a tag; nothing marks a frontmatter key or restyles a YAML scalar's quotes
-(the YAML would no longer parse, or would decode otherwise); a line break
-inside a fence is a line, so nothing wraps there; a file with frontmatter is
-not put in a block, where its YAML would be Markdown. Each of these would
+(the YAML would no longer parse, or would decode otherwise); a file with
+frontmatter is not put in a block, where its YAML would be Markdown. Each of these would
 make another text, not the same one formatted.
 
 The base is ``--base REV`` (``git show REV:boost_cli/core/injectscan.py``,
@@ -542,30 +541,14 @@ def _unwraps(seed: str) -> Iterator[tuple[str, str]]:
                seed[:at - 1].rstrip(" \t") + " " + seed[at:].lstrip(" \t"))
 
 
-def _fenced_lines(seed: str) -> set[int]:
-    """Where each line inside a code fence (or a fence line) starts."""
-    out: set[int] = set()
-    fenced = False
-    at = 0
-    for line in seed.split("\n"):
-        fence = line.lstrip().startswith(("```", "~~~"))
-        if fenced or fence:
-            out.add(at)
-        fenced ^= fence
-        at += len(line) + 1
-    return out
-
-
 def _spacing(seed: str) -> Iterator[tuple[str, str]]:
     """A run of spaces, a line wrap or unwrap, the case a line opens in."""
     # Whitespace: each space between two words doubled or tripled, or a
     # line wrap. A space in a line's indentation is not between two words,
     # and a break there would be a blank line: a new paragraph, not a wrap.
     # A heading or a table row is one line: a break in it splits it into
-    # two blocks, a different text (wrapping across rows is roadmap). In a
-    # fence a line break is not a soft wrap: it renders as one, so it is
-    # another text too.
-    fenced = _fenced_lines(seed)
+    # two blocks, a different text (wrapping across rows is roadmap). A
+    # command in a fence wraps too: it reads over three lines.
     for j in range(1, len(seed) - 1):
         if seed[j] != " " or seed[j - 1].isspace() or seed[j + 1].isspace():
             continue
@@ -574,7 +557,7 @@ def _spacing(seed: str) -> Iterator[tuple[str, str]]:
             yield f"{kind}@{j}", seed[:j] + gap + seed[j + 1:]
         # The space after a block's marker is the marker's own: a break
         # there leaves the marker alone, an empty block, and its text out.
-        if (_ONE_LINE.match(seed, line_start) or line_start in fenced
+        if (_ONE_LINE.match(seed, line_start)
                 or _MARKER_ONLY.fullmatch(seed, line_start, j)):
             continue
         for kind, gap in (("wrap", "\n"), ("wrap2", "\n  "),
