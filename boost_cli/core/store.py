@@ -855,6 +855,49 @@ def _copy_view(src: Path, within: Path | None) -> Iterator[Path]:
         yield view
 
 
+@contextlib.contextmanager
+def landed_view(src: Path, within: Path | None) -> Iterator[Path]:
+    """``src`` as installing it lands in the store, for a reader that must
+    see what lands rather than what is there: `boost audit TARGET`.
+
+    Walking the source is not the same: a directory link into the tap is
+    copied in as its target, and a walk does not descend it, so the audit
+    called clean the ``scripts/`` the install then warned about; a link out
+    of ``within`` is read by a walk and never lands. A tree with no link is
+    read in place; one with any is staged through :func:`_copy_tree` in a
+    temp dir removed on exit, so nothing the caller can see is written.
+    In place, the names a copy never takes (:data:`util.IGNORED`, such as
+    ``__pycache__``) are still there to read: a link-free view is the
+    install's files plus those.
+
+    A failed staging copy is a ``BoostError`` naming the first file, not a
+    traceback: nothing read must not pass as clean.
+    """
+    with contextlib.ExitStack() as stack:
+        try:
+            view = stack.enter_context(_copy_view(Path(src), within))
+        except OSError as exc:
+            rows = (exc.args[0] if isinstance(exc, shutil.Error) and exc.args
+                    and isinstance(exc.args[0], list) else [])
+            first = rows[0][0] if rows else exc.filename
+            n = max(len(rows), 1)
+            raise BoostError(
+                "cannot read %s as an install would copy it: %d file%s failed"
+                % (paths.tilde(Path(src)), n, "" if n == 1 else "s"),
+                hint="first: %s" % first) from None
+        yield view
+
+
+def source_bound(entry: dict) -> Path:
+    """What installing catalog skill ``entry`` copies a link's target from:
+    the wheel's skills directory when :func:`source_dir_for` reads boost's
+    own skill from the wheel, else the tap clone."""
+    if builtin.wheel_source(str(entry.get("tap") or ""),
+                            entry["rel_dir"]) is not None:
+        return builtin.skills_source_dir()
+    return registry.get(entry["tap"]).path
+
+
 def skill_source_sha(entry: dict) -> str:
     """:func:`copy_view_sha` of a catalog entry's tap source.
 
@@ -867,10 +910,7 @@ def skill_source_sha(entry: dict) -> str:
     skill, cut off from every later update.
     """
     src = source_dir_for(entry)
-    if builtin.wheel_source(str(entry.get("tap") or ""),
-                            entry["rel_dir"]) is not None:
-        return copy_view_sha(src, builtin.skills_source_dir())
-    return copy_view_sha(src, registry.get(entry["tap"]).path)
+    return copy_view_sha(src, source_bound(entry))
 
 
 def source_exec_changed(entry: dict, lk: dict, copy: Path | None) -> bool:

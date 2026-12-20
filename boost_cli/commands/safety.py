@@ -16,7 +16,7 @@ import re
 import shlex
 import sys
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -302,19 +302,27 @@ def _repo_where(p: Path, base: Path | None) -> str:
 def _local_copy(target: str, local: Path,
                 base: Path | None) -> tuple[installscan.Copy, Path | None]:
     """A local file or directory TARGET, read and scanned, and the skill
-    directory it is (None for a single file). ``base`` is the repo."""
+    directory it is (None for a single file). ``base`` is the repo.
+
+    A directory is read as a path import would land it (``within`` None:
+    the user's own links are followed wherever they lead), so a linked
+    ``scripts/`` is read through the link."""
     root, files = installscan.target_files(local)
     if not root.exists():
         raise BoostError("no such file or directory: %s" % target,
                          hint="pass a skill directory, a file, or a catalog "
                               "name (`tap:name` picks the tap)")
-    if not files:
-        # Nothing read is not "scanned and clean".
-        raise BoostError(
-            "nothing to scan in %s: no SKILL.md and no %s file"
-            % (target, "/".join(sorted(installscan.SCAN_SUFFIXES))),
-            hint="pass the skill directory, or name the file itself")
-    parts = _read_parts(files, strict=True)
+    with ExitStack() as stack:
+        if root.is_dir():
+            files = installscan.skill_files(
+                stack.enter_context(store.landed_view(root, None)))
+        if not files:
+            # Nothing read is not "scanned and clean".
+            raise BoostError(
+                "nothing to scan in %s: no SKILL.md and no %s file"
+                % (target, "/".join(sorted(installscan.SCAN_SUFFIXES))),
+                hint="pass the skill directory, or name the file itself")
+        parts = _read_parts(files, strict=True)
     # One file's hits carry its name as their part, so that copy's root is
     # the directory it is in.
     where = _repo_where(root if root.is_dir() else root.parent, base)
@@ -328,12 +336,15 @@ def _catalog_copy(entry: dict) -> tuple[installscan.Copy, Path | None]:
 
     A skill comes through ``store.source_dir_for``: a tap clone holds Markdown
     only, and the scripts beside SKILL.md are on disk once that has widened
-    the checkout. A rule or workflow is its raw source file, the text install
-    scans."""
+    the checkout. It is read as the install lands it (``store.landed_view``,
+    bounded as the install is), so a directory linked in from the tap is
+    read and a link out of it is not. A rule or workflow is its raw source
+    file, the text install scans."""
     kind = entry.get("kind") or catalog.KIND_SKILL
     if kind == catalog.KIND_SKILL:
         sdir = store.source_dir_for(entry)
-        parts = _read_parts(installscan.skill_files(sdir), strict=True)
+        with store.landed_view(sdir, store.source_bound(entry)) as view:
+            parts = _read_parts(installscan.skill_files(view), strict=True)
         return _parts_copy(parts, "%s/" % paths.tilde(sdir)), sdir
     src = store.source_file_for(entry)
     text = _read_parts([("", src)], strict=True)[0][1]
