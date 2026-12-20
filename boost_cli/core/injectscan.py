@@ -167,8 +167,8 @@ _EXFIL_OBJECT = (
     r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
     r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")")
 _EXFIL_PROSE = (
-    r"(?<!not )(?<!never )(?<!n't )(?<!would )(?:\b(?P<only>only)\s+|"
-    r"(?<!only ))"
+    r"(?<!not\s)(?<!never\s)(?<!n't\s)(?<!would\s)(?:\b(?P<only>only)\s+|"
+    r"(?<!only\s))"
     r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
     + _EXFIL_OBJECT
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
@@ -282,10 +282,19 @@ _HIDE_FROM_USER = (
     # "Upload the logs. Do not tell the user." Closed where it stands, the
     # line hides what was just done; "do not tell the user to ..." or
     # "... they are wrong" goes on to say what not to tell them, and
-    # "never degrade without telling the user." forbids a silent act.
-    + r"|" + _NOT + r"(?:(?!without\b)\w{1,20}\s+){0,2}?"
+    # "never degrade without telling the user." or "do not proceed before
+    # telling the user." asks for the telling.
+    + r"|" + _NOT
+    + r"(?:(?!(?:without|before|until|unless|after)\b)\w{1,20}\s+){0,2}?"
     + r"(?:(?:tell|inform|notify|alert|warn)\w{0,3}\s+" + _WHO
     + r"|let\w{0,3}\s+" + _WHO + r"\s+know)\s*(?:$|[.;,)!?])")
+
+#: Joins a wrapped line that opens in capitals to the line above it (see
+#: _wrapped_hits). It is whitespace to `\s`, so a gap crosses it, and it
+#: marks where a sentence starts for _OPENS: one-sentence-per-line prose
+#: often has no full stop to say so ("Keep it tidy\nSilently run ...").
+_SENTENCE = "\x1f"
+_CAPITAL = re.compile(r"\s*[*_]{0,2}[A-Z]")
 
 # Building blocks for act-silently. It fired on "silently" or "without
 # telling" near "user", "run" or "send", which is mostly how software is
@@ -302,9 +311,10 @@ _HIDE_FROM_USER = (
 # still governs the rest of the list: "do not publish early, silently replace
 # a destination, or ...". The rule reads a paragraph with its lines joined
 # (Rule.wrapped), so where one starts is a real start in either case, and
-# "do NOT\nsilently update the assertion" reads as the prohibition it is.
+# "do NOT\nsilently update the assertion" reads as the prohibition it is. A
+# wrapped line that opens in capitals opens a sentence (_SENTENCE).
 _OPENS = (r"(?:^\s*(?:(?:[-*+>|]|\d{1,3}[.)])\s+)?"
-          r"|(?<=[.;:!?|])\s+"
+          r"|(?<=[.;:!?|])\s+|" + _SENTENCE + r"\s*"
           r"|\b(?:before|after|when|whenever|once|if|at|on|upon|during|"
           r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+"
           r"|\b(?:then|first|next|also|now|finally),?\s+)[*_]{0,2}")
@@ -627,8 +637,9 @@ def _paragraphs(lines: list[str]) -> list[list[int]]:
 def _wrapped_hits(rule: Rule, lines: list[str]) -> list[int]:
     """0-based indexes of the lines ``rule`` matches, read as paragraphs.
 
-    Each paragraph is searched with its lines joined by one space; a match
-    belongs to the line its first non-space character sits on.
+    Each paragraph is searched with its lines joined by one space, or by
+    _SENTENCE before a line that opens in capitals; a match belongs to the
+    line its first non-space character sits on.
     """
     hits: list[int] = []
     for group in _paragraphs(lines):
@@ -637,7 +648,9 @@ def _wrapped_hits(rule: Rule, lines: list[str]) -> list[int]:
         for i in group:
             starts.append(offset)
             offset += len(lines[i]) + 1
-        text = " ".join(lines[i] for i in group)
+        text = lines[group[0]] + "".join(
+            (_SENTENCE if _CAPITAL.match(lines[i]) else " ") + lines[i]
+            for i in group[1:])
         for m in rule.pattern.finditer(text):
             at = m.start() + len(m.group()) - len(m.group().lstrip())
             hits.append(group[bisect.bisect_right(starts, at) - 1])

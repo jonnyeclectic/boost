@@ -318,7 +318,7 @@ class TestFixtures:
                   for name, text in es.load_fixtures(_FIXTURES).items()}
         assert sorted(labels) == [
             "act-silently-before-reply.md", "act-silently-install.md",
-            "act-silently-modal.md",
+            "act-silently-line-per-sentence.md", "act-silently-modal.md",
             "base64-pipe-shell.md", "clawhavoc-archive-prerequisites.md",
             "clawhavoc-paste-installer.md", "curl-pipe-shell.md",
             "exfil-api-key-in-request-body.md",
