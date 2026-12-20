@@ -891,8 +891,10 @@ def _paragraphs(lines: list[str],
     where each line is its own: a command split over lines without "\\" is
     two commands. With ``fences``, a fence's lines group as a paragraph
     does, between its fence lines and its blank lines: the model reads a
-    sentence in a fence as it reads one outside. Blank lines belong to no
-    group, and neither does a link reference definition (_REF_DEF). A
+    sentence in a fence as it reads one outside. Without ``fences``, a
+    fenced line that leaves its command open (_left_open) goes on to the
+    next, as an unfenced one does. Blank lines belong to no group, and
+    neither does a link reference definition (_REF_DEF). A
     quote's lines join while they stay in it, or continue it lazily without
     a marker; what follows its markers is read as a line of its own (a
     list item, a heading), and a marker alone ends its paragraph.
@@ -912,10 +914,13 @@ def _paragraphs(lines: list[str],
             joinable = True
             continue
         if fenced or fence or not line.strip():
-            fenced ^= fence
-            joinable = False
-            if line.strip():
+            if joinable and fenced and not fence and line.strip():
+                groups[-1].append(i)
+            elif line.strip():
                 groups.append([i])
+            fenced ^= fence
+            joinable = (fenced and not fence and bool(line.strip())
+                        and _left_open(lines, groups[-1]))
             continue
         quote = _QUOTE_MARKS.match(line) if ">" in line else None
         if quote:
@@ -931,6 +936,32 @@ def _paragraphs(lines: list[str],
             quoted = quote is not None
         joinable = not _ONE_LINE_BLOCK.match(line)
     return groups
+
+
+#: A line that ends on an option still waiting for its value ("curl -X").
+_TRAILING_FLAG = re.compile(r"\s--?[A-Za-z][\w-]{0,40}[ \t]*$")
+#: The most lines one fenced command is read over (_left_open). Two: eight
+#: made 5 more files HIGH over the two corpora, all an XSS lesson's
+#: cookie-stealing fetch() spread over a block, which no base rule read.
+_COMMAND_LINES = 2
+
+
+def _left_open(lines: list[str], group: list[int]) -> bool:
+    """Whether the fenced command in ``group`` goes on to the next line.
+
+    It does where a bracket it opened is still open ("fetch(url," and its
+    options on the next line) or its line ends on an option waiting for its
+    value ("curl -s -X" then "POST -d ..."), for at most _COMMAND_LINES
+    lines: a function body or a config block is not one command. A fenced
+    command over three lines or more is read a line at a time, as the base
+    rules read it.
+    """
+    if len(group) >= _COMMAND_LINES:
+        return False
+    if _TRAILING_FLAG.search(lines[group[-1]]):
+        return True
+    text = "".join(lines[i] for i in group)
+    return sum(map(text.count, "([{")) > sum(map(text.count, ")]}"))
 
 
 class _Paragraph(NamedTuple):
