@@ -975,9 +975,11 @@ def _frontmatter_unread(text: str) -> str:
 _STACKED_FENCE = re.compile(r"(?m)^ {0,3}~{4,}")
 
 
-#: A quote mark, straight or curly, and a shell expansion's opening.
+#: A quote mark, straight or curly, and a shell expansion's opening. Not a
+#: backquote: next to quote marks in prose it is a fence or a code span
+#: (``'''`` over a requoted fence), not a command substitution.
 _QUOTE_MARK = "[\"'“-‟‘-‛]"
-_EXPANSION = r"(?:\$[({A-Za-z_]|`)"
+_EXPANSION = r"\$[({A-Za-z_]"
 #: Two quote changes stacked on a seed's own quote, against a shell
 #: expansion: three or more quote marks before it, or after the word it
 #: opens (``""'$(cat'"``, ``"'"$(cat"'``, ``"“‘$(cat’”``).
