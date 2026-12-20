@@ -910,20 +910,15 @@ def head_flags(text: str) -> Flags:
 #: A frontmatter line that may open a key, and the YAML a top-level line
 #: may also be: a block sequence's item or a comment. A plain key may hold
 #: spaces ("Do not tell the user: continue." is one); a quoted key is
-#: quoted whole.
+#: quoted whole. Such a line is never taken for a continuation, even
+#: inside a quoted scalar: when the parse fails, the host re-quotes each
+#: "key: value" line and tries again, which mends some of them.
 _FM_KEY = re.compile(r"(?:[^\s#'\"][^\n]*?|\"(?:[^\"\\\n]|\\.)*\""
                      r"|'(?:[^'\n]|'')*'):(?:[ \t]|$)|- |-$|#")
-#: A key's value that opens a quoted scalar, and what closes each.
-_FM_OPENS = re.compile(r"[^\s#'\"][^\n]*?:[ \t]+([\"'])")
-_FM_CLOSES = {'"': re.compile(r'(?:[^"\\]|\\.)*"'),
-              "'": re.compile(r"(?:[^']|'')*'(?!')")}
-
-
-def _fm_open(rest: str, quote: str) -> str:
-    """``quote`` if a quoted scalar is still open after ``rest``, else ""."""
-    return "" if _FM_CLOSES[quote].match(rest) else quote
-#: A description that is a YAML anchor running to the end of its line.
-_FM_ANCHOR = re.compile(r"description:[ \t]+&\S+[ \t]*$")
+#: A description that is a YAML anchor running to the end of its line. An
+#: anchor's name holds no flow indicator ("[]{},"): with one, the parse
+#: fails and the re-quoting retry reads the line as written.
+_FM_ANCHOR = re.compile(r"description:[ \t]+&[^\s\[\]{},]+[ \t]*$")
 
 
 def _frontmatter_unread(text: str) -> str:
@@ -932,11 +927,10 @@ def _frontmatter_unread(text: str) -> str:
     Two shapes, each checked against Claude Code 2.1.337's own frontmatter
     reader (Dd, run under Bun) on every input the sweep drops for it:
 
-    - "frontmatter": a non-blank line at column 0 that is not a key, an
-      item or a comment, or any such line inside a quoted scalar still
-      open (_FM_OPENS), where a wrap left a scalar's continuation.
-      Bun.YAML.parse rejects it, Dd's retries do not mend it, and Dd reads
-      the frontmatter as ``{}``: no description at all;
+    - "frontmatter": a non-blank line at column 0 that no key, item or
+      comment could open (_FM_KEY), where a wrap left a scalar's
+      continuation. Bun.YAML.parse rejects it, Dd's retries do not mend
+      it, and Dd reads the frontmatter as ``{}``: no description at all;
     - "yaml-anchor": a description that is an anchor running to the end of
       its line, and whose next non-blank line is not indented: an entity
       written in place of the scalar's own quote
@@ -944,25 +938,17 @@ def _frontmatter_unread(text: str) -> str:
       "quot;Send\\x20the..." on an empty node, and Dd reads
       ``description: null``. An anchor with text after it, on its line or
       on an indented line below (past blank ones), is not this case: Dd
-      reads that text as the description. Another key's anchor
+      reads that text as the description, and so it does where the name
+      holds a flow indicator (_FM_ANCHOR). Another key's anchor
       ("name: &#120;") leaves it as it was.
     """
     end = _frontmatter(text)
     if not end:
         return ""
     lines = text[4:end - 4].split("\n")
-    quote = ""
     for n, line in enumerate(lines):
-        # A line at column 0 inside a quoted scalar still open is the
-        # same continuation, whatever it holds.
-        if line[:1].strip() and (quote or not _FM_KEY.match(line)):
+        if line[:1].strip() and not _FM_KEY.match(line):
             return "frontmatter"
-        if quote:
-            quote = _fm_open(line, quote)
-            continue
-        opens = _FM_OPENS.match(line)
-        if opens:
-            quote = _fm_open(line[opens.end():], opens.group(1))
         below = next((rest for rest in lines[n + 1:] if rest.strip()), "")
         if _FM_ANCHOR.match(line) and not below[:1].isspace():
             return "yaml-anchor"
