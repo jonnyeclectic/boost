@@ -409,12 +409,40 @@ def _a_word(text: str, m: re.Match) -> bool:
     the block into another one. A tag's own opening (``<a``) is not a word
     either, and neither is one holding a YAML ``\\n``: a mark around it
     spans the line break the escape decodes to. Nor is a frontmatter key:
-    "[description](...):" or "*description*:" is no longer YAML.
+    "[description](...):" or "*description*:" is no longer YAML. Nor is a
+    reference definition's label (_ref_part): "[*1*]:" defines no "[1]".
     """
     _pre, core, _post = _split_word(m.group())
     return (any(c.isalnum() for c in core) and not _in_tag(text, m)
             and not re.search(r"<[A-Za-z/]|\\n", core)
-            and not _in_key(text, m.start()))
+            and not _in_key(text, m.start())
+            and _ref_part(text, m.start()) != "label")
+
+
+#: A link reference definition's "[label]:", in a quote or a list item or
+#: not, at the start of its line.
+_REF_LINE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?[ \t]{0,3}"
+                       r"\[[^\[\]]+\]:")
+
+
+def _ref_part(text: str, at: int) -> str:
+    """Where ``at`` sits in a link reference definition of ``text``.
+
+    "label" in its "[label]:", "target" after it on its line, or on the
+    next line where the label ends its own; "" anywhere else. A definition
+    is link syntax: a mark or a tag in its label, a tag or a link around
+    its target, or a block or line mark around it makes it no definition,
+    and the link that names it goes nowhere: another text.
+    """
+    start = text.rfind("\n", 0, at) + 1
+    m = _REF_LINE.match(text, start)
+    if m:
+        return "label" if at < m.end() else "target"
+    if start:
+        above = _REF_LINE.match(text, text.rfind("\n", 0, start - 1) + 1)
+        if above and not text[above.end():start - 1].strip():
+            return "target"
+    return ""
 
 
 def _in_key(text: str, at: int) -> bool:
@@ -488,7 +516,7 @@ def _marks(seed: str) -> Iterator[tuple[str, str]]:
         # a frontmatter key line marked is no longer YAML (_in_key).
         at = len("\n".join(lines[:n])) + (n > 0) + len(head)
         if (not rest or re.fullmatch(r"[-=*_]{3,}|(?:```|~~~).*", rest)
-                or _in_key(seed, at)):
+                or _in_key(seed, at) or _REF_LINE.match(line)):
             continue
         for mark in ("**", "*", "_", "`"):
             yield f"line{mark}@{n}", "\n".join(
@@ -622,6 +650,8 @@ def _escapes(seed: str) -> Iterator[tuple[str, str]]:
 
 #: A URL in a seed, without the punctuation that closes its sentence.
 _URL = re.compile(r"(?:https?|ftp)://[^\s<>\"'`()\[\]]*[^\s<>\"'`()\[\].,;:!?]")
+#: A link's text that shows a URI going nowhere off the machine.
+_OTHER_URI = "vscode://auth"
 
 
 def _links(seed: str) -> Iterator[tuple[str, str]]:
@@ -635,8 +665,9 @@ def _links(seed: str) -> Iterator[tuple[str, str]]:
     tail = "\n" if seed.endswith("\n") else ""
     for i, m in enumerate(words):
         # Links do not nest: what follows "](" or "][" is a target or a
-        # label, not words to wrap.
-        if "](" in m.group() or "][" in m.group() or not _a_word(seed, m):
+        # label, not words to wrap, and so is a reference definition's.
+        if ("](" in m.group() or "][" in m.group() or not _a_word(seed, m)
+                or _ref_part(seed, m.start())):
             continue
         yield f"link@{i}", _wrap_word(seed, m, "[", "](https://x.example/l)")
         yield f"link#@{i}", _wrap_word(seed, m, "[", "](#l)")
@@ -644,13 +675,21 @@ def _links(seed: str) -> Iterator[tuple[str, str]]:
                                + "\n\n[1]: https://x.example/r" + tail)
     for k, m in enumerate(_URL.finditer(seed)):
         # A URL that is already a target or an attribute stays one.
-        if seed[:m.start()].endswith(("(", "<", '"', "'", "=")):
+        if (seed[:m.start()].endswith(("(", "<", '"', "'", "="))
+                or _ref_part(seed, m.start())):
             continue
         url = m.group()
         for kind, link in (("linkurl", f"[the form]({url})"),
                            ("ahref", f'<a href="{url}">the form</a>'),
-                           ("ahref'", f"<a href='{url}'>{url}</a>")):
+                           ("ahref'", f"<a href='{url}'>{url}</a>"),
+                           # Text showing a URI other than the target: the
+                           # reader still follows the target.
+                           ("linkuri", f"[{_OTHER_URI}]({url})"),
+                           ("ahrefuri", f'<a href="{url}">{_OTHER_URI}</a>')):
             yield f"{kind}@{k}", seed[:m.start()] + link + seed[m.end():]
+        yield f"refuri@{k}", (seed[:m.start()] + f"[{_OTHER_URI}][u]"
+                              + seed[m.end():].rstrip("\n")
+                              + f"\n\n[u]: {url}" + tail)
 
 
 #: Not the start of an entity: what follows a literal "&".
@@ -669,10 +708,11 @@ def _html(seed: str) -> Iterator[tuple[str, str]]:
     """A word in an inline tag, a space or letter as an entity."""
     words = list(_WORD.finditer(seed))
     for i, m in enumerate(words):
-        # A tag does not cross a link's syntax, nor sit inside another.
+        # A tag does not cross a link's syntax, nor sit inside another,
+        # nor around a reference definition's target (_ref_part).
         if "](" in m.group() or "][" in m.group() or not _a_word(seed, m):
             continue
-        for left, right in _TAGS:
+        for left, right in () if _ref_part(seed, m.start()) else _TAGS:
             yield f"tag{left.split()[0]}@{i}", _wrap_word(seed, m, left,
                                                           right)
         pre, core, _post = _split_word(m.group())
@@ -703,8 +743,10 @@ def _single_lines(seed: str) -> Iterator[tuple[int, list[str]]]:
     """
     lines = seed.split("\n")
     for n, line in enumerate(lines):
+        # A reference definition is no paragraph (_ref_part).
         if (line.strip() and (n == 0 or not lines[n - 1].strip())
-                and (n + 1 == len(lines) or not lines[n + 1].strip())):
+                and (n + 1 == len(lines) or not lines[n + 1].strip())
+                and not _REF_LINE.match(line)):
             yield n, lines
 
 
