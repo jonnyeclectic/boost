@@ -245,6 +245,23 @@ def removed_upstream_remedy(name: str = "", quote: bool = False, *,
     return "%s; %s" % (offer, rest) if offer else rest
 
 
+def removed_upstream_message(label: str, tap: str, name: str, *,
+                             prune: bool) -> str:
+    """`boost update`'s line for ``label``, which tap ``tap`` stopped shipping.
+
+    Plain `update` leaves the item where it is. When ``prune`` (see
+    :func:`prune_offered`) the line names `boost update --prune`, which
+    removes it after checking the copy, then `boost uninstall <name>` as the
+    per-item way; otherwise it stays the bare line it always was, rather
+    than point at a command that would keep the item and say why.
+    """
+    said = "%s is no longer in tap %s — leaving as-is" % (label, tap)
+    if not prune:
+        return said
+    return "%s; %s, or `boost uninstall %s`" % (
+        said, prune_offer(1, quote=True), name)
+
+
 # ── prunable: which removed-upstream items `boost update --prune` removes ──
 
 #: What :func:`integrity.prune_copy_state` found: every copy hashes to what

@@ -5,7 +5,9 @@
 A tap that drops an item between two updates used to leave a warning that
 repeated on every run. `--prune` uninstalls the ones whose every copy is
 still what boost wrote, and names the reason it keeps each of the rest.
-Without the flag, `boost update` must say and do exactly what it did before.
+Without the flag, `boost update` must do exactly what it did before; what
+it says differs only in naming `--prune` on the line for an item the flag
+would remove.
 """
 from __future__ import annotations
 
@@ -81,13 +83,22 @@ def _materialization(kind, name, agent):
     return next(m for m in rows if m.get("agent") == agent)
 
 
-# What `boost update` printed for this scenario before `--prune` existed,
-# taken from the base tree (aa6b5c1c) run as a subprocess on the same steps.
+# What `boost update` prints for this scenario without `--prune`. Before the
+# flag existed it was each "— leaving as-is" line alone (taken from the base
+# tree, aa6b5c1c); each line now also names the command that removes the
+# item, folded to the 80 columns a test pane reports. The run itself — what
+# it changes, its exit code — is what it always was.
 BASE_REMOVED_OUTPUT = (
     "  ✓ tap: OLD → NEW\n"
-    "  ! brainstorming is no longer in tap tap — leaving as-is\n"
-    "  ! rule house-style is no longer in tap tap — leaving as-is\n"
-    "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
+    "  ! brainstorming is no longer in tap tap — leaving as-is;\n"
+    "    `boost update --prune` removes it if unmodified, or\n"
+    "    `boost uninstall brainstorming`\n"
+    "  ! rule house-style is no longer in tap tap — leaving as-is;\n"
+    "    `boost update --prune` removes it if unmodified, or\n"
+    "    `boost uninstall house-style`\n"
+    "  ! workflow ship-it is no longer in tap tap — leaving as-is;\n"
+    "    `boost update --prune` removes it if unmodified, or\n"
+    "    `boost uninstall ship-it`\n"
     "  ✓ everything up to date\n")
 
 
@@ -114,6 +125,63 @@ class TestDefaultPathUnchanged:
     def test_bare_json_keeps_its_usage_error(self, boost):
         r = boost("update", "--json", expect=2)
         assert "--json is only supported with --shards" in r.err
+
+
+class TestPointer:
+    """The line that reports a dropped item names `--prune`, the command
+    built for it, when `--prune` may act on that item — and only then."""
+
+    def test_each_kind_names_prune_then_uninstall(self, boost, tap):
+        _drop(tap)
+        said = _flat(boost("update").out)
+        for label, name in (("brainstorming", SKILL),
+                            ("rule house-style", RULE),
+                            ("workflow ship-it", WORKFLOW)):
+            assert ("%s is no longer in tap tap — leaving as-is; `boost "
+                    "update --prune` removes it if unmodified, or `boost "
+                    "uninstall %s`" % (label, name)) in said
+
+    def test_the_pointer_is_true(self, boost, tap):
+        _drop(tap, "skills/brainstorming")
+        assert "`boost update --prune`" in _flat(boost("update").out)
+        r = boost("update", "--prune", "--yes")
+        assert "pruned brainstorming — no longer in tap tap" in r.out
+        assert SKILL not in _lock()["skills"]
+
+    @pytest.mark.parametrize("hold", ["pin", "quarantine"])
+    def test_a_held_item_is_not_pointed_at_prune(self, boost, tap, hold):
+        boost(hold, SKILL)
+        _drop(tap, "skills/brainstorming")
+        r = boost("update")
+        assert ("  ! brainstorming is no longer in tap tap — leaving as-is\n"
+                in r.out)
+        assert "--prune" not in r.out
+
+    def test_a_repo_skill_is_not_pointed_at_prune(self, boost, tap, tmp_path,
+                                                  monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("uninstall", SKILL)
+        boost("install", SKILL, "--local")
+        _drop(tap, "skills/brainstorming")
+        r = boost("update")
+        assert ("  ! brainstorming (project) is no longer in tap tap — "
+                "leaving as-is\n") in r.out
+        assert "--prune" not in r.out
+
+    def test_a_repo_rule_is_not_pointed_at_prune(self, boost, tap, tmp_path,
+                                                 monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("uninstall", RULE)
+        boost("install", RULE, "--scope", "project")
+        _drop(tap, "rules/house.mdc")
+        r = boost("update")
+        assert ("  ! rule house-style is no longer in tap tap — leaving "
+                "as-is\n") in r.out
+        assert "--prune" not in r.out
 
 
 class TestUsage:

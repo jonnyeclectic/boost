@@ -298,6 +298,28 @@ class TestRemovedUpstreamRemedy:
         assert staleness.prune_offer(0) == ""
         assert staleness.prune_offer(0, 3, quote=True) == ""
 
+    def test_update_warning_offers_prune_then_uninstall(self):
+        assert (staleness.removed_upstream_message(
+            "brainstorming", "tap", "brainstorming", prune=True)
+            == "brainstorming is no longer in tap tap — leaving as-is; "
+               "`boost update --prune` removes it if unmodified, or `boost "
+               "uninstall brainstorming`")
+
+    def test_update_warning_labels_a_rule_and_names_it_bare(self):
+        assert (staleness.removed_upstream_message(
+            "rule style", "up", "style", prune=True)
+            == "rule style is no longer in tap up — leaving as-is; `boost "
+               "update --prune` removes it if unmodified, or `boost "
+               "uninstall style`")
+
+    def test_update_warning_for_a_held_item_is_unchanged(self):
+        # `--prune` keeps a repo, pinned or quarantined item: the line is
+        # what it always was rather than a pointer at a refusal.
+        assert (staleness.removed_upstream_message(
+            "brainstorming (project)", "tap", "brainstorming", prune=False)
+            == "brainstorming (project) is no longer in tap tap — leaving "
+               "as-is")
+
     def test_prune_command_constant(self):
         # The flag `boost update` takes; a typo here is a hint that fails.
         assert staleness.PRUNE_COMMAND == "boost update --prune"
