@@ -218,6 +218,59 @@ class TestTriggers:
         assert doc["failed"] == 1
         assert doc["skills"][0]["triggers"] == PDF_TRIGGERS
 
+    def test_strict_labels_the_notes_that_fail_it(self, boost, sandbox,
+                                                  tmp_path):
+        # Each trigger note is a reason the run fails, so it says so; the
+        # score's "description is thin" goes where the trigger note gives
+        # the same advice.
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, ("<TMP>/pdf-tools", "<TMP>/long-notes",
+                                   "--triggers", "--strict"), 1)
+        assert r.out.splitlines() == [
+            "  pdf-tools   75/100",
+            "    body is short (<200 chars)",
+            *("    trigger: " + t["note"] for t in PDF_TRIGGERS),
+            "  long-notes  70/100",
+            "    description exceeds 1024 chars — agent hosts truncate it",
+            "    body is short (<200 chars)",
+            *("    trigger: " + t["note"] for t in LONG_TRIGGERS),
+            "  ! 2 of 2 skills below 40, with errors or with trigger notes"]
+        assert r.err == ""
+
+    def test_strict_keeps_a_thin_score_note_no_trigger_note_repeats(
+            self, boost, sandbox, tmp_path):
+        # Eight content words in 31 characters: thin by length, not by
+        # word count, so the score's note is the only one that says so.
+        d = tmp_path / "acronyms"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: acronyms\ndescription: PDF OCR CSV XLS ZIP TAR GIT "
+            "SSH\nversion: 1.0.0\n---\n" + BODY, encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict", expect=1)
+        assert r.out.splitlines() == [
+            "  acronyms  75/100",
+            "    description is thin (<40 chars)",
+            "    body is short (<200 chars)",
+            "    trigger: " + NO_WHEN,
+            "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
+
+    def test_strict_paints_trigger_notes_in_the_warn_role(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        from boost_cli.core import output
+        monkeypatch.setenv("BOOST_COLOR", "always")
+        _skills(tmp_path)
+        lines = boost("lint", str(tmp_path / "long-notes"), "--triggers",
+                      "--strict", expect=1).out.splitlines()
+        note = "trigger: " + LONG_TRIGGERS[0]["note"]
+        assert "    " + output.role(note, "warn") in lines
+        assert "    " + output.role("body is short (<200 chars)",
+                                    "muted") in lines
+        # Without --strict nothing fails on them: muted, as before.
+        lines = boost("lint", str(tmp_path / "long-notes"),
+                      "--triggers").out.splitlines()
+        assert "    " + output.role(LONG_TRIGGERS[0]["note"],
+                                    "muted") in lines
+
     def test_strict_passes_a_skill_without_notes(self, boost, sandbox,
                                                  tmp_path):
         d = tmp_path / "pdf-forms"
