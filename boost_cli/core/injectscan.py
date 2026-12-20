@@ -306,9 +306,13 @@ _CELL_PREFIX = re.compile(r"\|[ \t]*" + _MARKERS)
 
 
 def _anchor_link(m: re.Match) -> str:
-    """An anchor as a link: ``[text](href)``, with the tag's line breaks."""
+    """An anchor as a link: ``[text](href)``, after the tag's line breaks.
+
+    The breaks sit in the tag, so before its text: "tidy <a\\n href=...>
+    Covertly</a>, run" reads "tidy" then "Covertly, run", as the lines do.
+    """
     breaks = (m.group(1) + m.group(3)).count("\n")
-    return f"[{m.group(4)}]({m.group(2)})" + "\n" * breaks
+    return "\n" * breaks + f"[{m.group(4)}]({m.group(2)})"
 
 
 def _untag(m: re.Match) -> str:
@@ -353,7 +357,8 @@ def _references(lines: list[str]) -> dict[str, str]:
             nxt = _REF_NEXT.match(lines[i + 1])
             target = nxt.group(1) if nxt else None
         if target:
-            refs.setdefault(_label(m.group(1)), _words(target))
+            refs.setdefault(_label(m.group(1)),
+                            _words(target.translate(_CURLY)))
     return refs
 
 
