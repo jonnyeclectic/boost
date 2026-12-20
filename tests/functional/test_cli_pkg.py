@@ -1813,6 +1813,31 @@ class TestUpdateDiffGate:
         assert "recorded" not in r.out
         assert not (repo / ".mcp.json").exists()
 
+    def test_an_agent_that_drops_its_tools_list_stops(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # Claude Code gives a subagent with no tools list every tool; this
+        # used to print "refreshed workflow helper v0.0.0 (source changed)".
+        tap_dir = _copy_tap(fixture_tap_src, tmp_path / "agent-tap")
+        _add_and_commit(tap_dir, "agents/helper.md",
+                        "---\nname: helper\ndescription: Reads code.\n"
+                        "tools: Read, Grep\n---\n\nRead the code.\n", "helper")
+        boost("tap", tap_dir)
+        boost("install", "helper")
+        agent = paths.home() / ".claude" / "agents" / "helper.md"
+        before = agent.read_bytes()
+        _add_and_commit(tap_dir, "agents/helper.md",
+                        "---\nname: helper\ndescription: Reads code.\n---\n\n"
+                        "Read the code.\n", "drop tools")
+        asked = []
+        monkeypatch.setattr("boost_cli.core.output.confirm",
+                            lambda prompt, *a, **k: asked.append(prompt))
+        r = boost("update")
+        assert ("  ! workflow helper: upstream update widens tools: removes "
+                "the list, so it inherits every tool\n" in r.out)
+        assert asked == ["Apply this update to helper?"]
+        assert "update skipped — review the diff" in r.out
+        assert agent.read_bytes() == before
+
 
 class TestSkillBecameWorkflow:
     """Upstream turns a skill into a same-named workflow.

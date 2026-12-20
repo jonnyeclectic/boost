@@ -332,11 +332,17 @@ def _tool_entries(value) -> list[str]:
     return list(dict.fromkeys(e for e in (*entries, cur) if e))
 
 
-def _tools_reason(key: str, absent_is_all: bool, old: dict,
-                  new: dict) -> str | None:
-    """``widens KEY: …`` naming the entries the update adds."""
+def _tools_reason(key: str, absent_is_all: bool, old: dict, new: dict,
+                  agent: bool = False) -> str | None:
+    """``widens KEY: …`` naming the entries the update adds.
+
+    An agent whose list the update removes inherits every tool, which widens
+    it however short the list was.
+    """
     if absent_is_all and key not in old:
         return None
+    if absent_is_all and agent and key not in new:
+        return "widens %s: removes the list, so it inherits every tool" % key
     had = set(_tool_entries(old.get(key)))
     gained = [t for t in _tool_entries(new.get(key)) if t not in had]
     return "widens %s: %s" % (key, _named(gained)) if gained else None
@@ -393,7 +399,8 @@ def _is_true(value) -> bool:
 
 def _surface_reasons(old_text: str | None, new_text: str | None,
                      old_sidecar: str | None = None,
-                     new_sidecar: str | None = None) -> list[str]:
+                     new_sidecar: str | None = None,
+                     agent: bool = False) -> list[str]:
     """What the update newly lets this skill, rule or workflow do.
 
     One reason per escalation, naming what arrived: hooks added or changed, a
@@ -413,6 +420,10 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     Before any of that: a changed frontmatter that Claude Code would read
     differently from boost (:func:`_unread_reason`) is a reason of its own,
     because what it grants is exactly what the others cannot see.
+
+    ``agent`` marks a rule's or workflow's own copy rather than a SKILL.md:
+    there a subagent's ``tools`` list restricts it, so removing the list
+    widens it. In a SKILL.md no host reads ``tools`` that way.
     """
     unread = _unread_reason(old_text, new_text)
     before, after = _front(old_text), _front(new_text)
@@ -429,7 +440,7 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
         _block_reason("shell", old_blocks, new_blocks,
                       _shown_value(new.get("shell"))),
         *_mcp_reasons(old, new, old_sidecar, new_sidecar),
-        *(_tools_reason(key, absent_is_all, old, new)
+        *(_tools_reason(key, absent_is_all, old, new, agent)
           for key, absent_is_all in _TOOL_KEYS),
         ("makes it model-invocable: %s is no longer true" % _NO_MODEL_KEY
          if _is_true(old.get(_NO_MODEL_KEY))
@@ -518,7 +529,8 @@ def _tree_surface(old: Mapping[str, str | TreeFile],
     A skill tree holds ``SKILL.md`` at its root, and that file and the
     ``.mcp.json`` beside it — the one install reads — are the skill's own; the
     sidecar is read even when only it changed. Any other map is a rule's or a
-    workflow's materialized copies, keyed by path, and every one is read.
+    workflow's materialized copies, keyed by path, and every one is read as
+    an agent's own file would be.
     """
     pairs: list[tuple[str, str | None]]
     if _SKILL_MD in old or _SKILL_MD in new:
@@ -530,7 +542,7 @@ def _tree_surface(old: Mapping[str, str | TreeFile],
         sidecars = ((_text(old.get(side)), _text(new.get(side))) if side
                     else (None, None))
         for r in _surface_reasons(_text(old.get(rel)), _text(new.get(rel)),
-                                  *sidecars):
+                                  *sidecars, agent=side is None):
             if r not in reasons:
                 reasons.append(r)
     return reasons

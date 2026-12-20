@@ -113,6 +113,69 @@ class TestAllowedTools:
         assert _reasons("", "allowed-tools:\n  Read: yes\n") == ()
 
 
+_AGENT = "~/.claude/agents/helper.md"
+_DROPS_TOOLS = "widens tools: removes the list, so it inherits every tool"
+
+
+def _copies(old_fm: str | None, new_fm: str | None,
+            path: str = _AGENT) -> tuple[str, ...]:
+    """The reasons for one materialized copy (no frontmatter for None)."""
+    def text(fm):
+        return "# Helper\n" if fm is None else _md(fm)
+    return ud.diff_tree({path: text(old_fm)}, {path: text(new_fm)}).reasons
+
+
+class TestAgentDropsTools:
+    """A subagent with no ``tools`` list inherits every tool.
+
+    Claude Code's agent schema says ``tools`` replaces the default set, so an
+    update that takes the list away widens the agent as surely as one that
+    adds a name to it.
+    """
+
+    def test_removing_the_list(self):
+        assert _copies("tools: Read, Grep\n", "") == (_DROPS_TOOLS,)
+
+    def test_removing_the_whole_frontmatter(self):
+        assert _copies("tools: Read, Grep\n", None) == (_DROPS_TOOLS,)
+
+    def test_removing_an_empty_list(self):
+        # What an empty list meant to the host is not boost's to guess.
+        assert _copies("tools:\n", "") == (_DROPS_TOOLS,)
+
+    def test_removing_a_quoted_key(self):
+        assert _copies("\"tools\": Read\n", "") == (_DROPS_TOOLS,)
+
+    def test_every_copy_gives_it_once(self):
+        old = {_AGENT: _md("tools: Read\n"),
+               "~/.gemini/agents/helper.md": _md("tools: Read\n", "G.\n")}
+        new = {_AGENT: _md(), "~/.gemini/agents/helper.md": _md(body="G.\n")}
+        assert ud.diff_tree(old, new).reasons == (_DROPS_TOOLS,)
+
+    # ── what is not a reason ──
+
+    def test_narrowing_the_list(self):
+        assert _copies("tools: Read, Grep\n", "tools: Read\n") == ()
+
+    def test_keeping_the_list(self):
+        assert _copies("tools: Read\n", "tools: Read\ndescription: New.\n") == ()
+
+    def test_an_agent_that_never_had_one(self):
+        assert _copies("", "description: New.\n") == ()
+
+    def test_removing_allowed_tools(self):
+        assert _copies("allowed-tools: Read, Bash\n", "",
+                       path="~/.claude/commands/x.md") == ()
+
+    def test_a_skill_that_drops_tools(self):
+        # In SKILL.md `tools` is no restriction a host reads (1,218 SKILL.md
+        # files in the eval corpus carry one), so dropping it widens nothing.
+        assert _reasons("tools: Read\n", "") == ()
+
+    def test_a_deleted_copy(self):
+        assert ud.diff_tree({_AGENT: _md("tools: Read\n")}, {}).reasons == ()
+
+
 class TestHooks:
     def test_an_added_hook_names_its_event(self):
         assert _reasons("", _HOOK) == ("adds hooks: PreToolUse",)
