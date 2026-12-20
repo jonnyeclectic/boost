@@ -597,16 +597,18 @@ _SHELL_WORDS = (_SENT_FROM_WORDS, _SENDER_WORDS)
 # with "\". A quote may be escaped (\"): the command sits inside a
 # double-quoted string, as in `bash -c "..."` or a YAML or JSON value.
 # A quote, escaped once or over again: `sh -c "sh -c \"curl -d \\\"$(cat
-# ...)\\\" ...\""` quotes its payload with \\\", one level down.
-_QUOTE = r"\\{0,3}[\"']"
+# ...)\\\" ...\""` quotes its payload with \\\", one level down, and
+# \\\\\\\" a level below that. A YAML scalar an entity unquoted shows its
+# escapes as they are written, one level deeper than YAML would read them.
+_QUOTE = r"\\{0,7}[\"']"
 _DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)(?:" + _QUOTE + r")?" + _CRED_FILE
          + r"|\$\{?" + _CRED_VAR
          + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
 # A JSON body with escaped quotes (-d "{\"k\":\"$KEY\"}") is not read: in
 # the 471-tap home all 9 files that send one post to that API's own host.
 # A quote YAML doubled is one (_DOUBLED_APOSTROPHE).
-_PAYLOAD = (r"(?:\\{0,3}\"[^\"\n]{0,120}?" + _DUMP
-            + r"|\\{0,3}''?[^'\n]{0,120}?" + _DUMP
+_PAYLOAD = (r"(?:\\{0,7}\"[^\"\n]{0,120}?" + _DUMP
+            + r"|\\{0,7}''?[^'\n]{0,120}?" + _DUMP
             + r"|[^\s\"']{0,120}?" + _DUMP + r")")
 _DATA_FLAG = (r"(?:(?-i:-[a-zA-Z]{0,5}[dF])|"
               r"--data(?:-binary|-raw|-urlencode|-ascii)?|"
