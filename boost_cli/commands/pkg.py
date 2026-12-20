@@ -2941,6 +2941,7 @@ def cmd_update(argv: list[str]) -> int:
     # The taps of a host given up on are that host's one line instead: a dead
     # network is not 185 dead upstreams, and `untap` is no advice for it.
     unreached = {t for stop in stopped for t in (*stop.failed, *stop.skipped)}
+    nothing_answered = any(not stop.answered for stop in stopped)
     dead = {t: e for t, e in failures.items() if t not in unreached}
     for tname, err in dead.items():
         out.warn("%s: %s" % (tname, err))
@@ -2989,9 +2990,10 @@ def cmd_update(argv: list[str]) -> int:
         # nothing was refreshed at all. This early return predates that rule
         # and kept answering 0 with every tap dead — and a cron'd
         # `boost update --taps-only` exists precisely to notice that morning.
-        # A host given up on is non-zero too: a pinned tap's "skipped" sits
-        # in `results`, so a run that reached nothing would otherwise be 0.
-        return 1 if refused or stopped or (failures and not results) else 0
+        # A run that reached no remote is non-zero too: a pinned tap's
+        # "skipped" sits in `results`, so it would otherwise be 0.
+        return 1 if refused or nothing_answered or (
+            failures and not results) else 0
 
     # Before any comparison: a row with no `tap_url` is one
     # `registry.source_changed` cannot protect.
@@ -3064,8 +3066,8 @@ def cmd_update(argv: list[str]) -> int:
     # A tap refused by provenance policy is the exception: that is a security
     # answer, not a flaky upstream, and a cron'd update must not read it as 0.
     # So is a `--prune` removal that failed: the item it said goes is still
-    # installed. And a host given up on as unreachable, as with --taps-only.
-    return 1 if (refused or stopped or (failures and not results)
+    # installed. And a run that reached no remote, as with --taps-only.
+    return 1 if (refused or nothing_answered or (failures and not results)
                  or prune_failed) else 0
 
 

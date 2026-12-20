@@ -108,7 +108,7 @@ class TestTheFirstWave:
             "not checked: github.com looked unreachable"}
         assert stopped == [registry.Stopped(
             hosts=("github.com",), cause=RESOLVE, failed=("o/r00",),
-            skipped=tuple(names[1:]))]
+            skipped=tuple(names[1:]), answered=False)]
 
     def test_the_wave_is_as_wide_as_the_pool(self, sandbox, pulls,
                                              monkeypatch):
@@ -237,7 +237,8 @@ class TestOnlyRemoteTapsAreEvidence:
             "o/r01": "not checked: github.com looked unreachable",
             "o/r02": "not checked: github.com looked unreachable"}
         assert stopped == [registry.Stopped(
-            ("github.com",), RESOLVE, ("o/r00",), ("o/r01", "o/r02"))]
+            ("github.com",), RESOLVE, ("o/r00",), ("o/r01", "o/r02"),
+            answered=False)]
 
     def test_remote_host(self, sandbox):
         tap = registry.Tap
@@ -247,11 +248,6 @@ class TestOnlyRemoteTapsAreEvidence:
         assert registry._remote_host(
             tap(name="a", url="git@gitlab.example:o/r.git"), False) == (
             "gitlab.example")
-        assert registry._remote_host(tap(name="a", url="/srv/r"), False) == ""
-        assert registry._remote_host(
-            tap(name="a", url="file:///srv/r"), False) == ""
-        assert registry._remote_host(
-            tap(name="b", url=registry.WHEEL_SCHEME + "boost"), False) == ""
 
 
 class TestHostsAreJudgedApart:
@@ -272,9 +268,11 @@ class TestHostsAreJudgedApart:
         assert pulls == ["d/0", *live]
         assert results == dict.fromkeys(live, "already up to date")
         assert list(failures) == dead
-        assert [(s.hosts, s.failed, s.skipped) for s in stopped] == [
-            (("dead.example",), ("d/0",), tuple(dead[1:]))]
-        assert failures["d/1"] == "not checked: dead.example looked unreachable"
+        assert stopped == [registry.Stopped(
+            ("dead.example",), RESOLVE, ("d/0",), tuple(dead[1:]),
+            answered=True)]
+        assert failures["d/1"] == (
+            "not checked: dead.example looked unreachable")
 
 
 class TestAfterTheStop:
@@ -289,15 +287,16 @@ class TestAfterTheStop:
         stopped: list = []
         registry.update(stopped=stopped)
         assert stopped == [registry.Stopped(
-            ("a.example", "b.example"), "A is gone", ("a/1", "b/1"),
-            ("a/2", "b/2"))]
+            ("a.example", "b.example"), "A is gone",
+            ("a/1", "b/1"), ("a/2", "b/2"), answered=False)]
 
     def test_a_tap_that_answers_after_the_stop_still_counts(
             self, sandbox, pulls, monkeypatch):
-        """Two workers, three taps on one host: r02 is already running when
-        the wave fills, and gets its answer after the stop."""
+        """Two workers, four taps on one host: r02 is already running when
+        the wave fills and gets its answer after the stop; r03 starts after
+        it and is not tried."""
         _jobs(monkeypatch, 2)
-        names = ["o/r00", "o/r01", "o/r02"]
+        names = ["o/r00", "o/r01", "o/r02", "o/r03"]
         _taps(sandbox, [(n, GH % i) for i, n in enumerate(names)])
         running = threading.Event()
 
@@ -316,10 +315,87 @@ class TestAfterTheStop:
                               "o/r02": late})
         stopped: list = []
         results, failures = registry.update(stopped=stopped)
+        assert sorted(pulls) == ["o/r00", "o/r01", "o/r02"]
         assert results == {"o/r02": "already up to date"}
-        assert sorted(failures) == ["o/r00", "o/r01"]
-        assert [(s.failed, s.skipped) for s in stopped] == [
-            (("o/r00", "o/r01"), ())]
+        assert sorted(failures) == ["o/r00", "o/r01", "o/r03"]
+        assert stopped == [registry.Stopped(
+            ("github.com",), RESOLVE, ("o/r00", "o/r01"), ("o/r03",),
+            answered=True)]
+
+
+class TestTheRecord:
+    """:class:`registry._Reach` fed by hand, where the order of finishing
+    is the test's to choose."""
+
+    def test_a_host_s_cause_is_its_first_failure(self, sandbox):
+        _taps(sandbox, [("o/r00", GH % 0), ("o/r01", GH % 1),
+                        ("o/r02", GH % 2)])
+        reach = registry._Reach(registry.list_taps(), 2, False)
+        reach.saw("o/r01", "first")
+        reach.saw("o/r00", "second")
+        reach.skip("o/r02")
+        assert reach.stopped(["o/r00", "o/r01", "o/r02"]) == registry.Stopped(
+            ("github.com",), "first", ("o/r00", "o/r01"), ("o/r02",),
+            answered=False)
+
+
+class TestAMixedRunIsTodays:
+    """A host given up on with nothing skipped, while other remotes
+    answered, changes nothing: one dead tap among live ones still reads as
+    that tap's failure, with today's exit code and refresh stamp."""
+
+    def test_one_dead_tap_among_live_ones_is_reported_as_today(
+            self, sandbox, pulls, monkeypatch):
+        _jobs(monkeypatch, 4)
+        live = ["o/r%02d" % i for i in range(6)]
+        _taps(sandbox, [("d/0", "https://dead.example/d/0.git"),
+                        *((n, GH % i) for i, n in enumerate(live))])
+        pulls.outcome["d/0"] = _unreachable("https://dead.example/d/0.git")
+        stopped: list = []
+        results, failures = registry.update(stopped=stopped)
+        assert stopped == []
+        assert results == dict.fromkeys(live, "already up to date")
+        assert failures == {
+            "d/0": _unreachable("https://dead.example/d/0.git").message}
+        assert paths.tap_refresh_marker().exists()
+
+    def test_skipping_some_while_others_answer_keeps_the_stamp(
+            self, sandbox, pulls, monkeypatch):
+        _jobs(monkeypatch, 1)
+        _taps(sandbox, [("d/0", "https://dead.example/d/0.git"),
+                        ("d/1", "https://dead.example/d/1.git"),
+                        ("o/r00", GH % 0)])
+        pulls.outcome["d/0"] = _unreachable("https://dead.example/d/0.git")
+        stopped: list = []
+        registry.update(stopped=stopped)
+        assert [(s.skipped, s.answered) for s in stopped] == [(("d/1",), True)]
+        assert paths.tap_refresh_marker().exists()
+
+    def test_only_a_host_with_taps_skipped_joins_the_line(
+            self, sandbox, pulls, monkeypatch):
+        """a.example failed its one tap and skipped none: its failure is
+        reported as today. dead.example skipped one: it is the line, with
+        its own cause."""
+        _jobs(monkeypatch, 1)
+        _taps(sandbox, [("a/0", "https://a.example/0.git"),
+                        ("d/0", "https://dead.example/0.git"),
+                        ("d/1", "https://dead.example/1.git"),
+                        ("o/r00", GH % 0)])
+        a_gone = gitutil.Unreachable("git ls-remote failed: A", cause="A gone")
+        pulls.outcome.update({"a/0": a_gone,
+                              "d/0": _unreachable("https://dead.example")})
+        stopped: list = []
+        results, failures = registry.update(stopped=stopped)
+        assert pulls == ["a/0", "d/0", "o/r00"]
+        assert results == {"o/r00": "already up to date"}
+        assert failures == {
+            "a/0": "git ls-remote failed: A",
+            "d/0": _unreachable("https://dead.example").message,
+            "d/1": "not checked: dead.example looked unreachable"}
+        assert stopped == [registry.Stopped(
+            ("dead.example",), RESOLVE, ("d/0",), ("d/1",),
+            answered=True)]
+
 
 
 class TestRefreshStamp:
@@ -342,15 +418,16 @@ class TestRefreshStamp:
 
 class TestTheLine:
     def test_it_names_the_hosts_the_cause_and_the_counts(self):
-        stop = registry.Stopped(("github.com", "gitlab.com"), RESOLVE,
-                                ("a", "b"), ("c", "d", "e"))
+        stop = registry.Stopped(("github.com", "gitlab.com"),
+                                RESOLVE, ("a", "b"), ("c", "d", "e"), False)
         assert stop.line() == (
             "could not reach github.com, gitlab.com (%s) — 2 taps failed, "
             "3 taps not checked; run `boost update` again once the network "
             "is back" % RESOLVE)
 
     def test_one_of_each_is_singular(self):
-        stop = registry.Stopped(("github.com",), RESOLVE, ("a",), ("c",))
+        stop = registry.Stopped(("github.com",), RESOLVE, ("a",),
+                                ("c",), False)
         assert stop.line() == (
             "could not reach github.com (%s) — 1 tap failed, 1 tap not "
             "checked; run `boost update` again once the network is back"

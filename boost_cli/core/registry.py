@@ -1802,13 +1802,17 @@ class Stopped(NamedTuple):
     """The taps :func:`update` gave up on, because their host looked down.
 
     ``hosts`` were given up on; ``cause`` is git's own words for the first
-    failure; ``failed`` are the taps whose failures decided it, each still in
-    ``failures`` under its own message; ``skipped`` were never checked.
+    host's first failure; ``failed`` are the taps whose failures decided it,
+    each still in ``failures`` under its own message; ``skipped`` were never
+    checked. ``answered`` is whether any remote answered this run: False is
+    a run that reached nothing, which fails `boost update` and does not count
+    as a refresh.
     """
     hosts: tuple[str, ...]
     cause: str
     failed: tuple[str, ...]
     skipped: tuple[str, ...]
+    answered: bool
 
     def line(self) -> str:
         """The one line `boost update` prints in place of a failure per tap."""
@@ -1837,6 +1841,12 @@ class _Reach:
     Per host, not per run: a refused connection fails in 0 ms where a
     healthy probe takes 0.4 s, so a dead self-hosted remote could fill the
     first completions on its own while github.com was still answering.
+
+    A host given up on is reported (:meth:`stopped`) when some of its taps
+    were never tried, or when no remote answered at all. One that failed all
+    its taps and skipped none, while other remotes answered -- a single tap
+    on a dead domain, say -- reads exactly as it did before: each tap's own
+    failure, today's exit code, today's refresh stamp.
     """
 
     def __init__(self, taps: list[Tap], jobs: int, force: bool):
@@ -1850,7 +1860,10 @@ class _Reach:
         self.down: list[str] = []
         self.failed: set[str] = set()
         self.skipped: set[str] = set()
-        self.cause = ""
+        #: Each down host's first failure, in git's words.
+        self.cause: dict[str, str] = {}
+        #: Whether any remote answered: a tap with a host and no ``cause``.
+        self.answered = False
 
     def switch(self, name: str) -> gitutil.KillSwitch:
         """The switch tap ``name``'s git calls run under."""
@@ -1867,6 +1880,8 @@ class _Reach:
         reached, "" for any other outcome."""
         host = self._host[name]
         with self._lock:
+            if host and not cause:
+                self.answered = True
             if host in self.down:
                 if cause:
                     self.failed.add(name)
@@ -1883,7 +1898,7 @@ class _Reach:
                 return
             self.down.append(host)
             self.failed.update(n for n, _ in self._wave[host])
-            self.cause = self.cause or self._wave[host][0][1]
+            self.cause[host] = self._wave[host][0][1]
         self._switch[host].throw()
 
     def throw_all(self) -> None:
@@ -1892,12 +1907,19 @@ class _Reach:
             switch.throw()
 
     def stopped(self, order: list[str]) -> Stopped | None:
-        """What was given up on, in ``order``; None if nothing was."""
-        if not self.down:
+        """What was given up on and is worth one line, in ``order``; None if
+        nothing was."""
+        unseen = {self._host[n] for n in self.skipped}
+        hosts = [h for h in self.down if h in unseen or not self.answered]
+        if not hosts:
             return None
-        return Stopped(tuple(self.down), self.cause,
-                       tuple(n for n in order if n in self.failed),
-                       tuple(n for n in order if n in self.skipped))
+        return Stopped(
+            tuple(hosts), self.cause[hosts[0]],
+            tuple(n for n in order
+                  if n in self.failed and self._host[n] in hosts),
+            # A skipped tap's host is in ``unseen``, so always in ``hosts``.
+            tuple(n for n in order if n in self.skipped),
+            self.answered)
 
 
 def update(name: str | None = None, force: bool = False,
@@ -1935,7 +1957,7 @@ def update(name: str | None = None, force: bool = False,
     hours at 300 s — and then printed a failure apiece. Its remaining taps
     land in ``failures`` as :data:`NOT_CHECKED`, and a :class:`Stopped`
     saying what was given up on is appended to ``stopped`` when one is
-    passed; a run that stops does not count as a refresh.
+    passed; a run that reached no remote does not count as a refresh.
 
     **Ctrl-C returns at once.** It lands in the main thread, which kills
     every network git still running in the pool and cancels the queue
@@ -2096,9 +2118,9 @@ def update(name: str | None = None, force: bool = False,
                     row.pop("pin", None)
         config.mutate(drop_pins)
 
-    if results and stop is None:
+    if results and (stop is None or stop.answered):
         # Stamped on any successful sweep, including one where every tap was
         # already current: "refreshed" is about having asked, not about having
-        # found something. A sweep that stopped asking did not ask.
+        # found something. A sweep that reached no remote did not ask.
         mark_refreshed()
     return results, failures

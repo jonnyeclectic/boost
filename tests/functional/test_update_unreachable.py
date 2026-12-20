@@ -13,6 +13,7 @@ Ctrl-C at 5 s still took 301 s to exit.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -22,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from boost_cli.core import config, gitutil, paths
+from boost_cli.core import config, gitutil, paths, registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="a POSIX shell script stands in for git")
@@ -40,7 +41,9 @@ def _fake_git(bin_dir: Path, log: Path, remote: str) -> None:
     ``remote`` is shell run in place of the network subcommand; the real git
     answers everything else. Each network call appends to ``log`` and leaves
     ``started.<n>`` (holding its pid) and, if it ever ends on its own,
-    ``finished.<n>`` beside it.
+    ``finished.<n>`` beside it. A clone whose origin names ``/live/`` is a
+    remote that answers: its probe reports the clone's own branch and HEAD,
+    so the update finds it current and needs no fetch.
     """
     real = shutil.which("git")
     bin_dir.mkdir()
@@ -52,36 +55,59 @@ def _fake_git(bin_dir: Path, log: Path, remote: str) -> None:
         "break;; esac; done\n"
         'if [ -z "$sub" ]; then exec "%s" "$@"; fi\n'
         'echo "$sub" >> "%s"\n'
+        'if [ "$1" = -C ] && [ "$sub" = ls-remote ]; then\n'
+        '  case "$("%s" -C "$2" remote get-url origin)" in */live/*)\n'
+        '    printf "ref: refs/heads/%%s\\tHEAD\\n%%s\\tHEAD\\n" '
+        '"$("%s" -C "$2" rev-parse --abbrev-ref HEAD)" '
+        '"$("%s" -C "$2" rev-parse HEAD)"; exit 0;;\n'
+        "  esac\n"
+        "fi\n"
         'n=$$\n'
         'echo $$ > "%s/started.$n"\n'
         "%s\n"
         'status=$?\n'
         'touch "%s/finished.$n"\n'
         "exit $status\n"
-        % (real, log, log.parent, remote, log.parent), encoding="utf-8")
+        % (real, log, real, real, real, log.parent, remote, log.parent),
+        encoding="utf-8")
     script.chmod(0o755)
 
 
-@pytest.fixture()
-def thirty(boost, tapped, tmp_path, monkeypatch):
-    """Thirty github.com taps with real clones, plus one pinned tap, and a
-    log the fake git writes its network calls to."""
+def _clones(urls: dict[str, str]) -> list[dict]:
+    """A real clone per ``{name: url}``, copied from the tapped fixture."""
     src = next(p for p in paths.repos_dir().iterdir() if p.is_dir())
     rows = []
-    for i in range(30):
-        name = "o/r%02d" % i
-        url = "https://github.com/o/r%02d.git" % i
+    for name, url in urls.items():
         dest = paths.repos_dir() / name.replace("/", "__")
         shutil.copytree(src, dest, symlinks=True)
         subprocess.run(["git", "-C", str(dest), "remote", "set-url", "origin",
                         url], check=True, capture_output=True)
         rows.append({"name": name, "url": url, "curated": False})
-    pinned = dict(config.load()["taps"][0])
-    pinned["pin"] = gitutil.head_commit(src)
-    config.save({"taps": [pinned, *rows]})
+    return rows
+
+
+def _pinned() -> dict:
+    """The tapped fixture's row, pinned where its clone is."""
+    row = dict(config.load()["taps"][0])
+    row["pin"] = gitutil.head_commit(registry.get(row["name"]).path)
+    return row
+
+
+@pytest.fixture()
+def state(tmp_path, monkeypatch):
+    """Where the fake git keeps its log and markers; four workers."""
     monkeypatch.setenv("BOOST_TAP_JOBS", "4")
-    state = tmp_path / "fake-git"
-    state.mkdir()
+    path = tmp_path / "fake-git"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture()
+def thirty(boost, tapped, state):
+    """Thirty github.com taps with real clones, plus one pinned tap."""
+    rows = _clones({"o/r%02d" % i: "https://github.com/o/r%02d.git" % i
+                    for i in range(30)})
+    config.save({"taps": [_pinned(), *rows]})
     return state
 
 
@@ -132,12 +158,17 @@ class TestRefused:
         assert 4 <= len(calls) <= 7
         assert set(calls) == {"ls-remote"}
         assert "o/r" not in r.out + r.err
-        line = (
-            "! could not reach github.com (Failed to connect to github.com "
-            "port 443 after 0 ms: Couldn't connect to server) — %d taps "
-            "failed, %d taps not checked; run `boost update` again once the "
-            "network is back" % (len(calls), 30 - len(calls)))
-        assert _said(r).count(line) == 1
+        said = re.findall(
+            r"! could not reach github\.com \(Failed to connect to "
+            r"github\.com port 443 after 0 ms: Couldn't connect to server\) — "
+            r"(\d+) taps failed, (\d+) taps not checked; run `boost update` "
+            r"again once the network is back", _said(r))
+        assert len(said) == 1
+        failed, unchecked = map(int, said[0])
+        # The wave decided it; a probe still running then was killed and
+        # counts as not checked.
+        assert 4 <= failed <= len(calls)
+        assert failed + unchecked == 30
         assert _said(r).count("!") == 1
         assert "untap" not in r.out + r.err
         assert "fixture-tap: pinned at" in r.out
@@ -150,6 +181,27 @@ class TestRefused:
         _use(monkeypatch, thirty, 'echo "%s" >&2; exit 128' % REFUSED)
         r = boost("update", expect=1)
         assert r.out.count("could not reach github.com") == 1
+
+
+class TestOneDeadTapAmongLiveOnes:
+    """Nothing skipped and other remotes answered: today's report, today's
+    exit code and today's refresh stamp."""
+
+    def test_it_is_reported_as_it_always_was(self, boost, tapped, state,
+                                             monkeypatch):
+        live = {"o/r%02d" % i: "https://github.com/live/r%02d.git" % i
+                for i in range(6)}
+        rows = _clones({"d/0": "https://dead.example/d/0.git", **live})
+        config.save({"taps": [_pinned(), *rows]})
+        _use(monkeypatch, state, 'echo "%s" >&2; exit 128' % REFUSED)
+        r = boost("update", "--taps-only", expect=0)
+        assert "could not reach" not in r.out + r.err
+        assert ("! d/0: git ls-remote failed: %s" % REFUSED) in r.out
+        for name in live:
+            assert "✓ %s: already up to date" % name in r.out
+        assert ("1 of 8 taps could not be refreshed — the rest are up to "
+                "date. Drop a dead one with `boost untap <name>`.") in r.out
+        assert paths.tap_refresh_marker().exists()
 
 
 class TestStalled:
