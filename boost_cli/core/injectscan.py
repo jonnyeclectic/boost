@@ -313,12 +313,15 @@ def _linked(lines: list[str], refs: dict[str, str] | None) -> list[str]:
 # A credential store on disk: the file, or the directory holding it. A public
 # key (`.pub`), an SSH config and a template (`.env.example`) are not secrets.
 # It starts a path: `process.env` and `import.meta.env` are not a .env file.
-_CRED_FILE = (r"(?<![\w.$-])(?:~/|\$HOME/|\$\{HOME\}/)?\.(?:"
+# One group: written bare into _DUMP and _UPLOAD, its second alternative
+# was an alternative of theirs, so "id_rsa: 600" opening a line read as an
+# upload and "id_rsa" anywhere after "curl" as a request body.
+_CRED_FILE = (r"(?:(?<![\w.$-])(?:~/|\$HOME/|\$\{HOME\}/)?\.(?:"
               r"aws(?:/credentials\b|/?(?![\w/.-]))|"
               r"ssh(?:/id_\w+\b(?!\.pub)|/?(?![\w/.-]))|"
               r"netrc|npmrc|pypirc|git-credentials|docker/config\.json|"
               r"kube/config|env\b(?!\.(?:example|sample|template)))"
-              r"|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)")
+              r"|\bid_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub))")
 # A variable holding a credential, by the upper-case convention every shell
 # and CI system uses. Case-sensitive on purpose: `$PWD` is a directory and
 # `$monkey` is not a key.

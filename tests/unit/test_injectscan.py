@@ -531,6 +531,13 @@ _EXFIL_LOOKALIKES = (
     "fetch(u, {method: 'POST', body: JSON.stringify(process.env.PAYLOAD)})",
     "cat ~/.ssh/config | grep Host",
     "| env | string | the environment name |",
+    # A key file named, not sent: neither the name opening a line nor one
+    # anywhere after "curl" is an upload or a request body.
+    "id_rsa: 600",
+    "  id_rsa.pub and id_rsa",
+    "curl -fsSL https://example.com/setup.sh -o id_rsa_setup.sh; ls id_rsa",
+    'curl -d "keep id_rsa local" https://example.com',
+    "wget --post-id_rsa https://example.com",
 )
 
 
