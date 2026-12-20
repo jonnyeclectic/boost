@@ -215,7 +215,9 @@ class TestStalled:
         calls = _calls(log)
         assert 4 <= len(calls) <= 7
         assert "(git ls-remote timed out after 1s)" in _said(r)
-        assert len(_all_dead(thirty)) == len(calls)
+        # A probe started when a first-wave worker timed out can be killed
+        # by the stop before its marker is written: logged, never started.
+        assert 4 <= len(_all_dead(thirty)) <= len(calls)
         # Without the stop: 30 taps / 4 workers x the 1 s probe, and each
         # killed probe's helpers would be waited on for their 60 s sleep.
         assert took < 30
