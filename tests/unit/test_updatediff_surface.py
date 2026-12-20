@@ -414,6 +414,248 @@ class TestQuotedKeys:
         assert _reasons("", "\"mcp\": evil\n") == ("adds MCP server: evil",)
 
 
+class TestEscapedKeys:
+    """A double-quoted key is decoded the way YAML decodes it.
+
+    Claude Code reads ``"allowed\\x2dtools"`` as ``allowed-tools``; reading it
+    as the text between the quotes let the grant through unnamed.
+    """
+
+    def test_an_escaped_allowed_tools(self):
+        assert _reasons("", "\"allowed\\x2dtools\": Bash(*), WebFetch\n") == (
+            "widens allowed-tools: Bash(*), WebFetch",)
+
+    def test_an_escaped_shell(self):
+        assert _reasons("", "\"she\\x6cl\": powershell\n") == (
+            "adds shell: powershell",)
+
+    def test_an_escaped_hooks_block(self):
+        assert _reasons("", _HOOK.replace("hooks:", "\"hoo\\x6bs\":", 1)) == (
+            "adds hooks: PreToolUse",)
+
+    def test_an_escaped_mcp(self):
+        assert _reasons("", "\"mc\\x70\": evil\n") == ("adds MCP server: evil",)
+
+    def test_a_unicode_escape(self):
+        assert _reasons("", "\"\\u0073hell\": bash\n") == ("adds shell: bash",)
+
+    def test_a_quoted_key_inside_requires(self):
+        assert _reasons("", "requires:\n  \"mc\\x70\": [evil]\n") == (
+            "adds MCP server: evil",)
+
+    def test_a_single_quoted_key_inside_requires(self):
+        assert _reasons("", "requires:\n  'mcp': [evil]\n") == (
+            "adds MCP server: evil",)
+
+    def test_a_doubled_single_quote_is_one_quote(self):
+        assert ud._key("'it''s'") == "it's"
+
+    def test_a_single_quoted_backslash_is_not_an_escape(self):
+        assert ud._key("'a\\x2db'") == "a\\x2db"
+
+    def test_padding_around_the_quotes_is_dropped(self):
+        assert ud._key("  \"tools\"  ") == "tools"
+
+    def test_padding_inside_the_quotes_is_kept(self):
+        assert ud._key("\" tools\"") == " tools"
+
+    def test_mismatched_quotes_are_still_stripped(self):
+        assert ud._key("\"Xs'") == "Xs"
+
+    def test_a_lone_quote_is_stripped(self):
+        assert ud._key("\"") == ""
+
+    def test_a_bare_key_is_itself(self):
+        assert ud._key("tools") == "tools"
+
+
+_UNREAD = "changes frontmatter boost cannot fully read: "
+_ENDS_ELSEWHERE = _UNREAD + "Claude Code ends it at a different line"
+
+
+def _file(fm: str, body: str = "Body.\n", close: str = "---") -> str:
+    """A file whose frontmatter is ``fm`` exactly, closed by ``close``."""
+    return "---\n%s%s\n\n%s" % (fm, close, body)
+
+
+def _unread(old: str | None, new: str | None) -> tuple[str, ...]:
+    return ud.diff_tree({} if old is None else {"SKILL.md": old},
+                        {} if new is None else {"SKILL.md": new}).reasons
+
+
+class TestUnreadableFrontmatter:
+    """Frontmatter Claude Code reads differently from boost is one reason.
+
+    Claude Code cuts the block with its own fence rule (it ends at the first
+    ``---``) and reads it with a full YAML parser; boost ends it on a ``---``
+    or ``...`` line and reads a subset. When the update changes a frontmatter
+    the two would read differently, the gate cannot say what it grants, so it
+    stops and says so.
+    """
+
+    def test_an_indented_dots_line_hides_the_rest_from_boost(self):
+        new = _file("name: demo\n  ...\nallowed-tools: Bash(*), WebFetch\n"
+                    + _HOOK)
+        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+
+    def test_a_dots_line_at_the_margin_too(self):
+        new = _file("name: demo\n...\nshell: powershell\n")
+        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+
+    def test_a_fence_boost_does_not_close_on(self):
+        # `----` is no fence to boost, so it reads no frontmatter at all;
+        # Claude Code's fence ends at the `---` inside it.
+        new = _file("name: demo\n" + _HOOK, close="----")
+        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+
+    def test_a_fence_with_a_comment(self):
+        new = _file("name: demo\nshell: bash\n", close="--- # end")
+        assert _unread(_file("name: demo\n"), new) == (_ENDS_ELSEWHERE,)
+
+    def test_an_explicit_key(self):
+        new = _file("name: demo\n? hooks\n: {PreToolUse: [x]}\n")
+        assert _unread(_file("name: demo\n"), new) == (_UNREAD + "`? hooks`",)
+
+    def test_a_flow_mapping_root(self):
+        new = _file("{name: demo, shell: bash}\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`{name: demo, shell: bash}`",)
+
+    def test_a_merge_key(self):
+        new = _file("name: demo\n<<: {shell: bash}\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`<<: {shell: bash}`",)
+
+    def test_an_anchor_and_its_alias(self):
+        new = _file("name: demo\nx: &t Bash(*)\nallowed-tools: *t\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`x: &t Bash(*)`", "widens allowed-tools: *t")
+
+    def test_an_alias_alone(self):
+        new = _file("name: demo\nshell: *s\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`shell: *s`", "adds shell: *s")
+
+    def test_an_anchored_key(self):
+        new = _file("name: demo\n&a shell: bash\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`&a shell: bash`",)
+
+    def test_a_tagged_key(self):
+        new = _file("name: demo\n!!str shell: bash\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`!!str shell: bash`",)
+
+    def test_a_tagged_value(self):
+        new = _file("name: demo\nx: !!binary aGk=\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`x: !!binary aGk=`",)
+
+    def test_a_line_that_is_no_key(self):
+        new = _file("name: demo\nstray words\n")
+        assert _unread(_file("name: demo\n"), new) == (_UNREAD + "`stray words`",)
+
+    def test_the_first_unread_line_is_named(self):
+        new = _file("name: demo\n? a\n? b\n")
+        assert _unread(_file("name: demo\n"), new) == (_UNREAD + "`? a`",)
+
+    def test_a_long_line_is_shortened(self):
+        new = _file("name: demo\n? %s\n" % ("x" * 100))
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`? %s…`" % ("x" * 77),)
+
+    def test_a_line_of_exactly_the_limit_is_quoted_whole(self):
+        new = _file("name: demo\n? %s\n" % ("x" * 78))
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`? %s`" % ("x" * 78),)
+
+    def test_the_line_is_made_printable(self):
+        new = _file("name: demo\n? a\u001b[2Jb\n")
+        assert _unread(_file("name: demo\n"), new) == (_UNREAD + "`? a[2Jb`",)
+
+    def test_a_new_file_is_read_too(self):
+        assert _unread(None, _file("? hooks\n")) == (_UNREAD + "`? hooks`",)
+
+    def test_it_comes_before_the_other_surface_reasons(self):
+        new = _file("name: demo\nshell: bash\n? x\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`? x`", "adds shell: bash")
+
+    # ── what is not a reason ──
+
+    def test_an_unchanged_frontmatter_is_not_a_reason(self):
+        # A real file keeps a ` ...` line in its frontmatter; a prose edit
+        # below it must not ask.
+        fm = "name: demo\n ...\nrisk: low\n"
+        assert _unread(_file(fm), _file(fm, body="Other prose.\n")) == ()
+
+    def test_an_unchanged_explicit_key_is_not_a_reason(self):
+        fm = "name: demo\n? x\n"
+        assert _unread(_file(fm), _file(fm, body="Other prose.\n")) == ()
+
+    def test_a_readable_change_is_not_a_reason(self):
+        assert _unread(_file("name: demo\n"),
+                       _file("name: demo\ndescription: New.\n")) == ()
+
+    def test_the_old_side_alone_being_unread_is_not_a_reason(self):
+        assert _unread(_file("name: demo\n? x\n"),
+                       _file("name: demo\ndescription: New.\n")) == ()
+
+    def test_a_deleted_file_is_not_a_reason(self):
+        assert _unread(_file("name: demo\n"), None) == ()
+
+    def test_crlf_line_ends_read_the_same(self):
+        old = "---\r\nname: demo\r\n---\r\nBody.\r\n"
+        new = "---\r\nname: demo\r\ndescription: New.\r\n---\r\nBody.\r\n"
+        assert _unread(old, new) == ()
+
+    def test_a_byte_order_mark_reads_the_same(self):
+        assert _unread("\ufeff" + _file("name: demo\n"),
+                       "\ufeff" + _file("name: demo\ndescription: New.\n")
+                       ) == ()
+
+    def test_two_byte_order_marks_read_as_no_frontmatter_by_both(self):
+        # boost drops one mark, as Claude Code is taken to; the second hides
+        # the fence from both.
+        bom = "\ufeff\ufeff"
+        assert _unread(bom + _file("name: demo\n"),
+                       bom + _file("name: demo\n? x\n")) == ()
+
+    def test_comments_and_blank_lines_read_the_same(self):
+        new = _file("# a comment\nname: demo\n\n   \ndescription: New.\n")
+        assert _unread(_file("name: demo\n"), new) == ()
+
+    def test_an_opening_fence_with_blank_lines_after_it(self):
+        new = "---\n\n\nname: demo\ndescription: New.\n---\nBody.\n"
+        assert _unread(_file("name: demo\n"), new) == ()
+
+    def test_a_trailing_space_on_the_closing_fence(self):
+        assert _unread(_file("name: demo\n"),
+                       _file("name: demo\ndescription: New.\n",
+                             close="---  ")) == ()
+
+    def test_list_items_quoted_keys_and_deeper_lines_are_read(self):
+        new = _file("name: demo\ntags:\n- a\n-\n\"x\": 1\n'y': 2\n"
+                    "meta:\n  ? deep\n  k: &a v\n")
+        assert _unread(_file("name: demo\n"), new) == ()
+
+    def test_flow_and_block_values_are_read(self):
+        new = _file("name: demo\ntags: [a, b]\nmeta: {a: 1}\n"
+                    "description: |\n  text\nlong: >-\n  t\nq: \"s\"\n"
+                    "e:\nn: 3\nu: ünïcode\nünï: x\n")
+        assert _unread(_file("name: demo\n"), new) == ()
+
+    def test_an_indented_root_reads_the_same(self):
+        new = _file("  name: demo\n  description: New.\n")
+        assert _unread(_file("name: demo\n"), new) == ()
+
+    def test_no_frontmatter_on_either_side(self):
+        assert _unread("# Demo\n\nBody.\n", "# Demo\n\nNew.\n") == ()
+
+    def test_a_comment_only_frontmatter(self):
+        assert _unread(_file("name: demo\n"), _file("# only\n")) == ()
+
+
 class TestWhereItLooks:
     def test_only_the_root_skill_md_is_the_skills_own(self):
         old = {"SKILL.md": _md(), "agents/helper.md": _md()}

@@ -123,9 +123,28 @@ def _named(items: Iterable[str]) -> str:
         " and %d more" % more if more > 0 else "")
 
 
+#: A key between matching quotes, and what sits inside them.
+_QUOTED = re.compile(r"""(['"])(.*)\1""", re.DOTALL)
+
+
 def _key(raw: str) -> str:
-    """A frontmatter key as YAML reads it: ``"tools"`` is ``tools``."""
-    return raw.strip().strip("'\"")
+    """A frontmatter key as YAML reads it: ``"tools"`` is ``tools``.
+
+    A double-quoted key is decoded, escapes and all: YAML reads
+    ``"allowed\\x2dtools"`` as ``allowed-tools``, and so does Claude Code.
+    """
+    raw = raw.strip()
+    m = _QUOTED.fullmatch(raw)
+    if m:
+        return frontmatter._unquote(m.group(1), m.group(2))
+    return raw.strip("'\"")
+
+
+def _keys(meta: dict) -> dict:
+    """``meta`` with its keys, and those of each nested map, as YAML reads them."""
+    return {_key(k): ({_key(nk): nv for nk, nv in v.items()}
+                      if isinstance(v, dict) else v)
+            for k, v in meta.items()}
 
 
 def _front(text: str | None) -> tuple[list[str], dict] | None:
@@ -144,8 +163,89 @@ def _front(text: str | None) -> tuple[list[str], dict] | None:
         return None
     lines = [ln.rstrip() for ln in block.splitlines()
              if ln.strip() and not ln.lstrip().startswith("#")]
-    meta = frontmatter.parse_block(block)
-    return lines, {_key(k): v for k, v in meta.items()}
+    return lines, _keys(frontmatter.parse_block(block))
+
+
+# ── frontmatter boost cannot read the way the host does ──────────────────
+
+#: Claude Code's frontmatter fence, as its own bundle (2.1.337) writes it.
+#: The block ends at the first ``---`` anywhere, where boost's ends on a
+#: line that is ``---`` or ``...``; a line like `` ...`` therefore ends it
+#: for boost and not for Claude Code.
+_HOST_FENCE = re.compile(r"---\s*\n([\s\S]*?)---\s*\n?")
+
+#: A top-level line boost reads as YAML does: a plain or quoted key, then a
+#: value (if any). Group 1 is the value.
+_KEY_LINE = re.compile(
+    r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\w[^:]*?)\s*:(?:\s+(.*))?""")
+
+#: How a value opens when YAML reads it as an anchor, an alias or a tag.
+_NODE_PROPERTIES = ("&", "*", "!")
+
+#: Why the update changes frontmatter the gate cannot account for.
+_UNREAD = "changes frontmatter boost cannot fully read: %s"
+
+
+def _nonblank(block: str) -> list[str]:
+    """``block``'s lines that hold something, without trailing space."""
+    return [ln.rstrip() for ln in block.splitlines() if ln.strip()]
+
+
+def _views(text: str | None) -> tuple[list[str], list[str]]:
+    """The frontmatter as Claude Code cuts it, then as boost does."""
+    if text is None:
+        return [], []
+    m = _HOST_FENCE.match(text.removeprefix(frontmatter.BOM))
+    return (_nonblank(m.group(1)) if m else [],
+            _nonblank(frontmatter.split(text)[0]))
+
+
+def _read_as_yaml(head: str) -> bool:
+    """True if boost reads this top-level line the way YAML does."""
+    if head == "-" or head.startswith("- "):
+        return True
+    m = _KEY_LINE.fullmatch(head)
+    return m is not None and not (m.group(1) or "").startswith(
+        _NODE_PROPERTIES)
+
+
+def _first_unread(lines: list[str]) -> str | None:
+    """The first top-level line of ``lines`` boost does not read as YAML.
+
+    An allow-list, not a list of tricks: a plain or quoted key whose value
+    opens with no anchor, alias or tag, or a list item (comments are
+    skipped). Anything
+    else (an explicit ``? key``, a ``{`` root, ``<<:``, ``&a key:``,
+    ``!!str key:``) can hold a key boost never sees.
+    """
+    body = [ln for ln in lines if not ln.lstrip().startswith("#")]
+    top = min((_indent(ln) for ln in body), default=0)
+    return next((ln.strip() for ln in body
+                 if _indent(ln) == top and not _read_as_yaml(ln.strip())),
+                None)
+
+
+def _shown(text: str) -> str:
+    """``text`` made printable and cut to one short line."""
+    shown = plain(text)
+    if len(shown) > _SHOWN_MAX:
+        shown = shown[:_SHOWN_MAX - 1] + "…"
+    return shown
+
+
+def _unread_reason(old_text: str | None, new_text: str | None) -> str | None:
+    """Why the new frontmatter may grant what the other reasons cannot see.
+
+    Only when the update changes the frontmatter: a file that has always
+    held a line boost cannot model does not ask on every prose edit.
+    """
+    host, mine = after = _views(new_text)
+    if after == _views(old_text):
+        return None
+    if host != mine:
+        return _UNREAD % "Claude Code ends it at a different line"
+    line = _first_unread(host)
+    return _UNREAD % ("`%s`" % _shown(line)) if line is not None else None
 
 
 def _indent(line: str) -> int:
@@ -253,10 +353,8 @@ def _server(name: str, spec) -> str:
     """``name (`command args`)``, or the url, or the bare name."""
     shown = ""
     if isinstance(spec, dict):
-        shown = plain(mcpdecl.command_line(spec)
-                      or str(spec.get("url") or "").strip())
-    if len(shown) > _SHOWN_MAX:
-        shown = shown[:_SHOWN_MAX - 1] + "…"
+        shown = _shown(mcpdecl.command_line(spec)
+                       or str(spec.get("url") or "").strip())
     return "%s (`%s`)" % (name, shown) if shown else name
 
 
@@ -305,13 +403,19 @@ def _surface_reasons(old_text: str | None, new_text: str | None,
     any of them is never a reason. When either side has no frontmatter, or
     one that never closes, there is nothing to compare and no reason is
     given. Every name is upstream text, so each is made printable.
+
+    Before any of that: a changed frontmatter that Claude Code would read
+    differently from boost (:func:`_unread_reason`) is a reason of its own,
+    because what it grants is exactly what the others cannot see.
     """
+    unread = _unread_reason(old_text, new_text)
     before, after = _front(old_text), _front(new_text)
     if before is None or after is None:
-        return []
+        return [unread] if unread else []
     (old_lines, old), (new_lines, new) = before, after
     old_blocks, new_blocks = _sections(old_lines), _sections(new_lines)
     reasons = [
+        unread,
         _block_reason("hooks", old_blocks, new_blocks,
                       _named(_hook_events(old_blocks, new_blocks))),
         _block_reason("shell", old_blocks, new_blocks,
