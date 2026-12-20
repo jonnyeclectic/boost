@@ -6,17 +6,21 @@ The fuzz itself needs Bun and a Claude Code binary, so it is a script
 (``tests/fuzz/diff_capabilities.py``, see ``tests/fuzz/README.md``). Here, in
 the normal suite: its generator is deterministic in the seed and reaches the
 shapes it exists for (the cut, the BOM, the separators, each command form),
-and boost's real read paths run over a slice of it without raising.
+and boost's real read paths run over a slice of it without raising. And a
+recorded slice of what the fuzz found, with Claude Code's verdict on each,
+keeps every class it closed closed without Bun.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
 _HERE = Path(__file__).resolve().parent.parent / "fuzz"
+_SLICE = Path(__file__).resolve().parent / "data" / "capabilities_host_slice.json"
 
 
 @pytest.fixture(scope="module")
@@ -75,3 +79,17 @@ def test_boost_reads_a_slice_through_its_real_paths(fuzz, sandbox):
     assert all(set(p) == {"install", "skill_copy", "workflow_stash"} for p in seen)
     assert any(p["install"] for p in seen)
     assert not all(p["install"] for p in seen)
+
+
+def test_boost_counts_shell_on_every_text_claude_code_ran(fuzz, sandbox):
+    # Each row ran a command or loaded hooks or a shell in Claude Code, and
+    # each was a miss on some boost path before round 3: install, a skill's
+    # store copy, a workflow's quarantine stash.
+    rows = json.loads(_SLICE.read_text(encoding="utf-8"))["rows"]
+    assert len(rows) == 187
+    assert all(r["hooks"] or r["shell"] or r["commands"] for r in rows)
+    boost = fuzz.Boost(sandbox)
+    missed = [(r["id"], path) for r in rows
+              for path, refused in boost.paths(r["text"]).items()
+              if not refused]
+    assert missed == []

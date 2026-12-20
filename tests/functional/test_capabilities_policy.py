@@ -193,8 +193,8 @@ def test_a_hooks_block_after_a_comment_is_refused_under_strict(
 
 def test_policy_check_reads_hooks_from_the_installed_frontmatter(
         boost, fixture_tap_src, tmp_path, deny):
-    # `policy check` reads the store copy as (meta, body): the frontmatter
-    # reaches it only as parsed, so the parsed value must not pass as empty.
+    # `policy check` reads the store copy's frontmatter as parsed, so the
+    # parsed value must not pass as empty.
     tap = _tap_with(fixture_tap_src, tmp_path, "hookcmt",
                     frontmatter_extra=HOOKS_AFTER_A_COMMENT)
     boost("tap", tap)
@@ -298,11 +298,11 @@ def _tap_with_text(fixture_tap_src, tmp_path, name, text):
     return dst
 
 
-# `boost policy check` and a release read the installed copy as boost split
-# it, (meta, body). Cut again as if it were the whole file, a body opening
-# with a `---` rule lost its command to a fence the cut moved (hrfence), and
-# a link definition between two rules read as a frontmatter key nobody can
-# name, so as shell (refbody).
+# `boost policy check` and a release read the installed copy as written and
+# cut it once, where its frontmatter ends. When they cut a second time, the
+# body as if it were a whole file, a body opening with a `---` rule lost its
+# command to a fence the cut moved (hrfence), and a link definition between
+# two rules read as a frontmatter key nobody can name, so as shell (refbody).
 HR_FENCE = ("---\nname: hrfence\ndescription: a test skill\n---\n"
             "---\n```\n---\n```\nStatus: !`git status`\n")
 REF_BODY = ("---\nname: refbody\ndescription: a test skill\n---\n"
