@@ -194,7 +194,12 @@ _FETCH = r"(?:curl|wget)\b"
 # `$(` or `<(` crosses a line break for the rule, it crosses it for the gate.
 # Whitespace splitlines() does not break on (\t, \x1f, \xa0) stays inside one
 # line for both.
-_FETCH_THEN_PIPE = r"\b(?:curl|wget|fetch)\b[^\n|]*\|"
+# It is read from where a piece of the line between pipes starts, to the first
+# fetch in it (atomic) and on to the pipe that ends it (possessive): a fetch
+# anywhere in the piece reaches that same pipe, so trying each fetch in turn
+# made a line of repeated "curl -d " and one pipe quadratic (400 KB: 39 s).
+_FETCH_THEN_PIPE = (r"(?<![^\n|])(?>[^\n|]*?\b(?:curl|wget|fetch)\b)"
+                    r"[^\n|]*+\|")
 _SUBSHELL_FETCH = r"(?:\$\(|`)\s*" + _FETCH
 _PROCSUB_FETCH = r"<\(\s*" + _FETCH
 

@@ -590,8 +590,8 @@ class TestExfiltrateSecret:
         "requests.post(x, json=a ", "wget --body-data "))
     def test_a_long_line_scans_in_linear_time(self, unit):
         # Same budget as curl-pipe-shell's: only a blow-up trips it. Timed on
-        # this rule alone: curl-pipe-shell's own gate is quadratic on a line
-        # of repeated "curl " with no pipe, which is not this rule's to fix.
+        # this rule alone; curl-pipe-shell has its own (test_a_long_line_of_
+        # fetches_scans_in_linear_time).
         assert _rule_time("exfiltrate-secret", unit) < 3.0, unit
 
 
@@ -2025,6 +2025,24 @@ class TestCurlToShellSpellings:
         injectscan.scan_text(line)
         assert time.perf_counter() - start < 3.0
 
+
+    @pytest.mark.parametrize(("unit", "end"), [
+        ("curl -d ", "| x"), ("curl -d ", ""), ("wget a ", "|"),
+        ("fetch ", "| sh -"), ("x curl", "|\n")])
+    def test_a_long_line_of_fetches_scans_in_linear_time(self, unit, end):
+        # Every fetch on a line used to be tried against the rest of it up
+        # to a pipe: 400 KB of "curl -d " and a pipe took 39 s, 4x per
+        # doubling. The gate and the pattern are timed bare as well, so the
+        # words (Rule.words) cannot hide a blow-up.
+        import time
+        line = unit * (200_000 // len(unit)) + end
+        row = _curl_rule()
+        start = time.perf_counter()
+        injectscan.scan_text(line)
+        assert row.gate is not None
+        row.gate.search(line)
+        row.pattern.search(line)
+        assert time.perf_counter() - start < 3.0
 
 def _curl_rule():
     return next(r for r in injectscan.RULES if r.id == "curl-pipe-shell")
