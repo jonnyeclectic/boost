@@ -105,9 +105,9 @@ class TestTheFirstWave:
         assert list(failures) == names
         assert failures["o/r00"] == _unreachable(GH % 0).message
         assert {failures[n] for n in names[1:]} == {
-            "not checked: github.com looked unreachable"}
+            "not checked: https://github.com looked unreachable"}
         assert stopped == [registry.Stopped(
-            hosts=("github.com",), cause=RESOLVE, failed=("o/r00",),
+            hosts=("https://github.com",), cause=RESOLVE, failed=("o/r00",),
             skipped=tuple(names[1:]), answered=False)]
 
     def test_the_wave_is_as_wide_as_the_pool(self, sandbox, pulls,
@@ -184,7 +184,7 @@ class TestTheFirstWave:
         registry.update(stopped=stopped)
         assert sorted(pulls) == names
         assert [(s.hosts, sorted(s.failed), s.skipped) for s in stopped] == [
-            (("github.com",), names, ())]
+            (("https://github.com",), names, ())]
 
 
 class TestTimeouts:
@@ -234,20 +234,35 @@ class TestOnlyRemoteTapsAreEvidence:
                            "local": "already up to date"}
         assert failures == {
             "o/r00": _unreachable(GH % 0).message,
-            "o/r01": "not checked: github.com looked unreachable",
-            "o/r02": "not checked: github.com looked unreachable"}
+            "o/r01": "not checked: https://github.com looked unreachable",
+            "o/r02": "not checked: https://github.com looked unreachable"}
         assert stopped == [registry.Stopped(
-            ("github.com",), RESOLVE, ("o/r00",), ("o/r01", "o/r02"),
+            ("https://github.com",), RESOLVE, ("o/r00",), ("o/r01", "o/r02"),
             answered=False)]
 
     def test_remote_host(self, sandbox):
+        """The wave is per transport too: a firewall that drops port 22
+        says nothing about https to the same host."""
         tap = registry.Tap
         assert registry._remote_host(
             tap(name="a", url="https://GitHub.com/o/r.git"), False) == (
-            "github.com")
+            "https://github.com")
+        assert registry._remote_host(
+            tap(name="a", url="HTTP://github.com/o/r.git"), False) == (
+            "http://github.com")
         assert registry._remote_host(
             tap(name="a", url="git@gitlab.example:o/r.git"), False) == (
-            "gitlab.example")
+            "ssh://gitlab.example")
+        assert registry._remote_host(
+            tap(name="a", url="ssh://git@gitlab.example:2222/o/r.git"),
+            False) == "ssh://gitlab.example:2222"
+        assert registry._remote_host(
+            tap(name="a", url="file:///srv/o/r.git"), False) == ""
+        assert registry._remote_host(tap(name="a", url="/srv/r"), False) == ""
+        assert registry._remote_host(
+            tap(name="a", url="file:///srv/r"), False) == ""
+        assert registry._remote_host(
+            tap(name="b", url=registry.WHEEL_SCHEME + "boost"), False) == ""
 
 
 class TestHostsAreJudgedApart:
@@ -269,10 +284,10 @@ class TestHostsAreJudgedApart:
         assert results == dict.fromkeys(live, "already up to date")
         assert list(failures) == dead
         assert stopped == [registry.Stopped(
-            ("dead.example",), RESOLVE, ("d/0",), tuple(dead[1:]),
+            ("https://dead.example",), RESOLVE, ("d/0",), tuple(dead[1:]),
             answered=True)]
         assert failures["d/1"] == (
-            "not checked: dead.example looked unreachable")
+            "not checked: https://dead.example looked unreachable")
 
 
 class TestAfterTheStop:
@@ -287,7 +302,7 @@ class TestAfterTheStop:
         stopped: list = []
         registry.update(stopped=stopped)
         assert stopped == [registry.Stopped(
-            ("a.example", "b.example"), "A is gone",
+            ("https://a.example", "https://b.example"), "A is gone",
             ("a/1", "b/1"), ("a/2", "b/2"), answered=False)]
 
     def test_a_tap_that_answers_after_the_stop_still_counts(
@@ -319,7 +334,7 @@ class TestAfterTheStop:
         assert results == {"o/r02": "already up to date"}
         assert sorted(failures) == ["o/r00", "o/r01", "o/r03"]
         assert stopped == [registry.Stopped(
-            ("github.com",), RESOLVE, ("o/r00", "o/r01"), ("o/r03",),
+            ("https://github.com",), RESOLVE, ("o/r00", "o/r01"), ("o/r03",),
             answered=True)]
 
 
@@ -335,7 +350,7 @@ class TestTheRecord:
         reach.saw("o/r00", "second")
         reach.skip("o/r02")
         assert reach.stopped(["o/r00", "o/r01", "o/r02"]) == registry.Stopped(
-            ("github.com",), "first", ("o/r00", "o/r01"), ("o/r02",),
+            ("https://github.com",), "first", ("o/r00", "o/r01"), ("o/r02",),
             answered=False)
 
 
@@ -391,11 +406,29 @@ class TestAMixedRunIsTodays:
         assert failures == {
             "a/0": "git ls-remote failed: A",
             "d/0": _unreachable("https://dead.example").message,
-            "d/1": "not checked: dead.example looked unreachable"}
+            "d/1": "not checked: https://dead.example looked unreachable"}
         assert stopped == [registry.Stopped(
-            ("dead.example",), RESOLVE, ("d/0",), ("d/1",),
+            ("https://dead.example",), RESOLVE, ("d/0",), ("d/1",),
             answered=True)]
 
+    def test_ssh_refused_does_not_stop_https_to_the_same_host(
+            self, sandbox, pulls, monkeypatch):
+        _jobs(monkeypatch, 1)
+        ssh = ["s/%d" % i for i in range(3)]
+        _taps(sandbox, [*((n, "git@github.com:%s.git" % n) for n in ssh),
+                        ("o/r00", GH % 0), ("o/r01", GH % 1)])
+        refused = gitutil.Unreachable(
+            "git ls-remote failed: fatal: Could not read from remote "
+            "repository.", cause="ssh: connect to host github.com port 22: "
+            "Connection refused")
+        for n in ssh:
+            pulls.outcome[n] = refused
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert pulls == ["s/0", "o/r00", "o/r01"]
+        assert sorted(results) == ["o/r00", "o/r01"]
+        assert [(s.hosts, s.skipped) for s in stopped] == [
+            (("ssh://github.com",), ("s/1", "s/2"))]
 
 
 class TestRefreshStamp:
@@ -418,18 +451,19 @@ class TestRefreshStamp:
 
 class TestTheLine:
     def test_it_names_the_hosts_the_cause_and_the_counts(self):
-        stop = registry.Stopped(("github.com", "gitlab.com"),
+        stop = registry.Stopped(("https://github.com", "ssh://gitlab.com"),
                                 RESOLVE, ("a", "b"), ("c", "d", "e"), False)
         assert stop.line() == (
-            "could not reach github.com, gitlab.com (%s) — 2 taps failed, "
+            "could not reach https://github.com, ssh://gitlab.com (%s) — 2 "
+            "taps failed, "
             "3 taps not checked; run `boost update` again once the network "
             "is back" % RESOLVE)
 
     def test_one_of_each_is_singular(self):
-        stop = registry.Stopped(("github.com",), RESOLVE, ("a",),
+        stop = registry.Stopped(("https://github.com",), RESOLVE, ("a",),
                                 ("c",), False)
         assert stop.line() == (
-            "could not reach github.com (%s) — 1 tap failed, 1 tap not "
+            "could not reach https://github.com (%s) — 1 tap failed, 1 tap not "
             "checked; run `boost update` again once the network is back"
             % RESOLVE)
 
@@ -494,7 +528,7 @@ class TestInFlight:
         assert [(sorted(s.failed), s.skipped) for s in stopped] == [
             (["o/r00", "o/r01"], ("o/r02",))]
         assert failures["o/r02"] == (
-            "not checked: github.com looked unreachable")
+            "not checked: https://github.com looked unreachable")
 
     def test_ctrl_c_kills_running_probes_and_starts_nothing_queued(
             self, sandbox, pulls, monkeypatch, tmp_path):

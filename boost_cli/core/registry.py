@@ -1782,16 +1782,25 @@ def _update_needs_git(tap: Tap, force: bool) -> bool:
 
 
 def _remote_host(tap: Tap, force: bool) -> str:
-    """The host :func:`update` asks about ``tap``, or "" if it asks none.
+    """The remote :func:`update` asks about ``tap`` -- ``scheme://host``, or
+    "" if it asks none.
 
-    "" for a tap it leaves alone (pinned, or boost's wheel tap) and for one
-    whose remote is a local path or ``file://`` URL: none of those says
-    anything about the network.
+    The transport is part of it: a firewall that drops port 22 says nothing
+    about https to the same host, and ``git@github.com:o/r`` and
+    ``https://github.com/o/r`` would otherwise share one first wave, where
+    refused ssh taps fail at once and get the https ones skipped. A
+    ``git@host:path`` remote is ``ssh://host``. "" for a tap it leaves alone
+    (pinned, or boost's wheel tap) and for one whose remote is a local path
+    or ``file://`` URL: none of those says anything about the network.
     """
     if not _update_needs_git(tap, force):
         return ""
     parts = _host_and_path(tap.url)
-    return parts[0] if parts else ""
+    if not parts or not parts[0]:
+        return ""
+    scheme = ("ssh" if tap.url.startswith("git@")
+              else tap.url.split("://", 1)[0].lower())
+    return "%s://%s" % (scheme, parts[0])
 
 
 #: How :func:`update` reports a tap it never asked its remote about.

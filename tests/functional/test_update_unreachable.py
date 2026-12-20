@@ -159,7 +159,7 @@ class TestRefused:
         assert set(calls) == {"ls-remote"}
         assert "o/r" not in r.out + r.err
         said = re.findall(
-            r"! could not reach github\.com \(Failed to connect to "
+            r"! could not reach https://github\.com \(Failed to connect to "
             r"github\.com port 443 after 0 ms: Couldn't connect to server\) — "
             r"(\d+) taps failed, (\d+) taps not checked; run `boost update` "
             r"again once the network is back", _said(r))
@@ -180,7 +180,7 @@ class TestRefused:
         made a run where nothing was reached exit 0."""
         _use(monkeypatch, thirty, 'echo "%s" >&2; exit 128' % REFUSED)
         r = boost("update", expect=1)
-        assert r.out.count("could not reach github.com") == 1
+        assert r.out.count("could not reach https://github.com") == 1
 
 
 class TestOneDeadTapAmongLiveOnes:
