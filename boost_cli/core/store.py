@@ -7260,7 +7260,8 @@ def wants_skill_copy(as_skill: bool | None, existing: dict | None) -> bool:
 
 
 #: Why a workflow its author marked user-invoked only
-#: (:func:`workflows.user_invoked_only`) has no skill copy: install's note.
+#: (:func:`workflows.user_invoked_only`) has no skill copy: install's note,
+#: and the line `boost sync` and `boost update` print when they retire one.
 USER_ONLY_REASON = ("it is user-invoked only (disable-model-invocation), and "
                     "a skill copy is invoked by the model; --as-skill writes "
                     "it anyway")
@@ -7268,7 +7269,8 @@ USER_ONLY_NOTE = "not written to the skill store: " + USER_ONLY_REASON
 
 #: On a workflow's lock row whose installed source is user-invoked only, so
 #: what reads the row alone (its copy links, a repeated `--as-skill`) knows.
-#: Absent on a row from before the key was read.
+#: Absent on a row from before the key was read; :func:`retire_user_only_copies`
+#: reads the installed text for those.
 USER_ONLY_FIELD = "user_invoked_only"
 
 
@@ -8067,6 +8069,53 @@ def backfill_skill_copies(dry: bool = False) -> list[str]:
                         if linked else ""))
         lines += ["workflow %s: skill copy not linked: %s" % (name, why)
                   for why in problems]
+    return lines
+
+
+def retire_user_only_copies(dry: bool = False) -> list[str]:
+    """Remove the skill copy a default wrote for a user-invoked-only workflow.
+
+    Install writes none any more (:func:`copy_withheld`), but `boost update`
+    reinstalls only what moved upstream, so the copies written before boost
+    read ``disable-model-invocation`` are taken back here, by `boost sync`,
+    `boost heal` and `boost update`, through the path a reinstall takes
+    (:func:`_withhold`): an edited copy stays recorded, and is named. Its
+    links go with a copy that goes.
+
+    Only a row from before :data:`USER_ONLY_FIELD` is asked, and its
+    installed text decides (:func:`_installed_raw`; a row whose text is gone
+    is left). A row with the field was written by an install that read the
+    key, so a copy it still records is one ``--as-skill`` forced or one
+    kept because it was edited. A copy the workflow does not own -- a skill
+    of that name took the dir -- is never touched. One line per workflow,
+    in the tense of ``dry``; the field is recorded on each row retired.
+    """
+    from . import frontmatter, workflows
+    lines = []
+    for name, entry in sorted(lockfile.installed_workflows().items()):
+        own = _copy_row(entry)
+        if (own is None or not _owns_copy(name, entry) or forced_copy(entry)
+                or entry.get(USER_ONLY_FIELD)):
+            continue
+        raw = _installed_raw(entry)
+        if raw is None or not workflows.user_invoked_only(
+                frontmatter.parse(raw)[0]):
+            continue
+        if dry:
+            lines.append("workflow %s: would remove its skill copy at %s: %s"
+                         % (name, paths.tilde(Path(own.get("path", "")).parent),
+                            USER_ONLY_REASON))
+            continue
+        row, note = _withhold(own, USER_ONLY_NOTE)
+        entry[USER_ONLY_FIELD] = True
+        if row is None:
+            entry["materializations"] = [
+                m for m in entry.get("materializations") or ()
+                if not lockfile.is_skill_copy(m)]
+        lockfile.set_workflow(name, entry)
+        if row is None:
+            unlink_skill_copy(name)
+        lines.append("workflow %s: %s" % (name, note))
     return lines
 
 
@@ -10338,6 +10387,7 @@ def sync_preview(plan: dict[str, list]) -> list[str]:
         lines.append(repair.preview)
     lines += hold_legacy_copies(dry=True)
     lines += backfill_tap_urls(dry=True)
+    lines += retire_user_only_copies(dry=True)
     lines += backfill_row_hashes(dry=True)
     lines += [_COPY_WOULD_LINK % pair
               for pair in plan.get("missing_copy_links", ())]
@@ -11019,6 +11069,9 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
     # whose copy stayed in the store, and rows with no tap URL.
     actions.extend(hold_legacy_copies())
     actions.extend(backfill_tap_urls())
+    # And a copy written before the author's disable-model-invocation was
+    # read; before the copy links below, so none is made to a copy that goes.
+    actions.extend(retire_user_only_copies())
     # First, so every re-recorded skill is in the lock before anything else
     # runs; and only when the lock is *missing* — a corrupt or other-schema
     # lock is left for `boost replay`, never overwritten.

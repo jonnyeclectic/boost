@@ -1085,6 +1085,46 @@ class TestUserInvokedOnly:
         assert _gc_links() == set()
         _healthy(boost)
 
+    def test_update_retires_a_copy_from_before_the_fix(self, boost, gc_tap):
+        _pre_fix(boost)
+        r = boost("update")
+        assert "workflow git-cleanup: " + USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        entry = lockfile.get_workflow("git-cleanup")
+        assert entry["user_invoked_only"] is True
+        assert not any(m["slot"] == "skill" for m in entry["materializations"])
+        _healthy(boost)
+        r = boost("update")
+        assert "git-cleanup" not in _flat(r.out)
+
+    def test_sync_retires_one_and_its_diff_says_so(self, boost, gc_tap):
+        _pre_fix(boost)
+        r = boost("sync", "--diff")
+        assert ("workflow git-cleanup: would remove its skill copy at "
+                "~/.agents/skills/git-cleanup: it is user-invoked only "
+                "(disable-model-invocation), and a skill copy is invoked by "
+                "the model; --as-skill writes it anyway") in _flat(r.out)
+        assert _gc_dir().exists()
+        r = boost("sync")
+        assert "workflow git-cleanup: " + USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        r = boost("sync")
+        assert "everything in sync" in _flat(r.out)
+        _healthy(boost)
+
+    def test_the_missing_copy_repair_does_not_write_it_back(self, boost,
+                                                            gc_tap):
+        _pre_fix(boost)
+        (_gc_dir() / "SKILL.md").unlink()
+        r = boost("doctor", expect=None)
+        assert "workflow git-cleanup missing its skill copy" in _flat(r.out)
+        boost("sync")
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        _healthy(boost)
+
     def test_reinstall_retires_one(self, boost, gc_tap):
         _pre_fix(boost)
         r = boost("reinstall", "git-cleanup")
@@ -1092,6 +1132,18 @@ class TestUserInvokedOnly:
         assert not _gc_dir().exists()
         assert _gc_links() == set()
         _healthy(boost)
+
+    def test_an_edited_one_is_left_and_named(self, boost, gc_tap):
+        _pre_fix(boost)
+        (_gc_dir() / "SKILL.md").write_text(GC_OLD + "mine\n",
+                                            encoding="utf-8")
+        r = boost("sync")
+        assert ("left the edited ~/.agents/skills/git-cleanup/SKILL.md in "
+                "place") in _flat(r.out)
+        assert (_gc_dir() / "SKILL.md").read_text(
+            encoding="utf-8").endswith("mine\n")
+        r = boost("sync")
+        assert "git-cleanup" not in _flat(r.out)
 
     def test_a_dir_that_is_not_the_workflows_is_left_alone(self, boost,
                                                            gc_tap):

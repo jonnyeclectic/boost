@@ -1838,6 +1838,7 @@ def cmd_sync(argv: list[str]) -> int:
                    if integ.problem == "older" else [])
         records += store.hold_legacy_copies(dry=True)
         records += store.backfill_tap_urls(dry=True)
+        records += store.retire_user_only_copies(dry=True)
         records += store.backfill_row_hashes(dry=True)
         for line in records:
             (out.warn if store.is_unrepaired(line) else out.info)(
@@ -3017,6 +3018,10 @@ def cmd_update(argv: list[str]) -> int:
         held += h
         pinned_held += p
         quarantined_held += q
+    # A copy written before the author's disable-model-invocation was read,
+    # for a workflow that did not move upstream and so was not reinstalled.
+    for line in store.retire_user_only_copies():
+        out.info(line, wrap=True)
     pruned, prune_failed = (_prune_dropped(dropped, args.yes) if dropped
                             else (0, 0))
     if held:

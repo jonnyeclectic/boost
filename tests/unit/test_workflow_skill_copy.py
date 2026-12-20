@@ -1470,3 +1470,101 @@ def _pre_fix(tap):
     lockfile.set_workflow("reviewer", entry)
     assert _store_copy().read_text(encoding="utf-8") == COPY
 
+
+class TestRetireUserOnlyCopies:
+    def _links(self):
+        return {a for a in ("windsurf", "antigravity")
+                if os.path.lexists(_agent_dir(a) / "reviewer")}
+
+    def test_dry_then_real_then_nothing(self, tap):
+        _pre_fix(tap)
+        assert store.retire_user_only_copies(dry=True) == [
+            "workflow reviewer: would remove its skill copy at "
+            "~/.agents/skills/reviewer: it is user-invoked only "
+            "(disable-model-invocation), and a skill copy is invoked by the "
+            "model; --as-skill writes it anyway"]
+        assert _store_copy().read_text(encoding="utf-8") == COPY
+        assert self._links() == {"windsurf", "antigravity"}
+        assert store.retire_user_only_copies() == [
+            "workflow reviewer: " + USER_ONLY]
+        assert not (paths.store_dir() / "reviewer").exists()
+        entry = lockfile.get_workflow("reviewer")
+        assert store._copy_row(entry) is None
+        assert entry["user_invoked_only"] is True
+        assert [m["slot"] for m in entry["materializations"]] == [
+            "agents"] * len(entry["materializations"])
+        assert self._links() == set()
+        assert store.retire_user_only_copies(dry=True) == []
+        assert store.retire_user_only_copies() == []
+        assert store.workflows_without_skill_copy() == []
+
+    def test_an_edited_copy_is_kept_said_once_and_not_linked_anew(self, tap):
+        _pre_fix(tap)
+        _store_copy().write_text("mine", encoding="utf-8")
+        assert store.retire_user_only_copies() == [
+            "workflow reviewer: " + USER_ONLY + "; left the edited "
+            "~/.agents/skills/reviewer/SKILL.md in place"]
+        entry = lockfile.get_workflow("reviewer")
+        assert store._copy_row(entry) is not None
+        assert entry["user_invoked_only"] is True
+        assert _store_copy().read_text(encoding="utf-8") == "mine"
+        # Its links stay, as any kept copy's do; none is added.
+        assert self._links() == {"windsurf", "antigravity"}
+        (_agent_dir("windsurf") / "reviewer").unlink()
+        assert store.missing_copy_links("reviewer", entry) == []
+        assert store.retire_user_only_copies() == []
+
+    def test_a_forced_copy_is_left(self, tap):
+        store.install(_dmi_wf(tap), as_skill=True)
+        entry = lockfile.get_workflow("reviewer")
+        entry.pop("user_invoked_only")
+        lockfile.set_workflow("reviewer", entry)
+        assert store.retire_user_only_copies() == []
+        assert _store_copy().read_text(encoding="utf-8") == DMI_COPY
+
+    def test_an_ordinary_workflow_is_left(self, tap):
+        store.install(_wf(tap))
+        assert store.retire_user_only_copies() == []
+        assert _store_copy().read_text(encoding="utf-8") == COPY
+
+    def test_unknown_installed_text_is_left(self, tap):
+        _pre_fix(tap)
+        entry = lockfile.get_workflow("reviewer")
+        entry["sha256"] = _sha("something else")
+        lockfile.set_workflow("reviewer", entry)
+        assert store.retire_user_only_copies() == []
+        assert _store_copy().is_file()
+
+    def test_a_quarantined_one_is_left(self, tap):
+        _pre_fix(tap)
+        entry = lockfile.get_workflow("reviewer")
+        entry["quarantined"] = True
+        lockfile.set_workflow("reviewer", entry)
+        assert store.retire_user_only_copies() == []
+        assert _store_copy().is_file()
+
+    def test_a_dir_a_skill_took_is_never_touched(self, tap):
+        _pre_fix(tap)
+        entry = lockfile.get_workflow("reviewer")
+        lockfile.set_skill("reviewer", {"tap": "t"})
+        _store_copy().write_text("a skill's own text", encoding="utf-8")
+        store.retire_user_only_copies()
+        assert _store_copy().read_text(
+            encoding="utf-8") == "a skill's own text"
+        assert store._copy_row(entry) is not None
+
+    def test_sync_runs_it_and_its_preview_says_it(self, tap):
+        _pre_fix(tap)
+        plan = store.sync_plan()
+        assert ("workflow reviewer: would remove its skill copy at "
+                "~/.agents/skills/reviewer: it is user-invoked only "
+                "(disable-model-invocation), and a skill copy is invoked by "
+                "the model; --as-skill writes it anyway"
+                ) in store.sync_preview(plan)
+        assert _store_copy().is_file()
+        assert "workflow reviewer: " + USER_ONLY in store.sync_apply(plan)
+        assert not (paths.store_dir() / "reviewer").exists()
+        assert self._links() == set()
+        plan = store.sync_plan()
+        assert not any(plan.values())
+        assert store.sync_apply(plan) == []
