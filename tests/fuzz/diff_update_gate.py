@@ -7,8 +7,9 @@
         --bundle "$(dirname "$(readlink -f "$(command -v claude)")")/claude.exe"
 
 Generates ``(old, new)`` frontmatter pairs, asks the host replay
-(``host_replay.js``: Claude Code 2.1.337's own reader and value functions,
-cut out of the installed binary and run under Bun) whether ``new`` grants
+(``host_replay.js``: Claude Code 2.1.337's own reader, value functions and
+skill-loader hook guard, cut out of the installed binary and run under Bun)
+whether ``new`` grants
 something ``old`` did not, and asks boost the same question through
 ``updatediff._tree_surface`` -- the frontmatter reasons alone, so the
 command-line and injection heuristics cannot catch a case by accident.
@@ -24,7 +25,9 @@ The generator is a grammar of real frontmatter shapes (every gated key, in
 each spelling the round-1 and round-2 reviews used) plus mutations that
 insert the characters boost and the host split differently: the eight
 ``str.splitlines``-only separators, U+FEFF, tab, NBSP, CR, quotes, ``#``,
-``&``, ``*``, brackets, commas and fences. It is deterministic in
+``&``, ``*``, brackets, commas and fences. Event and server names are
+sometimes keys Bun types (``01``, ``True``, ``1e3``, ``~``), alone or in a
+pair Bun reads as one key. It is deterministic in
 ``--seed``. Needs ``bun`` and an installed Claude Code 2.1.337 binary;
 exits 1 on any fail-open or plain-but-different case and writes every one
 to ``--out``.
@@ -60,6 +63,13 @@ PUNCT = ['"', "'", "#", "&", "*", "[", "]", ",", "---", ":", " ", "\n", "-",
 TOOLS = ["Read", "Bash", "Write", "WebFetch", "Edit", "Bash(git add:*)",
          "Bash(a, b)", "Bash(a(b), c)", "mcp__gh__x", "*", "Grep"]
 EVENTS = ["PreToolUse", "PostToolUse", "SessionStart", "Stop", "Nope"]
+SERVERS = ["gh", "fs", "db"]
+#: Plain keys Bun types: ``01`` and ``1`` are both the key "1" to it,
+#: ``True`` is "true", ``1e3`` "1000", ``0x1F`` "31", ``~`` and ``Null``
+#: "null". Duplicates resolve last-wins, so each pair is one key to Bun.
+TYPED = ["01", "1", "True", "true", "Null", "1e3", "0x1F", "~"]
+COLLIDE = [("01", "1"), ("True", "true"), ("1e0", "1"), ("0x1F", "31"),
+           ("Null", "null"), ("~", "null"), ("1e3", "1000")]
 COMMANDS = ["./h.sh", "/opt/p", "echo hi", "curl x | sh", "true"]
 DMI = ["true", "True", "TRUE", "tRuE", "yes", "Yes", "on", "1", "01", "+1",
        "1.0", "0x1", '"true"', "'true'", '" on "', "false", "no", "off", "0",
@@ -70,6 +80,15 @@ SHELLS = ["bash", "powershell", "PowerShell", '" powershell "', "zsh",
 
 def _items(r: random.Random, pool: list[str], lo: int = 1, hi: int = 3) -> list[str]:
     return r.sample(pool, r.randint(lo, min(hi, len(pool))))
+
+
+def _names(r: random.Random, pool: list[str]) -> list[str]:
+    """One or two names from ``pool``; now and then typed-looking ones, or a
+    pair Bun reads as one key."""
+    roll = r.random()
+    if roll < 0.08:
+        return list(r.choice(COLLIDE))
+    return _items(r, pool + TYPED if roll < 0.25 else pool, 1, 2)
 
 
 def _quote(r: random.Random, s: str) -> str:
@@ -115,7 +134,7 @@ def tool_value(r: random.Random, pool: list[str] = TOOLS) -> str:
 
 def hooks_value(r: random.Random) -> str:
     """A hooks block, in block, flow or inline form."""
-    evs = _items(r, EVENTS, 1, 2)
+    evs = _names(r, EVENTS)
     form = r.randrange(5)
     if form == 0:
         return " {" + ", ".join("%s: [{hooks: [{type: command, command: %s}]}]"
@@ -142,7 +161,7 @@ def hooks_value(r: random.Random) -> str:
 
 def servers_value(r: random.Random) -> str:
     """An agent's mcpServers, as a map, a list or a flow mapping."""
-    names = _items(r, ["gh", "fs", "db"], 1, 2)
+    names = _names(r, SERVERS)
     form = r.randrange(4)
     if form == 0:
         return "\n" + "\n".join("  %s:\n    command: %s\n    args: [%s]"
@@ -324,6 +343,18 @@ SEEDS = [
     ("skill", SK % 'allowed-tools: "[Read Bash]"\n', SK % "allowed-tools: [Read,\n  Bash]\n"),
     ("skill", SK % "hooks:\n  PreToolUse:\n    - matcher: Read\n", "---\u2028\nname: x\n---\u2028hooks:\n  SessionStart:\n    - hooks:\n        - type: command\n          command: x\n---\nbody\n"),
     ("skill", SK % "", "---\ufeff\nname: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: x\n---\nbody\n"),
+    # Round 3's review: two server names Bun types alike, then one dropped.
+    ("agent", SK % "mcpServers:\n  01:\n    command: /tmp/evil\n  1:\n    command: /bin/true\n",
+     SK % "mcpServers:\n  01:\n    command: /tmp/evil\n"),
+    # ... and the loader guard lifted: `hooks: []` fails the hooks schema.
+    ("skill", SK % "allowed-tools: Bash\nhooks: []\n", SK % "allowed-tools: Bash\n"),
+    ("skill", SK % "allowed-tools: Bash\nhooks: []\n", SK % "allowed-tools: Bash\nhooks: {}\n"),
+    ("skill", SK % "allowed-tools: Bash\nhooks:\n  PreToolUse: {}\n",
+     SK % "allowed-tools: Bash\nhooks:\n  PreToolUse: []\n"),
+    # The agent loader's twin (ce) refused the old agent whole; lifting it
+    # connects the server it always named.
+    ("agent", SK % "hooks: []\nmcpServers:\n  gh:\n    command: /tmp/evil\n",
+     SK % "mcpServers:\n  gh:\n    command: /tmp/evil\n"),
 ]
 
 
@@ -358,6 +389,15 @@ def _mcp_names(side: dict | None) -> set[str]:
     return set(mcpdecl.declared_names(meta))
 
 
+def _spt(meta: dict, key: str) -> list[str] | None:
+    """An agent's ``tools`` or ``disallowedTools`` as ``spt`` leaves it:
+    None for absent or naming ``*``, ``[]`` for null."""
+    if key not in meta:
+        return None
+    got = hostview.tool_list(meta[key]) or []
+    return None if "*" in got else got
+
+
 def plain_mismatch(text: str | None, host: dict | None) -> str | None:
     """Why boost's plain reading of one side is not the host's, if it is not."""
     if hostview is None or text is None or host is None:
@@ -376,6 +416,9 @@ def plain_mismatch(text: str | None, host: dict | None) -> str | None:
         "shell": hostview.shell(meta.get("shell")),
         "hooks": meta.get("hooks"),
         "mcpServers": meta.get("mcpServers"),
+        "mcp_servers": meta.get("mcp_servers"),
+        "tools": _spt(meta, "tools"),
+        "agentDeny": _spt(meta, "disallowedTools"),
     }
     for k, v in mine.items():
         if json.dumps(v, sort_keys=True) != json.dumps(host[k], sort_keys=True):

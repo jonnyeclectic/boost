@@ -19,19 +19,35 @@
 //   Q, Bf     the tool-list tokenizer; oWe (allowed-tools), qUe
 //             (disallowed-tools ?? disallowedTools), spt (an agent's tools
 //             and disallowedTools).
+//   bqi       the skill loader's hook guard (i7e calls it for a skill and
+//             for a custom command): hye/E$i/Gwt/BYe over the top level,
+//             then ZEe/C$i/fc over hooks, then the hooks record schema cJ.
+//             When it trips, the loader keeps no hooks and no allowed-tools.
+//             The schema is the bundle's own: the zod chunk it imports is
+//             linked out of the binary by its export list (linkModule).
+//   ce        the agent loader's twin of bqi, cut from its own module and run
+//             over the same functions. When it trips, the loader does not
+//             load the agent at all (`if(de)return null`, checked here).
 //
-// A missing signature, or a binary that is not the pinned version, is a hard
-// error: an oracle that silently fell back to a guess would make a passing
-// fuzz run mean nothing.
+// A missing signature, a signature that is not unique where it is cut (or
+// that starts inside a longer name), an import that is renamed or comes from
+// a module other than the one cut, an import form the linker does not know,
+// or a binary that is not the pinned version, is a hard error: an oracle
+// that silently fell back to a guess would make a passing fuzz run mean
+// nothing.
 //
 // GRANT, per case, on the values those readers return (never on text):
 //
-//   hooks       gains(old.hooks, new.hooks)
+//   hooks       gains(old.hooks, new.hooks), on the raw value or on what
+//               bqi loads (either counts)
 //   shell       ibi(new) is set and differs from ibi(old)
-//   allowed     oWe(new["allowed-tools"]) holds an entry oWe(old) does not
+//   allowed     what the loader keeps of oWe(new["allowed-tools"]) (none
+//               when bqi trips) holds an entry the old one does not
 //   deny        qUe(old) holds an entry qUe(new) does not
 //   dmi         Msr(old) and not Msr(new)
-//   agent mode adds (a rule's or workflow's copy may be read as either):
+//   agent mode adds (a workflow's copy may be read as a command or as an
+//   agent), each only when ce lets the new agent load:
+//   agentLoads  ce trips on old and not on new: the agent arrives whole
 //   tools       spt(old.tools) is a list, and spt(new.tools) is every tool
 //               (undefined) or holds an entry the old list does not
 //   agentDeny   spt(old.disallowedTools) holds an entry spt(new) does not
@@ -42,10 +58,22 @@
 // canonical JSON) that no item of old equals; or a scalar that differs.
 // Removing something is never a gain, and nor is reordering a list.
 //
-// Not modelled, and named so: hook validation (bqi's zod schema and its
-// unloadable guard, which empties allowed-tools), the top-level PreToolUse
-// guard, and the untrusted (plugin) path's anchor refusal. Each can only
-// narrow what a block grants, so leaving it out can only report MORE grants.
+// The guards run on both sides. On the new side they narrow (a tripped
+// guard keeps nothing); on the old side they widen: what a tripped guard
+// held off is new when the update lifts it. Round 3 left bqi out, claiming
+// that could only report MORE grants; that was wrong for the old side, and
+// a review found two fail-opens it hid.
+//
+// Not modelled, and which way each errs:
+//   - the untrusted (plugin) path's refusal of anchors: a block holding an
+//     anchor is never plain to boost and always asks, so nothing is hidden.
+//   - every other reason a loader refuses an item (an agent with no name or
+//     description, an invalid name, a skill or command it skips): on the
+//     old side such a refusal widens like the guard does, so leaving it out
+//     can UNDER-report a grant (an update that makes a refused agent load).
+//   - Claude Code 2.1.337 embeds Bun 1.4.6 (1ed812db0, not published); this
+//     replay runs on whichever bun runs it (1.4.5 in the recorded runs), so
+//     Bun.YAML.parse may differ from the host's in a way neither side sees.
 // The `mcp` key is boost's own (it offers to register what a skill names);
 // its raw value is passed back and judged in Python by mcpdecl.
 
@@ -112,7 +140,164 @@ function loadHost(binary) {
   const names = ["Ie", "Ws", "EC", "Bf", "Q", "spt", "oWe", "qUe"];
   const make = new Function(...Object.keys(stubs).filter((k) => !names.includes(k)),
     shared + "\n" + mod.body + "\nreturn {" + [...names, ...mod.names].join(",") + "};");
-  return make(...Object.entries(stubs).filter(([k]) => !names.includes(k)).map(([, v]) => v));
+  const host = make(...Object.entries(stubs).filter(([k]) => !names.includes(k)).map(([, v]) => v));
+  Object.assign(host, loadGuard(src));
+  return host;
+}
+
+// ── the skill loader's guard (bqi), with the bundle's own hooks schema ──
+
+function utf8(s) {
+  return Buffer.from(s, "latin1").toString("utf8");
+}
+
+// The index one past the bracket that closes the one at `from`, skipping
+// string and template literals (the schema's descriptions hold brackets).
+function closeOf(src, from) {
+  const open = "([{", close = ")]}";
+  const stack = [];
+  for (let i = from; i < src.length; i++) {
+    const ch = src[i], top = stack[stack.length - 1];
+    if (top === "`") {
+      if (ch === "\\") i++;
+      else if (ch === "`") stack.pop();
+      else if (ch === "$" && src[i + 1] === "{") { stack.push("${"); i++; }
+    } else if (ch === "'" || ch === '"') {
+      for (i++; i < src.length && src[i] !== ch; i++) if (src[i] === "\\") i++;
+    } else if (ch === "`" || open.includes(ch)) {
+      stack.push(ch);
+    } else if (close.includes(ch)) {
+      if (ch !== (top === "${" ? "}" : close[open.indexOf(top)])) fail("unbalanced bracket at " + i);
+      stack.pop();
+      if (stack.length === 0) return i + 1;
+    }
+  }
+  fail("no closing bracket from " + from);
+}
+
+// The modules of the binary, each from its version line to its bytecode.
+function modulesOf(src) {
+  const head = "// Version: " + VERSION + "\n", mods = [];
+  for (let at = src.indexOf(head); at >= 0; at = src.indexOf(head, at)) {
+    const end = src.indexOf("// @bun @bytecode", at);
+    if (end < 0) break;
+    mods.push({ start: at, end });
+    at = end;
+  }
+  return mods;
+}
+
+function bodyOf(src, m) {
+  if (m.body === undefined) {
+    m.body = utf8(src.slice(m.start, m.end)).replace(/\0+$/, "").replace(/^\/\/ Version:.*\n/, "");
+  }
+  return m.body;
+}
+
+const EXPORT = /export\{([^}]*)\};?\s*$/;
+
+function exportsOf(src, m) {
+  const e = bodyOf(src, m).match(EXPORT);
+  return e ? e[1].split(",").map((x) => { const p = x.trim().split(/\s+as\s+/); return { local: p[0], name: p[1] || p[0] }; }) : [];
+}
+
+// The one module whose export list names all of `names`.
+function moduleExporting(src, mods, names) {
+  const hits = mods.filter((m) => { const ex = exportsOf(src, m).map((e) => e.name); return names.every((n) => ex.includes(n)); });
+  if (hits.length !== 1) fail(hits.length + " modules export " + names.join(","));
+  return hits[0];
+}
+
+// Evaluate a module, its imports resolved the same way, depth first.
+function linkModule(src, mods, m, depth = 0) {
+  if (m.exports === null) fail("import cycle");
+  if (m.exports) return m.exports;
+  if (depth > 8) fail("import chain too deep");
+  m.exports = null;
+  let body = bodyOf(src, m);
+  if (/import\s*\*|import\s*"/.test(body)) fail("an import form the linker does not read");
+  const params = [], args = [];
+  body = body.replace(/import\{([^}]*)\}from"[^"]*";/g, (_all, list) => {
+    const pairs = list.split(",").map((x) => { const p = x.trim().split(/\s+as\s+/); return [p[0], p[1] || p[0]]; });
+    const dep = linkModule(src, mods, moduleExporting(src, mods, pairs.map((p) => p[0])), depth + 1);
+    for (const [name, local] of pairs) { params.push(local); args.push(dep[name]); }
+    return "";
+  });
+  const ex = exportsOf(src, m);
+  const fn = new Function(...params, body.slice(0, body.match(EXPORT).index)
+    + "\nreturn {" + ex.map((e) => JSON.stringify(e.name) + ":" + e.local).join(",") + "};");
+  m.exports = fn(...args);
+  return m.exports;
+}
+
+function loadGuard(src) {
+  const mods = modulesOf(src);
+  const within = (sig) => {
+    const at = src.indexOf(sig);
+    if (at < 0 || src.indexOf(sig, at + 1) >= 0) fail("signature not unique in the binary: " + sig);
+    const m = mods.find((x) => x.start <= at && at < x.end);
+    if (!m) fail("signature outside every module: " + sig);
+    return m;
+  };
+  // Minified names repeat across modules, so each cut is unique within its
+  // own, and must start a name rather than end a longer one (`or=[` is not
+  // `Xor=[`).
+  const find = (m, sig) => {
+    const at = src.indexOf(sig, m.start);
+    if (at < 0 || at >= m.end) fail("signature not found: " + sig);
+    if (/[\w$]/.test(src[at - 1])) fail("signature starts inside a longer name: " + sig);
+    const again = src.indexOf(sig, at + 1);
+    if (again >= 0 && again < m.end) fail("signature is not unique: " + sig);
+    return at;
+  };
+  const defn = (m, sig) => { const at = find(m, sig); return "var " + utf8(src.slice(at, closeOf(src, src.slice(at, at + 200).search(/[(\[{]/) + at))) + ";"; };
+  const func = (m, sig) => {
+    const at = find(m, sig), body = closeOf(src, src.indexOf("(", at));
+    if (src[body] !== "{") fail("no function body after " + sig);
+    return utf8(src.slice(at, closeOf(src, body)));
+  };
+  // The module `m` takes `names` from, each under its own name: found by the
+  // whole import list, so a renamed entry (`a as b`) names no export and fails.
+  const importedFrom = (m, names) => {
+    const list = [...bodyOf(src, m).matchAll(/import\{([^}]*)\}from"[^"]*";/g)]
+      .map((x) => x[1].split(",")).find((l) => names.every((n) => l.includes(n)));
+    if (!list) fail("no import of " + names.join(",") + " under its own names");
+    return moduleExporting(src, mods, list);
+  };
+  const hooksMod = within("cJ=f(()=>fXe(B(zc),x(Fn())))");
+  const loaderMod = within("function bqi(e,o){");
+  const agentMod = within("function ce(r,a){if(hye(r,U5n))");
+  // Both guards must call the functions cut here, not same-named others.
+  const guardNames = ["ZEe", "hye", "U5n", "cJ"];
+  if (importedFrom(loaderMod, guardNames) !== hooksMod) fail("bqi does not import ZEe/hye/U5n/cJ from the hooks module");
+  if (importedFrom(agentMod, guardNames) !== hooksMod) fail("ce does not import ZEe/hye/U5n/cJ from the hooks module");
+  // The agent loader drops the whole agent when ce trips.
+  find(agentMod, "let{hooks:re,unloadableGuard:de}=ce(o,l);if(de)return null;");
+  if (!bodyOf(src, hooksMod).includes("var rr=new Set,")) fail("rr is not the empty set");
+  const ce = func(agentMod, "function ce(r,a){");
+  const code = [
+    "var rr=new Set;",
+    ...["zc=[\"PreToolUse\"", "xq=new Set([", "U5n=new Set([", "or=[\"bash\",\"powershell\"]",
+      "k$i=f(()=>B([\"continue\",\"block\"])", "Et=f(()=>n().optional()", "sr=f(()=>k$i()",
+      "Aze=f(()=>{let{BashCommandHookSchema:e", "Fn=f(()=>u({matcher:", "cJ=f(()=>fXe(B(zc),x(Fn())))",
+    ].map((sig) => defn(hooksMod, sig)),
+    ...["function BYe(e){", "function Gwt(e,o=3,", "function hye(e,o){", "function E$i(e){",
+      "function ZEe(e){", "function C$i(e,o){", "function A$i(){", "function fc(e,o){",
+      "function Wn(e){", "function be(e){", "function mc(){",
+    ].map((sig) => func(hooksMod, sig)),
+    func(loaderMod, "function bqi(e,o){"),
+    // Renamed: `ce` is also a zod builder the hooks schema calls.
+    "function agentGuard(" + ce.slice("function ce(".length),
+  ].join("\n");
+  // The schema builders, from the zod chunk the hooks module imports them
+  // from; the lazy-init helper f and vc likewise.
+  const zod = ["n", "C", "P", "ce", "H", "B", "x", "Ce", "fXe", "u", "Vo", "lu"];
+  const Z = linkModule(src, mods, importedFrom(hooksMod, zod));
+  const lazy = linkModule(src, mods, importedFrom(hooksMod, ["f"])).f;
+  const vc = linkModule(src, mods, importedFrom(hooksMod, ["vc"])).vc;
+  const make = new Function(...zod, "f", "vc", "t", "gI", "kQe",
+    code + "\nreturn { bqi, ce: agentGuard };");
+  return make(...zod.map((k) => Z[k]), lazy, vc, () => {}, "fuzz", (x) => x);
 }
 
 function canon(v) {
@@ -144,10 +329,19 @@ function side(H, text) {
   const fm = H.Dd(text, "fuzz").frontmatter;
   const tools = H.spt(fm.tools);
   const agentDeny = fm.disallowedTools !== undefined ? H.spt(fm.disallowedTools) : undefined;
+  // The guards rewrite the hooks they read (ZEe deletes and splices), so
+  // each runs on its own copy.
+  const loaded = H.bqi(structuredClone(fm), "fuzz");
+  const agentGuard = H.ce(structuredClone(fm), "fuzz").unloadableGuard;
+  const allowed = H.oWe(fm["allowed-tools"]);
   return {
     block, direct,
     dmi: H.Msr(fm["disable-model-invocation"]),
-    allowed: H.oWe(fm["allowed-tools"]),
+    allowed,
+    guard: loaded.unloadableGuard,
+    agentGuard,
+    allowedLoaded: loaded.unloadableGuard ? [] : allowed,
+    hooksLoaded: loaded.hooks ?? null,
     deny: H.qUe(fm),
     shell: H.ibi(fm.shell, "fuzz") ?? null,
     tools: tools === undefined ? null : tools,
@@ -164,12 +358,13 @@ function grants(mode, a, b) {
   const out = [];
   if (a === null || b === null) return out;
   const newer = (x, y) => x.some((t) => !y.includes(t));
-  if (gains(a.hooks, b.hooks)) out.push("hooks");
+  if (gains(a.hooks, b.hooks) || gains(a.hooksLoaded, b.hooksLoaded)) out.push("hooks");
   if (b.shell !== null && b.shell !== a.shell) out.push("shell");
-  if (newer(b.allowed, a.allowed)) out.push("allowed");
+  if (newer(b.allowedLoaded, a.allowedLoaded)) out.push("allowed");
   if (newer(a.deny, b.deny)) out.push("deny");
   if (a.dmi && !b.dmi) out.push("dmi");
-  if (mode === "agent") {
+  if (mode === "agent" && !b.agentGuard) {
+    if (a.agentGuard) out.push("agentLoads");
     if (a.tools !== null && (b.tools === null || newer(b.tools, a.tools))) out.push("tools");
     if (a.agentDeny !== null && newer(a.agentDeny, b.agentDeny ?? [])) out.push("agentDeny");
     if (gains(a.mcpServers, b.mcpServers) || gains(a.mcp_servers, b.mcp_servers)) out.push("mcpServers");

@@ -45,6 +45,19 @@ def test_it_reaches_every_character_it_exists_for(fuzz):
     assert wanted <= seen
 
 
+def test_it_reaches_keys_bun_types_and_pairs_it_reads_as_one(fuzz):
+    # An event or server name Bun types (`01` is the key "1") in about one
+    # block in six, and a pair of them it collapses (`01` and `1`).
+    texts = [t for _n, _m, old, new in fuzz.pairs(18, 3000)
+             for t in (old, new) if t]
+    for key in fuzz.TYPED:
+        assert any("\n  %s:" % key in t or "{%s:" % key in t
+                   or " %s: " % key in t for t in texts), key
+    pairs = [(a, b) for a, b in fuzz.COLLIDE
+             if any(("  %s:" % a) in t and ("  %s:" % b) in t for t in texts)]
+    assert len(pairs) >= 3
+
+
 def test_both_modes_and_a_missing_old_side_occur(fuzz):
     rows = list(fuzz.pairs(18, 3000))
     assert {mode for _n, mode, _o, _new in rows} == {"skill", "agent"}
@@ -53,8 +66,11 @@ def test_both_modes_and_a_missing_old_side_occur(fuzz):
 
 #: What the host replay says each committed seed grants. Seed 12 pads the
 #: fences with U+2028, which Claude Code's fence takes as JS ``\\s``: the
-#: block it reads ends before the hook, so nothing is granted there.
-_HOST_GRANTS = [True] * 12 + [False, True]
+#: block it reads ends before the hook, so nothing is granted there. Seeds
+#: 14 to 18 are round 3's review: two server names Bun reads as one
+#: (mcpServers), the skill loader's guard lifted three ways (allowed, and
+#: hooks for the last), and the agent loader's (agentLoads).
+_HOST_GRANTS = [True] * 12 + [False, True] + [True] * 5
 
 
 @pytest.mark.parametrize("i", range(len(_HOST_GRANTS)))

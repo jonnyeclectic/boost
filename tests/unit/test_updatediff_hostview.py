@@ -328,8 +328,9 @@ class TestLoaderGuard:
     ``PermissionRequest`` or ``PreSkillShellCommand`` key at the top level,
     one nested in any other key but ``metadata``/``mcpServers``/
     ``lspServers``, or a ``hooks`` block it refuses. Undo that and the
-    unchanged ``allowed-tools`` line starts to count. Not in the fuzz's
-    oracle (it reads ``oWe`` directly), so pinned here from the bundle.
+    unchanged ``allowed-tools`` line starts to count. The fuzz's oracle runs
+    the bundle's own ``bqi`` and ``ce`` (its agent twin) on both sides; the
+    verdicts noted here are its own, kept so this suite needs no Bun.
     """
 
     def test_dropping_a_top_level_event_key(self):

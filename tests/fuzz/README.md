@@ -88,8 +88,10 @@ servers, wider tool lists, a shorter deny list, model invocation). Twice, a
 review found an update the host reads as a grant and boost read as nothing,
 each time because boost split or parsed the text its own way. So the oracle
 here is the host: `host_replay.js` cuts Claude Code's own frontmatter reader
-and value functions (`Dd`, `Msr`, `ibi`, `Q`/`Bf`, `oWe`, `qUe`, `spt`) out of
-the installed binary by exact signature and runs them under Bun, whose
+and value functions (`Dd`, `Msr`, `ibi`, `Q`/`Bf`, `oWe`, `qUe`, `spt`) and
+the two loader guards (`bqi` for a skill or a command, `ce` for an agent,
+with the hooks schema they check, linked out of the bundle's zod chunk) out
+of the installed binary by exact signature and runs them under Bun, whose
 `Bun.YAML.parse` is the parser Claude Code calls.
 
 ```bash
@@ -108,11 +110,27 @@ is not in `make check`. It exits 1 on either bar:
 | `plain_but_different` | `hostview.plain_block` accepts a side the host reads otherwise | **0** |
 | `fail_closed` | boost asks, the host grants nothing | reported |
 
-The oracle reads `allowed-tools` and `hooks` through `oWe` and the parsed
-block, not through the skill loader's guard (`bqi`), which loads a skill with
-neither when a hook sits where it should not; porting the hooks schema it
-checks is out of reach here. The gate asks whenever that guard may lift
-(`_guard_reason`), and `TestLoaderGuard` pins the cases from the bundle's code.
+The guards are read on both sides. When one trips, the loader drops what it
+guards: a skill's hooks and allowed-tools (`bqi`), or the whole agent (`ce`).
+On the new side that narrows what is granted; on the old side it widens,
+because an update that lifts the guard turns everything it held off back on.
+Round 3 left `bqi` out on the grounds that it "can only report MORE grants".
+That holds for the new side and is wrong for the old one: a review found two
+fail-opens (`hooks: []` dropped while `allowed-tools` stayed) that the
+guard-less oracle could not see.
+
+The oracle still leaves out every other reason a loader refuses an item, such
+as an agent with no name or description. On the old side such a refusal
+widens the same way the guard does, so the oracle can under-report a grant
+there.
+
+**Bun version.** Claude Code 2.1.337 embeds Bun 1.4.6 (revision `1ed812db0`,
+not published), and its `Bun.YAML.parse` cannot be called from outside the
+binary. The recorded runs used Bun 1.4.5. A round-3 rerun under Bun 1.4.2
+gave the same verdicts (0 / 0), but host grants moved by one on a block that
+is not plain, so Bun's YAML does drift between versions. A difference
+between 1.4.5 and 1.4.6 is invisible to this harness, which only ever runs
+one of them.
 
 Each mismatch class it has found is a case in
 `tests/unit/test_updatediff_hostview.py`, with the host's verdict recorded, so
