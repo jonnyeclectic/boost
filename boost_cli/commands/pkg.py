@@ -2156,9 +2156,13 @@ def _show_and_confirm(label: str, diff, name: str, yes: bool = False) -> bool:
     """Print why an update is risky, show it, and ask. Shared by all kinds.
 
     ``yes`` is ``boost update --yes``: the diff is still shown, then applied.
+    The diff is upstream text, so each of its lines goes through
+    :func:`out.plain`: an update whose frontmatter holds control bytes is the
+    very update the gate stops on, and its escapes must reach the terminal
+    as inert characters, not as a title set or a cleared screen.
     """
     out.warn("%s: upstream update %s" % (label, "; ".join(diff.reasons)))
-    print(diff.text)
+    print("\n".join(out.plain(line) for line in diff.text.split("\n")))
     return yes or out.confirm("Apply this update to %s?" % name)
 
 
