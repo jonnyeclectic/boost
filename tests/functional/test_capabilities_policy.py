@@ -358,6 +358,44 @@ def test_a_release_does_not_read_the_body_as_frontmatter(
 
 
 
+# Claude Code ends each frontmatter here where boost's reader does not, and
+# runs the command boost's split keeps in its frontmatter: at a `---` inside
+# a value (mirror), with no line feed after `---` (lines U+2028 ends), at no
+# `...` (dots), after a fence boost never closes (open). Install read the
+# file as written and refused each; `boost policy check` and a release read
+# boost's split and passed them.
+MIRRORS = [
+    ("mirror", "---\nname: mirror\ndescription: a --- b !`git status`\n---\nBody.\n"),
+    ("usep", "---\u2028name: usep\u2028description: !`id`\u2028---\u2028body"),
+    ("dots", "---\nname: dots\ndescription: !`id`\n...\nbody\n"),
+    ("open", "---\nname: open\ndescription: y ---\n!`id`\n"),
+]
+
+
+@pytest.mark.parametrize("name, text", MIRRORS)
+def test_policy_check_reads_the_copy_where_claude_code_cuts_it(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    boost("install", name)
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", "--json", expect=1)
+    got = [(v["name"], v["violation"]) for v in json.loads(res.out)["violations"]]
+    assert got == [(name, SHELL_DETECTED)]
+
+
+@pytest.mark.parametrize("name, text", MIRRORS)
+def test_a_release_reads_the_copy_where_claude_code_cuts_it(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    boost("install", name)
+    boost("quarantine", name)
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", name, expect=1)
+    assert ("policy blocks releasing %s: %s \u2014 it stays quarantined"
+            % (name, SHELL_DETECTED)) in _flat(res.err)
+    assert lockfile.installed()[name]["quarantined"] is True
+
+
 # Claude Code reads !`cmd` with no notion of a fence, so a command inside
 # one runs too: Anthropic's security-review puts all four of its commands in
 # bare ``` fences. Each of these installed under a strict deny on shell.

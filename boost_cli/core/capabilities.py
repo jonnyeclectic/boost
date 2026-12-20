@@ -282,24 +282,21 @@ def _flow_root(block: str) -> bool:
     return head.startswith("{") and not _EMPTY_TEXT.fullmatch(head)
 
 
-def detected(meta: dict, text: str, *, raw: bool = True) -> set[str]:
+def detected(meta: dict, text: str) -> set[str]:
     """What a skill shows evidence of, in its text or its frontmatter.
 
-    ``meta`` is boost's reading of the frontmatter. ``text`` is the file as
-    written, unless ``raw`` is False: then it is the body boost's reader
-    left once it split the frontmatter off. Raw text is also cut where
-    Claude Code cuts it (:func:`hostview.host_cut`), since the two readers
-    can end the block in different places, and either counting is enough:
-    the block it reads there is read too, and so is the body it keeps. That
-    body can start mid-line, right after a ``---`` in a value, and a ``!``
-    opening it opens the text Claude Code scans for commands. With no cut
-    there, the whole file is the body, which :func:`detect` already reads.
-    A body is never cut again: one that opens with a ``---`` rule is
-    Markdown, and cut as frontmatter it read a link definition as a key
-    nobody can name.
+    ``meta`` is boost's reading of the frontmatter, and ``text`` the file
+    as written: every caller passes the whole file, never a body boost
+    split off, so it is cut once, where Claude Code cuts it
+    (:func:`hostview.host_cut`). The two readers can end the block in
+    different places, and either counting is enough: the block Claude Code
+    reads is read too, and so is the body it keeps. That body can start
+    mid-line, right after a ``---`` in a value, and a ``!`` opening it
+    opens the text Claude Code scans for commands. With no cut there, the
+    whole file is the body, which :func:`detect` already reads.
     """
     found = detect(text) | detect_meta(meta)
-    cut = hostview.host_cut(text) if raw else None
+    cut = hostview.host_cut(text)
     if cut is None:
         return found
     block, body = cut

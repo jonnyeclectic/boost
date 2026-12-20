@@ -371,6 +371,20 @@ def read_skill_meta(name: str, skill_dir: Path | None = None
     """
     from . import frontmatter
 
+    text = read_skill_text(name, skill_dir)
+    if text is None or frontmatter.unclosed(text):
+        return None
+    return frontmatter.parse(text)
+
+
+def read_skill_text(name: str, skill_dir: Path | None = None) -> str | None:
+    """An installed skill's ``SKILL.md`` as written, or None.
+
+    The copy :func:`read_skill_meta` reads (``skill_dir``'s, else the
+    store's, else the one held aside), whole: what Claude Code loads, so
+    what a capability check must cut where Claude Code cuts it. None when
+    there is no such file or it cannot be read.
+    """
     skill_md = (skill_dir if skill_dir is not None
                 else skill_store_dir(name)) / "SKILL.md"
     if skill_dir is None and not skill_md.exists():
@@ -379,12 +393,9 @@ def read_skill_meta(name: str, skill_dir: Path | None = None
     if not skill_md.exists():
         return None
     try:
-        text = skill_md.read_text(encoding="utf-8", errors="replace")
+        return skill_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    if frontmatter.unclosed(text):
-        return None
-    return frontmatter.parse(text)
 
 
 def resolve_lock_entry(name: str) -> tuple[str, str | None, dict | None]:
@@ -3123,13 +3134,11 @@ def _enforce_capability_policy(name: str, source_md: Path) -> None:
 def _capability_violation(name: str, source_md: Path) -> str | None:
     """Why ``denied_capabilities`` refuses the item ``source_md`` holds, or
     None — also None when the file cannot be read, as the run has it."""
-    from . import frontmatter
     try:
         raw = source_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    meta, _body = frontmatter.parse(raw)
-    caps = policy.check_capabilities(meta, raw)
+    caps = policy.check_file_capabilities(raw)
     if not caps:
         return None
     return "policy blocks installing %s: %s" % (name, "; ".join(caps))
@@ -6053,24 +6062,25 @@ def _recorded_capability_violations(kind: str, name: str,
     Install runs :func:`_enforce_capability_policy` on the source; a release
     or restore brings back boost's copy instead, so the copy is what is read:
     a skill's ``SKILL.md`` (store or held aside), a rule's or workflow's
-    quarantine stash. The stash holds a rule's rendered block, whose
-    frontmatter is gone, so for it only *detected* capabilities can count. A
-    copy that cannot be read is not checked, as in `boost policy check`.
-    Each copy is read as boost splits it, and the body as a body: cut again
-    as frontmatter, one opening with a ``---`` rule read wrong both ways.
+    quarantine stash. Each is read as written, as install reads its source
+    (:func:`policy.check_file_capabilities`), so all three decide on where
+    Claude Code cuts the frontmatter: read as boost split it, a command in
+    boost's frontmatter but in Claude Code's body (a ``---`` inside a value,
+    U+2028 lines, a ``...`` closer, a fence boost never closes) was released
+    where install refused it. A stash is the file as written too, except
+    Claude's copy of a rule: a block that opens with its ``# <title>`` line,
+    frontmatter gone, which no cut finds. A copy that cannot be read is not
+    checked, as in `boost policy check`.
     """
-    from . import frontmatter
     if kind == "skill":
-        meta_body = read_skill_meta(name)
-        return ([] if meta_body is None
-                else policy.check_capabilities(*meta_body, raw=False))
+        text = read_skill_text(name)
+        return [] if text is None else policy.check_file_capabilities(text)
     found: list[str] = []
     for m in entry.get("quarantine_stash") or []:
         content = m.get("content")
         if not isinstance(content, str):
             continue
-        meta, body = frontmatter.parse(content)
-        found += [v for v in policy.check_capabilities(meta, body, raw=False)
+        found += [v for v in policy.check_file_capabilities(content)
                   if v not in found]
     return found
 

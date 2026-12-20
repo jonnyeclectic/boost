@@ -237,6 +237,7 @@ def test_detected_cuts_a_long_run_of_blank_lines_in_linear_time():
 
 
 
+
 # Claude Code's body starts right after the `---` its cut ends at, and the
 # blanks `efs` takes with it: VFr reads a `!` there as the start of the
 # text, though the file has a `-` before it. Each row runs `id` in Claude
@@ -272,29 +273,27 @@ def test_detected_ignores_frontmatter_claude_code_does_not_read(text):
     assert _detected(text) == set()
 
 
-# A caller that already split the frontmatter off says so with raw=False.
-# Cut again, a body opening with a `---` rule read a link definition
-# between two rules as a frontmatter key nobody can name, so as shell, and
-# the command below one was read as fenced while fences still counted.
+# Every caller passes the file as written, so it is cut once, where its own
+# frontmatter ends. Cut again as if it were the whole file, a body opening
+# with a `---` rule read a link definition between two rules as a
+# frontmatter key nobody can name, so as shell, and the command below one
+# was read as fenced while fences still counted.
+_FM = "---\nname: x\ndescription: d\n---\n"
+
+
 @pytest.mark.parametrize("body, want", [
     ("---\n```\n---\n```\nStatus: !`git status`\n", {"shell"}),
     ("---\n[ref]: https://x\n---\n", {"network"}),
     ("---\nhooks: {Stop: [x]}\n# ---\nBody.\n", set()),
     ("---\n{\n name: x, hooks: {Stop: [x]}}\n---\nBody.\n", set()),
 ])
-def test_detected_does_not_cut_a_body_again(body, want):
-    assert caps.detected({}, body, raw=False) == want
+def test_detected_cuts_a_file_once(body, want):
+    assert _detected(_FM + body) == want
 
 
-def test_detected_reads_the_meta_it_is_handed_with_a_body():
+def test_detected_reads_the_meta_it_is_handed():
     meta = frontmatter.parse_block(HOOKS_BLOCK)
-    assert caps.detected(meta, "Body.", raw=False) == {"shell"}
-
-
-def test_detected_cuts_raw_text_by_default():
-    text = "---\nhooks: {Stop: [x]}\n# ---\nBody.\n"
-    assert caps.detected({}, text) == {"shell"}
-    assert caps.detected({}, text, raw=True) == {"shell"}
+    assert caps.detected(meta, _FM + "Body.") == {"shell"}
 
 
 def test_detected_unions_text_tells_and_frontmatter():

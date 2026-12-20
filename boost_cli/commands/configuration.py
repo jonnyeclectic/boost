@@ -816,20 +816,22 @@ def cmd_policy(argv) -> int:
             for msg in policy.check_installed_version(entry))
         # require_description and denied_capabilities need the item's
         # own content, which only a skill has on disk (see
-        # store.read_skill_meta) — a rule or workflow lands in a shared
-        # agent file with no per-item body to check.
+        # store.read_skill_text) — a rule or workflow lands in a shared
+        # agent file with no per-item body to check. The copy is read as
+        # written, as install reads its source; one whose fence boost's
+        # reader never closes still has its text checked, and the rest is
+        # reported not checked, as before.
         if kind == "skill" and (pol["require_description"] or pol["denied_capabilities"]):
-            meta_body = (store.read_skill_meta(name, sdir)
-                         if sdir is not None else None)
-            if meta_body is None:
+            text = (store.read_skill_text(name, sdir)
+                    if sdir is not None else None)
+            if text is None or frontmatter.unclosed(text):
                 not_checked.add(
                     "require_description/denied_capabilities "
                     "(store copy unreadable)")
-            else:
-                meta, body = meta_body
+            if text is not None:
                 violations.extend(
                     (name, kind, label, msg)
-                    for msg in policy.check_installed_meta(meta, body))
+                    for msg in policy.check_installed_copy(text))
         elif kind != "skill" and (pol["require_description"] or pol["denied_capabilities"]):
             not_checked.add(
                 "require_description/denied_capabilities for %s items "
