@@ -248,6 +248,21 @@ class TestCheckInstalledMeta:
         config.save(cfg)
         assert policy.check_installed_meta({"description": ""}, "b") == []
 
+    # The text is a body: its frontmatter is already gone, so a body that
+    # opens with a `---` rule must not be cut as frontmatter again.
+    def test_reads_a_command_below_a_rule_in_the_body(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        body = "---\n```\n---\n```\nStatus: !`git status`\n"
+        assert policy.check_installed_meta({"description": "x"}, body) == [
+            "looks like it uses 'shell' (detected), denied by policy"]
+
+    def test_does_not_read_the_body_as_frontmatter(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        body = "---\n[ref]: https://x\n---\n"
+        assert policy.check_installed_meta({"description": "x"}, body) == []
+
 
 class TestMaxSkillsViolation:
     """The environment-wide max_skills cap, reported once — not once per
@@ -312,6 +327,18 @@ class TestCheckCapabilities:
                    enforce_detected_capabilities=True)
         v = policy.check_capabilities({}, body)
         assert v == ["looks like it uses 'network' (detected), denied by policy"]
+
+    # Text is the file as written unless the caller says it is a body: Claude
+    # Code ends this frontmatter at the `---` in the comment and runs its
+    # hooks, which boost's own reader, finding no `---` line, never sees.
+    def test_cuts_raw_text_and_not_a_body(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        text = "---\nhooks: {Stop: [x]}\n# ---\nBody.\n"
+        shell = ["looks like it uses 'shell' (detected), denied by policy"]
+        assert policy.check_capabilities({}, text) == shell
+        assert policy.check_capabilities({}, text, raw=True) == shell
+        assert policy.check_capabilities({}, text, raw=False) == []
 
 
 class TestCheckTapSigning:

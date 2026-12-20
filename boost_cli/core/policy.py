@@ -475,7 +475,7 @@ def check_installed_meta(meta: dict, text: str) -> list[str]:
     v: list[str] = []
     if load()["require_description"] and not meta.get("description"):
         v.append("skill has no description (required by policy)")
-    v.extend(check_capabilities(meta, text))
+    v.extend(check_capabilities(meta, text, raw=False))
     return v
 
 
@@ -495,12 +495,15 @@ def max_skills_violation(skill_count: int) -> str | None:
     return None
 
 
-def check_capabilities(meta: dict, text: str) -> list[str]:
+def check_capabilities(meta: dict, text: str, *, raw: bool = True
+                       ) -> list[str]:
     """Return capability-policy violations for a skill (empty = allowed).
 
     Separate from :func:`check_install` because it needs the skill's CONTENT,
     which the caller only has after resolving the source — check_install runs on
     the catalog entry alone. Honors the same ``policy_enforce`` master switch.
+    ``text`` is the file as written; pass ``raw=False`` when it is the body
+    left after the frontmatter was split off (:func:`capabilities.detected`).
     """
     if not config.get("policy_enforce", True):
         return []
@@ -510,7 +513,8 @@ def check_capabilities(meta: dict, text: str) -> list[str]:
     if not denied:
         return []
     return capabilities.violations(
-        capabilities.declared(meta), capabilities.detected(meta, text),
+        capabilities.declared(meta),
+        capabilities.detected(meta, text, raw=raw),
         denied, bool(pol["enforce_detected_capabilities"]))
 
 

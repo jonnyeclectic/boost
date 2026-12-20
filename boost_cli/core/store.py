@@ -6056,19 +6056,21 @@ def _recorded_capability_violations(kind: str, name: str,
     quarantine stash. The stash holds a rule's rendered block, whose
     frontmatter is gone, so for it only *detected* capabilities can count. A
     copy that cannot be read is not checked, as in `boost policy check`.
+    Each copy is read as boost splits it, and the body as a body: cut again
+    as frontmatter, one opening with a ``---`` rule read wrong both ways.
     """
     from . import frontmatter
     if kind == "skill":
         meta_body = read_skill_meta(name)
         return ([] if meta_body is None
-                else policy.check_capabilities(*meta_body))
+                else policy.check_capabilities(*meta_body, raw=False))
     found: list[str] = []
     for m in entry.get("quarantine_stash") or []:
         content = m.get("content")
         if not isinstance(content, str):
             continue
         meta, body = frontmatter.parse(content)
-        found += [v for v in policy.check_capabilities(meta, body)
+        found += [v for v in policy.check_capabilities(meta, body, raw=False)
                   if v not in found]
     return found
 

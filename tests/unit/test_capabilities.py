@@ -260,6 +260,31 @@ def test_detect_still_honours_a_fence_in_the_body(text):
     assert "shell" not in caps.detect(text)
 
 
+# A caller that already split the frontmatter off says so with raw=False.
+# Cut again, a body opening with a `---` rule moved where its fences start
+# and hid a command, and a link definition between two rules read as a
+# frontmatter key nobody can name, so as shell.
+@pytest.mark.parametrize("body, want", [
+    ("---\n```\n---\n```\nStatus: !`git status`\n", {"shell"}),
+    ("---\n[ref]: https://x\n---\n", {"network"}),
+    ("---\nhooks: {Stop: [x]}\n# ---\nBody.\n", set()),
+    ("---\n{\n name: x, hooks: {Stop: [x]}}\n---\nBody.\n", set()),
+])
+def test_detected_does_not_cut_a_body_again(body, want):
+    assert caps.detected({}, body, raw=False) == want
+
+
+def test_detected_reads_the_meta_it_is_handed_with_a_body():
+    meta = frontmatter.parse_block(HOOKS_BLOCK)
+    assert caps.detected(meta, "Body.", raw=False) == {"shell"}
+
+
+def test_detected_cuts_raw_text_by_default():
+    text = "---\nhooks: {Stop: [x]}\n# ---\nBody.\n"
+    assert caps.detected({}, text) == {"shell"}
+    assert caps.detected({}, text, raw=True) == {"shell"}
+
+
 def test_detected_unions_text_tells_and_frontmatter():
     meta = frontmatter.parse_block(HOOKS_BLOCK)
     assert caps.detected(meta, "Body.") == {"shell"}

@@ -284,6 +284,79 @@ def test_a_fence_line_in_the_frontmatter_does_not_hide_a_command(
     assert "fencefm" not in lockfile.installed()
 
 
+def _tap_with_text(fixture_tap_src, tmp_path, name, text):
+    """A tap holding one skill whose ``SKILL.md`` is exactly ``text``."""
+    dst = tmp_path / (name + "-tap")
+    shutil.copytree(fixture_tap_src, dst)
+    md = dst / "skills" / name / "SKILL.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add " + name],
+                   check=True, capture_output=True)
+    return dst
+
+
+# `boost policy check` and a release read the installed copy as boost split
+# it, (meta, body). Cut again as if it were the whole file, a body opening
+# with a `---` rule lost its command to a fence the cut moved (hrfence), and
+# a link definition between two rules read as a frontmatter key nobody can
+# name, so as shell (refbody).
+HR_FENCE = ("---\nname: hrfence\ndescription: a test skill\n---\n"
+            "---\n```\n---\n```\nStatus: !`git status`\n")
+REF_BODY = ("---\nname: refbody\ndescription: a test skill\n---\n"
+            "---\n[ref]: https://x\n---\n")
+SHELL_DETECTED = "looks like it uses 'shell' (detected), denied by policy"
+
+
+def test_policy_check_reads_a_command_below_a_rule_in_the_body(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "hrfence",
+                                HR_FENCE))
+    boost("install", "hrfence")
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", expect=1)
+    assert SHELL_DETECTED in _flat(res.out + res.err)
+    assert "policy check passed" not in res.out
+
+
+def test_policy_check_does_not_read_the_body_as_frontmatter(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "refbody",
+                                REF_BODY))
+    boost("install", "refbody")
+    deny(["shell"], strict=True)
+    res = boost("policy", "check")
+    assert "policy check passed (1 skill)" in _flat(res.out)
+    assert SHELL_DETECTED not in _flat(res.out + res.err)
+
+
+def test_a_release_reads_a_command_below_a_rule_in_the_body(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "hrfence",
+                                HR_FENCE))
+    boost("install", "hrfence")
+    boost("quarantine", "hrfence")
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", "hrfence", expect=1)
+    assert ("policy blocks releasing hrfence: " + SHELL_DETECTED
+            + " — it stays quarantined") in _flat(res.err)
+    assert lockfile.installed()["hrfence"]["quarantined"] is True
+
+
+def test_a_release_does_not_read_the_body_as_frontmatter(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "refbody",
+                                REF_BODY))
+    boost("install", "refbody")
+    boost("quarantine", "refbody")
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", "refbody")
+    assert "policy blocks" not in res.out + res.err
+    assert not lockfile.installed()["refbody"].get("quarantined")
+
+
 def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
                                                    tmp_path):
     tap = _tap_with(fixture_tap_src, tmp_path, "hooky",

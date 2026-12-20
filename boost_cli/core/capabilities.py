@@ -158,24 +158,31 @@ def detect(text: str) -> set[str]:
 
     Advisory: a match means "this looks like it uses X", not "it is allowed to".
     Used for audit/info and, only under the opt-in strict flag, for enforcement.
+    ``text`` is the file as written, frontmatter and all.
     """
+    return _detect(text, _host_split(text)[1])
+
+
+def _detect(text: str, body: int) -> set[str]:
+    """:func:`detect`, with fences read from offset ``body`` on."""
     found: set[str] = set()
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
-    if _runs_inline_command(text):
+    if _runs_inline_command(text, body):
         found.add(SHELL)
     return found
 
 
-def _runs_inline_command(text: str) -> bool:
+def _runs_inline_command(text: str, body: int) -> bool:
     """Whether ``text`` holds a Claude Code !`cmd` outside fenced code.
 
     A fenced block holds examples, so a command whose ``!`` sits inside one
     is not counted. The match runs over the whole text, as Claude Code's
-    does, and is judged by where its ``!`` sits.
+    does, and is judged by where its ``!`` sits. Fences are read from
+    offset ``body`` on (:func:`_fenced_spans`).
     """
-    fenced = _fenced_spans(text, _host_split(text)[1])
+    fenced = _fenced_spans(text, body)
     return any(not any(start <= at < end for start, end in fenced)
                for at in _inline_commands(text))
 
@@ -314,16 +321,22 @@ def _flow_root(block: str) -> bool:
     return head.startswith("{") and not _EMPTY_TEXT.fullmatch(head)
 
 
-def detected(meta: dict, text: str) -> set[str]:
+def detected(meta: dict, text: str, *, raw: bool = True) -> set[str]:
     """What a skill shows evidence of, in its text or its frontmatter.
 
-    ``meta`` is boost's reading of the frontmatter. When ``text`` still holds
-    its frontmatter, the block Claude Code reads there (:func:`_host_split`)
+    ``meta`` is boost's reading of the frontmatter. ``text`` is the file as
+    written, unless ``raw`` is False: then it is the body boost's reader
+    left once it split the frontmatter off. Raw text is also cut where
+    Claude Code cuts it (:func:`_host_split`), and the block it reads there
     is read too, since the two can end in different places: either counting
-    is enough.
+    is enough. A body is never cut again. One that opens with a ``---`` rule
+    is Markdown, and cut as frontmatter it moved where fences start, hiding
+    a command, and read a link definition as a key nobody can name.
     """
-    block = _host_split(text)[0]
-    found = detect(text) | detect_meta(meta)
+    if not raw:
+        return _detect(text, 0) | detect_meta(meta)
+    block, body = _host_split(text)
+    found = _detect(text, body) | detect_meta(meta)
     found |= detect_meta(frontmatter.parse_block(block))
     if _flow_root(block):
         found.add(SHELL)
