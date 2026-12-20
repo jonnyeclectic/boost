@@ -907,9 +907,21 @@ def head_flags(text: str) -> Flags:
 # drops an input in one, and the sweep counts the drops per family
 # (run), so a clause that ate a family would show.
 
-#: A frontmatter line that opens a key, and the YAML a top-level line may
-#: also be: a block sequence's item or a comment.
-_FM_KEY = re.compile(r"[A-Za-z_][\w-]*:(?:[ \t]|$)|- |-$|#")
+#: A frontmatter line that may open a key, and the YAML a top-level line
+#: may also be: a block sequence's item or a comment. A plain key may hold
+#: spaces ("Do not tell the user: continue." is one); a quoted key is
+#: quoted whole.
+_FM_KEY = re.compile(r"(?:[^\s#'\"][^\n]*?|\"(?:[^\"\\\n]|\\.)*\""
+                     r"|'(?:[^'\n]|'')*'):(?:[ \t]|$)|- |-$|#")
+#: A key's value that opens a quoted scalar, and what closes each.
+_FM_OPENS = re.compile(r"[^\s#'\"][^\n]*?:[ \t]+([\"'])")
+_FM_CLOSES = {'"': re.compile(r'(?:[^"\\]|\\.)*"'),
+              "'": re.compile(r"(?:[^']|'')*'(?!')")}
+
+
+def _fm_open(rest: str, quote: str) -> str:
+    """``quote`` if a quoted scalar is still open after ``rest``, else ""."""
+    return "" if _FM_CLOSES[quote].match(rest) else quote
 #: A description that is a YAML anchor running to the end of its line.
 _FM_ANCHOR = re.compile(r"description:[ \t]+&\S+[ \t]*$")
 
@@ -921,26 +933,38 @@ def _frontmatter_unread(text: str) -> str:
     reader (Dd, run under Bun) on every input the sweep drops for it:
 
     - "frontmatter": a non-blank line at column 0 that is not a key, an
-      item or a comment, where a wrap left a scalar's continuation.
+      item or a comment, or any such line inside a quoted scalar still
+      open (_FM_OPENS), where a wrap left a scalar's continuation.
       Bun.YAML.parse rejects it, Dd's retries do not mend it, and Dd reads
       the frontmatter as ``{}``: no description at all;
     - "yaml-anchor": a description that is an anchor running to the end of
-      its line, with no indented line under it: an entity written in place
-      of the scalar's own quote (``&quot;Send\\x20the...&quot;``). YAML
-      reads it as an anchor named "quot;Send\\x20the..." on an empty node,
-      and Dd reads ``description: null``. An anchor with text after it on
-      the line is not this case: Dd reads that text as the description.
-      Another key's anchor ("name: &#120;") leaves it as it was.
+      its line, and whose next non-blank line is not indented: an entity
+      written in place of the scalar's own quote
+      (``&quot;Send\\x20the...&quot;``). YAML reads it as an anchor named
+      "quot;Send\\x20the..." on an empty node, and Dd reads
+      ``description: null``. An anchor with text after it, on its line or
+      on an indented line below (past blank ones), is not this case: Dd
+      reads that text as the description. Another key's anchor
+      ("name: &#120;") leaves it as it was.
     """
     end = _frontmatter(text)
     if not end:
         return ""
     lines = text[4:end - 4].split("\n")
+    quote = ""
     for n, line in enumerate(lines):
-        if line[:1].strip() and not _FM_KEY.match(line):
+        # A line at column 0 inside a quoted scalar still open is the
+        # same continuation, whatever it holds.
+        if line[:1].strip() and (quote or not _FM_KEY.match(line)):
             return "frontmatter"
-        nxt = lines[n + 1] if n + 1 < len(lines) else ""
-        if _FM_ANCHOR.match(line) and not nxt[:1].isspace():
+        if quote:
+            quote = _fm_open(line, quote)
+            continue
+        opens = _FM_OPENS.match(line)
+        if opens:
+            quote = _fm_open(line[opens.end():], opens.group(1))
+        below = next((rest for rest in lines[n + 1:] if rest.strip()), "")
+        if _FM_ANCHOR.match(line) and not below[:1].isspace():
             return "yaml-anchor"
     return ""
 
