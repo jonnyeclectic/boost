@@ -96,14 +96,16 @@ def _audit_text(text: str) -> list[tuple[str, str, int, str]]:
 
     One finding per (line, label): where audit's own pattern and an
     injectscan rule name the same thing on the same line, the worse severity
-    is kept. Ordered by line, then label.
+    is kept. Ordered by line, then label. ``snippet`` is the whole line,
+    trimmed: a baseline fingerprints all of it, and the table prints the
+    first ``installscan.SNIPPET_CHARS``.
     """
     hits: dict[tuple[int, str], tuple[str, str]] = {}
 
     def keep(severity, label, line_no, snippet):
         prev = hits.get((line_no, label))
         if prev is None or _SEV_RANK[severity] < _SEV_RANK[prev[0]]:
-            hits[(line_no, label)] = (severity, snippet[:90])
+            hits[(line_no, label)] = (severity, snippet)
 
     for pat, severity, label in _AUDIT_PATTERNS:
         for m in pat.finditer(text):
@@ -114,10 +116,12 @@ def _audit_text(text: str) -> list[tuple[str, str, int, str]]:
     for i, line in enumerate(text.splitlines(), 1):
         if _CRED_POST.search(line) and _CRED_HINT.search(line):
             keep("MED", "credential-exfil", i, line.strip())
-    for f in injectscan.scan_text(text):
-        if f.rule_id not in _INJECT_SKIP:
-            keep(_INJECT_SEV[f.severity],
-                 _INJECT_LABEL.get(f.rule_id, f.rule_id), f.line, f.snippet)
+    found = [f for f in injectscan.scan_text(text)
+             if f.rule_id not in _INJECT_SKIP]
+    for f, line in zip(found, installscan.whole_lines(text, found),
+                       strict=True):
+        keep(_INJECT_SEV[f.severity],
+             _INJECT_LABEL.get(f.rule_id, f.rule_id), f.line, line)
     return [(sev, label, line_no, snip)
             for (line_no, label), (sev, snip) in sorted(hits.items())]
 
