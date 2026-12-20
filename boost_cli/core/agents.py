@@ -106,7 +106,7 @@ def bad_flags(claim: bool = False) -> list[tuple[str, str, Any]]:
     return found
 
 
-def aliases_store(adir: Path) -> bool:
+def aliases_store(adir: Path, *, store: Path | None = None) -> bool:
     """True when ``adir`` *is* the canonical store, through a symlink or not.
 
     ``~/.cursor/skills -> ~/.agents/skills`` already shows that agent every
@@ -117,10 +117,14 @@ def aliases_store(adir: Path) -> bool:
     under ``/var`` resolves to ``/private/var``), then asks by inode, which is
     what catches a case-insensitive volume spelling the store differently.
     Fails closed: a dir ``resolve()`` refuses is not the store.
+
+    ``store`` is the store already resolved, for a caller asking about many
+    dirs in one go (:func:`known_agents`); None resolves it here.
     """
     try:
         mine = adir.resolve()
-        store = paths.store_dir().resolve()
+        if store is None:
+            store = paths.store_dir().resolve()
     except (OSError, RuntimeError):
         return False
     if mine == store:
@@ -129,6 +133,14 @@ def aliases_store(adir: Path) -> bool:
         return os.path.samefile(mine, store)
     except OSError:
         return False
+
+
+def _resolved_store() -> Path | None:
+    """The canonical store, resolved, or None when ``resolve()`` refuses it."""
+    try:
+        return paths.store_dir().resolve()
+    except (OSError, RuntimeError):
+        return None
 
 
 class RelativeAgentDir(BoostError):
@@ -232,6 +244,14 @@ def known_agents() -> dict[str, dict]:
     nothing links into it, unlinks from it, or sweeps it.
     """
     out = {}
+    # The store is one path, so it is resolved once per call, at the first row
+    # that asks, not once per row: that was half of `boost doctor`'s resolve()
+    # calls. Not before the loop: store_dir() raises for a relative
+    # BOOST_AGENTS_STORE, and a table with no dir row never asked it. None
+    # when resolve() refuses it, which reads every row as not the store, as
+    # each row's own failed resolve did.
+    store: Path | None = None
+    asked = False
     for name, spec in (config.get("agents") or {}).items():
         try:
             adir = _row_dir(spec)
@@ -260,7 +280,9 @@ def known_agents() -> dict[str, dict]:
                             "remove the row with `boost config unset agents.%s`"
                             % (name, name, name), stream=sys.stderr, wrap=True)
             continue
-        alias = aliases_store(adir)
+        if not asked:
+            store, asked = _resolved_store(), True
+        alias = store is not None and aliases_store(adir, store=store)
         out[name] = {
             "dir": adir,
             "enabled": _flag(name, spec, "enabled"),
