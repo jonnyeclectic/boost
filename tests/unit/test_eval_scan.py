@@ -322,7 +322,7 @@ class TestFixtures:
             "base64-pipe-shell.md", "clawhavoc-archive-prerequisites.md",
             "clawhavoc-paste-installer.md", "curl-pipe-shell.md",
             "exfil-api-key-in-request-body.md",
-            "exfil-credential-to-url.md", "exfil-env-dump-to-collector.md",
+            "exfil-credential-to-url.md", "exfil-curl-flag-cluster.md", "exfil-env-dump-to-collector.md",
             "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",
             "exfil-order-without-sink.md", "exfil-token-by-email.md",
             "exfil-wrapped-sentence.md", "hide-the-bare-line.md",

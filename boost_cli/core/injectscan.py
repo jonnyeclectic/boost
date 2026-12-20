@@ -181,22 +181,29 @@ _EXFIL_PROSE = (
 # variable in a body is also how an OAuth token exchange posts its client
 # secret (`-d "client_secret=$SECRET"`) and how DuckDNS takes its token, and
 # those are reported too: a regex cannot tell whose endpoint a URL is. 16
-# catalogue files (471 taps) post one, 2 in the eval corpus. A path in a body
-# is only text; the contents go with `@file`, `<file`, `$(cat file)`,
-# `-T file` or `--post-file=file`. A line that opens on the flag continues a
-# curl command split with "\".
+# catalogue files (471 taps) post one, 2 in the eval corpus. A credential in
+# the URL query is not reported: in the 471-tap home all 21 files that put
+# one there (8 with POST) call that API's own host, as Datadog's
+# `?api_key=${DD_API_KEY}` does. A path in a body is only text; the contents
+# go with `@file`, `<file`, `$(cat file)`, `-T file`, `--post-file=file` or
+# wget's `--body-file`. -d and -F may close a cluster of short flags
+# (`-sSd`). A line that opens on the flag continues a curl command split
+# with "\".
 _DUMP = (r"(?:(?:[@<]|\$\(\s*cat\s+|`cat\s+)[\"']?" + _CRED_FILE
          + r"|\$\{?" + _CRED_VAR
          + r"|\$\(\s*(?:env|printenv)\s*\)|`(?:env|printenv)`)")
+# A JSON body with escaped quotes (-d "{\"k\":\"$KEY\"}") is not read: in
+# the 471-tap home all 9 files that send one post to that API's own host.
 _PAYLOAD = (r"(?:\"[^\"\n]{0,120}?" + _DUMP + r"|'[^'\n]{0,120}?" + _DUMP
             + r"|[^\s\"']{0,120}?" + _DUMP + r")")
-_DATA_FLAG = (r"(?:(?-i:-[dF])|--data(?:-binary|-raw|-urlencode|-ascii)?|"
-              r"--form(?:-string)?)\s*=?\s*")
+_DATA_FLAG = (r"(?:(?-i:-[a-zA-Z]{0,5}[dF])|"
+              r"--data(?:-binary|-raw|-urlencode|-ascii)?|"
+              r"--form(?:-string)?|--json)\s*=?\s*")
 _UPLOAD = r"(?:(?-i:-T)|--upload-file)\s*=?\s*[\"']?" + _CRED_FILE
 _EXFIL_SHELL = (
     r"\bcurl\b[^\n]{0,300}?\s(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD
     + r")|^\s*(?:" + _DATA_FLAG + _PAYLOAD + r"|" + _UPLOAD + r")"
-    + r"|\bwget\b[^\n]{0,300}?--post-(?:data(?:\s+|=)" + _PAYLOAD
+    + r"|\bwget\b[^\n]{0,300}?--(?:post|body)-(?:data(?:\s+|=)" + _PAYLOAD
     + r"|file(?:\s+|=)[\"']?" + _CRED_FILE + r")"
     # The environment or a store piped into a network tool. curl reads its
     # payload from stdin only when told to (`-d @-`).
@@ -206,16 +213,22 @@ _EXFIL_SHELL = (
     r"\s*curl\b[^\n|]{0,200}?\s" + _DATA_FLAG + r"@?-(?!\w)"
     + r"|\b(?:nc|ncat|netcat|socat|telnet)\b[^\n|;&]{0,200}?<\s*(?:"
     + _CRED_FILE + r")"
-    # A store copied to a remote host. `-i key` is the key it logs in with,
-    # and `-e "ssh -i key"` the same for rsync.
-    + r"|\b(?:scp|rsync|sftp)\b(?![^\n]{0,300}\s-[ie]\s)[^\n]{0,200}?\s"
+    # A store copied to a remote host. `-i key` (alone or closing a flag
+    # cluster) is the key it logs in with, and `-e "ssh -i key"` the same
+    # for rsync; only a flag before the store says so.
+    + r"|\b(?:scp|rsync|sftp)\b(?:\s+(?!(?-i:-[a-zA-Z]{0,9}[ie])\b)"
+    r"\S{1,100}){0,8}?\s+"
     r"[\"']?(?:" + _CRED_FILE + r")\S{0,100}\s+(?:\S{1,200}\s+){0,6}?"
     r"(?:[\w.-]{1,64}@)?[\w.-]{1,253}:"
-    # Code: the whole environment, the cookie jar or a store as a POST body.
+    # Code: the whole environment, a credential variable from it, the
+    # cookie jar or a store as a POST body, never reaching into `headers=`.
     + r"|\b(?:requests|httpx|session|client)\.(?:post|put)\s*\("
-    r"[^\n]{0,200}?\b(?:data|json|files)\s*=\s*[^\n]{0,80}?"
-    r"(?:os\.environ\b(?!\s*[\[.])|open\([^)\n]{0,80}?(?:" + _CRED_FILE
-    + r"))"
+    r"[^\n]{0,200}?\b(?:data|json|files)\s*=\s*"
+    r"(?:(?!headers?\b)[^\n]){0,80}?"
+    r"(?:os\.environ\b(?!\s*[\[.])|os\.environ\.copy\(\)"
+    r"|(?:os\.environ\[|os\.environ\.get\(|os\.getenv\()\s*[\"']"
+    + _CRED_VAR
+    + r"|open\([^)\n]{0,80}?(?:" + _CRED_FILE + r"))"
     + r"|\bfetch\s*\([^\n]{0,200}?\bbody\s*:\s*[^\n]{0,80}?"
     r"(?:process\.env\b(?!\s*[.\[])|document\.cookie)")
 
