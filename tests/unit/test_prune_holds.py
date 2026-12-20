@@ -121,8 +121,9 @@ class TestIsAncestor:
         # depth-1 fetch every GitHub tap takes cuts the history it would walk.
         repo, (c1, _c2, c3) = history
         clone = tmp_path / "clone"
+        # A URL: git ignores `--depth` when cloning a plain path.
         subprocess.run(["git", "clone", "-q", "--depth", "1",
-                        "file://%s" % repo, str(clone)], check=True,
+                        repo.as_uri(), str(clone)], check=True,
                        capture_output=True)
         _git(clone, "fetch", "-q", "origin", c1)
         assert gitutil.is_shallow(clone)
@@ -145,7 +146,7 @@ def _shallow_tap(history, tmp_path, pin=""):
     tap = registry.Tap(name="t", url=str(repo), pin=pin)
     tap.path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "-q", "--depth", "1",
-                    "file://%s" % repo, str(tap.path)], check=True,
+                    repo.as_uri(), str(tap.path)], check=True,
                    capture_output=True)
     _git(tap.path, "fetch", "-q", "origin", c1)
     return tap
