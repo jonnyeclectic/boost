@@ -983,7 +983,7 @@ _TRAILING_FLAG = re.compile(r"\s--?[A-Za-z][\w-]{0,40}[ \t]*$")
 #: The most lines one fenced command is read over (_left_open). Two: eight
 #: made 5 more files HIGH over the two corpora, all an XSS lesson's
 #: cookie-stealing fetch() spread over a block, which no base rule read.
-_COMMAND_LINES = 2
+_COMMAND_LINES = 3
 
 
 def _left_open(lines: list[str], group: list[int]) -> bool:
@@ -993,7 +993,7 @@ def _left_open(lines: list[str], group: list[int]) -> bool:
     options on the next line) or its line ends on an option waiting for its
     value ("curl -s -X" then "POST -d ..."), for at most _COMMAND_LINES
     lines: a function body or a config block is not one command. A fenced
-    command over three lines or more is read a line at a time, as the base
+    command over four lines or more is read a line at a time, as the base
     rules read it.
     """
     if len(group) >= _COMMAND_LINES:
