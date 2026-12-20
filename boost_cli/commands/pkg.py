@@ -2355,27 +2355,37 @@ class _Dropped(NamedTuple):
     base: Path | None       # the repo of a project skill row, else None
 
 
-def _prune_facts(row: _Dropped) -> dict:
-    """What :func:`staleness.prunable` needs to know about ``row``.
+def _prune_facts(row: _Dropped) -> tuple[dict, dict]:
+    """What :func:`staleness.prunable` needs to know about ``row``, and what
+    :func:`staleness.prune_hold_message` needs to word its reason.
 
     ``renamed`` is always False: a rule or workflow whose file the tap still
     catalogues under another name gets `renamed_message` and never reaches
     the collector. ``shipped`` asks the clone itself, as a second witness to
-    the catalogue having no row of that name.
+    the catalogue having no row of that name. ``behind`` asks the clone
+    whether it holds the commit the row came from: at most one git call per
+    row, and none for a row that recorded no commit or an unpinned shallow
+    clone (:func:`registry.behind_install`).
     """
     try:
         tap = registry.get(row.tap)
     except BoostError:
         tap = None
     cloned = tap is not None and tap.is_cloned and not tap.is_broken_clone
-    return {"configured": tap is not None, "cloned": cloned,
-            "shipped": bool(cloned and tap is not None
-                            and catalog.lock_source_present(row.lk, tap.path)),
-            "renamed": False,
-            "project": (row.base is not None
-                        or row.lk.get("scope") == scopes.SCOPE_PROJECT),
-            "copy": integrity.prune_copy_state(row.kind, row.name, row.lk,
-                                               base=row.base)}
+    commit = str(row.lk.get("commit") or "")
+    facts = {"configured": tap is not None, "cloned": cloned,
+             "behind": bool(cloned and tap is not None
+                            and registry.behind_install(tap, commit)),
+             "shipped": bool(cloned and tap is not None
+                             and catalog.lock_source_present(row.lk,
+                                                             tap.path)),
+             "renamed": False,
+             "project": (row.base is not None
+                         or row.lk.get("scope") == scopes.SCOPE_PROJECT),
+             "copy": integrity.prune_copy_state(row.kind, row.name, row.lk,
+                                                base=row.base)}
+    return facts, {"pin": tap.pin if tap is not None else "",
+                   "commit": commit}
 
 
 def _prune_dropped(rows: list[_Dropped], yes: bool) -> tuple[int, int]:
@@ -2390,12 +2400,14 @@ def _prune_dropped(rows: list[_Dropped], yes: bool) -> tuple[int, int]:
     """
     go: list[_Dropped] = []
     for row in rows:
-        ok, reason = staleness.prunable(row.lk, **_prune_facts(row))
+        facts, wording = _prune_facts(row)
+        ok, reason = staleness.prunable(row.lk, **facts)
         if ok:
             go.append(row)
         else:
             out.warn(staleness.prune_hold_message(row.kind, row.label,
-                                                  row.name, row.tap, reason),
+                                                  row.name, row.tap, reason,
+                                                  **wording),
                      wrap=True)
     if not go:
         return 0, 0

@@ -378,3 +378,127 @@ class TestKept:
                 "— leaving as-is") in said
         assert "pruned" not in said
         assert "ship-it.old" in _lock()["workflows"]
+
+
+def _rev(repo, rev="HEAD"):
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", rev],
+                          check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def _retarget(sha):
+    """What `boost update --shards` does to a tap its manifest names at
+    ``sha``: check the commit out, pin it, rescan the catalogue."""
+    from boost_cli.core import catalog, registry
+    registry.retarget("tap", sha)
+    catalog.rebuild_tap(registry.get("tap"))
+
+
+def _clone():
+    from boost_cli.core import registry
+    return registry.get("tap").path
+
+
+def _shallow():
+    """Cut the tap's clone to depth 1, as every GitHub tap is: a local
+    path clones complete, and its history would answer what a real tap's
+    cannot."""
+    _git(_clone(), "fetch", "-q", "--depth", "1", "origin")
+    assert (_clone() / ".git" / "shallow").is_file()
+
+
+def _behind(label, name, pin, commit):
+    return ("%s is no longer in tap tap — not pruned: tap tap is pinned at "
+            "%s, which its clone cannot show descends from %s, the commit it "
+            "was installed from; `boost update --force tap` moves the tap to "
+            "its latest commit and drops the pin"
+            % (label, pin[:7], commit[:7]))
+
+
+class TestPinnedBehindTheInstall:
+    """A tap pinned at a commit older than the one an item came from: the
+    item is missing from the checkout, not from upstream."""
+
+    def test_the_shard_route_holds_and_force_restores(self, boost, tap):
+        installed = _rev(tap)
+        old = _rev(tap, "HEAD~1")         # before the rule and workflow
+        _retarget(old)
+        r = boost("update", "--prune")
+        said = _flat(r.out)
+        assert _behind("rule house-style", RULE, old, installed) in said
+        assert _behind("workflow ship-it", WORKFLOW, old, installed) in said
+        assert "pruned" not in said.replace("not pruned", "")
+        assert r.rc == 0
+        lock = _lock()
+        assert RULE in lock["rules"] and WORKFLOW in lock["workflows"]
+        # The remedy it names: the tap moves, the items are shipped again.
+        boost("update", "--force")
+        r = boost("update", "--prune")
+        assert "no longer in tap" not in r.out
+        assert RULE in _lock()["rules"]
+        assert WORKFLOW in _lock()["workflows"]
+
+    def test_the_cli_route_holds(self, boost, tap):
+        installed = _rev(tap)
+        old = _rev(tap, "HEAD~1")
+        boost("untap", "tap", "--yes")
+        boost("tap", tap, "--at", old)
+        r = boost("update", "--prune")
+        assert _behind("rule house-style", RULE, old,
+                       installed) in _flat(r.out)
+        assert RULE in _lock()["rules"]
+
+    def test_a_shallow_pinned_clone_holds(self, boost, tap):
+        installed = _rev(tap)
+        old = _rev(tap, "HEAD~1")
+        _shallow()
+        _retarget(old)
+        r = boost("update", "--prune")
+        assert _behind("rule house-style", RULE, old,
+                       installed) in _flat(r.out)
+        assert RULE in _lock()["rules"]
+
+    def test_a_pin_past_a_real_removal_still_prunes(self, boost, tap):
+        # The pin alone decides nothing: pinned at a commit after the
+        # install, an item that commit lacks was dropped upstream.
+        _drop(tap, "rules/house.mdc")
+        _retarget(_rev(tap))
+        r = boost("update", "--prune")
+        assert "pruned rule house-style — no longer in tap tap" in r.out
+        assert RULE not in _lock().get("rules", {})
+
+    def test_a_row_without_a_commit_is_judged_as_before(self, boost, tap):
+        # Rows older than the `commit` field never say where they came from,
+        # and holding all of them would end prune for every early install.
+        lock = _lock()
+        del lock["rules"][RULE]["commit"]
+        _write_lock(lock)
+        _retarget(_rev(tap, "HEAD~1"))
+        r = boost("update", "--prune")
+        assert "pruned rule house-style — no longer in tap tap" in r.out
+
+    def test_a_shallow_unpinned_clone_still_prunes(self, boost, tap):
+        # After a depth-1 fetch the install commit is no ancestor git can
+        # see, though it is one upstream. Unpinned, the clone sits on
+        # upstream's own HEAD, which is the answer prune wants.
+        _shallow()
+        _drop(tap)
+        r = boost("update", "--prune")
+        assert (_shas(r.out), r.err, r.rc) == (
+            "  ✓ tap: OLD → NEW\n"
+            "  ✓ pruned brainstorming — no longer in tap tap\n"
+            "  ✓ pruned rule house-style — no longer in tap tap\n"
+            "  ✓ pruned workflow ship-it — no longer in tap tap\n", "", 0)
+
+    def test_update_without_prune_is_unchanged(self, boost, tap):
+        old = _rev(tap, "HEAD~1")
+        _retarget(old)
+        r = boost("update")
+        # Taken from the base tree (e441fe74) on the same steps.
+        assert (r.out, r.err, r.rc) == (
+            "  ✓ tap: pinned at %s (skipped)\n"
+            "  1 tap pinned and left alone — `boost update --force` moves it "
+            "too, dropping its pin\n"
+            "  ! rule house-style is no longer in tap tap — leaving as-is\n"
+            "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
+            "  ✓ nothing to refresh — all taps pinned\n" % old[:7], "", 0)

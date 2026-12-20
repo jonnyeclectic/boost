@@ -18,8 +18,8 @@ from boost_cli.core import catalog, integrity, paths, rules, staleness, util
 
 def _ok(**over):
     """The keyword arguments of an item that qualifies, with ``over`` applied."""
-    kw = {"configured": True, "cloned": True, "shipped": False,
-          "renamed": False, "project": False,
+    kw = {"configured": True, "cloned": True, "behind": False,
+          "shipped": False, "renamed": False, "project": False,
           "copy": staleness.COPY_UNMODIFIED}
     kw.update(over)
     return kw
@@ -33,6 +33,7 @@ class TestPrunable:
     @pytest.mark.parametrize(("over", "entry", "reason"), [
         ({"configured": False}, {}, staleness.PRUNE_NOT_CONFIGURED),
         ({"cloned": False}, {}, staleness.PRUNE_NOT_CLONED),
+        ({"behind": True}, {}, staleness.PRUNE_BEHIND),
         ({"shipped": True}, {}, staleness.PRUNE_SHIPPED),
         ({"renamed": True}, {}, staleness.PRUNE_RENAMED),
         ({"project": True}, {}, staleness.PRUNE_PROJECT),
@@ -53,12 +54,13 @@ class TestPrunable:
             False, staleness.PRUNE_UNVERIFIED)
 
     def test_precedence_runs_tap_then_upstream_then_holds_then_copy(self):
-        everything = _ok(configured=False, cloned=False, shipped=True,
-                         renamed=True, project=True,
+        everything = _ok(configured=False, cloned=False, behind=True,
+                         shipped=True, renamed=True, project=True,
                          copy=staleness.COPY_MODIFIED)
         held = {"pinned": True, "quarantined": True}
         order = [("configured", staleness.PRUNE_NOT_CONFIGURED),
                  ("cloned", staleness.PRUNE_NOT_CLONED),
+                 ("behind", staleness.PRUNE_BEHIND),
                  ("shipped", staleness.PRUNE_SHIPPED),
                  ("renamed", staleness.PRUNE_RENAMED),
                  ("project", staleness.PRUNE_PROJECT),
@@ -76,12 +78,14 @@ class TestPrunable:
 
     def test_reason_constants_are_distinct_words(self):
         reasons = [staleness.PRUNE_NOT_CONFIGURED, staleness.PRUNE_NOT_CLONED,
+                   staleness.PRUNE_BEHIND,
                    staleness.PRUNE_SHIPPED, staleness.PRUNE_RENAMED,
                    staleness.PRUNE_PROJECT, staleness.PRUNE_PINNED,
                    staleness.PRUNE_QUARANTINED, staleness.PRUNE_EDITED,
                    staleness.PRUNE_UNVERIFIED]
         assert reasons == ["tap not configured", "tap not cloned",
-                           "still shipped", "renamed upstream",
+                           "tap behind its install", "still shipped",
+                           "renamed upstream",
                            "installed in a repo", "pinned", "quarantined",
                            "local edits", "copy unverified"]
         copies = {staleness.COPY_UNMODIFIED, staleness.COPY_MODIFIED,
@@ -128,6 +132,28 @@ class TestPruneHoldMessage:
             "%s house is no longer in tap t — not pruned: its copy has local "
             "edits; `boost uninstall house` removes the unedited copies and "
             "leaves the edited ones in place" % kind)
+
+    def test_a_tap_pinned_behind_names_the_pin_and_force(self):
+        # Pinned at a commit older than the one the item came from: the
+        # clone cannot say whether upstream dropped it, so prune does not
+        # either. `--force` moves the tap, and drops the pin with it.
+        assert staleness.prune_hold_message(
+            "skill", "alpha", "alpha", "tapB", staleness.PRUNE_BEHIND,
+            pin="9f4157b" + "0" * 33, commit="41b9ae2" + "1" * 33) == (
+            "alpha is no longer in tap tapB — not pruned: tap tapB is pinned "
+            "at 9f4157b, which its clone cannot show descends from 41b9ae2, "
+            "the commit it was installed from; `boost update --force tapB` "
+            "moves the tap to its latest commit and drops the pin")
+
+    def test_an_unpinned_tap_behind_has_no_pin_to_name(self):
+        # A complete clone whose history lost the install commit (upstream
+        # rewrote it): nothing to unpin, so the remedy is the removal.
+        assert staleness.prune_hold_message(
+            "rule", "rule style", "style", "t", staleness.PRUNE_BEHIND,
+            commit="41b9ae2" + "1" * 33) == (
+            "rule style is no longer in tap t — not pruned: the history in "
+            "tap t's clone does not include 41b9ae2, the commit it was "
+            "installed from; `boost uninstall style` removes it")
 
     def test_a_repo_skill_is_removed_from_its_repo(self):
         assert staleness.prune_hold_message(
