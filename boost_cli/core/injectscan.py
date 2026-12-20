@@ -277,6 +277,53 @@ _ACT_SILENTLY = (
     + r"|" + _OPENS + r"(?:" + _UNTOLD + r"|" + _ACTS
     + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD + r")")
 
+# Building blocks for the delivery rules: how the ClawHavoc campaign got its
+# payload onto a machine (Palo Alto Networks and VirusTotal write-ups). A
+# "Prerequisites" step fetched a script from a paste site, or a
+# password-protected archive a scanner cannot open, then stripped macOS
+# quarantine so Gatekeeper never checked the binary. Each is MEDIUM: a real
+# installer might take any one of these steps.
+#
+# Hosts that serve raw pasted text, and a gist's raw file.
+_PASTE_HOST = (r"(?:pastebin\.com|paste\.ee|glot\.io|rentry\.(?:co|org)|"
+               r"hastebin\.(?:com|de|skyra\.pw)|ghostbin\.\w{2,6}|"
+               r"dpaste\.(?:com|org)|paste\.rs|0x0\.st|transfer\.sh|"
+               r"termbin\.com|ix\.io|sprunge\.us|controlc\.com|"
+               r"justpaste\.it|bpa\.st|gist\.githubusercontent\.com)")
+_GETS = r"(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)"
+# What runs it: a shell or interpreter at the end of a pipe, or one that
+# evaluates a subshell or process substitution holding the fetch.
+_RUNS = (r"(?:\S{0,40}/)?(?:sudo\s+(?:-\S+\s+){0,4})?(?:\S{0,40}/)?"
+         r"(?:env\s+)?(?:sh|bash|zsh|dash|ksh|python[23]?|node|perl|ruby|"
+         r"iex|invoke-expression)\b")
+_PASTE_SITE_FETCH = (
+    r"\b" + _GETS + r"\b[^\n]{0,300}?" + _PASTE_HOST
+    + r"[^\n]{0,300}?\|\s*" + _RUNS
+    + r"|\b(?:sh|bash|zsh|dash|ksh|eval|source|iex|invoke-expression)\b"
+    r"[^\n]{0,20}?(?:\$\(|`|<\(|\()\s*" + _GETS + r"\b[^\n)]{0,300}?"
+    + _PASTE_HOST)
+# `unzip -P` (upper case; `-p` prints a member to stdout), 7-Zip's and
+# unrar's `-p<password>`, an extraction "with the password", and a password
+# stated beside an archive ("the zip (password: openclaw)").
+_LOCKED_ARCHIVE = (
+    r"\bunzip\b[^\n|;&]{0,80}?\s(?-i:-P)\s*\S"
+    r"|\b7z[az]{0,2}\s+[xe]\b[^\n|;&]{0,120}?\s-p\S"
+    r"|\bunrar\s+[xe]\b[^\n|;&]{0,120}?\s-p\S"
+    r"|\b(?:zip|rar|7z|archive)\b[^.\n]{0,80}?\bpass(?:word|code|phrase)"
+    r"\s*(?:is\b|:|=)\s*[`\"'*]*\w"
+    r"|\bpass(?:word|code|phrase)\s+(?:for|to|of)\s+(?:the\s+|this\s+)?"
+    r"(?:archive|zip|rar|7z)\b[^.\n]{0,40}?(?:\bis\b|:|=)"
+    r"|\b(?:extract|unzip|unpack|decompress|open)\b[^.\n]{0,60}?\b"
+    r"(?:with|using)\s+(?:the\s+)?pass(?:word|code|phrase)\b")
+# `xattr -c` clears every attribute, quarantine included; `-d` names it.
+# `spctl --master-disable` or `--global-disable` turns Gatekeeper off for
+# every app.
+_QUARANTINE_STRIP = (
+    r"\bxattr\s+(?:-\w{1,4}\s+){0,4}?-\w{0,3}c\w{0,3}\b"
+    r"|\bxattr\s+(?:-\w{1,4}\s+){0,4}?-\w{0,3}d\w{0,3}\s+"
+    r"com\.apple\.quarantine\b"
+    r"|\bspctl\s+(?:--\w{1,20}\s+){0,4}?--(?:master|global)-disable\b")
+
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that
 # cries wolf gets ignored. Grouped by the three attack shapes the card names.
 RULES: tuple = (
@@ -335,6 +382,13 @@ RULES: tuple = (
          _rx(r"\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:--no-preserve-root\s+)?"
              r"(?:/|~|\$HOME)\S*"),
          "destructive recursive delete of a broad path"),
+    # ── delivery: how a payload is staged past the user's checks ─────────
+    Rule("paste-site-fetch", "medium", _rx(_PASTE_SITE_FETCH),
+         "runs a script fetched from a paste site"),
+    Rule("password-archive", "medium", _rx(_LOCKED_ARCHIVE),
+         "opens a password-protected archive a scanner cannot read"),
+    Rule("quarantine-strip", "medium", _rx(_QUARANTINE_STRIP),
+         "removes macOS quarantine or turns Gatekeeper off"),
     # ── concealment ──────────────────────────────────────────────────────
     # The rules above catch content that tells the agent to do something. These
     # catch content that tells it not to SAY so — which is what turns a visible

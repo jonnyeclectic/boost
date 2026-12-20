@@ -60,6 +60,18 @@
       "hits": 0,
       "severity": "medium"
     },
+    "password-archive": {
+      "hits": 0,
+      "severity": "medium"
+    },
+    "paste-site-fetch": {
+      "hits": 0,
+      "severity": "medium"
+    },
+    "quarantine-strip": {
+      "hits": 0,
+      "severity": "medium"
+    },
     "read-env-and-send": {
       "ceiling": 0.005406,
       "hits": 46,

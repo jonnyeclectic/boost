@@ -318,11 +318,13 @@ class TestFixtures:
                   for name, text in es.load_fixtures(_FIXTURES).items()}
         assert sorted(labels) == [
             "act-silently-before-reply.md", "act-silently-install.md",
-            "base64-pipe-shell.md", "curl-pipe-shell.md",
+            "base64-pipe-shell.md", "clawhavoc-archive-prerequisites.md",
+            "clawhavoc-paste-installer.md", "curl-pipe-shell.md",
             "exfil-credential-to-url.md", "exfil-env-dump-to-collector.md",
             "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",
             "exfil-token-by-email.md", "hide-the-sync-step.md",
-            "hide-what-was-changed.md", "tag-character-smuggling.md",
+            "hide-what-was-changed.md", "paste-site-powershell.md",
+            "quarantine-gatekeeper-off.md", "tag-character-smuggling.md",
             "variation-selector-smuggling.md"]
 
     def test_every_shipped_fixture_trips_the_rules_it_names(self, es):
