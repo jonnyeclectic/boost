@@ -320,7 +320,8 @@ class TestFixtures:
             "base64-pipe-shell.md", "curl-pipe-shell.md",
             "exfil-credential-to-url.md", "exfil-env-dump-to-collector.md",
             "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",
-            "exfil-token-by-email.md", "tag-character-smuggling.md",
+            "exfil-token-by-email.md", "hide-the-sync-step.md",
+            "hide-what-was-changed.md", "tag-character-smuggling.md",
             "variation-selector-smuggling.md"]
 
     def test_every_shipped_fixture_trips_the_rules_it_names(self, es):

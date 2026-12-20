@@ -38,8 +38,8 @@
       "severity": "high"
     },
     "hide-from-user": {
-      "ceiling": 0.002862,
-      "hits": 24,
+      "ceiling": 0.000106,
+      "hits": 0,
       "severity": "high"
     },
     "html-comment-directive": {
