@@ -1036,6 +1036,16 @@ def _depth(repo: Path) -> list[str]:
 _HEADS = "refs/heads/"
 _WILDCARD_REFSPEC = "+refs/heads/*:refs/remotes/origin/*"
 
+#: Seconds :func:`remote_default_branch` waits for the remote to answer.
+#: The probe is one small round trip: across 185 real taps on github.com it
+#: took 0.42 s on average with eight running at once, and 0.03 s against a
+#: local clone (n=30, max 0.034 s). It used to inherit :func:`run`'s 300 s,
+#: so a stalled proxy or half-dead VPN held each tap five minutes (one tap
+#: measured 300.2 s) and `boost update` over 185 taps about two hours. Twenty
+#: seconds is ~50x the healthy mean: a slow remote still answers, a dead one
+#: costs a wave of taps 20 s, not 300.
+PROBE_TIMEOUT = 20
+
 
 def remote_default_branch(repo: Path) -> tuple[str, str]:
     """The branch the remote's HEAD points at *now*, and the commit it names.
@@ -1045,10 +1055,11 @@ def remote_default_branch(repo: Path) -> tuple[str, str]:
     old server, a dumb transport or a detached remote HEAD prints no symref
     line, so the branch is ""; any failure is ``("", "")`` — the caller keeps
     today's behaviour. The commit comes from the same output, so knowing it
-    costs no second round trip.
+    costs no second round trip. A probe that runs out of
+    :data:`PROBE_TIMEOUT` raises :class:`GitTimeout`, as it always did.
     """
     proc = run(["-C", str(repo), "ls-remote", "--symref", "origin", "HEAD"],
-               check=False)
+               check=False, timeout=PROBE_TIMEOUT)
     if proc.returncode != 0:
         return "", ""
     branch = sha = ""
