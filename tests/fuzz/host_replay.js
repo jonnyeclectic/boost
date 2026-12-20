@@ -46,7 +46,8 @@
 //   deny        qUe(old) holds an entry qUe(new) does not
 //   dmi         Msr(old) and not Msr(new)
 //   agent mode adds (a workflow's copy may be read as a command or as an
-//   agent), each only when ce lets the new agent load:
+//   agent), each only when ce lets the new agent load, but for Gemini's
+//   mcp_servers, which never pass through ce:
 //   agentLoads  ce trips on old and not on new: the agent arrives whole
 //   tools       spt(old.tools) is a list, and spt(new.tools) is every tool
 //               (undefined) or holds an entry the old list does not
@@ -363,11 +364,14 @@ function grants(mode, a, b) {
   if (newer(b.allowedLoaded, a.allowedLoaded)) out.push("allowed");
   if (newer(a.deny, b.deny)) out.push("deny");
   if (a.dmi && !b.dmi) out.push("dmi");
-  if (mode === "agent" && !b.agentGuard) {
-    if (a.agentGuard) out.push("agentLoads");
-    if (a.tools !== null && (b.tools === null || newer(b.tools, a.tools))) out.push("tools");
-    if (a.agentDeny !== null && newer(a.agentDeny, b.agentDeny ?? [])) out.push("agentDeny");
-    if (gains(a.mcpServers, b.mcpServers) || gains(a.mcp_servers, b.mcp_servers)) out.push("mcpServers");
+  if (mode === "agent") {
+    // Claude Code's agent loader reads these only when ce lets it load;
+    // Gemini's mcp_servers never pass through ce.
+    const loads = !b.agentGuard;
+    if (loads && a.agentGuard) out.push("agentLoads");
+    if (loads && a.tools !== null && (b.tools === null || newer(b.tools, a.tools))) out.push("tools");
+    if (loads && a.agentDeny !== null && newer(a.agentDeny, b.agentDeny ?? [])) out.push("agentDeny");
+    if ((loads && gains(a.mcpServers, b.mcpServers)) || gains(a.mcp_servers, b.mcp_servers)) out.push("mcpServers");
   }
   return out;
 }
