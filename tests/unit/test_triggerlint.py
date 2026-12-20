@@ -218,6 +218,91 @@ class TestThinDescription:
                      when_to_use="Invoices, receipts, scanned forms, tax "
                      "returns or statements") == []
 
+    def test_cjk_characters_are_not_words_in_the_word_list(self):
+        # An unspaced run used to come back as one "word" — a whole clause.
+        assert triggerlint.content_words("构建Obsidian知识库时 parse 표") == [
+            "obsidian", "parse"]
+
+
+#: Sixteen Han characters, then Hiragana, Katakana and Hangul ones, each
+#: string exactly sixteen long ("extract text and tables from a file ...").
+HAN = "从文件中提取文本和表格并填写表单"
+KANA = "ふぁいるをよみこむでーたベースへ"
+HANGUL = "파일에서텍스트와표를추출하고양식"
+SCRIPTS = ["han", "kana", "hangul"]
+
+
+def _cjk_thin(words: int, chars: int) -> dict:
+    return note(triggerlint.THIN, "description has %d content word%s and %d "
+                "CJK character%s (2 count as a word), fewer than 8 — say "
+                "more about what it does" % (words, "" if words == 1 else "s",
+                                             chars, "" if chars == 1 else "s"))
+
+
+class TestCjkByCharacter:
+    """Chinese and Japanese put no space between words, so a whole clause
+    used to count as one content word; CJK text counts by character."""
+
+    def test_the_sample_strings(self):
+        assert [len(s) for s in (HAN, KANA, HANGUL)] == [16, 16, 16]
+
+    def test_the_constant(self):
+        assert triggerlint.CHARS_PER_WORD == 2
+
+    @pytest.mark.parametrize("text", [HAN, KANA, HANGUL], ids=SCRIPTS)
+    def test_sixteen_characters_are_eight_words(self, text):
+        assert notes(description="Use when " + text) == []
+
+    @pytest.mark.parametrize("text", [HAN, KANA, HANGUL], ids=SCRIPTS)
+    def test_fifteen_characters_are_thin(self, text):
+        assert notes(description="Use when " + text[:15]) == [
+            _cjk_thin(0, 15)]
+
+    def test_spaces_between_hangul_do_not_count(self):
+        spaced = " ".join(HANGUL[i:i + 4] for i in range(0, 16, 4))
+        assert notes(description="Use when " + spaced) == []
+        assert notes(description="Use when " + spaced[:-1]) == [
+            _cjk_thin(0, 15)]
+
+    def test_cjk_punctuation_does_not_count(self):
+        assert notes(description="Use when " + HAN[:15] + "。、！（）「」") == [
+            _cjk_thin(0, 15)]
+
+    def test_latin_words_and_characters_add_up(self):
+        # parsing, pdf, tables + 10 characters (5 words): eight.
+        assert notes(description="Use when parsing PDF tables "
+                     + HAN[:10]) == []
+        assert notes(description="Use when parsing PDF tables "
+                     + HAN[:9]) == [_cjk_thin(3, 9)]
+
+    def test_one_of_each_is_singular(self):
+        assert notes(description="Use when parsing " + HAN[:1]) == [
+            _cjk_thin(1, 1)]
+
+    def test_when_to_use_characters_join_the_count(self):
+        assert notes(description="Reads PDFs.",
+                     when_to_use=HAN[:12]) == []
+        assert notes(description="Reads PDFs.",
+                     when_to_use=HAN[:11]) == [_cjk_thin(2, 11)]
+
+    def test_the_catalogue_description_is_not_thin(self):
+        # anbeime/skill obsidian-markdown, verbatim: 117 characters, once
+        # told it had "6 content words".
+        desc = ("技术写作员与内容创作者在构建Obsidian知识库时，当需要编写带双向"
+                "链接、Callout或Frontmatter的复杂笔记，使用此技能可精准生成标准"
+                "Markdown文档，完美支持wikilinks与嵌入，大幅提升知识管理与排版"
+                "效率！")
+        assert triggerlint.THIN not in [
+            n["kind"] for n in notes(description=desc)]
+
+    def test_text_without_cjk_keeps_the_word_note(self):
+        # Byte for byte what it printed before CJK counted by character.
+        assert notes(description="Use when converting.") == [
+            note(triggerlint.THIN, "description has 1 content word, fewer "
+                 "than 8 — say more about what it does")]
+
+
+class TestStopwords:
     def test_the_stopword_list(self):
         # Every one, spelled out: a word dropped from the set is a word
         # counted, and this is the test that notices.

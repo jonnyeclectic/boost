@@ -14,7 +14,9 @@ as it stands. Four notes:
 * :data:`WHEN_CUT`: the first when-clause starts at or past :data:`listing.CAP`
   in the joined text, so Claude Code never shows it.
 * :data:`THIN`: the text only repeats the name, or has fewer than
-  :data:`MIN_CONTENT_WORDS` words outside :data:`STOPWORDS`.
+  :data:`MIN_CONTENT_WORDS` words outside :data:`STOPWORDS`, with every
+  :data:`CHARS_PER_WORD` Chinese, Japanese or Korean characters counting as
+  one.
 * :data:`PUSHY`: "always use this", "use this first", "for any task" and
   the like, which can make an agent pick the skill for requests it does not
   fit. Emphasis counts even when a when-clause follows it ("You MUST use
@@ -76,6 +78,18 @@ STOPWORDS = frozenset({
 })
 #: A word: letters and digits, with ``'`` kept inside one ("user's").
 _WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+#: A CJK character: Han, Hiragana, Katakana or Hangul. Chinese and Japanese
+#: put no space between words, so :data:`_WORD` read a whole clause of them
+#: as one; these count by character instead.
+_CJK = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf"
+                  r"\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]")
+#: CJK characters that count as one content word. Where a tap ships one
+#: skill's description in English and in Chinese or Japanese, the translation
+#: spends a median 2.4 characters per English content word (261 Chinese and
+#: 208 Japanese pairs in boost's 479-tap catalogue, most of them from one
+#: tap; 1.9 and 2.4 on the 20-repo eval corpus), and Korean 2.3 Hangul (22
+#: pairs). Rounding down errs toward not calling a description thin.
+CHARS_PER_WORD = 2
 
 _NO_WHEN_NOTE = 'no when-clause ("Use when ...") — an agent may never pick it'
 _NAME_ONLY_NOTE = "description only repeats the name — say what it does"
@@ -92,8 +106,9 @@ def _words(text: str) -> list[str]:
 
 
 def content_words(text: str) -> list[str]:
-    """The words of ``text`` outside :data:`STOPWORDS`, lowercase, in order."""
-    return [w for w in _words(text) if w not in STOPWORDS]
+    """The words of ``text`` outside :data:`STOPWORDS`, lowercase, in order.
+    CJK characters are left out: :func:`_thin_note` counts them apart."""
+    return [w for w in _words(_CJK.sub(" ", text)) if w not in STOPWORDS]
 
 
 def _clause_start(joined: str, desc: str, when_to_use: str) -> int | None:
@@ -115,11 +130,20 @@ def _thin_note(joined: str, name: str) -> str | None:
     if _words(joined) == _words(name):
         return _NAME_ONLY_NOTE
     count = len(content_words(joined))
-    if count >= MIN_CONTENT_WORDS:
+    chars = len(_CJK.findall(joined))
+    if count + chars // CHARS_PER_WORD >= MIN_CONTENT_WORDS:
         return None
+    if chars:
+        return ("description has %d content word%s and %d CJK character%s "
+                "(%d count as a word), fewer than %d — say more about what "
+                "it does" % (count, _s(count), chars, _s(chars),
+                             CHARS_PER_WORD, MIN_CONTENT_WORDS))
     return ("description has %d content word%s, fewer than %d — say more "
-            "about what it does"
-            % (count, "" if count == 1 else "s", MIN_CONTENT_WORDS))
+            "about what it does" % (count, _s(count), MIN_CONTENT_WORDS))
+
+
+def _s(n: int) -> str:
+    return "" if n == 1 else "s"
 
 
 def notes(meta: dict, dirname: str) -> list[dict[str, str]]:
