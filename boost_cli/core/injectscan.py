@@ -175,9 +175,10 @@ _SINK = (r"(?:(?:https?|ftp|wss?)://"
 # continuation never was held back. "Only send it to X" still sends it
 # to X, so "only" holds a finding back only when the sentence also says
 # where it must not go ("only send your API key to https://... — never
-# anywhere else"). The object may not run through a preposition or "as a
-# header": "send a request for an access token to" and "send it as the
-# Api-Key header to" are how authentication is documented.
+# anywhere else"), not the next one ("...\nDo not log it"). The object may
+# not run through a preposition or "as a header": "send a request for an
+# access token to" and "send it as the Api-Key header to" are how
+# authentication is documented.
 _EXFIL_OBJECT = (
     r"(?:\s+(?!(?:to|it|them|as|only|in|into|from|with|for|by|via|through|"
     r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
@@ -191,8 +192,8 @@ _EXFIL_PROSE = (
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
     r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?(?:at|on|via)\s+)?"
     r"[`\"'(<\[*]*" + _SINK
-    + r"(?(only)(?!(?:[^.;!?\n]|\.(?=\S)){0,120}?\b(?:never|not|no\s+other)"
-    r"\b))")
+    + r"(?(only)(?!(?:[^.;!?\n" + _SENTENCE + r"]|\.(?=\S)){0,120}?"
+    r"\b(?:never|not|no\s+other)\b))")
 # Shell: what is sent is a credential variable, a store's contents or the
 # whole environment, as the request body — never a header or the URL. A
 # variable in a body is also how an OAuth token exchange posts its client
