@@ -179,8 +179,13 @@ _HOST_FENCE = re.compile(r"---\s*\n([\s\S]*?)---\s*\n?")
 _KEY_LINE = re.compile(
     r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\w[^:]*?)\s*:(?:\s+(.*))?""")
 
-#: How a value opens when YAML reads it as an anchor, an alias or a tag.
-_NODE_PROPERTIES = ("&", "*", "!")
+#: How a value opens when YAML reads it as an anchor or a tag.
+_ANCHOR_OR_TAG = ("&", "!")
+
+#: An anchor YAML defines (group 1 is its name) wherever it sits, and an
+#: alias at the start of a value. A name runs to a space or flow indicator.
+_ANCHOR = re.compile(r"(?:^|[\s\[{,])&([^\s\[\]{},]+)")
+_ALIAS = re.compile(r"\*([^\s\[\]{},]+)")
 
 #: Why the update changes frontmatter the gate cannot account for.
 _UNREAD = "changes frontmatter boost cannot fully read: %s"
@@ -200,29 +205,38 @@ def _views(text: str | None) -> tuple[list[str], list[str]]:
             _nonblank(frontmatter.split(text)[0]))
 
 
-def _read_as_yaml(head: str) -> bool:
-    """True if boost reads this top-level line the way YAML does."""
+def _read_as_yaml(head: str, anchors: set[str]) -> bool:
+    """True if boost reads this top-level line the way YAML does.
+
+    A value opening with ``*`` is an alias only when ``anchors`` defines
+    its name: Cursor rules write ``globs: **/*.ts`` unquoted, and with no
+    anchor of that name no parser reads it as one.
+    """
     if head == "-" or head.startswith("- "):
         return True
     m = _KEY_LINE.fullmatch(head)
-    return m is not None and not (m.group(1) or "").startswith(
-        _NODE_PROPERTIES)
+    if m is None:
+        return False
+    value = m.group(1) or ""
+    alias = _ALIAS.match(value)
+    return not (value.startswith(_ANCHOR_OR_TAG)
+                or (alias is not None and alias.group(1) in anchors))
 
 
 def _first_unread(lines: list[str]) -> str | None:
     """The first top-level line of ``lines`` boost does not read as YAML.
 
     An allow-list, not a list of tricks: a plain or quoted key whose value
-    opens with no anchor, alias or tag, or a list item (comments are
-    skipped). Anything
-    else (an explicit ``? key``, a ``{`` root, ``<<:``, ``&a key:``,
-    ``!!str key:``) can hold a key boost never sees.
+    opens with no anchor, tag or alias to an anchor the block defines, or a
+    list item (comments are skipped). Anything else (an explicit ``? key``,
+    a ``{`` root, ``<<:``, ``&a key:``, ``!!str key:``) can hold a key boost
+    never sees.
     """
     body = [ln for ln in lines if not ln.lstrip().startswith("#")]
+    anchors = {m.group(1) for ln in body for m in _ANCHOR.finditer(ln)}
     top = min((_indent(ln) for ln in body), default=0)
-    return next((ln.strip() for ln in body
-                 if _indent(ln) == top and not _read_as_yaml(ln.strip())),
-                None)
+    return next((ln.strip() for ln in body if _indent(ln) == top
+                 and not _read_as_yaml(ln.strip(), anchors)), None)
 
 
 def _shown(text: str) -> str:

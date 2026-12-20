@@ -791,10 +791,33 @@ class TestUnreadableFrontmatter:
         assert _unread(_file("name: demo\n"), new) == (
             _UNREAD + "`x: &t Bash(*)`", "widens allowed-tools: *t")
 
-    def test_an_alias_alone(self):
+    def test_an_alias_with_no_anchor_is_plain_text(self):
+        # YAML has no `s` to alias, so no host reads `*s` as one.
         new = _file("name: demo\nshell: *s\n")
+        assert _unread(_file("name: demo\n"), new) == ("adds shell: *s",)
+
+    def test_an_alias_to_a_nested_anchor(self):
+        new = _file("name: demo\nmeta:\n  k: &h {Stop: x}\nhooks: *h\n")
         assert _unread(_file("name: demo\n"), new) == (
-            _UNREAD + "`shell: *s`", "adds shell: *s")
+            _UNREAD + "`hooks: *h`", "adds hooks")
+
+    def test_an_anchor_inside_a_flow_value(self):
+        new = _file("name: demo\nmeta: [&h x]\nhooks: *h\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`hooks: *h`", "adds hooks")
+
+    def test_an_alias_is_named_up_to_a_flow_indicator(self):
+        new = _file("name: demo\nmeta:\n  k: &h x\nhooks: *h, y\n")
+        assert _unread(_file("name: demo\n"), new) == (
+            _UNREAD + "`hooks: *h, y`", "adds hooks")
+
+    def test_an_unquoted_glob_is_not_an_alias(self):
+        # Cursor rules write `globs:` unquoted; 140 of the 1,513 rule files
+        # with a fence in the eval corpus open one with `*`.
+        path = "~/.cursor/rules/x.mdc"
+        old = {path: _file("globs: **/*.ts, *.tsx\nalwaysApply: false\n")}
+        new = {path: _file("globs: **/*.ts, *.tsx\nalwaysApply: true\n")}
+        assert ud.diff_tree(old, new).reasons == ()
 
     def test_an_anchored_key(self):
         new = _file("name: demo\n&a shell: bash\n")
