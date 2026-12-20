@@ -11,7 +11,10 @@ stay in ``quality.py``.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
+import sys
 import time
 from contextlib import suppress
 from itertools import chain
@@ -34,6 +37,7 @@ from ..core import (
     provenance,
     registry,
     sarif,
+    sbom,
     scopes,
     staleness,
     store,
@@ -1158,6 +1162,63 @@ def cmd_quarantine(argv):
     return 0
 
 
+def _attest_sbom(ap, args) -> int:
+    """`boost attest --sbom FORMAT [-o FILE]`: the installed set as an SBOM.
+
+    Every row of both locks, all three kinds — an inventory that quietly
+    dropped the rules, or the repo's own `--local` installs, would be the one
+    a security team trusted. NAME and `--verify` grade records; the export
+    describes them, so the two are refused together rather than one ignored.
+    """
+    if args.sbom is None:
+        ap.error("-o/--output is only supported with --sbom",
+                 hint="boost attest --sbom cyclonedx -o %s"
+                      % shlex.quote(args.out))
+    if args.name is not None or args.verify:
+        ap.error("--sbom exports every installed item and takes no NAME or "
+                 "--verify", hint="boost attest --sbom %s" % args.sbom)
+    # As for the record table: a broken lock would export an empty inventory.
+    # The project lock too — `projectlock.read` hands a corrupt one's reader
+    # an empty skeleton, and on a CI runner it is the whole inventory.
+    _require_lock_integrity()
+    integrity.require_readable_locks()
+    items = _sbom_items()
+    text = sbom.render(args.sbom, items, tool_version=__version__,
+                       created=sbom.created_at(os.environ))
+    if args.out is None:
+        sys.stdout.write(text)
+        return 0
+    dest = paths.expand(args.out)
+    try:
+        util.atomic_write_text(dest, text)
+    except OSError as e:
+        raise BoostError("cannot write %s: %s" % (paths.tilde(dest),
+                                                  e.strerror or e),
+                         hint="check the output path exists and is "
+                              "writable") from e
+    out.ok("wrote %s SBOM of %d item%s → %s"
+           % (sbom.LABELS[args.sbom], len(items), _s(len(items)),
+              paths.tilde(dest.resolve())))
+    return 0
+
+
+def _sbom_items() -> list[sbom.Item]:
+    """Every installed item, from the user lock and this repo's project lock.
+
+    A user-lock rule or workflow installed `--local` records its own scope;
+    the project lock holds skills only, all project-scoped.
+    """
+    rows = [(kind, name, entry,
+             scopes.SCOPE_PROJECT if entry.get("scope") == scopes.SCOPE_PROJECT
+             else scopes.SCOPE_USER)
+            for kind, name, entry in _iter_installed_all()]
+    rows += [("skill", name, entry, scopes.SCOPE_PROJECT)
+             for name, entry in integrity.project_skills()[1].items()]
+    return [sbom.Item(kind, name, scope, entry,
+                      None if sbom.is_local(entry) else registry.url_for(entry))
+            for kind, name, entry, scope in rows]
+
+
 def cmd_attest(argv):
     ap = cliparse.parser(
         prog="boost attest",
@@ -1168,7 +1229,16 @@ def cmd_attest(argv):
                     help="check sha & journal record for each skill "
                          "(exits 1 on a failure)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--sbom", choices=sbom.FORMATS, metavar="FORMAT",
+                    help="export every installed skill, rule and workflow as "
+                         "a CycloneDX 1.6 or SPDX 2.3 JSON SBOM "
+                         "(cyclonedx|spdx)")
+    ap.add_argument("-o", "--output", "--out", type=util.nonempty_str,
+                    dest="out", metavar="FILE",
+                    help="with --sbom: write to FILE instead of stdout")
     args = ap.parse_args(argv)
+    if args.sbom is not None or args.out is not None:
+        return _attest_sbom(ap, args)
 
     # Over a broken lock `--verify` attested zero records and passed.
     _require_lock_integrity()

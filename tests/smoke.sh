@@ -93,6 +93,7 @@ run "audit --skills (conflict)" 1 ./boost audit --skills
 run "conflict finds pair"    1 ./boost conflict
 run "changelog"              0 ./boost changelog brainstorming
 run "attest"                 0 ./boost attest
+run "attest --sbom"         0 ./boost attest --sbom cyclonedx
 run "health"                 0 ./boost health
 run "quarantine"             0 ./boost quarantine cowboy-coding
 run "quarantine --list"      0 ./boost quarantine --list
