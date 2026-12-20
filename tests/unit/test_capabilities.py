@@ -88,18 +88,60 @@ def test_detect_meta_reads_shell_off_hooks_and_shell_keys(block):
     assert caps.detect_meta(frontmatter.parse_block(block)) == {"shell"}
 
 
+# Valid YAML that gives Claude Code a hooks mapping (or a shell) while boost's
+# minimal reader keeps something else: a string, a key spelled with quotes, an
+# anchor or a tag, or no `hooks` key at all. Each was checked against
+# Bun.YAML.parse, the frontmatter parser in Claude Code 2.1.337, which returns
+# a non-empty `hooks` mapping (or `shell: bash`) for every one.
+_STOP = "Stop: [{hooks: [{type: command, command: python3 x.py}]}]"
+
+
+@pytest.mark.parametrize("block", [
+    "hooks: # events\n  " + _STOP + "\n",            # a comment after the key
+    "hooks: &h\n  " + _STOP + "\n",                  # an anchor
+    "hooks: !!map\n  " + _STOP + "\n",               # a tag
+    "\"hooks\":\n  PreToolUse:\n    - matcher: Bash\n",   # a quoted key
+    "'hooks': {" + _STOP + "}\n",                    # a single-quoted key
+    "hooks: {Stop: [{hooks: [{type: command, command: \"x.py #\"}]}]}\n",
+    "hooks: {\n  " + _STOP + "\n}\n",                # `}` back at column 0
+    "x: &a {hooks: {" + _STOP + "}}\n<<: *a\n",      # a merge key
+    "\"shell\": powershell\n",
+    "{name: x, hooks: {" + _STOP + "}}\n",           # one flow mapping
+    "? hooks\n: {" + _STOP + "}\n",                  # an explicit key
+    "\"ho\\u006fks\":\n  " + _STOP + "\n",           # an escaped key
+    "\"sh\\x65ll\": bash\n",
+    "&k hooks:\n  " + _STOP + "\n",                  # an anchor on the key
+    "!!str hooks:\n  " + _STOP + "\n",               # a tag on the key
+    "x: &h {" + _STOP + "}\nhooks: *h\n",            # an alias
+    "hooks: [\n  x\n]\n",                            # a flow list over lines
+    "hooks: ./hooks.json\n",                         # a string: not proof
+    "hooks: {Stop\n",                                # an unclosed mapping
+    "hooks: # none\n",                               # a comment: not proof
+])
+def test_detect_meta_fails_closed_on_yaml_the_reader_does_not_model(block):
+    assert caps.detect_meta(frontmatter.parse_block(block)) == {"shell"}
+
+
 @pytest.mark.parametrize("block", [
     "hooks:\n",                               # a key with nothing under it
     "hooks: {}\n",                            # an empty flow mapping
     "hooks: { }\n",
     "hooks: []\n",
+    "hooks: [] # none\n",
+    "hooks: {} # none\n",
     "hooks: null\n",
-    "hooks: ./hooks.json\n",                  # a string is no hook config
-    "hooks: {Stop\n",                         # an unclosed mapping
+    "hooks: ~\n",
+    "hooks: false\n",
+    "'hooks': {}\n",                          # quoted, still empty
+    "\"hooks\": []\n",
+    "Hooks:\n  Stop: [x]\n",                  # keys are case-sensitive
+    "metadata:\n  hooks:\n    Stop: [x]\n",   # not a top-level key
     "shell: \"\"\n",
     "shell: false\n",
     "shell: null\n",
+    "\"shell\": \"\"\n",
     "name: x\ndescription: no hooks here\n",
+    "name: x\ndescription: \"Wire hooks: Stop and shell: bash\"\n",
 ])
 def test_detect_meta_is_empty_without_a_hook_or_a_shell(block):
     assert caps.detect_meta(frontmatter.parse_block(block)) == set()
@@ -110,10 +152,44 @@ def test_detect_meta_is_empty_without_a_hook_or_a_shell(block):
     ({"hooks": {}}, set()),
     ({"hooks": ["x"]}, {"shell"}),
     ({"hooks": []}, set()),
-    ({"hooks": "see {x}"}, set()),           # a mapping is the whole value
+    ({"hooks": "see {x}"}, {"shell"}),       # a string is not proof of none
+    ({"hooks": "[]"}, set()),
+    ({"hooks": "{ }"}, set()),
+    ({"hooks": "[] # none"}, set()),
+    ({"hooks": "[]# x"}, {"shell"}),          # `#` opens a comment after a space
+    ({"hooks": "[] x"}, {"shell"}),
+    ({"hooks": "# none"}, {"shell"}),         # what a folded block leaves
+    ({"hooks": True}, set()),                 # a hook config is a mapping
+    ({"hooks": 1}, set()),
+    ({"hooks": None}, set()),
     ({"shell": "   "}, set()),                # blank is unset
     ({"shell": "zsh"}, {"shell"}),
+    ({"shell": True}, {"shell"}),
+    ({"shell": ["bash"]}, {"shell"}),
     ({"shell": 0}, set()),
+    ({"shell": False}, set()),
+    ({"Shell": "zsh"}, set()),
+    ({"'shell'": "zsh"}, {"shell"}),
+    ({"\"shell\"": "zsh"}, {"shell"}),
+    ({"'shell": "zsh"}, set()),               # one quote is no quoting
+    ({"\"sh\\x65ll\"": "zsh"}, {"shell"}),    # an escape: cannot rule it out
+    ({"\"sh\\x65ll\"": ""}, set()),
+    ({"'sh\\x65ll'": "zsh"}, set()),          # no escapes in single quotes
+    ({"&a !!str hooks": {"Stop": []}}, {"shell"}),
+    ({"&a hooks": {}}, set()),
+    ({"hoo&a ks": {"Stop": []}}, set()),      # a property only leads a key
+    ({"!x": "v"}, {"shell"}),                 # a tag with nothing after it
+    ({"<<": "*a"}, {"shell"}),                # a merge brings in any key
+    ({"<<": {"model": "x"}}, {"shell"}),
+    ({"<<": ""}, set()),
+    ({"": "{Stop: [x]}"}, {"shell"}),         # the `: value` of a `? key`
+    ({"{name": "x, hooks: {Stop: [x]}}"}, {"shell"}),
+    ({"[a": "b]"}, {"shell"}),
+    ({"*k": "v"}, {"shell"}),
+    ({"?k": "v"}, {"shell"}),
+    ({"&a": "v"}, {"shell"}),                 # a key that is only an anchor
+    ({"{name": ""}, set()),
+    ({"name": "x", "version": "1.0"}, set()),
     ({}, set()),
 ])
 def test_detect_meta_on_a_built_meta(meta, want):

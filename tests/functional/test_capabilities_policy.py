@@ -171,6 +171,39 @@ def test_a_hooks_only_skill_is_refused_under_strict(boost, fixture_tap_src,
     assert "hooky" not in lockfile.installed()
 
 
+# Valid YAML that gives Claude Code a hooks mapping, which boost's reader
+# folded into the string "# events Stop: [...]": it installed under a strict
+# deny on shell.
+HOOKS_AFTER_A_COMMENT = ("hooks: # events\n  Stop: [{hooks: [{type: command, "
+                         "command: python3 x.py}]}]\n")
+
+
+def test_a_hooks_block_after_a_comment_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hookcmt",
+                    frontmatter_extra=HOOKS_AFTER_A_COMMENT)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "hookcmt", expect=1)
+    assert ("policy blocks installing hookcmt: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "hookcmt" not in lockfile.installed()
+
+
+def test_policy_check_reads_hooks_from_the_installed_frontmatter(
+        boost, fixture_tap_src, tmp_path, deny):
+    # `policy check` reads the store copy as (meta, body): the frontmatter
+    # reaches it only as parsed, so the parsed value must not pass as empty.
+    tap = _tap_with(fixture_tap_src, tmp_path, "hookcmt",
+                    frontmatter_extra=HOOKS_AFTER_A_COMMENT)
+    boost("tap", tap)
+    boost("install", "hookcmt")
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", expect=1)
+    assert ("looks like it uses 'shell' (detected), denied by policy"
+            in _flat(res.out + res.err))
+
+
 def test_a_hooks_only_skill_still_installs_without_strict(boost,
                                                          fixture_tap_src,
                                                          tmp_path, deny):

@@ -140,10 +140,56 @@ def _runs_inline_command(text: str) -> bool:
                for line in imperative.prose_lines(text))
 
 
-# A flow mapping with something in it. The frontmatter reader keeps
-# `hooks: {Stop: [...]}` as its text, so `{}` must read as no hooks and
-# `{Stop: [...]}` as hooks.
-_FLOW_MAPPING = re.compile(r"\{\s*\S.*\}")
+# The strings a frontmatter value can read as and still provably hold nothing:
+# blank, `{}` or `[]`, each with an optional comment after a space. The
+# reader keeps `hooks: {Stop: [...]}` and `hooks: [] # none` as their text.
+_EMPTY_TEXT = re.compile(r"(?:\{\s*\}|\[\s*\])?(?:\s+#.*)?")
+
+# An anchor or a tag written before a key: `&k hooks:` and `!!str hooks:` are
+# both the key `hooks` to a YAML parser, and the reader keeps them as written.
+_KEY_PROPERTIES = re.compile(r"^(?:[&!]\S*\s+)+")
+
+# A key that starts like YAML the reader does not model: a flow mapping or
+# list, an alias, an explicit `?` key, an anchor or tag with nothing after it.
+# What it names cannot be read off it, so it might be `hooks`.
+_OPAQUE_KEY_START = tuple("{[*?&!")
+
+# Keys whose value can make Claude Code run a command. `<<` merges another
+# mapping's keys in, so it can bring a `hooks` key with it.
+_RUNS_KEYS = ("hooks", "shell", "<<")
+
+
+def _key_name(key) -> str | None:
+    """The name a YAML parser reads ``key`` as, or None if it can't be told.
+
+    The reader keeps a key as written: quotes, escapes, anchors and tags
+    included. A double-quoted key holding an escape (`"ho\\u006fks"`) is
+    None rather than decoded, and so is an empty key or one in
+    :data:`_OPAQUE_KEY_START`.
+    """
+    k = _KEY_PROPERTIES.sub("", str(key).strip())
+    if len(k) >= 2 and k[0] == k[-1] and k[0] in "'\"":
+        # Single quotes have no escapes but ``''``, which no name looked for
+        # holds; double quotes have many, and decoding them is not worth it.
+        inner = k[1:-1]
+        return None if k[0] == '"' and "\\" in inner else inner
+    return None if not k or k.startswith(_OPAQUE_KEY_START) else k
+
+
+def _filled(value) -> bool:
+    """Whether a frontmatter value might hold something, as the reader kept it.
+
+    A non-empty mapping or list does. So does any string that is not blank,
+    `{}` or `[]`: the reader folds YAML it does not model into a string, so
+    `hooks: # events` with a mapping under it arrives as
+    ``"# events Stop: [...]"``, and an anchor, a tag or an alias as text too.
+    A bool, a number or None holds no command.
+    """
+    if isinstance(value, (dict, list)):
+        return bool(value)
+    if isinstance(value, str):
+        return not _EMPTY_TEXT.fullmatch(value.strip())
+    return False
 
 
 def detect_meta(meta: dict) -> set[str]:
@@ -152,17 +198,25 @@ def detect_meta(meta: dict) -> set[str]:
     Claude Code runs a skill's ``hooks`` as commands on agent events while the
     skill is active, and ``shell`` names the shell its !`cmd` lines run in.
     Either means a shell runs with no fenced bash block anywhere in the text,
-    which :func:`detect` cannot see. A ``hooks`` value counts when it is a
-    non-empty mapping or list; ``shell`` counts when it is set at all.
+    which :func:`detect` cannot see.
+
+    It fails closed, because ``meta`` comes from boost's own minimal reader
+    and Claude Code parses the same block as full YAML (Bun.YAML.parse in
+    2.1.337). A comment after ``hooks:``, an anchor, a tag, a quoted or
+    escaped key, a flow mapping over several lines, a merge key and an alias
+    all give Claude Code a real hooks mapping while the reader keeps text, or
+    a key spelled another way. So a ``hooks``, ``shell`` or ``<<`` value
+    counts unless it provably holds nothing (:func:`_filled`), whatever way
+    the key is spelled (:func:`_key_name`), and so does a key that cannot be
+    read at all. ``shell: true`` counts too; a bool ``hooks`` does not.
     """
-    hooks, shell = meta.get("hooks"), meta.get("shell")
-    if isinstance(hooks, str):
-        runs = bool(_FLOW_MAPPING.fullmatch(hooks))
-    else:
-        runs = isinstance(hooks, (dict, list)) and bool(hooks)
-    if isinstance(shell, str):
-        shell = shell.strip()
-    return {SHELL} if runs or shell else set()
+    for key, value in meta.items():
+        name = _key_name(key)
+        if name == "shell" and value is True:
+            return {SHELL}
+        if (name is None or name in _RUNS_KEYS) and _filled(value):
+            return {SHELL}
+    return set()
 
 
 def detected(meta: dict, text: str) -> set[str]:
