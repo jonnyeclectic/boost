@@ -128,6 +128,58 @@ def test_detected_unions_text_tells_and_frontmatter():
     assert caps.detected({}, "Body.") == set()
 
 
+# ── detect: Claude Code's inline !`cmd` ─────────────────────────────────
+# A `!` that starts a token, then a backtick command, is one Claude Code runs
+# when the skill loads and splices into the prompt. The `!` alone decides: it
+# must sit at a line start or after whitespace, `(` or `:`. After a word or
+# any other mark (`$!`, `!!`, `^!`, `)!`) it is not a command, and inside a
+# fence it is an example. Backtick pairing has no say, because a stray
+# backtick earlier on the line would otherwise hide a real command.
+
+@pytest.mark.parametrize("text", [
+    "Done!`x`",                               # the ! ends a word
+    "a!`ls -la`",
+    "use `!important` to override it",       # CSS, in a code span
+    "Kotlin's `!!` operator; prefer `?.` or `?:`",   # ! closes a span
+    "stop it by port, not by `$!`: `pnpm start` forks",
+    "`git diff <c>^!` (equivalently `git diff <c>^ <c>`)",
+    "`Platform.select({...})!` returns `string`",
+    "`a`!`b`",                                # the ! follows a span
+    "`pr_*!` prefix the name; end with `x`",   # after another mark
+    "non-null `[User!]!` not `[User]`",
+    "Careful! `ls` lists files",              # a space between ! and span
+    "!``ls``",                                # a double-backtick span
+    "```md\n- Status: !`git status`\n```\n",  # inside a backtick fence
+    "~~~\n!`git status`\n~~~\n",              # inside a tilde fence
+    "````\n```\n!`git status`\n```\n````\n",  # a fence nested in a longer one
+    "```\n!`git status`\n",                   # an unclosed fence runs on
+])
+def test_detect_ignores_a_bang_that_is_not_a_command(text):
+    assert "shell" not in caps.detect(text)
+
+
+@pytest.mark.parametrize("text", [
+    "!`git status`",                          # line start
+    "- Git status: !`git status --porcelain`",
+    "Branch (!`git branch --show-current`)",  # after punctuation
+    "Status:!`git status`",
+    "Mind the ` mark. State: !`git push --force`",  # a stray backtick
+    "` !`git push --force`",
+    "The `` !`command` `` syntax runs a command first",  # shown, still read
+    "Context:\n\n!`gh pr view --json title`\n",  # on a later line
+    "```md\nexample\n```\nNow run !`ls`",     # after a closed fence
+    "~~~\nexample\n~~~\n!`ls`\n",
+    "---\nname: x\n---\n\n!`pwd`\n",          # below a frontmatter block
+])
+def test_detect_reads_an_inline_bang_command_as_shell(text):
+    assert caps.detect(text) == {"shell"}
+
+
+def test_effective_counts_an_inline_bang_command_as_shell():
+    assert caps.effective({}, "Status: !`git status`") == {"shell"}
+    assert caps.effective({}, "Status: `git status`") == set()
+
+
 def test_effective_counts_a_hooks_only_skill_as_shell():
     meta = frontmatter.parse_block("capabilities: [network]\n" + HOOKS_BLOCK)
     assert caps.effective(meta, "Body.") == {"network", "shell"}

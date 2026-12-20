@@ -192,6 +192,19 @@ def test_a_plain_skill_installs_under_strict_as_before(boost, fixture_tap_src,
     assert lockfile.installed()["plain"]["tap"] == "plain-tap"
 
 
+def test_an_inline_bang_command_is_refused_under_strict(boost,
+                                                       fixture_tap_src,
+                                                       tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "banger",
+                    body="## Context\n\n- Status: !`git status --short`\n")
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "banger", expect=1)
+    assert ("policy blocks installing banger: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "banger" not in lockfile.installed()
+
+
 def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
                                                    tmp_path):
     tap = _tap_with(fixture_tap_src, tmp_path, "hooky",

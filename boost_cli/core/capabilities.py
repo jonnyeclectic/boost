@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import re
 
+from . import imperative
+
 NETWORK = "network"
 SHELL = "shell"
 FILESYSTEM = "filesystem"
@@ -65,6 +67,14 @@ _TELLS = {
 }
 _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
              for cap, pats in _TELLS.items()}
+
+# Claude Code's inline command, !`cmd`: it runs when the skill loads and its
+# output is spliced into the prompt. The `!` must start a token, at a line
+# start or after whitespace, `(` or `:`, so the end of a word (`Done!`) or a
+# `!` closing inline code (`$!`, `!!`, `^!`) is not one. Backtick pairing is
+# deliberately not consulted: a stray backtick earlier on the line would
+# pair with the command's own and hide it.
+_INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s(:]))!`[^`\n]+`")
 
 
 def declared(meta: dict) -> set[str]:
@@ -116,7 +126,18 @@ def detect(text: str) -> set[str]:
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
+    if _runs_inline_command(text):
+        found.add(SHELL)
     return found
+
+
+def _runs_inline_command(text: str) -> bool:
+    """Whether ``text`` holds a Claude Code !`cmd` outside fenced code.
+
+    A fenced block holds examples, so one there is not counted.
+    """
+    return any(_INLINE_COMMAND.search(line)
+               for line in imperative.prose_lines(text))
 
 
 # A flow mapping with something in it. The frontmatter reader keeps
