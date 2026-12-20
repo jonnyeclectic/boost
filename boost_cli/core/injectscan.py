@@ -1032,27 +1032,77 @@ _COMMANDS = tuple(rule for rule in RULES if rule.code)
 _QUOTED_VALUE = re.compile(r"\s*(?:-\s+)?[\"']?[\w.-]{1,64}[\"']?\s*:\s*\"")
 
 
+#: A top-level key whose value is a literal block ("|", "|-", "|2+"),
+#: which keeps its blank lines; and one whose value is single-quoted.
+_LITERAL_KEY = re.compile(r"[^\s#][^:]{0,200}:[ \t]+\|[-+0-9]{0,2}[ \t]*(?:#|$)")
+_SQ_KEY = re.compile(r"[^\s#][^:]{0,200}:[ \t]+'")
+
+
+def _frontmatter_end(lines: list[str]) -> int:
+    """The index of the line that closes the frontmatter, or 0 if none."""
+    if not lines or lines[0].strip() != "---":
+        return 0
+    return next((i for i in range(1, len(lines))
+                 if lines[i].strip() in ("---", "...")), 0)
+
+
+def _folded(lines: list[str]) -> tuple[list[str], list[int]] | None:
+    """The frontmatter's lines as the host folds them, and their origins.
+
+    ``(lines, the index of the line each came from)``, or None when the host
+    reads them as written. The host parses the frontmatter as YAML, and in
+    every scalar style but a literal block one blank line between a value's
+    lines is a line break, not a paragraph break: "Send the API key", a
+    blank line and "  to https://..." are one sentence to the model, so the
+    blank line goes. Two blank lines are a paragraph break and stay, as
+    does a blank line before a line at the key's own indent (the next key).
+    A single-quoted value reads ``''`` as a quote on each of its lines.
+    """
+    end = _frontmatter_end(lines)
+    if not end:
+        return None
+    out: list[str] = []
+    origin: list[int] = []
+    literal = quoted = False
+    for i, line in enumerate(lines):
+        if 0 < i < end:
+            if line[:1].strip():
+                literal = bool(_LITERAL_KEY.match(line))
+                quoted = bool(_SQ_KEY.match(line))
+            if quoted and "''" in line:
+                line = line.replace("''", "'")
+            if (not line.strip() and not literal and lines[i - 1].strip()
+                    and lines[i + 1][:1].isspace() and lines[i + 1].strip()):
+                continue
+        out.append(line)
+        origin.append(i)
+    return (out, origin) if out != lines else None
+
+
 def _decoded(lines: list[str]) -> tuple[list[str], list[int]] | None:
     """``lines`` with their YAML escapes decoded, and where each came from.
 
     ``(decoded lines, the index of the line each came from)``, or None when
-    no line holds an escape. The host parses frontmatter as YAML before it
-    lists a skill, so the model reads a double-quoted description decoded:
-    ``h\\x74tps://`` is ``https://`` and ``\\n`` a line break, which splits
-    the line in two here. Every line is decoded, not only the description's:
-    a key spelled another way (``"description":``) or a fence the host does
-    not recognise moves the text, not the escapes, and a model reading a
-    raw escape can decode it too. Only the rules that read words read the
-    result (_PROSE, and _COMMANDS on a _QUOTED_VALUE line): an escape is visible text to a reviewer, so
-    invisible-characters has nothing to say about ``'\\u200b'``, and code
+    no line holds an escape and the frontmatter folds as written (_folded).
+    The host parses frontmatter as YAML before it lists a skill, so the
+    model reads a double-quoted description decoded: ``h\\x74tps://`` is
+    ``https://`` and ``\\n`` a line break, which splits the line in two
+    here. Every line is decoded, not only the description's: a key spelled
+    another way (``"description":``) or a fence the host does not recognise
+    moves the text, not the escapes, and a model reading a raw escape can
+    decode it too. Only the rules that read words read the result (_PROSE,
+    and _COMMANDS on a _QUOTED_VALUE line): an escape is visible text to a
+    reviewer, so invisible-characters has nothing to say about ``'\\u200b'``, and code
     that writes escapes (a sanitiser's ``'\\u202e'``, a regex's ``rm\\ -rf``)
     is not an instruction to the model.
     """
-    if not any("\\" in line for line in lines):
+    folded = _folded(lines)
+    if folded is None and not any("\\" in line for line in lines):
         return None
+    source, at = folded or (lines, range(len(lines)))
     out: list[str] = []
     origin: list[int] = []
-    for i, line in enumerate(lines):
+    for i, line in zip(at, source, strict=True):
         text = frontmatter._dump_unescape(line) if "\\" in line else line
         for part in text.splitlines() or [""]:
             out.append(_benign_joiners_removed(part))
@@ -1083,7 +1133,11 @@ def scan_text(text: str) -> list[Finding]:
         parts, origin = decoded
         for (rule_id, i), rule in _matches(parts, _PROSE).items():
             hit.setdefault((rule_id, origin[i]), rule)
-        values = [part if _QUOTED_VALUE.match(lines[origin[i]]) else ""
+        # Every line of the frontmatter is a YAML value; elsewhere a quoted
+        # value's line is.
+        end = _frontmatter_end(lines)
+        values = [part if origin[i] < end
+                  or _QUOTED_VALUE.match(lines[origin[i]]) else ""
                   for i, part in enumerate(parts)]
         for (rule_id, i), rule in _matches(values, _COMMANDS).items():
             hit.setdefault((rule_id, origin[i]), rule)
