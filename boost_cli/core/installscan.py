@@ -309,9 +309,9 @@ def whole_lines(text: str,
     and quotes its line trimmed; the HTML-comment rule counts newlines and
     quotes from where the comment opens. Either way the snippet starts what
     is returned. A snippet that is not on its line, which neither rule
-    produces, is returned as it is.
+    produces, is returned as it is. A leading BOM, which injectscan drops,
+    is before the snippet on line 1, so it is never part of what is returned.
     """
-    text = text.removeprefix("\ufeff")   # as injectscan.scan_text reads it
     layouts = (text.splitlines(), text.split("\n"))
     out = []
     for f in findings:

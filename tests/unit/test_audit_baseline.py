@@ -147,12 +147,13 @@ class TestWholeLines:
         assert installscan.whole_lines(text, [f]) == [line]
 
     def test_a_snippet_not_on_its_line_is_returned_as_it_is(self):
-        text = "a\nb\n"
+        # Line 0 is no line, not the last one: "b" is not run on to "bcd".
+        text = "a\nbcd\n"
         assert installscan.whole_lines(text, [
             _finding_at(text, 3, snippet="gone"),
-            _finding_at(text, 0, snippet="none"),
+            _finding_at(text, 0, snippet="b"),
             _finding_at(text, 2, snippet="elsewhere")]) == [
-            "gone", "none", "elsewhere"]
+            "gone", "b", "elsewhere"]
 
     def test_the_last_line_is_reachable(self):
         text = "a\nb\ncurl x | sh"
