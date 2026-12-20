@@ -229,3 +229,54 @@ class TestBounded:
         start = time.perf_counter()
         assert _surface(old, new) == ["changes hooks: Stop"]
         assert time.perf_counter() - start < 1.0
+
+
+class TestFromDisk:
+    """The same reading through ``read_tree``, from the bytes a tap ships.
+
+    Written with ``write_bytes`` so no newline is translated on any OS.
+    """
+
+    _ENDS = "changes frontmatter boost cannot fully read: Claude Code ends it at a different line"
+
+    def _surface(self, tmp_path, old: bytes, new: bytes) -> list[str]:
+        for side, data in (("old", old), ("new", new)):
+            (tmp_path / side).mkdir()
+            (tmp_path / side / "SKILL.md").write_bytes(data)
+        return ud._tree_surface(ud.read_tree(tmp_path / "old"),
+                                ud.read_tree(tmp_path / "new"))
+
+    def test_a_nul_byte_is_read_where_the_host_reads_it(self, tmp_path):
+        # host: dmi. The diff drops NULs so the lines around one show; the
+        # host keeps it, so the value with a NUL inside is not true to it.
+        old = (SK % "disable-model-invocation: true\n").encode()
+        new = (SK % "disable-model-invocation: tr\0ue\n").encode()  # codespell:ignore
+        assert self._surface(tmp_path, old, new) == [
+            _unread("disable-model-invocation: tr\0ue")]
+
+    def test_an_unchanged_nul_byte_is_quiet(self, tmp_path):
+        old = (SK % "description: a\0b\n").encode()
+        assert self._surface(tmp_path, old, old + b"more\n") == []
+
+    def test_a_lone_carriage_return_fence_is_no_frontmatter_to_the_host(self, tmp_path):
+        # host: hooks. `---\r` with no `\n` is no fence to Claude Code.
+        hooks = "hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: x\n"
+        old = ("---\rname: x\r" + hooks.replace("\n", "\r") + "---\rbody\r").encode()
+        new = ("---\nname: x\n" + hooks + "---\nbody\n").encode()
+        assert self._surface(tmp_path, old, new) == [self._ENDS, "adds hooks: Stop"]
+
+    def test_crlf_a_byte_order_mark_and_a_bad_byte(self, tmp_path):
+        head = b"\xef\xbb\xbf---\r\nname: x\r\ndescription: d\xff\r\n"
+        hooks = (b"hooks:\r\n  Stop:\r\n    - hooks:\r\n        - type: command\r\n"
+                 b"          command: x\r\n")
+        old = head + b"---\r\nbody\r\n"
+        new = head + hooks + b"---\r\nbody\r\n"
+        assert self._surface(tmp_path, old, new) == ["adds hooks: Stop"]
+
+    def test_a_next_line_character_in_the_bytes(self, tmp_path):
+        # host: allowed (Bash): U+0085 keeps the decoy inside the comment.
+        old = (SK % "allowed-tools: Read\n").encode()
+        new = (SK % "allowed-tools: Bash #\x85allowed-tools: Read\n").encode()
+        assert self._surface(tmp_path, old, new) == [
+            _unread("allowed-tools: Bash #\x85allowed-tools: Read")]
+

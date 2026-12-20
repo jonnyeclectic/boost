@@ -517,12 +517,15 @@ class TreeFile(NamedTuple):
     ``binary`` marks a file that really is not text (it holds a NUL byte, the
     rule git uses, and is not text with a NUL smuggled in — see
     :func:`read_file`), whose ``text`` is a digest so two versions still
-    compare.
+    compare. ``host`` is the text an agent reads, when it is not ``text``:
+    the diff drops a smuggled NUL so the lines around it show, and Claude
+    Code keeps it, so the frontmatter is read with it.
     """
 
     text: str
     binary: bool = False
     executable: bool = False
+    host: str | None = None
 
 
 #: How many leading bytes decide whether a file is binary — git's window.
@@ -577,9 +580,11 @@ def _binary_chunk(rel: str, before: TreeFile | None,
 
 
 def _text(value: str | TreeFile | None) -> str | None:
-    """A file's text for the frontmatter reader; None if absent or binary."""
+    """A file's text as an agent reads it; None if absent or binary."""
     f = _as_file(value)
-    return None if f is None or f.binary else f.text
+    if f is None or f.binary:
+        return None
+    return f.text if f.host is None else f.host
 
 
 def _tree_surface(old: Mapping[str, str | TreeFile],
@@ -681,7 +686,8 @@ def read_file(p: Path) -> TreeFile:
     if b"\0" in data[:_SNIFF]:
         text = _smuggled_text(p, data)
         if text is not None:
-            return TreeFile(text, executable=executable)
+            return TreeFile(text, executable=executable,
+                            host=data.decode("utf-8", errors="replace"))
         return TreeFile(hashlib.sha256(data).hexdigest(), binary=True,
                         executable=executable)
     return TreeFile(data.decode("utf-8", errors="replace"),
