@@ -106,10 +106,11 @@ _BLOCK_OPEN = re.compile("```!%s*" % _JS_SPACE)
 _BLOCK_CLOSE = "```"
 
 # Claude Code's frontmatter, as `efs` (2.1.337) cuts it after dropping a BOM:
-# the opening `---`, then everything up to the first `---` anywhere, not only
-# on a line of its own. Where boost's reader closes the block can differ.
-_HOST_FRONTMATTER = re.compile(
-    r"---%s*\n([\s\S]*?)---%s*\n?" % (_JS_SPACE, _JS_SPACE))
+# /^---\s*\n([\s\S]*?)---\s*\n?/, the opening `---`, then everything up to
+# the first `---` anywhere, not only on a line of its own. Where boost's
+# reader closes the block can differ. This is the opener and the blanks
+# after it; :func:`_host_block` finds the rest.
+_HOST_OPEN = re.compile("---(%s*)" % _JS_SPACE)
 
 
 def declared(meta: dict) -> set[str]:
@@ -192,10 +193,21 @@ def _runs_command_block(text: str) -> bool:
 def _host_block(text: str) -> str:
     """The frontmatter block Claude Code reads in ``text``, or ``""``.
 
-    A leading BOM is dropped first, as Claude Code's ``EC`` does.
+    A leading BOM is dropped first, as Claude Code's ``EC`` does. Read as
+    ``efs`` reads it: the block starts after the last line break in the
+    blanks after the opening ``---``, which its greedy ``\\s*\\n`` takes,
+    and ends at the next ``---``. Not ported whole: in Python's ``re`` that
+    regex is quadratic in a run of line breaks with no ``---`` after them.
     """
-    m = _HOST_FRONTMATTER.match(text, 1 if text.startswith("\ufeff") else 0)
-    return m.group(1) if m else ""
+    opener = _HOST_OPEN.match(text, 1 if text.startswith("\ufeff") else 0)
+    if not opener:
+        return ""
+    newline = opener.group(1).rfind("\n")
+    if newline < 0:
+        return ""
+    start = opener.start(1) + newline + 1
+    end = text.find("---", start)
+    return text[start:end] if end >= 0 else ""
 
 
 # The strings a frontmatter value can read as and still provably hold nothing:

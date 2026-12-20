@@ -228,6 +228,35 @@ def test_detected_reads_the_frontmatter_claude_code_reads(text):
     assert _detected(text) == {"shell"}
 
 
+# Where `efs` cuts, as Claude Code 2.1.337 runs it on each text: the block
+# starts after the last line break in the blanks after `---`, and ends at
+# the next `---` anywhere. "" where it reads no frontmatter.
+@pytest.mark.parametrize("text, block", [
+    ("---\nname: x\n---\nBody", "name: x\n"),
+    ("---  \n \nname: x\n---\n", "name: x\n"),
+    ("---\n\n  name: x\n---\n", "  name: x\n"),
+    ("--- x\n---\n", ""),                     # no line break after `---`
+    ("---\nabc\n", ""),                       # never closed
+    ("\ufeff---\nhooks: x\n---\n", "hooks: x\n"),
+    ("---\u2028\nname: x\n---\n", "name: x\n"),
+    ("---\x1c\nname: x\n---\n", ""),          # \x1c is no JS whitespace
+    ("----\nx\n---\n", ""),
+    ("---\nname: a---b\n---\n", "name: a"),
+    ("x---\nname: x\n---\n", ""),            # not at the start
+    ("---\n\n\n", ""),
+])
+def test_host_block_cuts_where_claude_code_does(text, block):
+    assert caps._host_block(text) == block
+
+
+def test_detected_cuts_a_long_run_of_blank_lines_in_linear_time():
+    # efs ported to Python's re takes about 4 s on 40,000 line breaks after
+    # `---` with no closer, and four times that for each doubling.
+    began = time.perf_counter()
+    assert caps.detected({}, "---" + "\n" * 100_000 + "x") == set()
+    assert time.perf_counter() - began < 2
+
+
 @pytest.mark.parametrize("text", [
     "---\n{}\n---\nBody.\n",                  # an empty flow mapping
     "---\n{ } # none\n---\nBody.\n",
