@@ -243,6 +243,39 @@ def authored_skill(reply: str | None, name: str) -> str | None:
     return text
 
 
+_NUMBER_LIST_RE = re.compile(r"\d+(?:(?:\s*,\s*|\s+)\d+)*")
+
+
+def pair_verdict(reply: str | None, count: int) -> set[int] | None:
+    """The pair numbers an AI reply picked out of ``1..count``, or None.
+
+    For a prompt that lists numbered pairs and asks for the numbers only, or
+    ``none`` (`boost conflict`). Only that shape is a verdict: ``none`` gives
+    an empty set, and integers separated by commas or spaces give the set of
+    them, provided every one names a listed pair. Surrounding whitespace,
+    quotes and periods are ignored, as is case. Any other reply ("I cannot
+    tell", "9" when three were listed) used to read as "none", which made
+    garbage look like a judgment; it is recorded via :func:`note_bad_reply`
+    and None tells the caller to degrade to its heuristic. No reply at all is
+    None and notes nothing, because the failed call already recorded its own
+    cause.
+    """
+    if not reply:
+        return None
+    text = reply.strip().strip("'\"`.").strip().lower()
+    if text == "none":
+        return set()
+    if not _NUMBER_LIST_RE.fullmatch(text):
+        note_bad_reply("not 'none' or a list of pair numbers", reply)
+        return None
+    picks = [int(n) for n in re.findall(r"\d+", text)]
+    stray = next((n for n in picks if not 1 <= n <= count), None)
+    if stray is not None:
+        note_bad_reply("pair %d is out of range 1-%d" % (stray, count), reply)
+        return None
+    return set(picks)
+
+
 def ranker_label() -> str:
     """The ranking label for an order the AI produced, naming its route."""
     return "AI relevance (%s)" % _last_route if _last_route else "AI relevance"

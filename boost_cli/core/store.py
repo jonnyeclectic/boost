@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import itertools
 import json
 import operator
 import os
+import re
 import shutil
 import stat
 import sys
 import tempfile
 import time
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -1888,6 +1890,34 @@ def misdirected_links(name: str) -> list[tuple[str, Path]]:
             if (wrong := misdirected(name, adir / name)) is not None]
 
 
+def replaced_links(name: str, entry: dict) -> list[tuple[str, Path]]:
+    """``(agent, path)`` for each linking agent in ``entry``'s scope whose
+    entry for ``name`` is there but does not resolve into the store.
+
+    That entry is what the agent loads, and it is not the copy the lock
+    attests: a real directory, a file, or the user's own link elsewhere.
+    `verify` and `attest --verify` graded only the store copy, so a link
+    swapped for an edited directory passed both while Claude Code loaded the
+    edit. :func:`resolves_into_store` follows the whole chain, so a link
+    through another agent's dir into the store is fine; one into another
+    skill's store dir is :func:`misdirected`'s. ``os.path.exists`` follows the
+    link, so a dangling one, which loads nothing, is not counted here.
+    A native-store agent is not asked: boost never links there.
+    """
+    return [(agent, adir / name)
+            for agent, adir in scoped_agents(entry,
+                                             agents.linking_agents()).items()
+            if os.path.exists(adir / name)  # noqa: FURB141
+            and not resolves_into_store(adir / name)]
+
+
+def replaced_note(agent: str, where: str) -> str:
+    """What `verify` and `attest --verify` say for one :func:`replaced_links`
+    row, ``where`` already tilde'd; the remedy is `boost doctor`'s."""
+    return ("replaced for %s — it loads %s, not the attested copy; move or "
+            "delete it, then run `boost sync`" % (agent, where))
+
+
 def out_of_scope_agents(name: str, entry: dict,
                         linking: dict[str, Path]) -> list[str]:
     """The agents in ``linking`` holding a boost link for ``name`` outside
@@ -3083,18 +3113,60 @@ def _enforce_capability_policy(name: str, source_md: Path) -> None:
     user's policy can refuse any of them for a capability they don't grant. A
     no-op unless the policy names a denied capability.
     """
+    why = _capability_violation(name, source_md)
+    if why:
+        raise BoostError(
+            why, hint="relax it with `boost policy` (denied_capabilities), or "
+                      "install a skill that needs less")
+
+
+def _capability_violation(name: str, source_md: Path) -> str | None:
+    """Why ``denied_capabilities`` refuses the item ``source_md`` holds, or
+    None — also None when the file cannot be read, as the run has it."""
     from . import frontmatter
     try:
         raw = source_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return
+        return None
     meta, _body = frontmatter.parse(raw)
     caps = policy.check_capabilities(meta, raw)
-    if caps:
-        raise BoostError(
-            "policy blocks installing %s: %s" % (name, "; ".join(caps)),
-            hint="relax it with `boost policy` (denied_capabilities), or "
-                 "install a skill that needs less")
+    if not caps:
+        return None
+    return "policy blocks installing %s: %s" % (name, "; ".join(caps))
+
+
+def _own_markdown(entry: dict) -> Path | None:
+    """The file an entry indexes, where it already is on disk, or None.
+
+    For a preview, so unlike :func:`source_file_for` it never clones a tap,
+    widens a sparse cone or reaches the network. boost's own items come from
+    the wheel until their tap is registered (:func:`builtin.wheel_source`);
+    a tap that is gone, or a file linking out of its clone, is None and left
+    to the run to refuse.
+    """
+    rel = str(entry.get("skill_md") or "")
+    wheel = builtin.wheel_source(str(entry.get("tap") or ""), rel)
+    if wheel is not None:
+        return wheel
+    try:
+        root = registry.get(str(entry.get("tap") or "")).path
+    except BoostError:
+        return None
+    path = root / rel
+    return None if catalog.escapes(root, path) else path
+
+
+def capability_refusal(entry: dict) -> str | None:
+    """The ``denied_capabilities`` refusal the run would raise for ``entry``.
+
+    The run checks capabilities on the item's own Markdown
+    (:func:`_enforce_capability_policy`), after the install policy, and every
+    preview asked only the policy: `install --dry-run` printed "would
+    install" with rc 0 and the run refused. Read off disk as it stands — an
+    item with nothing to read yet is None here, and the run decides.
+    """
+    path = _own_markdown(entry)
+    return None if path is None else _capability_violation(entry["name"], path)
 
 
 def _resolve_base(scope: str, base) -> Path | None:
@@ -3474,13 +3546,16 @@ def install_policy_refusal(entry: dict, *, scope: str = scopes.SCOPE_USER,
     For a preview: a project-scope skill counts the project lock, every other
     install the user lock — and a rule or workflow replaces an item only when
     ``existing`` (``check_existing``'s answer) records one, as the run says.
+    Then :func:`capability_refusal`, which the run asks next.
     """
     if entry.get("kind", "skill") != "skill":
-        return policy_refusal(entry, lockfile.installed(),
-                              replaces=existing is not None)
-    if scope == scopes.SCOPE_PROJECT:
-        return policy_refusal(entry, projectlock.installed(base))
-    return policy_refusal(entry, lockfile.installed())
+        why = policy_refusal(entry, lockfile.installed(),
+                             replaces=existing is not None)
+    elif scope == scopes.SCOPE_PROJECT:
+        why = policy_refusal(entry, projectlock.installed(base))
+    else:
+        why = policy_refusal(entry, lockfile.installed())
+    return why or capability_refusal(entry)
 
 
 def _count_others(installed: dict, name: str, *,
@@ -6191,6 +6266,98 @@ def _taken_while_held(path: Path, content: str) -> bool:
     return path.is_symlink() or _file_sha(path) != _text_sha(content)
 
 
+_OWN_CHAR = re.compile(r"[^\r\n]")
+
+
+def _released_context_text(full_text: str | None, current: str, name: str,
+                           content: str) -> str:
+    """What releasing rule ``name`` writes over ``current``, a context file.
+
+    ``full_text`` is the whole file as quarantine found it. Best first:
+
+    1. The stashed file whole, when the text around the block is exactly
+       what quarantine left — byte-for-byte, wherever the block sat.
+    2. The block put back where it stood (:func:`_reinsert_block`), when
+       only boost's own blocks changed meanwhile: a sibling rule quarantined,
+       released, uninstalled or installed since. Each stash holds the file
+       at its own quarantine, so releasing in the order quarantined failed
+       the exact match every time.
+    3. merge_block's append. The user's own text changed, or the stash
+       predates ``full_text``, and a position inside their text is a guess.
+    """
+    from . import rules
+    if full_text is not None:
+        if rules.strip_block(full_text, name) == current:
+            return full_text
+        placed = _reinsert_block(full_text, current, name)
+        if placed is not None:
+            return placed
+    return rules.merge_block(current, name, content)
+
+
+def _strip_all_blocks(text: str) -> str:
+    """``text`` with every managed rule block taken out: the user's own."""
+    from . import rules
+    for n in rules.block_names(text):
+        text = rules.strip_block(text, n)
+    return text
+
+
+def _blank_blocks(text: str) -> tuple[str, dict[str, int]]:
+    """``text`` with every managed block blanked to line endings, and where
+    each rule's first block starts.
+
+    Blanked, the user's own characters keep their offsets and no line of a
+    block reads as theirs.
+    """
+    from . import rules
+    chars = list(text)
+    starts: dict[str, int] = {}
+    for n in rules.block_names(text):
+        for i, j in rules.block_spans(text, n):
+            chars[i:j] = "\n" * (j - i)
+            starts.setdefault(n, i)
+    return "".join(chars), starts
+
+
+def _reinsert_block(full_text: str, current: str, name: str) -> str | None:
+    """``current`` with rule ``name``'s block from ``full_text`` put back
+    before whatever followed it there, or None.
+
+    Only when the user's own text is unchanged (both files equal with every
+    block taken out). What followed is the first thing after the block in
+    ``full_text`` that ``current`` still holds: a sibling block, or the
+    user's text, found in ``current`` by how many of their characters come
+    before it. Nothing following means the block ended the file, which is
+    where an append puts it. The block goes in with the line endings that
+    followed it, and only if taking it out again gives ``current`` back.
+    """
+    from . import rules
+    span = rules.block_span(full_text, name)
+    if span is None or _strip_all_blocks(full_text) != _strip_all_blocks(current):
+        return None
+    start, end = span
+    held, held_at = _blank_blocks(full_text)
+    now, now_at = _blank_blocks(current)
+    first = _OWN_CHAR.search(held, end)
+    stop = first.start() if first else len(held)
+    kept = sorted((at, n) for n, at in held_at.items()
+                  if end <= at < stop and n in now_at)
+    if kept:
+        at = now_at[kept[0][1]]
+    else:
+        nth = len(_OWN_CHAR.findall(held, 0, stop))
+        theirs = next(itertools.islice(_OWN_CHAR.finditer(now), nth, None),
+                      None)
+        if theirs is None:
+            return None
+        at = theirs.start()
+    after = full_text[end:]
+    gap = after[:len(after) - len(after.lstrip("\r\n"))]
+    placed = current[:at] + full_text[start:end] + gap + current[at:]
+    return placed if rules.strip_block(placed, name) == current else None
+
+
 def release_materialized(kind: str, name: str, entry: dict,
                          skipped: list[str] | None = None,
                          foreign: list[str] | None = None,
@@ -6266,19 +6433,10 @@ def release_materialized(kind: str, name: str, entry: dict,
         path.parent.mkdir(parents=True, exist_ok=True)
         if m.get("mode") == rules.MODE_CLAUDE:
             current = util.read_user_text(path) if path.exists() else ""
-            full_text = m.get("full_text")
-            # Byte-for-byte only holds when the surrounding text is exactly
-            # what quarantine left behind — write the stashed file back
-            # whole, restoring the block at its original position instead of
-            # re-appending it. Any other surrounding text (the user edited
-            # the file, or the stash predates this field) falls back to
-            # merge_block's append.
-            if full_text is not None and rules.strip_block(full_text, name) == current:
-                util.write_user_file(path, full_text, base=entry.get("base"))
-            else:
-                util.write_user_file(
-                    path, rules.merge_block(current, name, content),
-                    base=entry.get("base"))
+            util.write_user_file(
+                path, _released_context_text(m.get("full_text"), current,
+                                             name, content),
+                base=entry.get("base"))
         else:
             util.atomic_write_text(path, content)
         if m.get("agent"):
@@ -7501,27 +7659,56 @@ def _expected_row_text(kind: str, name: str, entry: dict, m: dict,
                        raw: str) -> tuple[str, str | None]:
     """``(what boost writes for row m, what the row's file holds now)``.
 
-    The same text each install hashes: a rule's verbatim file or the stripped
-    body of its managed block (what `rules.read_block` reads back), and a
-    workflow's per-agent render. The second is None when it cannot be read.
+    The second is None when it cannot be read; the first is
+    :func:`row_render`.
     """
-    from . import frontmatter, rules, workflows
+    from . import rules
     try:
         on_disk: str | None = Path(m.get("path", "")).read_text(
             encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         on_disk = None
+    if (on_disk is not None and kind == "rule"
+            and m.get("mode") == rules.MODE_CLAUDE):
+        on_disk = rules.read_block(on_disk, name)
+    return row_render(kind, name, entry, m, raw), on_disk
+
+
+def row_render(kind: str, name: str, entry: dict, m: dict, raw: str) -> str:
+    """What boost writes for row ``m`` of rule/workflow ``name`` from ``raw``.
+
+    The same text each install hashes: a rule's verbatim file or the stripped
+    body of its managed block (what `rules.read_block` reads back), and a
+    workflow's per-agent render (Gemini's TOML, the skill copy's SKILL.md).
+    """
+    from . import frontmatter, rules, workflows
     if kind == "rule":
         if m.get("mode") == rules.MODE_CLAUDE:
             meta, body = frontmatter.parse(raw)
-            want = rules.render_claude_body(str(meta.get("name") or name),
+            return rules.render_claude_body(str(meta.get("name") or name),
                                             body).strip("\n")
-            return want, (rules.read_block(on_disk, name)
-                          if on_disk is not None else None)
-        return raw, on_disk
+        return raw
     slot = m.get("slot") or entry.get("slot") or workflows.slot_of(
         entry.get("source_file", ""), raw)
-    return workflows.render(m.get("agent"), slot, name, raw), on_disk
+    return workflows.render(m.get("agent"), slot, name, raw)
+
+
+def installed_row_texts(kind: str, name: str, entry: dict) -> dict[str, str]:
+    """What each row of rule/workflow ``name`` holds as boost wrote it from
+    the installed source, by the row's path; empty when that source is gone.
+
+    The installed source is :func:`_installed_raw`, the text whose sha256 the
+    lock recorded, never the tap's newer file. A row's own ``sha256`` cannot
+    stand in for this: a row an update did not write (its agent disabled, or
+    a reinstall narrowed to another ``--agent``) still hashes to the old
+    version it was written from, and passes that check holding text the
+    installed source no longer has.
+    """
+    raw = _installed_raw(entry)
+    if raw is None:
+        return {}
+    return {m["path"]: row_render(kind, name, entry, m, raw)
+            for m in entry.get("materializations") or () if m.get("path")}
 
 
 def _unhashed_rows(kind: str, entry: dict) -> list[dict]:
@@ -10062,7 +10249,7 @@ def sync_preview(plan: dict[str, list]) -> list[str]:
             else:
                 lines.append("would leave %s unrecorded (no SKILL.md to record)"
                              % name)
-    lines += [adoption_preview(name) for name in plan.get("adoptable_store", [])]
+    lines += adoption_previews(plan.get("adoptable_store", []))
     repairs = [plan_missing_store(name) for name in plan.get("missing_store", [])]
     for kind, name in plan.get("missing_materializations", []):
         repair = plan_missing_materialization(kind, name)
@@ -10089,6 +10276,23 @@ def sync_preview(plan: dict[str, list]) -> list[str]:
     return lines
 
 
+def adoption_previews(names: Iterable[str]) -> list[str]:
+    """:func:`adoption_preview` for each of ``names``, in the run's order.
+
+    The run records them one by one, so ``max_skills`` weighs each against
+    the lock and the strays before it that the run records. Weighed against
+    the lock alone, two strays under a cap with room for one were both
+    promised, and the run then refused the second.
+    """
+    lines = []
+    ahead = 0
+    for name in names:
+        line, records = _adoption_preview(name, ahead)
+        lines.append(line)
+        ahead += records
+    return lines
+
+
 def adoption_preview(name: str) -> str:
     """What :func:`adopt_unrecorded` will do with ``name``, worded ahead of it.
 
@@ -10097,8 +10301,25 @@ def adoption_preview(name: str) -> str:
     link is kept to those, and saying only "and link it" read as a promise of
     every agent. An agent boost already links it into needs nothing, so a
     link is promised only into the agents left over; one whose link something
-    else is in the way of is named, since the run leaves it unlinked.
+    else is in the way of is named, since the run leaves it unlinked. One the
+    policy refuses is the run's own refusal line, so no preview promises a
+    record the run will not make.
     """
+    return _adoption_preview(name, 0)[0]
+
+
+def _adoption_preview(name: str, ahead: int) -> tuple[str, bool]:
+    """:func:`adoption_preview`'s line, and whether the run records ``name``.
+
+    ``ahead`` is :func:`adoption_refusal`'s: the strays the run records
+    before this one.
+    """
+    try:
+        refused = adoption_refusal(name, ahead)
+    except OSError as err:
+        return _not_recorded(name, err), False
+    if refused:
+        return refused, False
     linked, _unseen, narrowed = _adoption_scope(name)
     scope = scoped_agents({"only_agents": narrowed}, agents.linking_agents())
     blocked = _in_the_way(name, scope)
@@ -10125,7 +10346,7 @@ def adoption_preview(name: str) -> str:
         line += " (%s)" % "; ".join(
             "not into %s: %s is in the way" % (a, paths.tilde(p))
             for a, p in blocked.items())
-    return line
+    return line, True
 
 
 def recover_unrecorded(name: str) -> str | None:
@@ -10177,16 +10398,20 @@ def adopt_unrecorded(name: str) -> list[str]:
     A skill the lock has recorded since the plan was made is not recorded
     again: something installed it in the meantime, and that record wins. One
     holding a file boost may not read is not recorded, and says so, so the
-    rest of the sync still runs.
+    rest of the sync still runs. Nor is one the install policy refuses
+    (:func:`adoption_refusal`), which is named with the policy's reason.
     """
     if lockfile.get_skill(name) is not None:
         return []
     if (wf := workflow_copy_evidence(name)) is not None:
         return [_workflow_copy_refusal(name, wf)]
     try:
-        how = _record_unrecorded(name, "adopt")
+        refused = adoption_refusal(name)
+        how = None if refused else _record_unrecorded(name, "adopt")
     except OSError as err:
         return [_not_recorded(name, err)]
+    if refused:
+        return [refused]
     entry = lockfile.get_skill(name)
     if how is None or entry is None:
         return []
@@ -10228,6 +10453,42 @@ def _not_recorded(name: str, err: OSError) -> str:
     return ("%s%s%s is unreadable — make it readable, then re-run `boost sync`"
             % (name, _NOT_RECORDED_MARK,
                paths.tilde(err.filename or skill_store_dir(name))))
+
+
+def adoption_refusal(name: str, ahead: int = 0) -> str | None:
+    """The line refusing to record ``name``'s store dir, when the install
+    policy blocks it; None when it allows it.
+
+    ``ahead`` counts the strays a preview expects the run to record before
+    this one, which the lock does not hold yet; the run passes none, since
+    it has recorded them by then.
+
+    An adoption records a skill and links it into every agent its scope takes
+    in, which is what an install does, so it is weighed as
+    :func:`install_from_path` weighs a local skill: :func:`policy.check_install`
+    (the blocklist, ``pin_only``, ``max_skills``, ...), then
+    ``denied_capabilities``. Without it `boost sync`, the remedy doctor names
+    for a skill added by hand, recorded and linked a name `boost install`
+    refuses. The dir is left where it is.
+
+    None when the dir holds no ``SKILL.md``: the record answers that. An
+    ``OSError`` reading it reaches the caller, which words it.
+    """
+    from . import frontmatter
+    md = skill_store_dir(name) / "SKILL.md"
+    if not os.path.isfile(md):  # noqa: FURB146
+        return None
+    raw = md.read_text(encoding="utf-8", errors="replace")
+    meta, _body = frontmatter.parse(raw)
+    violations = policy.check_install(
+        _path_policy_entry(name, meta),
+        _count_others(lockfile.installed(), name) + ahead)
+    violations += policy.check_capabilities(meta, raw)
+    if not violations:
+        return None
+    return ("%s%spolicy blocks installing %s: %s — inspect with `boost "
+            "policy list`" % (name, _NOT_RECORDED_MARK, name,
+                              "; ".join(violations)))
 
 
 def _in_the_way(name: str, scope: dict[str, Path]) -> dict[str, Path]:
@@ -10696,6 +10957,18 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
             actions.append(how or "left %s unrecorded (no SKILL.md to record)" % name)
     for name in plan.get("adoptable_store", []):
         actions.extend(adopt_unrecorded(name))
+    # Swept before the links are made, as heal does. A dangling boost link
+    # where a skill's link goes is in both lists: linked first, it was then
+    # removed as stale, under a "linked" line and a lock row naming the agent.
+    for path in plan["stale_links"]:
+        p = Path(path)
+        if p.is_symlink():
+            p.unlink()
+            # `--diff` shows this same path tilde-contracted (`_tilde` in
+            # commands/pkg.py); the raw absolute string here made the two
+            # views of one path disagree in the exact case a user compares
+            # them — planned vs. applied.
+            actions.append("removed stale link %s" % paths.tilde(path))
     relinked: set[str] = set()
     for name, agent in plan["missing_links"]:
         res = link_agents(name, only=[agent])
@@ -10711,15 +10984,6 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
         def rerecord(row: dict, now: list[str] = now_linked) -> None:
             row["agents"] = now
         lockfile.update_skill(name, rerecord)
-    for path in plan["stale_links"]:
-        p = Path(path)
-        if p.is_symlink():
-            p.unlink()
-            # `--diff` shows this same path tilde-contracted (`_tilde` in
-            # commands/pkg.py); the raw absolute string here made the two
-            # views of one path disagree in the exact case a user compares
-            # them — planned vs. applied.
-            actions.append("removed stale link %s" % paths.tilde(path))
     for name in plan["missing_store"]:
         # The branch is decided in one place, so `sync_preview` words the same
         # decision rather than re-deriving (and mis-deriving) it.

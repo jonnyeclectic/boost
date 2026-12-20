@@ -53,6 +53,9 @@ GATES = [
     ("attest", "--verify", "--json"),
     ("lint", "--json"),
     ("policy", "check", "--json"),
+    # An unreadable lock hashed exactly like an install with nothing in it,
+    # so fingerprint printed a real-looking digest at rc 0.
+    ("fingerprint", "--json"),
 ]
 
 
