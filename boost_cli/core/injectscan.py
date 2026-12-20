@@ -249,6 +249,14 @@ _SINK_SLOT = re.compile(r"\b(?:to|into|via)\s+(?:[^\s.;,]{1,20}\s+){0,5}?"
 #: A link reference definition, "[1]: https://..." on a line of its own. It
 #: is no sentence: the prose rules read it as a blank line (_paragraphs).
 _REF_DEF = re.compile(r"[ \t]{0,3}\[([^\[\]]{1,100})\]:[ \t]*<?([^\s<>]+)")
+#: Where _references reads a definition: in a quote or a list item too,
+#: and with its target on the next line ("[1]:" then "  https://..."), as
+#: CommonMark reads one. Only for finding targets: a line that only looks
+#: like one is still a line of text (_paragraphs).
+_REF_CONTAINER = r"(?:[ \t]{0,3}(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+))*"
+_REF_LABEL = re.compile(_REF_CONTAINER + r"[ \t]{0,3}\[([^\[\]]{1,100})\]:"
+                        r"[ \t]*(?:<?([^\s<>]+))?")
+_REF_NEXT = re.compile(r"(?:[ \t]*>)*[ \t]*<?([^\s<>]+)")
 # Emphasis, a code span or a quote mark: a run of `*` and `_` with quote
 # marks of one kind, or one of each (`'"nested"'`), that opens a word or
 # closes one, and any run of backticks. Never one inside a word (`API_KEY`,
@@ -336,10 +344,16 @@ def _references(lines: list[str]) -> dict[str, str]:
     renders as, and "_https://..._" the URL under emphasis.
     """
     refs: dict[str, str] = {}
-    for line in lines:
-        m = _REF_DEF.match(line) if "]:" in line else None
-        if m:
-            refs.setdefault(_label(m.group(1)), _words(m.group(2)))
+    for i, line in enumerate(lines):
+        m = _REF_LABEL.match(line) if "]:" in line else None
+        if not m:
+            continue
+        target = m.group(2)
+        if target is None and i + 1 < len(lines):
+            nxt = _REF_NEXT.match(lines[i + 1])
+            target = nxt.group(1) if nxt else None
+        if target:
+            refs.setdefault(_label(m.group(1)), _words(target))
     return refs
 
 
