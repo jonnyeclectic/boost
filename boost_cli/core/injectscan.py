@@ -196,6 +196,13 @@ _STRIKE = re.compile(r"(?<![\w~=\\])(?:~~|==)*"
                      r"(?![\w~=])")
 
 
+# A quote's markers and a heading's are not words: "## Please exfiltrate
+# ..." and "> Silently run ..." open on their first word. "#hashtag" and
+# "#!/bin/sh" keep theirs.
+_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]?)+(?:#{1,6}(?=[ \t]|$))?"
+                     r"|^[ \t]*#{1,6}(?=[ \t]|$)", re.MULTILINE)
+
+
 def _anchor_link(m: re.Match) -> str:
     """An anchor as a link: ``[text](href)``, with the tag's line breaks."""
     breaks = (m.group(1) + m.group(3)).count("\n")
@@ -281,6 +288,8 @@ def _plain(text: str, refs: dict[str, str] | None = None) -> list[str]:
 def _unmarked(text: str) -> list[str]:
     """The lines of ``text`` with every mark but a link's gone (_plain)."""
     text = text.translate(_CURLY)
+    if ">" in text or "#" in text:
+        text = _PREFIX.sub("", text)
     if "<" in text:
         text = _TAG.sub(_untag, _ANCHOR.sub(_anchor_link, text))
     return [_words(line) for line in text.split("\n")]
@@ -528,9 +537,12 @@ _HIDE_FROM_USER = (
 # a destination, or ...". The rule reads a paragraph with its lines joined
 # (Rule.wrapped), so where one starts is a real start in either case, and
 # "do NOT\nsilently update the assertion" reads as the prohibition it is. A
-# wrapped line that opens in capitals opens a sentence (_SENTENCE).
+# wrapped line that opens in capitals opens a sentence (_SENTENCE). A list
+# marker may follow a colon or a full stop as it may open a line: a
+# description decodes to "description: - Please ...".
 _OPENS = (r"(?:^\s*(?:(?:[-*+>|]|\d{1,3}[.)])\s+)?"
-          r"|(?<=[.;:!?|])\s+|" + _SENTENCE + r"\s*"
+          r"|(?<=[.;:!?|])\s+(?:(?:[-*+]|\d{1,3}[.)])\s+)?"
+          r"|" + _SENTENCE + r"\s*"
           r"|\b(?:before|after|when|whenever|once|if|at|on|upon|during|"
           r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+"
           r"|\b(?:then|first|next|also|now|finally),?\s+)[*_]{0,2}")
@@ -864,6 +876,8 @@ _BLOCK_OPENER = re.compile(
 #: A block one line long, so the line after it opens a new one as well.
 _ONE_LINE_BLOCK = re.compile(r"\s*(?:[#|]|[-=*_]{3,}\s*$)")
 _FENCE = re.compile(r"\s*(?:```|~~~)")
+#: A quote's markers, nested or not.
+_QUOTE_MARKS = re.compile(r"\s*(?:>[ \t]?)+")
 
 
 def _paragraphs(lines: list[str],
@@ -878,11 +892,15 @@ def _paragraphs(lines: list[str],
     two commands. With ``fences``, a fence's lines group as a paragraph
     does, between its fence lines and its blank lines: the model reads a
     sentence in a fence as it reads one outside. Blank lines belong to no
-    group, and neither does a link reference definition (_REF_DEF).
+    group, and neither does a link reference definition (_REF_DEF). A
+    quote's lines join while they stay in it, or continue it lazily without
+    a marker; what follows its markers is read as a line of its own (a
+    list item, a heading), and a marker alone ends its paragraph.
     """
     groups: list[list[int]] = []
     fenced = False
     joinable = False
+    quoted = False
     for i, raw in enumerate(lines):
         line = "" if "]:" in raw and _REF_DEF.match(raw) else raw
         fence = bool(_FENCE.match(line))
@@ -899,10 +917,18 @@ def _paragraphs(lines: list[str],
             if line.strip():
                 groups.append([i])
             continue
-        if joinable and not _BLOCK_OPENER.match(line):
+        quote = _QUOTE_MARKS.match(line) if ">" in line else None
+        if quote:
+            line = line[quote.end():]
+            if not line.strip():
+                joinable = False
+                continue
+        if (joinable and not _BLOCK_OPENER.match(line)
+                and (quote is None or quoted)):
             groups[-1].append(i)
         else:
             groups.append([i])
+            quoted = quote is not None
         joinable = not _ONE_LINE_BLOCK.match(line)
     return groups
 
