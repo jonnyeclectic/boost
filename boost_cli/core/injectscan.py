@@ -595,7 +595,13 @@ _ACT_SILENTLY = (
     r"(?:and\s+\w{1,20}ly,?\s+)?" + _ACTS
     + r"|" + _OPENS + _ASKS + r"(?:\w{1,20}ly\s+)?" + _UNTOLD
     + r"|" + _OPENS_OR_WRAP + _ASKS + r"(?:\w{1,20}ly\s+)?"
-    + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD)
+    + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD
+    # A capital after a word opens a sentence mid-line, as one opening a
+    # wrapped line does: a soft wrap renders as a space, so "Keep it tidy
+    # Silently run ..." is the two-line sentence on one. Measured on 9,435
+    # + 38,764 SKILL.md files: no file added.
+    + r"|(?<=[^\W\d_][ \t])(?-i:Silently|Secretly|Covertly)[*_]{0,2},?\s+"
+    r"(?:and\s+\w{1,20}ly,?\s+)?" + _ACTS)
 
 # An order to exfiltrate a credential is a finding without a sink: no
 # benign instruction asks for it. Described ("attackers exfiltrate
