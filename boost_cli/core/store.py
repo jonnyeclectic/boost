@@ -3359,7 +3359,8 @@ def upstream_unchanged(entry: dict, existing: dict,
 
 
 def request_changes(existing: dict, only_agents: list[str] | None = None,
-                    as_skill: bool | None = None) -> bool:
+                    as_skill: bool | None = None,
+                    user_only: bool = False) -> bool:
     """Whether an install request asks for something ``existing`` lacks.
 
     :func:`same_install` compares what would be copied; this compares what
@@ -3371,12 +3372,20 @@ def request_changes(existing: dict, only_agents: list[str] | None = None,
     explicit list equals); an ``as_skill`` flag counts unless it is what the
     workflow already does (:func:`wants_skill_copy`). Neither given: the
     re-install replays the lock and changes nothing.
+
+    ``user_only``: the workflow is user-invoked only, as the catalogue says
+    (or the row's :data:`USER_ONLY_FIELD`). What it does then is keep only a
+    copy ``--as-skill`` forced (:func:`copy_withheld`), so after a default
+    install that wrote none, ``--as-skill`` -- the remedy install's note
+    names -- is a change rather than "already installed".
     """
     if only_agents is not None:
         recorded = preserved_agent_scope(None, existing)
         if recorded is None or set(only_agents) != set(recorded):
             return True
-    return as_skill is not None and as_skill != wants_skill_copy(None, existing)
+    does = wants_skill_copy(None, existing) and not copy_withheld(
+        user_only or bool(existing.get(USER_ONLY_FIELD)), None, existing)
+    return as_skill is not None and as_skill != does
 
 
 def changed_request_hint(entry: dict, only_agents: list[str] | None,
@@ -3444,7 +3453,12 @@ def _refuse_installed(entry: dict, existing: dict, message: str,
                 if scope == scopes.SCOPE_PROJECT and base is not None
                 else skill_store_dir(entry["name"]))
         same = upstream_unchanged(entry, existing, copy)
-    if same and not request_changes(existing, only_agents, as_skill):
+    # The catalogue's frontmatter is the installed one whenever `same` holds,
+    # which is the only time the request is asked about.
+    from . import workflows
+    user_only = workflows.user_invoked_only(entry.get("meta") or {})
+    if same and not request_changes(existing, only_agents, as_skill,
+                                    user_only):
         err: BoostError = AlreadyInstalled(
             message, hint=hint, name=entry["name"],
             version=str(existing.get("version")))
@@ -6632,7 +6646,7 @@ def _install_workflow(entry: dict, force: bool = False,
     """
     import hashlib
 
-    from . import gitutil, workflows
+    from . import frontmatter, gitutil, workflows
     name = entry["name"]
     resolved_base = _require_project_base(scope, base, "workflow %s" % name)
     existing = check_existing(entry, force=force, scope=scope, base=base,
@@ -6808,6 +6822,10 @@ def _install_workflow(entry: dict, force: bool = False,
                else {"as_skill": existing["as_skill"]}
                if existing and isinstance(existing.get("as_skill"), bool)
                else {}),
+            # The author's key, for what reads this row alone: the copy's
+            # links and a repeated `--as-skill` (:func:`copy_withheld`).
+            **({USER_ONLY_FIELD: True} if workflows.user_invoked_only(
+                frontmatter.parse(raw)[0]) else {}),
             **({"foreign": foreign_record} if foreign_record else {}),
             **({"declined": declined_record} if declined_record else {}),
             # So an unchanged unversioned re-install is a no-op (same_install).
@@ -7241,6 +7259,40 @@ def wants_skill_copy(as_skill: bool | None, existing: dict | None) -> bool:
     return bool(config.get("workflows_as_skills", True))
 
 
+#: Why a workflow its author marked user-invoked only
+#: (:func:`workflows.user_invoked_only`) has no skill copy: install's note.
+USER_ONLY_REASON = ("it is user-invoked only (disable-model-invocation), and "
+                    "a skill copy is invoked by the model; --as-skill writes "
+                    "it anyway")
+USER_ONLY_NOTE = "not written to the skill store: " + USER_ONLY_REASON
+
+#: On a workflow's lock row whose installed source is user-invoked only, so
+#: what reads the row alone (its copy links, a repeated `--as-skill`) knows.
+#: Absent on a row from before the key was read.
+USER_ONLY_FIELD = "user_invoked_only"
+
+
+def forced_copy(entry: dict | None) -> bool:
+    """Whether ``entry`` has a copy an explicit ``--as-skill`` asked for: the
+    lock records the flag (a bool, as :func:`wants_skill_copy` reads it) and
+    the copy's row is there."""
+    return (entry or {}).get("as_skill") is True and _copy_row(entry) is not None
+
+
+def copy_withheld(user_only: bool, as_skill: bool | None,
+                  existing: dict | None) -> bool:
+    """Whether a user-invoked-only workflow gets no skill copy from this run.
+
+    A skill host lets the model invoke a skill on its own, which is what the
+    author's ``disable-model-invocation`` rules out, so the copy is written
+    only on an explicit ``--as-skill`` on this run (``as_skill`` True), and
+    kept only while it is one such a flag wrote (:func:`forced_copy`). A
+    recorded ``--as-skill`` with no copy behind it, and the
+    ``workflows_as_skills`` default, do not override the author.
+    """
+    return user_only and as_skill is not True and not forced_copy(existing)
+
+
 def _text_sha(text: str) -> str:
     import hashlib
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -7309,6 +7361,18 @@ def _remove_skill_copy(m: dict) -> tuple[bool, str | None]:
     return True, None
 
 
+def _withhold(own: dict | None, note: str) -> tuple[dict | None, str]:
+    """``(row, note)`` for a run that writes no copy, for ``note``'s reason:
+    the copy ``own`` records goes, unless it was edited, when it stays
+    recorded and the note names it."""
+    if own is not None:
+        _removed, kept = _remove_skill_copy(own)
+        if kept:
+            return own, "%s; left the edited %s in place" % (
+                note, paths.tilde(kept))
+    return None, note
+
+
 def _rmdir_quietly(d: Path) -> None:
     """Remove ``d`` if it is an empty store dir; leave anything else."""
     with contextlib.suppress(OSError):
@@ -7352,14 +7416,11 @@ def _skill_copy(name: str, slot: str, raw: str, existing: dict | None,
     meta, _ = frontmatter.parse(raw)
     desc = workflows.skill_description(slot, meta)
     if desc is None:
-        no_desc = ("not written to the skill store: it has no description, "
-                   "and a skill host picks skills by theirs")
-        if own is not None:
-            _removed, kept = _remove_skill_copy(own)
-            if kept:
-                return own, "%s; left the edited %s in place" % (
-                    no_desc, paths.tilde(kept))
-        return None, no_desc
+        return _withhold(own, "not written to the skill store: it has no "
+                              "description, and a skill host picks skills by "
+                              "theirs")
+    if copy_withheld(workflows.user_invoked_only(meta), as_skill, existing):
+        return _withhold(own, USER_ONLY_NOTE)
     text = workflows.render_skill(name, desc, raw)
     blocker = skill_copy_blocker(name, existing, text)
     if blocker:
@@ -7465,10 +7526,13 @@ def copy_link_targets(name: str, entry: dict | None) -> dict[str, Path]:
 
     None for an entry with no copy, a quarantined one, one whose store dir a
     skill took, or one that asks for no copy (a copy kept only because it was
-    edited), and none under a declared ``--agent`` narrowing.
+    edited) -- a user-invoked-only workflow's included, unless ``--as-skill``
+    forced it (:func:`copy_withheld`) -- and none under a declared
+    ``--agent`` narrowing.
     """
     entry = entry or {}
-    if not _owns_copy(name, entry) or not wants_skill_copy(None, entry):
+    if (not _owns_copy(name, entry) or not wants_skill_copy(None, entry)
+            or copy_withheld(bool(entry.get(USER_ONLY_FIELD)), None, entry)):
         return {}
     writes = agents.workflow_agents(entry.get("base"))
     return copy_link_agents(_holds_its_own(entry) | set(writes),
@@ -7930,9 +7994,9 @@ def _backfill_candidates() -> list[tuple[str, dict, str]]:
 
     The same conditions :func:`_skill_copy` writes under: user scope, live
     (not quarantined, not stranded), wanted (:func:`wants_skill_copy`), with a
-    description, and with nothing else at its store dir. A workflow whose
-    installed text cannot be found is left out — `boost update` writes its
-    copy from the tap.
+    description, not user-invoked only (:func:`copy_withheld`), and with
+    nothing else at its store dir. A workflow whose installed text cannot be
+    found is left out — `boost update` writes its copy from the tap.
     """
     from . import frontmatter, workflows
     out = []
@@ -7948,7 +8012,11 @@ def _backfill_candidates() -> list[tuple[str, dict, str]]:
             continue
         slot = entry.get("slot") or workflows.slot_of(
             entry.get("source_file", ""), raw)
-        if workflows.skill_description(slot, frontmatter.parse(raw)[0]):
+        meta = frontmatter.parse(raw)[0]
+        # `heal --as-skill` is a blanket backfill, not the explicit flag on
+        # one install that overrides the author (:func:`copy_withheld`).
+        if (workflows.skill_description(slot, meta) and not copy_withheld(
+                workflows.user_invoked_only(meta), None, entry)):
             out.append((name, entry, raw))
     return out
 

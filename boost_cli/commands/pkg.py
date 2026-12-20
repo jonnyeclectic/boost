@@ -925,6 +925,9 @@ def _preview_skill_copy(e: dict, seen: dict | None, as_skill: bool | None,
     desc = workflows.skill_description(slot, meta)
     if desc is None:
         return
+    if store.copy_withheld(workflows.user_invoked_only(meta), as_skill, seen):
+        out.info("  %s" % store.USER_ONLY_NOTE, wrap=True)
+        return
     blocker = store.skill_copy_blocker(
         e["name"], seen, workflows.render_skill(e["name"], desc, raw))
     if blocker:

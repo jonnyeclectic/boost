@@ -900,3 +900,215 @@ class TestCopyLinks:
         assert "reviewer" not in _flat(r.out)
         r = boost("health", "--json")
         assert "reviewer" not in r.out
+
+
+# --------------------------------------------------------------------------
+# disable-model-invocation: the author's "only the user invokes this"
+# --------------------------------------------------------------------------
+#: A command its author keeps from the model: it deletes branches.
+GC = ("---\ndescription: Cleans up local git branches\n"
+      "argument-hint: [--dry]\ndisable-model-invocation: true\n"
+      "allowed-tools: Bash(git branch:*)\n---\n\nDelete merged branches.\n")
+#: Its forced copy: the key kept, as a literal true.
+GC_COPY = ("---\nname: git-cleanup\ndescription: Cleans up local git "
+           "branches\ndisable-model-invocation: true\n---\n\n"
+           "Delete merged branches.\n")
+#: The copy a boost that ignored the key wrote by default.
+GC_OLD = ("---\nname: git-cleanup\ndescription: Cleans up local git "
+          "branches\n---\n\nDelete merged branches.\n")
+USER_ONLY = ("not written to the skill store: it is user-invoked only "
+             "(disable-model-invocation), and a skill copy is invoked by the "
+             "model; --as-skill writes it anyway")
+
+
+def _gc_dir():
+    return paths.store_dir() / "git-cleanup"
+
+
+def _gc_links():
+    return {d for d in (*COPY_LINKED, *NATIVE)
+            if os.path.lexists(paths.home() / d / "git-cleanup")}
+
+
+@pytest.fixture
+def gc_tap(boost, wf_tap):
+    _commit(wf_tap, "commands/git-cleanup.md", GC, "add git-cleanup")
+    boost("update")
+    return wf_tap
+
+
+def _pre_fix(boost):
+    """The state a boost that ignored the key left: the default copy (two
+    keys), its row and its links, and no record of either flag or key."""
+    boost("install", "git-cleanup", "--as-skill")
+    entry = lockfile.get_workflow("git-cleanup")
+    entry.pop("as_skill")
+    entry.pop("user_invoked_only")
+    (_gc_dir() / "SKILL.md").write_text(GC_OLD, encoding="utf-8")
+    for m in entry["materializations"]:
+        if m["slot"] == "skill":
+            m["sha256"] = _sha(GC_OLD)
+    lockfile.set_workflow("git-cleanup", entry)
+    assert _gc_links() == set(COPY_LINKED)
+
+
+def _healthy(boost):
+    """Nothing reports the copy that is not there."""
+    r = boost("doctor", expect=None)
+    flat = _flat(r.out)
+    assert "not reachable as skill" not in flat
+    assert "git-cleanup missing" not in flat
+    r = boost("doctor", "--json", expect=None)
+    checks = [c for c in json.loads(r.out)["checks"]
+              if c["name"] != "skipped-agents"]
+    assert "git-cleanup" not in json.dumps(checks)
+    r = boost("sync", "--diff")
+    assert "git-cleanup" not in _flat(r.out)
+    r = boost("heal", "--dry-run")
+    assert "git-cleanup" not in _flat(r.out)
+    r = boost("info", "git-cleanup")
+    assert "materialized claude-code, cursor, gemini" in _flat(r.out)
+    assert "skill copy" not in _flat(r.out)
+    assert "missing its" not in _flat(r.out)
+    r = boost("list")
+    assert "git-cleanup" in r.out
+
+
+class TestUserInvokedOnly:
+    def test_install_writes_no_copy_and_says_why(self, boost, gc_tap):
+        r = boost("install", "git-cleanup")
+        flat = _flat(r.out)
+        assert USER_ONLY in flat
+        assert "as a skill →" not in flat
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        assert (paths.home() / ".claude" / "commands" / "git-cleanup.md"
+                ).read_text(encoding="utf-8") == GC
+        entry = lockfile.get_workflow("git-cleanup")
+        assert entry["user_invoked_only"] is True
+        assert "as_skill" not in entry
+        assert not any(m["slot"] == "skill" for m in entry["materializations"])
+        _healthy(boost)
+        boost("heal", "--as-skill")
+        assert not _gc_dir().exists()
+        boost("sync")
+        assert not _gc_dir().exists()
+
+    def test_the_dry_run_says_it_too(self, boost, gc_tap):
+        r = boost("install", "git-cleanup", "--dry-run")
+        assert USER_ONLY in _flat(r.out)
+        assert "as a skill →" not in _flat(r.out)
+        r = boost("install", "git-cleanup", "--dry-run", "--as-skill")
+        assert USER_ONLY not in _flat(r.out)
+        assert "as a skill → ~/.agents/skills/git-cleanup" in _flat(r.out)
+
+    @pytest.mark.parametrize("spelling", ["yes", "On", "1", '"TRUE"'])
+    def test_every_spelling_the_host_reads_as_true(self, boost, wf_tap,
+                                                   spelling):
+        _commit(wf_tap, "commands/git-cleanup.md",
+                GC.replace("invocation: true", "invocation: %s" % spelling),
+                "add")
+        boost("update")
+        r = boost("install", "git-cleanup")
+        assert USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+
+    def test_false_still_gets_a_copy(self, boost, wf_tap):
+        _commit(wf_tap, "commands/git-cleanup.md",
+                GC.replace("invocation: true", "invocation: false"), "add")
+        boost("update")
+        boost("install", "git-cleanup")
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == GC_OLD
+
+    def test_as_skill_forces_it_keeping_the_key_and_sticks(self, boost,
+                                                           gc_tap):
+        r = boost("install", "git-cleanup", "--as-skill")
+        assert ("as a skill → ~/.agents/skills/git-cleanup, linked → "
+                "windsurf · antigravity") in _flat(r.out)
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == GC_COPY
+        assert lockfile.get_workflow("git-cleanup")["as_skill"] is True
+        for cmd in (("sync",), ("reinstall", "git-cleanup"), ("update",)):
+            r = boost(*cmd)
+            assert USER_ONLY not in _flat(r.out), cmd
+            assert (_gc_dir() / "SKILL.md").read_text(
+                encoding="utf-8") == GC_COPY, cmd
+            assert _gc_links() == set(COPY_LINKED), cmd
+        r = boost("doctor", "--json", expect=None)
+        checks = [c for c in json.loads(r.out)["checks"]
+                  if c["name"] != "skipped-agents"]
+        assert "git-cleanup" not in json.dumps(checks)
+
+    def test_as_skill_after_a_default_install_is_a_change(self, boost,
+                                                          gc_tap):
+        boost("install", "git-cleanup")
+        r = boost("install", "git-cleanup", "--as-skill", expect=1)
+        flat = _flat(r.err)
+        hinted = re.search(r"`(boost install [^`]*--as-skill --force)` to "
+                           r"apply it$", flat)
+        assert hinted, flat
+        boost(*hinted.group(1).split()[1:])
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == GC_COPY
+        r = boost("install", "git-cleanup", "--as-skill")
+        assert "! git-cleanup is already installed" in r.err
+
+    def test_config_default_off_writes_none_and_says_nothing(self, boost,
+                                                             gc_tap):
+        boost("config", "set", "workflows_as_skills", "false")
+        r = boost("install", "git-cleanup")
+        assert "skill store" not in _flat(r.out)
+        assert not _gc_dir().exists()
+
+    def test_a_recorded_as_skill_keeps_a_copy_when_the_key_arrives(
+            self, boost, gc_tap):
+        # Forced before the author marked it: the copy stays, and now says
+        # what the author said.
+        _commit(gc_tap, "commands/git-cleanup.md",
+                GC.replace("disable-model-invocation: true\n", ""), "unmark")
+        boost("update")
+        boost("install", "git-cleanup", "--as-skill")
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == GC_OLD
+        _commit(gc_tap, "commands/git-cleanup.md", GC, "mark")
+        boost("update", "--yes")
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == GC_COPY
+        assert _gc_links() == set(COPY_LINKED)
+
+    def test_a_default_copy_goes_when_the_key_arrives(self, boost, gc_tap):
+        _commit(gc_tap, "commands/git-cleanup.md",
+                GC.replace("disable-model-invocation: true\n", ""), "unmark")
+        boost("update")
+        boost("install", "git-cleanup")
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == GC_OLD
+        _commit(gc_tap, "commands/git-cleanup.md", GC, "mark")
+        r = boost("update", "--yes")
+        assert USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        _healthy(boost)
+
+    def test_reinstall_retires_one(self, boost, gc_tap):
+        _pre_fix(boost)
+        r = boost("reinstall", "git-cleanup")
+        assert USER_ONLY in _flat(r.out)
+        assert not _gc_dir().exists()
+        assert _gc_links() == set()
+        _healthy(boost)
+
+    def test_a_dir_that_is_not_the_workflows_is_left_alone(self, boost,
+                                                           gc_tap):
+        _gc_dir().mkdir(parents=True)
+        (_gc_dir() / "SKILL.md").write_text(MINE, encoding="utf-8")
+        boost("install", "git-cleanup")
+        boost("sync")
+        boost("update")
+        assert (_gc_dir() / "SKILL.md").read_text(encoding="utf-8") == MINE
+
+    def test_a_namespaced_one_says_it_is_namespaced(self, boost, wf_tap):
+        _commit(wf_tap, "commands/git/cleanup.md", GC, "add")
+        boost("update")
+        r = boost("install", "wf-tap:git/cleanup")
+        flat = _flat(r.out)
+        assert ("not written to the skill store: a namespaced command has "
+                "no single-word skill name") in flat
+        assert USER_ONLY not in flat
+        assert lockfile.get_workflow("git/cleanup")["user_invoked_only"] is True
+        assert not (paths.store_dir() / "git").exists()

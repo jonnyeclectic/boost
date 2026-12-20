@@ -1198,3 +1198,275 @@ class TestCopyLinksThroughSync:
             "the workflow's --agent scope leaves out"]
         assert not os.path.lexists(_agent_dir("windsurf") / "reviewer")
         assert not os.path.lexists(_agent_dir("antigravity") / "reviewer")
+
+
+# --------------------------------------------------------------------------
+# A workflow its author marked user-invoked only (disable-model-invocation)
+# --------------------------------------------------------------------------
+DMI_AGENT = AGENT.replace("model: opus\n",
+                          "disable-model-invocation: true\nmodel: opus\n")
+DMI_COPY = COPY.replace("description: Reviews diffs\n",
+                        "description: Reviews diffs\n"
+                        "disable-model-invocation: true\n")
+USER_ONLY = ("not written to the skill store: it is user-invoked only "
+             "(disable-model-invocation), and a skill copy is invoked by the "
+             "model; --as-skill writes it anyway")
+DMI_RAW = "---\ndescription: d\ndisable-model-invocation: true\n---\nbody\n"
+DMI_TEXT = ("---\nname: wf\ndescription: d\ndisable-model-invocation: true\n"
+            "---\n\nbody\n")
+#: What boost wrote for that source before the key was read: two keys.
+OLD_TEXT = "---\nname: wf\ndescription: d\n---\n\nbody\n"
+
+
+def _dmi_wf(tap, body=DMI_AGENT, **kw):
+    """The catalogue entry, with the frontmatter the catalogue records."""
+    from boost_cli.core import frontmatter
+    return _wf(tap, body, **kw) | {"meta": frontmatter.parse(body)[0]}
+
+
+def _old_copy(name="wf", text=OLD_TEXT):
+    """A copy a boost that ignored the key wrote by default, and its row."""
+    d = paths.store_dir() / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_text(text, encoding="utf-8")
+    return _copy_row(name, text)
+
+
+class TestWithheld:
+    def test_the_table(self, sandbox):
+        copy = _copy_row()
+        # Not user-invoked only: never withheld here.
+        assert store.copy_withheld(False, None, None) is False
+        assert store.copy_withheld(False, None, _entry(copy)) is False
+        # User-invoked only: an explicit --as-skill on this run writes it,
+        assert store.copy_withheld(True, None, None) is True
+        assert store.copy_withheld(True, True, None) is False
+        assert store.copy_withheld(True, False, None) is True
+        # a recorded --as-skill keeps the copy it wrote,
+        assert store.copy_withheld(True, None,
+                                   _entry(copy, as_skill=True)) is False
+        # but writes none where there is none,
+        assert store.copy_withheld(True, None, _entry(as_skill=True)) is True
+        # and a copy the default wrote is withheld, as is one an explicit no
+        # or a record that is no bool kept.
+        assert store.copy_withheld(True, None, _entry(copy)) is True
+        assert store.copy_withheld(True, None,
+                                   _entry(copy, as_skill=False)) is True
+        assert store.copy_withheld(True, None,
+                                   _entry(copy, as_skill="yes")) is True
+
+    def test_forced_copy(self, sandbox):
+        assert store.forced_copy(None) is False
+        assert store.forced_copy(_entry(_copy_row(), as_skill=True)) is True
+        assert store.forced_copy(_entry(as_skill=True)) is False
+        assert store.forced_copy(_entry(_copy_row())) is False
+        assert store.forced_copy(_entry(_copy_row(), as_skill=1)) is False
+
+
+class TestUserOnlySkillCopy:
+    def test_none_by_default_and_says_why(self, sandbox):
+        assert store._skill_copy("wf", "agents", DMI_RAW, None, None,
+                                 "user") == (None, USER_ONLY)
+        assert store._skill_copy("wf", "commands", DMI_RAW, None, None,
+                                 "user") == (None, USER_ONLY)
+        assert not (paths.store_dir() / "wf").exists()
+
+    @pytest.mark.parametrize("spelling", ["yes", "On", "1", '"TRUE"', "' on '"])
+    def test_every_truthy_spelling_withholds_it(self, sandbox, spelling):
+        raw = DMI_RAW.replace("true", spelling)
+        assert store._skill_copy("wf", "agents", raw, None, None,
+                                 "user") == (None, USER_ONLY)
+
+    def test_a_false_key_still_gets_its_copy(self, sandbox):
+        row, note = store._skill_copy("wf", "agents",
+                                      DMI_RAW.replace("true", "false"), None,
+                                      None, "user")
+        assert note is None and row is not None
+        assert (paths.store_dir() / "wf" / "SKILL.md").read_text(
+            encoding="utf-8") == OLD_TEXT
+
+    def test_off_by_config_or_flag_says_nothing(self, sandbox):
+        assert store._skill_copy("wf", "agents", DMI_RAW, None, False,
+                                 "user") == (None, None)
+        config.set_value("workflows_as_skills", "false")
+        assert store._skill_copy("wf", "agents", DMI_RAW, None, None,
+                                 "user") == (None, None)
+
+    def test_explicit_as_skill_writes_it_keeping_the_key(self, sandbox):
+        row, note = store._skill_copy("wf", "agents", DMI_RAW, None, True,
+                                      "user")
+        assert note is None
+        assert row == {"agent": None, "slot": "skill",
+                       "path": str(paths.store_dir() / "wf" / "SKILL.md"),
+                       "sha256": _sha(DMI_TEXT)}
+        assert (paths.store_dir() / "wf" / "SKILL.md").read_text(
+            encoding="utf-8") == DMI_TEXT
+
+    def test_a_recorded_as_skill_refreshes_the_copy_it_wrote(self, sandbox):
+        row, _ = store._skill_copy("wf", "agents", DMI_RAW, None, True, "user")
+        new = DMI_RAW.replace("body", "new body")
+        row2, note = store._skill_copy("wf", "agents", new,
+                                       _entry(row, as_skill=True), None,
+                                       "user")
+        assert note is None
+        assert row2 == {**row, "sha256": _sha(
+            DMI_TEXT.replace("body", "new body"))}
+
+    def test_a_recorded_as_skill_writes_no_new_copy(self, sandbox):
+        assert store._skill_copy("wf", "agents", DMI_RAW,
+                                 _entry(as_skill=True), None,
+                                 "user") == (None, USER_ONLY)
+        assert not (paths.store_dir() / "wf").exists()
+
+    def test_a_copy_the_default_wrote_is_retired(self, sandbox):
+        row = _old_copy()
+        assert store._skill_copy("wf", "agents", DMI_RAW, _entry(row), None,
+                                 "user") == (None, USER_ONLY)
+        assert not (paths.store_dir() / "wf").exists()
+
+    def test_an_edited_default_copy_is_kept_and_named(self, sandbox):
+        row = _copy_row("wf", OLD_TEXT)
+        _old_copy(text="mine")
+        assert store._skill_copy("wf", "agents", DMI_RAW, _entry(row), None,
+                                 "user") == (
+            row, USER_ONLY + "; left the edited ~/.agents/skills/wf/SKILL.md "
+                             "in place")
+        assert (paths.store_dir() / "wf" / "SKILL.md").read_text(
+            encoding="utf-8") == "mine"
+
+    def test_a_namespaced_command_says_it_is_namespaced(self, sandbox):
+        assert store._skill_copy("frontend/wf", "commands", DMI_RAW, None,
+                                 None, "user") == (
+            None, "not written to the skill store: a namespaced command has "
+                  "no single-word skill name")
+
+    def test_no_description_says_that_first(self, sandbox):
+        raw = "---\ndisable-model-invocation: true\n---\nbody\n"
+        _row, note = store._skill_copy("wf", "agents", raw, None, None,
+                                       "user")
+        assert note == ("not written to the skill store: it has no "
+                        "description, and a skill host picks skills by theirs")
+
+    def test_project_scope_says_project_scope(self, sandbox):
+        assert store._skill_copy("wf", "agents", DMI_RAW, None, None,
+                                 "project") == (None, None)
+
+
+class TestUserOnlyRequestChanges:
+    def test_as_skill_asks_for_a_copy_there_is_not(self, sandbox):
+        assert store.request_changes(_entry(), as_skill=True,
+                                     user_only=True) is True
+        assert store.request_changes(_entry(), as_skill=False,
+                                     user_only=True) is False
+        assert store.request_changes(_entry(), user_only=True) is False
+        # Not user-invoked only: as before, a default install has the copy.
+        assert store.request_changes(_entry(_copy_row()),
+                                     as_skill=True) is False
+
+    def test_a_default_copy_is_not_the_one_as_skill_asks_for(self, sandbox):
+        assert store.request_changes(_entry(_copy_row()), as_skill=True,
+                                     user_only=True) is True
+
+    def test_a_forced_copy_is(self, sandbox):
+        forced = _entry(_copy_row(), as_skill=True)
+        assert store.request_changes(forced, as_skill=True,
+                                     user_only=True) is False
+        assert store.request_changes(forced, as_skill=False,
+                                     user_only=True) is True
+
+    def test_the_recorded_field_counts_without_the_caller(self, sandbox):
+        assert store.request_changes(_entry(user_invoked_only=True),
+                                     as_skill=True) is True
+
+
+class TestUserOnlyLinks:
+    def test_a_kept_default_copy_links_nowhere(self, sandbox):
+        assert _linked(_workflow_entry("claude-code", "cursor",
+                                       user_invoked_only=True)) == []
+
+    def test_a_forced_copy_links_as_any_other(self, sandbox):
+        assert _linked(_workflow_entry("claude-code", "cursor", as_skill=True,
+                                       user_invoked_only=True)) == [
+            "windsurf", "antigravity"]
+
+
+class TestUserOnlyInstall:
+    def _links(self):
+        return {a for a in ("claude-code", "windsurf", "cursor", "antigravity")
+                if os.path.lexists(_agent_dir(a) / "reviewer")}
+
+    def test_install_writes_no_copy_and_records_why(self, tap):
+        res = store.install(_dmi_wf(tap))
+        assert res.skill_copy is None
+        assert res.skill_note == USER_ONLY
+        entry = lockfile.get_workflow("reviewer")
+        assert entry["user_invoked_only"] is True
+        assert "as_skill" not in entry
+        assert store._copy_row(entry) is None
+        assert not (paths.store_dir() / "reviewer").exists()
+        assert self._links() == set()
+        # The agents' own files are written as ever.
+        assert (paths.home() / ".claude" / "agents" / "reviewer.md").read_text(
+            encoding="utf-8") == DMI_AGENT
+
+    def test_an_ordinary_workflow_records_no_field(self, tap):
+        store.install(_wf(tap))
+        assert "user_invoked_only" not in lockfile.get_workflow("reviewer")
+
+    def test_as_skill_forces_it_and_a_replay_keeps_it(self, tap):
+        res = store.install(_dmi_wf(tap), as_skill=True)
+        assert res.skill_note is None
+        assert _store_copy().read_text(encoding="utf-8") == DMI_COPY
+        assert self._links() == {"windsurf", "antigravity"}
+        # update and reinstall replay the lock, with no flag
+        res = store.install(_dmi_wf(tap), force=True)
+        assert res.skill_note is None
+        assert _store_copy().read_text(encoding="utf-8") == DMI_COPY
+        assert self._links() == {"windsurf", "antigravity"}
+        assert lockfile.get_workflow("reviewer")["as_skill"] is True
+
+    def test_installed_then_as_skill_is_a_change_not_a_no_op(self, tap):
+        from boost_cli.errors import AlreadyInstalled, BoostError
+        store.install(_dmi_wf(tap))
+        with pytest.raises(BoostError) as err:
+            store.install(_dmi_wf(tap), as_skill=True)
+        assert not isinstance(err.value, AlreadyInstalled)
+        assert "--as-skill --force" in (err.value.hint or "")
+        store.install(_dmi_wf(tap), force=True, as_skill=True)
+        assert _store_copy().read_text(encoding="utf-8") == DMI_COPY
+        with pytest.raises(AlreadyInstalled):
+            store.install(_dmi_wf(tap), as_skill=True)
+
+    def test_a_reinstall_retires_a_default_copy_and_its_links(self, tap):
+        _pre_fix(tap)
+        assert self._links() == {"windsurf", "antigravity"}
+        res = store.install(_dmi_wf(tap), force=True)
+        assert res.skill_note == USER_ONLY
+        assert res.copy_unlinked == ["windsurf", "antigravity"]
+        assert not (paths.store_dir() / "reviewer").exists()
+        assert store._copy_row(lockfile.get_workflow("reviewer")) is None
+        assert self._links() == set()
+
+    def test_backfill_never_offers_it(self, tap):
+        store.install(_dmi_wf(tap))
+        assert store.workflows_without_skill_copy() == []
+        assert store.backfill_skill_copies() == []
+        # A row from before the field: the installed text says so.
+        entry = lockfile.get_workflow("reviewer")
+        entry.pop("user_invoked_only")
+        lockfile.set_workflow("reviewer", entry)
+        assert store.workflows_without_skill_copy() == []
+        assert not (paths.store_dir() / "reviewer").exists()
+
+
+def _pre_fix(tap):
+    """An install from before the key was read: an ordinary workflow's copy
+    and links, whose installed source is user-invoked only."""
+    store.install(_wf(tap))
+    (tap.path / "agents" / "reviewer.md").write_text(DMI_AGENT,
+                                                     encoding="utf-8")
+    entry = lockfile.get_workflow("reviewer")
+    entry["sha256"] = _sha(DMI_AGENT)
+    lockfile.set_workflow("reviewer", entry)
+    assert _store_copy().read_text(encoding="utf-8") == COPY
+
