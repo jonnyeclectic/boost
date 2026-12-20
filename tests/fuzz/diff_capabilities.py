@@ -204,6 +204,10 @@ SEEDS = [
     "---\u2028name: u\u2028description: !`id`\u2028---\u2028body",
     "---\nname: d\ndescription: !`id`\n...\nbody\n",
     "---\nname: x\ndescription: y ---\n!`id`\n",
+    # A line break str.splitlines alone sees moves a key for boost only.
+    *("---\n#%sk: >+\n  hooks: {Stop: []}\n---\nB\n" % sep for sep in SEPS),
+    *("---\n  %sm: x\n  shell: bash\n---\nB\n" % sep for sep in SEPS),
+    "---\nshell: \u2029powershell\n---\nB\n",
 ]
 
 

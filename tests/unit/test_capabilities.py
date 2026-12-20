@@ -290,6 +290,38 @@ def test_detected_ignores_a_bom_inside_the_block(block):
     assert _detected("---\n%s\n---\nBody.\n" % block) == set()
 
 
+# Bun breaks a line at \n and \r only; str.splitlines, which boost's reader
+# uses, also breaks at these eight. Next to one a key moves for boost alone:
+# out of a comment and into a block scalar's text, or to another indent,
+# and a value starts on the next line. Each text below loads the hook or the
+# shell in Claude Code 2.1.337 with every one of the eight, and loads
+# nothing with a \n in its place (tests/fuzz/host_commands.js).
+_PY_BREAKS = ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+
+
+@pytest.mark.parametrize("sep", _PY_BREAKS)
+@pytest.mark.parametrize("shape", [
+    "#%sk: >+\n  hooks: {Stop: []}",
+    "#%sk:\n  hooks: {Stop: []}",
+    '#%sk: >+\n  "\\x68ooks": {Stop: []}',
+    "  %sm: x\n  shell: bash",
+])
+def test_detected_reads_a_block_bun_breaks_into_other_lines(sep, shape):
+    assert _detected("---\n%s\n---\nB\n" % (shape % sep)) == {"shell"}
+
+
+# JS's trim drops these four from a value, so `shell:` names powershell.
+@pytest.mark.parametrize("sep", ["\x0b", "\x0c", "\u2028", "\u2029"])
+def test_detected_reads_a_shell_value_after_a_break_bun_keeps(sep):
+    assert _detected("---\nshell: %spowershell\n---\nB\n" % sep) == {"shell"}
+
+
+# A block naming no hooks, shell, merge key or escape holds none to find.
+@pytest.mark.parametrize("sep", _PY_BREAKS)
+def test_detected_ignores_a_break_in_a_block_that_names_nothing(sep):
+    assert _detected("---\nname: x\ndescription: a%sb\n---\nB\n" % sep) == set()
+
+
 # Claude Code's body starts right after the `---` its cut ends at, and the
 # blanks `efs` takes with it: VFr reads a `!` there as the start of the
 # text, though the file has a `-` before it. Each row runs `id` in Claude

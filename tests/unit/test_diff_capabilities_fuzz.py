@@ -83,10 +83,10 @@ def test_boost_reads_a_slice_through_its_real_paths(fuzz, sandbox):
 
 def test_boost_counts_shell_on_every_text_claude_code_ran(fuzz, sandbox):
     # Each row ran a command or loaded hooks or a shell in Claude Code, and
-    # each was a miss on some boost path before round 3: install, a skill's
-    # store copy, a workflow's quarantine stash.
+    # each was a miss on some boost path in round 3 or before it: install, a
+    # skill's store copy, a workflow's quarantine stash.
     rows = json.loads(_SLICE.read_text(encoding="utf-8"))["rows"]
-    assert len(rows) == 187
+    assert len(rows) == 190
     assert all(r["hooks"] or r["shell"] or r["commands"] for r in rows)
     boost = fuzz.Boost(sandbox)
     missed = [(r["id"], path) for r in rows

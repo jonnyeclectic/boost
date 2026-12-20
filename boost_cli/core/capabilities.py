@@ -208,6 +208,17 @@ _OPAQUE_KEY_START = tuple("{[*?&!")
 # mapping's keys in, so it can bring a `hooks` key with it.
 _RUNS_KEYS = ("hooks", "shell", "<<")
 
+# Where str.splitlines breaks a line and Bun's YAML does not: Bun breaks at
+# \n and \r alone, so next to one of these a key moves for boost's reader
+# only (out of a comment, into a block scalar, to another indent), and a
+# value starts on a line of its own.
+_PY_ONLY_BREAK = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+# What a block must hold to hand YAML a `hooks` or `shell` key, however it
+# is spelled: the name itself (plain, quoted, after an anchor or a tag, in a
+# flow mapping, merged in from one), or a double-quoted key's escape.
+_MAY_NAME_A_RUNS_KEY = re.compile(r"hooks|shell|<<|\\")
+
 
 def _key_name(key) -> str | None:
     """The name a YAML parser reads ``key`` as, or None if it can't be told.
@@ -307,9 +318,24 @@ def detected(meta: dict, text: str) -> set[str]:
     # "\ufeffhooks", which names nothing.
     block = block.removeprefix("\ufeff")
     found |= detect_meta(frontmatter.parse_block(block))
-    if _flow_root(block):
+    if _flow_root(block) or _lines_apart(block):
         found.add(SHELL)
     return found
+
+
+def _lines_apart(block: str) -> bool:
+    """Whether boost's reader and Bun's split ``block`` into different lines
+    and it might name a key that runs something.
+
+    The reader breaks at every :data:`_PY_ONLY_BREAK` and Bun at none, so
+    the two can read different keys at different depths, and no reading of
+    the reader's own shows which ones Bun has. Such a block counts if it
+    holds anything :data:`_MAY_NAME_A_RUNS_KEY` matches. None of the 52,023
+    rows on the 471-tap eval corpus has one of these characters in its
+    frontmatter.
+    """
+    return bool(_PY_ONLY_BREAK.search(block)
+                and _MAY_NAME_A_RUNS_KEY.search(block))
 
 
 def effective(meta: dict, text: str) -> set[str]:

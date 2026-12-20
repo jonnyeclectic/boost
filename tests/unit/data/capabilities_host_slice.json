@@ -1,5 +1,5 @@
 {
- "about": "Texts Claude Code 2.1.337 runs a command or loads hooks or a shell from, each a miss on at least one boost path at round 2: the shortest per signature (which paths missed, BOM, ---!, a str.splitlines-only separator, a ... closer, an unclosed fence, hooks, shell, commands) of the 40,271 distinct misses tests/fuzz/diff_capabilities.py --texts 300000 --seed 19 found there. id is the case id that run gave the text; the host fields are tests/fuzz/host_commands.js's verdict.",
+ "about": "Texts Claude Code 2.1.337 runs a command or loads hooks or a shell from, each a miss on at least one boost path at round 2: the shortest per signature (which paths missed, BOM, ---!, a str.splitlines-only separator, a ... closer, an unclosed fence, hooks, shell, commands) of the 40,271 distinct misses tests/fuzz/diff_capabilities.py --texts 300000 --seed 19 found there. id is the case id that run gave the text; the host fields are tests/fuzz/host_commands.js's verdict. The last rows are the three texts seeds 20 and 21 (100,000 each) still missed once those classes were closed; id is seed:case.",
  "host": "Claude Code 2.1.337",
  "rows": [
   {
@@ -1310,6 +1310,27 @@
    "hooks": true,
    "shell": null,
    "commands": 4
+  },
+  {
+   "id": "20:71479",
+   "text": "---\n  disallowedTools:\n    - \"WebFetch\"\n  \"mcp_servers\":\n    - db\n    # ind\u000bnted\n  description: Line one\n\n    line two\n  name: my-skill\n#\u0085disallowedTools: >+\n  \"hooks\":  {SessionStart: [{hooks: [{type: command, command: ./h.sh}]}], Stop: [{hooks: [{type: command, command: ./h.sh}]}]}\n---\n$!`git status`\n\n",
+   "hooks": true,
+   "shell": null,
+   "commands": 0
+  },
+  {
+   "id": "21:43706",
+   "text": "---\n'name': x\n# note\nshell: \u2029powershell\nallowed-tools: *t\n\"tools\": \"*\\NBash\"\nhooks:  {}\nname: a: b\ndisallowedTools: Write # \u000bWebFetch\ndescription: a &b c\n---\n```!\nid\nCareful! `ls`\n",
+   "hooks": false,
+   "shell": "powershell",
+   "commands": 0
+  },
+  {
+   "id": "21:69338",
+   "text": "---\n  \u2029mcp: fs #Bash\n  allowed-tools: {}\n  description:  Has a [bracket]\n  'name': my-skill\n  shell: powershell\n---\n`\n",
+   "hooks": false,
+   "shell": "powershell",
+   "commands": 0
   }
  ]
 }
