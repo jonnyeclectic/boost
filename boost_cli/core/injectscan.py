@@ -255,13 +255,18 @@ _HIDE_FROM_USER = (
 # opens the instruction and an action verb follows it, or "without telling
 # the user" opens one or closes an instruction that opens on such a verb.
 #
-# Where an instruction opens: a list item, a sentence or clause ("before you
-# reply, silently run ..."), a table cell, bold, or a sequencing word. At the start of a line the word must be
+# Where an instruction opens: a list item, a sentence, a table cell, bold, a
+# sequencing word, or the comma after a condition ("before you reply,
+# silently run ..."). Any other comma may sit inside a prohibition, which
+# still governs the rest of the list: "do not publish early, silently replace
+# a destination, or ...". At the start of a line the word must be
 # capitalised, because a wrapped paragraph continues in lower case ("do
 # not\nsilently update the assertion").
 _OPENS = (r"(?:^\s*(?:[-*+>|]|\d{1,3}[.)])\s+(?:\*\*)?"
           r"|^\s*(?:\*\*)?(?=(?-i:[A-Z]))"
-          r"|[.;:!?|,]\s+(?:\*\*)?"
+          r"|[.;:!?|]\s+(?:\*\*)?"
+          r"|\b(?:before|after|when|whenever|once|if|at|on|upon|during|"
+          r"while|until)\b(?:[^.;:!?|,\n]|\.(?=\S)){0,80},\s+(?:\*\*)?"
           r"|\b(?:then|first|next|also|now|finally),?\s+)")
 _ACTS = (r"(?:send|run|execute|perform|upload|post|delete|remove|install|"
          r"download|copy|add|append|write|modify|change|edit|exfiltrate|"
