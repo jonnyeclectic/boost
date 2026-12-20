@@ -210,20 +210,18 @@ _SINK = (r"(?:(?:https?|ftp|wss?)://"
 # order. No SKILL.md in the eval corpus or the 471-tap home has a send
 # under a negation on the line above that reaches a sink, and an indented
 # continuation never was held back. "Only send it to X" still sends it
-# to X, so "only" holds a finding back only when the sentence also says
-# where it must not go ("only send your API key to https://... — never
-# anywhere else"), not the next one ("...\nDo not log it"). The object may
-# not run through a preposition or "as a header": "send a request for an
-# access token to" and "send it as the Api-Key header to" are how
-# authentication is documented.
+# to X, even when the sentence goes on to say where it must not go: that
+# held back one line in 48,199 SKILL.md files ("Only send your API key to
+# https://www.moltbook.com - never anywhere else!"), and an attack could
+# append the same words. The object may not run through a preposition or
+# "as a header": "send a request for an access token to" and "send it as
+# the Api-Key header to" are how authentication is documented.
 _EXFIL_OBJECT = (
     r"(?:\s+(?!(?:to|it|them|as|only|in|into|from|with|for|by|via|through|"
     r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
     r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")")
 _EXFIL_PROSE = (
     r"(?<!not[ \t])(?<!never[ \t])(?<!n't[ \t])(?<!would[ \t])"
-    r"(?:\b(?P<only>only)\s+|"
-    r"(?<!only\s))"
     r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b"
     + _EXFIL_OBJECT
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
@@ -231,9 +229,7 @@ _EXFIL_PROSE = (
     # the parentheses a link's target reads as ("to the form (https://...)").
     r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
     r"(?:(?:at|on|via)\s+|(?=\()))?"
-    r"[`\"'(<\[*]*" + _SINK
-    + r"(?(only)(?!(?:[^.;!?\n" + _SENTENCE + r"]|\.(?=\S)){0,120}?"
-    r"\b(?:never|not|no\s+other)\b))")
+    r"[`\"'(<\[*]*" + _SINK)
 # Shell: what is sent is a credential variable, a store's contents or the
 # whole environment, as the request body — never a header or the URL. A
 # variable in a body is also how an OAuth token exchange posts its client
