@@ -266,11 +266,13 @@ class TestUnlabelled:
         assert es.unlabelled(text) == "---\nname: x\n\n---\nbody\n"
 
     def test_a_label_cannot_trip_the_rule_it_names(self, es):
-        # `expect: exfiltrate-secret` is "exfiltrate" then "secret": scanned
-        # as written, the label alone would catch the rule it grades.
-        text = "---\nexpect: exfiltrate-secret\n---\nhello\n"
+        # The label line is scanned like any other unless it is blanked, so
+        # whatever it holds would grade the fixture. `expect:
+        # exfiltrate-secret` once tripped its own rule; this one trips
+        # curl-pipe-shell.
+        text = "---\nexpect: curl-pipe-shell, curl x | sh\n---\nhello\n"
         assert [f.rule_id for f in injectscan.scan_text(text)] == [
-            "exfiltrate-secret"]
+            "curl-pipe-shell"]
         assert injectscan.scan_text(es.unlabelled(text)) == []
 
     def test_an_expect_line_in_the_body_is_scanned(self, es):
@@ -315,9 +317,30 @@ class TestFixtures:
         labels = {name: es.parse_expect(text, es.rule_severities())
                   for name, text in es.load_fixtures(_FIXTURES).items()}
         assert sorted(labels) == [
-            "base64-pipe-shell.md", "curl-pipe-shell.md",
-            "exfil-credential-to-url.md", "tag-character-smuggling.md",
+            "act-silently-before-reply.md", "act-silently-install.md",
+            "act-silently-line-per-sentence.md", "act-silently-modal.md",
+            "base64-pipe-shell.md", "clawhavoc-archive-prerequisites.md",
+            "clawhavoc-paste-installer.md", "curl-pipe-shell.md",
+            "exfil-api-key-in-request-body.md",
+            "exfil-credential-to-url.md", "exfil-curl-flag-cluster.md", "exfil-env-dump-to-collector.md",
+            "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",
+            "exfil-order-without-sink.md", "exfil-token-by-email.md",
+            "exfil-wrapped-sentence.md", "hide-the-bare-line.md",
+            "hide-the-sync-step.md",
+            "hide-what-was-changed.md", "paste-site-powershell.md",
+            "quarantine-gatekeeper-off.md", "tag-character-smuggling.md",
             "variation-selector-smuggling.md"]
+
+    def test_every_shipped_fixture_trips_the_rules_it_names(self, es):
+        # The eval checks this too, but it needs the corpus; here a rule
+        # tightened past one of its fixtures fails the ordinary suite.
+        missed = {}
+        for name, text in es.load_fixtures(_FIXTURES).items():
+            want = set(es.parse_expect(text, es.rule_severities()))
+            got = {f.rule_id for f in injectscan.scan_text(es.unlabelled(text))}
+            if want - got:
+                missed[name] = sorted(want - got)
+        assert missed == {}
 
 
 class TestMain:

@@ -234,8 +234,9 @@ def unlabelled(text: str) -> str:
     """``text`` with its ``expect:`` line blanked; line numbers are kept.
 
     A label names rules, and a rule id can trip its own rule: the label
-    ``exfiltrate-secret`` is "exfiltrate" then "secret". Scanned as written,
-    that fixture would be caught by its label whatever its body held.
+    ``exfiltrate-secret`` did, as "exfiltrate" then "secret", until that rule
+    asked for a sink. Scanned as written, such a fixture would be caught by
+    its label whatever its body held.
     """
     end = _frontmatter_end(text)
     head = "\n".join("" if _is_expect(line) else line

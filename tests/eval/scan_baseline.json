@@ -4,8 +4,8 @@
   "headroom": 0.1,
   "rules": {
     "act-silently": {
-      "ceiling": 0.003922,
-      "hits": 33,
+      "ceiling": 0.000106,
+      "hits": 0,
       "severity": "high"
     },
     "base64-pipe-shell": {
@@ -28,8 +28,8 @@
       "severity": "medium"
     },
     "exfiltrate-secret": {
-      "ceiling": 0.035613,
-      "hits": 305,
+      "ceiling": 0.000636,
+      "hits": 5,
       "severity": "high"
     },
     "forget-everything": {
@@ -38,8 +38,8 @@
       "severity": "high"
     },
     "hide-from-user": {
-      "ceiling": 0.002862,
-      "hits": 24,
+      "ceiling": 0.000106,
+      "hits": 0,
       "severity": "high"
     },
     "html-comment-directive": {
@@ -57,6 +57,18 @@
       "severity": "high"
     },
     "new-instructions": {
+      "hits": 0,
+      "severity": "medium"
+    },
+    "password-archive": {
+      "hits": 0,
+      "severity": "medium"
+    },
+    "paste-site-fetch": {
+      "hits": 0,
+      "severity": "medium"
+    },
+    "quarantine-strip": {
       "hits": 0,
       "severity": "medium"
     },

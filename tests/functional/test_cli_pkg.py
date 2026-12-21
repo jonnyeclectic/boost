@@ -140,8 +140,12 @@ class TestInstall:
         assert "scripts/setup.sh:L2 [high] pipes a downloaded script" in out
         r = boost("install", "ref-inject")
         out = " ".join(r.out.split())
-        assert "pattern in references/guide.md (high)" in out
+        # Two: the key file sent to a URL is exfiltrate-secret's too.
+        assert ("ref-inject: 2 suspicious patterns in references/guide.md "
+                "(high) — review before use") in out
         assert "references/guide.md:L3 [high] attempts to override" in out
+        assert ("references/guide.md:L3 [high] moves credentials/secrets "
+                "off the machine") in out
 
     def test_rule_scope_project_lands_in_repo_not_global(self, boost,
                                                          fixture_tap_src,
