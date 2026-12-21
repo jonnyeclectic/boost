@@ -220,12 +220,15 @@ class TestProbe:
 
     def test_an_unreachable_remote_raises_rather_than_falling_through(
             self, monkeypatch, tmp_path):
+        """Worded as the fetch it stands in for, which printed this very
+        line before the probe raised: git's text for a remote it never
+        reached is the same from ls-remote as from fetch."""
         stderr, cause = CAPTURED["https, unresolvable host"]
         self._stub(monkeypatch, FakeProc(128, "", stderr))
         with pytest.raises(gitutil.Unreachable) as ei:
             gitutil.remote_default_branch(tmp_path)
         assert ei.value.message == (
-            "git ls-remote failed: fatal: unable to access 'https://"
+            "git fetch failed: fatal: unable to access 'https://"
             "nonexistent-boost-probe.invalid/o/r.git/': Could not resolve "
             "host: nonexistent-boost-probe.invalid")
         assert ei.value.cause == cause

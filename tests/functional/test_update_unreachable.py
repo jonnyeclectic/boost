@@ -199,7 +199,8 @@ class TestOneDeadTapAmongLiveOnes:
         paths.tap_refresh_marker().unlink(missing_ok=True)
         r = boost("update", "--taps-only", expect=0)
         assert "could not reach" not in r.out + r.err
-        assert ("! d/0: git ls-remote failed: %s" % REFUSED) in r.out
+        # Word for word what base printed, its fetch failing on this text.
+        assert ("! d/0: git fetch failed: %s" % REFUSED) in r.out
         for name in live:
             assert "✓ %s: already up to date" % name in r.out
         assert ("1 of 8 taps could not be refreshed — the rest are up to "

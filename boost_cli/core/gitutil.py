@@ -1285,6 +1285,26 @@ _WILDCARD_REFSPEC = "+refs/heads/*:refs/remotes/origin/*"
 PROBE_TIMEOUT = 20
 
 
+def _probe(args: list[str], doing: str) -> subprocess.CompletedProcess:
+    """``git <args>``, an ``ls-remote``, within :data:`PROBE_TIMEOUT` and
+    unchecked.
+
+    Raises :class:`Unreachable` when git never reached the remote, worded as
+    the ``doing`` it goes before ("git fetch", "git clone") would have
+    failed: git prints the same line for a refused connection or a failed
+    lookup from ls-remote as from fetch and clone, so the tap reads exactly
+    as it did before there was a probe. Any other failure is returned.
+    """
+    proc = run(args, check=False, timeout=PROBE_TIMEOUT)
+    if proc.returncode != 0:
+        stderr = (proc.stderr or "") + (proc.stdout or "")
+        cause = unreachable_cause(stderr)
+        if cause:
+            raise Unreachable("%s failed: %s" % (doing, _git_error(stderr)),
+                              cause=cause)
+    return proc
+
+
 def remote_default_branch(repo: Path) -> tuple[str, str]:
     """The branch the remote's HEAD points at *now*, and the commit it names.
 
@@ -1298,17 +1318,13 @@ def remote_default_branch(repo: Path) -> tuple[str, str]:
     Except a failure to reach the remote at all, which raises
     :class:`Unreachable`: the fetch that would follow could only wait on the
     same dead network again, and a network that drops connections after 10 s
-    cost each tap both waits. A probe that runs out of
+    cost each tap both waits. It says "git fetch failed", the line that
+    fetch printed when it did run. A probe that runs out of
     :data:`PROBE_TIMEOUT` raises :class:`GitTimeout`, as it always did.
     """
-    proc = run(["-C", str(repo), "ls-remote", "--symref", "origin", "HEAD"],
-               check=False, timeout=PROBE_TIMEOUT)
+    proc = _probe(["-C", str(repo), "ls-remote", "--symref", "origin",
+                   "HEAD"], "git fetch")
     if proc.returncode != 0:
-        stderr = (proc.stderr or "") + (proc.stdout or "")
-        cause = unreachable_cause(stderr)
-        if cause:
-            raise Unreachable("git ls-remote failed: %s" % _git_error(stderr),
-                              cause=cause)
         return "", ""
     branch = sha = ""
     for line in (proc.stdout or "").splitlines():

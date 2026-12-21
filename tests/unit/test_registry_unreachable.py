@@ -33,7 +33,7 @@ RESOLVE = "Could not resolve host: github.com"
 
 def _unreachable(url):
     return gitutil.Unreachable(
-        "git ls-remote failed: fatal: unable to access '%s/': %s"
+        "git fetch failed: fatal: unable to access '%s/': %s"
         % (url, RESOLVE), cause=RESOLVE)
 
 
@@ -419,7 +419,7 @@ class TestAMixedRunIsTodays:
                         ("d/0", "https://dead.example/0.git"),
                         ("d/1", "https://dead.example/1.git"),
                         ("o/r00", GH % 0)])
-        a_gone = gitutil.Unreachable("git ls-remote failed: A", cause="A gone")
+        a_gone = gitutil.Unreachable("git fetch failed: A", cause="A gone")
         pulls.outcome.update({"a/0": a_gone,
                               "d/0": _unreachable("https://dead.example")})
         stopped: list = []
@@ -427,7 +427,7 @@ class TestAMixedRunIsTodays:
         assert pulls == ["a/0", "d/0", "o/r00"]
         assert results == {"o/r00": "already up to date"}
         assert failures == {
-            "a/0": "git ls-remote failed: A",
+            "a/0": "git fetch failed: A",
             "d/0": _unreachable("https://dead.example").message,
             "d/1": "not checked: https://dead.example looked unreachable"}
         assert stopped == [registry.Stopped(
@@ -441,7 +441,7 @@ class TestAMixedRunIsTodays:
         _taps(sandbox, [*((n, "git@github.com:%s.git" % n) for n in ssh),
                         ("o/r00", GH % 0), ("o/r01", GH % 1)])
         refused = gitutil.Unreachable(
-            "git ls-remote failed: fatal: Could not read from remote "
+            "git fetch failed: fatal: Could not read from remote "
             "repository.", cause="ssh: connect to host github.com port 22: "
             "Connection refused")
         for n in ssh:

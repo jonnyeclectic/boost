@@ -230,6 +230,16 @@ def _head(name: str) -> str:
                 "rev-parse", "HEAD")
 
 
+def _fatal(*args) -> str:
+    """The ``fatal:`` line a git command that fails prints: the text base
+    put after "git fetch failed: " or "git clone failed: "."""
+    proc = subprocess.run(["git", *map(str, args)], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert proc.returncode != 0
+    return next(line for line in proc.stderr.splitlines()
+                if line.startswith("fatal: "))
+
+
 def _closed_port() -> int:
     """A local port nothing listens on: git's connect is refused at once."""
     with socket.socket() as s:
@@ -368,8 +378,10 @@ class TestLocalWorkBesideADeadRemote:
         _unstamp()
         r = boost("update", "--taps-only", expect=0)
         assert "could not reach" not in _said(r)
-        assert ("! d/0: git ls-remote failed: fatal: unable to connect to "
-                "127.0.0.1:") in r.out
+        # Base's line, word for word: its fetch failed with git's own text.
+        assert "! d/0: git fetch failed: %s\n" % _fatal(
+            "-C", paths.repos_dir() / "d__0", "fetch", "--quiet",
+            "origin") in r.out
         assert ("1 of 2 taps could not be refreshed — the rest are up to "
                 "date. Drop a dead one with `boost untap <name>`.") in _said(r)
         assert paths.tap_refresh_marker().exists()
