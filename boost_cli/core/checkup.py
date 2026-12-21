@@ -16,7 +16,8 @@ its prose prints as the checks run, and a check run early would move every
 line a check prints on the way (a lock or a config warning) along with it.
 The MCP tool asks for every section at once. A row carries the CLI's ``check``
 name and ``wrap`` flag, so the CLI's report — prose and ``--json`` — is what
-it was before, and ``subject`` names the tap or skill a row is about.
+it was before, and ``subject`` names the tap or skill a row is about (or
+the file in an agent dir's way).
 
 Everything here reads; nothing writes. :func:`issues` is safe to call from a
 read-only tool, provided the caller holds :func:`catalog.no_rescan` — the one
@@ -52,7 +53,9 @@ class Issue(NamedTuple):
     check: str          # the CLI's check name, the `--json` row's "name"
     line: str           # the sentence, its remedy included
     wrap: bool = True   # whether the CLI folds it to the pane
-    subject: str = ""   # the tap or skill the line is about, when it is one
+    # The tap or skill the line is about, or for an agent dir something is
+    # in the way of, the path in the way.
+    subject: str = ""
 
 
 #: The sections, in the order `boost doctor` reports them.
@@ -367,7 +370,7 @@ def _agent_dirs(agents_ok: bool) -> list[Issue]:
                       "missed" % (paths.not_writable(adir, block),
                                   paths.write_remedy(block),
                                   "relinks" if adir in skills_dirs
-                                  else "writes"))
+                                  else "writes"), subject=str(block))
                 for adir, block in store.blocked_agent_dirs())
     rows.extend(Issue("agent-dir", "agent dir %s — %s, then `boost sync` "
                       "writes what it missed"

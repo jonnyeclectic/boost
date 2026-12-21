@@ -2602,8 +2602,12 @@ def _doctor_reply():
     everything = lockfile.all_installed()
     # The checks CLI `boost doctor` runs on top of the store/lock plan, in its
     # words (core/checkup): this reply called a machine "healthy" over each.
-    shared = checkup.issues(agents_ok=not agent_errs,
-                            skills=everything["skill"])
+    # Less a dir row whose block a link line below already names with its
+    # fix: one file in the way, stated and counted once.
+    named = {path for _n, _a, path in plan.get("blocked_links", ())}
+    shared = [row for row in checkup.issues(agents_ok=not agent_errs,
+                                            skills=everything["skill"])
+              if not (row.check == "agent-dir" and row.subject in named)]
     lines = ["installed skills: %d" % len(everything["skill"]),
              "installed rules: %d · workflows: %d"
              % (len(everything["rule"]), len(everything["workflow"])),

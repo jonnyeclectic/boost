@@ -271,6 +271,33 @@ class TestAgentDirs:
             "~/.claude/skills`, then `boost sync` writes what it missed\n"
             + NOTE + ONE, True)
 
+    def test_a_block_no_skill_link_names_is_counted(self, boost, tapped):
+        # Installed for Claude Code alone, so no link is due in Windsurf's
+        # dir and nothing in the sync plan names the file in its way.
+        boost("install", "brainstorming", "--agent", "claude-code")
+        assert not (paths.home() / ".windsurf").exists()
+        (paths.home() / ".windsurf").write_text("x", encoding="utf-8")
+        assert _doctor() == (
+            HEAD + CENSUS
+            + "~/.windsurf/skills cannot be created: ~/.windsurf is not a "
+            "directory — move ~/.windsurf aside, then `boost sync` relinks "
+            "what it missed\n" + NOTE + ONE, True)
+
+    def test_a_block_a_skill_link_already_names_is_not_counted_again(
+            self, installed):
+        # The sync plan's line for the link already names the file and its
+        # fix; the dir line would state the same fault a second time, and
+        # count it twice.
+        shutil.rmtree(paths.home() / ".windsurf")
+        (paths.home() / ".windsurf").write_text("x", encoding="utf-8")
+        assert _doctor() == (
+            HEAD + CENSUS
+            + "brainstorming not linked for windsurf: ~/.windsurf is in the "
+            "way and is not boost's — ask the user to move or delete it, then "
+            "run `boost sync`\n" + NOTE
+            + "1 issue(s) — 1 is the user's to change, and `boost sync` "
+            "leaves it", True)
+
 
 class TestTheCleanReply:
     """Not "healthy": git, config shape, the journal and the logs are still

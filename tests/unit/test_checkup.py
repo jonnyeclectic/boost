@@ -538,7 +538,7 @@ class TestAgentDirs:
         assert checkup.issues("agents") == [Issue(
             "agent-dir", "~/.windsurf/skills cannot be created: ~/.windsurf is "
             "not a directory — move ~/.windsurf aside, then `boost sync` "
-            "relinks what it missed")]
+            "relinks what it missed", True, str(paths.home() / ".windsurf"))]
 
     def test_a_blocked_dir_boost_writes_files_into(self, sandbox,
                                                    monkeypatch):
@@ -549,6 +549,7 @@ class TestAgentDirs:
         monkeypatch.setattr(store, "duplicate_discovery", lambda: [])
         [row] = checkup.issues("agents")
         assert row.line.endswith(", then `boost sync` writes what it missed")
+        assert row.subject == str(paths.home() / ".cursor")
 
 
 class TestNothingIsWritten:
