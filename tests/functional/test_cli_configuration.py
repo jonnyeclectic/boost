@@ -2075,7 +2075,8 @@ class TestMcp:
                 "(fixture-tap)") in text(3)
         assert "installed skills: 0" in text(4)
         assert "taps: 1 (5 items available)" in text(4)
-        assert "healthy — no issues found" in text(4)
+        from boost_cli.commands import configuration
+        assert text(4).splitlines()[-1] == configuration.DOCTOR_CLEAN
         assert "isError" not in by_id[4]["result"]
 
         assert by_id[5]["error"] == {"code": -32601,
@@ -2258,7 +2259,10 @@ class TestMcp:
         from boost_cli.commands import configuration
         text, _is_err = configuration._mcp_tool("boost_doctor", {})
         assert "taps: 0" in text
-        assert "healthy — no issues found" not in text
+        # Neither clean reply: not "healthy", and not the one naming what
+        # was checked, which says as much.
+        assert "healthy" not in text and "no issues found" not in text
+        assert text.splitlines()[-1].startswith("no registries tapped")
         assert "nothing is searchable yet" in text
 
     def test_the_builtin_only_machine_gets_one_answer_from_every_tool(
@@ -2272,9 +2276,12 @@ class TestMcp:
         # `registry.list_taps()` and the other two with
         # `builtin.configured_tap_count()`.
         from boost_cli.commands import configuration
-        from boost_cli.core import builtin, registry
+        from boost_cli.core import builtin, catalog, registry
         builtin.ensure_tap()
         assert [t.name for t in registry.list_taps()] == [builtin.BUILTIN_TAP]
+        # Its catalog built, as the first search builds it: boost_doctor
+        # reads catalogs and never writes one (`catalog.no_rescan`).
+        catalog.load_tap(registry.get(builtin.BUILTIN_TAP))
 
         doctor, _e = configuration._mcp_tool("boost_doctor", {})
         # A query the one shipped rule does not answer. boost_search CAN hit
@@ -2287,7 +2294,8 @@ class TestMcp:
 
         for reply in (doctor, search, listing):
             assert "boost tap --defaults" in reply
-        assert "healthy — no issues found" not in doctor
+        assert "healthy" not in doctor and "no issues found" not in doctor
+        assert doctor.splitlines()[-1].startswith("no registries tapped")
         assert "nothing is searchable yet" in doctor
         # The count an agent reads as "how many registries can answer me" is
         # the configured one; the builtin's items (its rule and its skill)
@@ -2398,7 +2406,7 @@ class TestMcp:
         rp = self._seed_rule_and_workflow()
         text, is_err = configuration._mcp_tool("boost_doctor", {})
         assert "installed rules: 1 · workflows: 1" in text
-        assert "healthy — no issues found" in text
+        assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
         assert is_err is False
 
         # Edited in place: sync_plan cannot see this (the file exists) — only
