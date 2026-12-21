@@ -21,6 +21,7 @@ import pytest
 from boost_cli.core import (
     agents,
     checkup,
+    gitutil,
     lockfile,
     paths,
     policy,
@@ -231,6 +232,25 @@ class TestTaps:
             "run `boost update fixture-tap` to return it, or `boost update "
             "--force fixture-tap` to follow its default branch"
             % (pin[:7], moved[:7]), True, TAP)]
+
+    def test_a_pinned_clone_reads_its_head_once(self, tapped, monkeypatch):
+        # Off-pin and stale-catalog both need it; each read it for itself
+        # (755 reads over 471 taps, one fork each where .git is packed).
+        registry.pin(TAP, _git(_clone(), "rev-parse", "HEAD"))
+        reads = []
+        real = gitutil.head_commit
+        monkeypatch.setattr(gitutil, "head_commit",
+                            lambda repo: reads.append(repo) or real(repo))
+        assert checkup.issues("taps") == []
+        assert reads == [_clone()]
+
+    def test_a_tap_with_no_clone_reads_no_head(self, tapped, monkeypatch):
+        shutil.rmtree(_clone())
+        reads = []
+        monkeypatch.setattr(gitutil, "head_commit",
+                            lambda repo: reads.append(repo) or "")
+        assert len(checkup.issues("taps")) == 1
+        assert reads == []
 
     def test_a_pinned_clone_at_its_pin_is_clean(self, tapped):
         registry.pin(TAP, _git(_clone(), "rev-parse", "HEAD"))
@@ -472,11 +492,37 @@ class TestProjectSkills:
         md.write_text(md.read_text(encoding="utf-8") + "\nedit\n",
                       encoding="utf-8")
         shutil.rmtree(repo / ".cursor" / "skills" / "tdd-workflow")
-        assert [r.line for r in checkup.issues("project")] == [
-            "project skill tdd-workflow modified since install — run `boost "
-            "reinstall tdd-workflow --local` to discard local edits",
-            "project skill tdd-workflow is missing .cursor/skills/tdd-workflow"
-            " — run `boost heal`"]
+        assert checkup.issues("project") == [
+            Issue("project-skill", "project skill tdd-workflow modified since "
+                  "install — run `boost reinstall tdd-workflow --local` to "
+                  "discard local edits", True, "tdd-workflow"),
+            Issue("project-skill", "project skill tdd-workflow is missing "
+                  ".cursor/skills/tdd-workflow — run `boost heal`", True,
+                  "tdd-workflow")]
+
+    def test_one_committed_copy_gone_past_a_moved_tap(self, repo):
+        # One path: "copy", where the test above restores several. Every
+        # other copy is edited, so none is intact to restore from.
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "skills")
+        gone = repo / ".cursor" / "skills" / "tdd-workflow"
+        for d in self._copies(repo):
+            if d != gone:
+                md = d / "SKILL.md"
+                md.write_text(md.read_text(encoding="utf-8") + "\nedit\n",
+                              encoding="utf-8")
+        shutil.rmtree(gone)
+        _commit_in_clone()
+        assert checkup.issues("project")[1] == Issue(
+            "project-skill", "project skill tdd-workflow is missing "
+            ".cursor/skills/tdd-workflow, and its tap has moved since the "
+            "project lock was written, so `boost heal` restores it only if "
+            "this skill's files did not change — `boost heal --dry-run` says "
+            "which; otherwise `git -C %s checkout -- "
+            ".cursor/skills/tdd-workflow` restores the committed copy, or "
+            "`boost install --local tdd-workflow --force` moves every copy and "
+            "the lock to the tap's new version and discards the local edit"
+            % repo, True, "tdd-workflow")
 
     def test_a_project_lock_that_does_not_parse(self, repo):
         (repo / ".boost" / "skill-lock.json").write_text("{x",
