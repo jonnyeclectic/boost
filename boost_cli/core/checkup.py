@@ -273,14 +273,53 @@ def _moved_past(name: str, entry: dict, base) -> bool:
             and store.project_source_moved(name, entry))
 
 
+#: What each host does with one project skill in two of the dirs it reads,
+#: as measured for :func:`store.project_duplicates`.
+HOST_DOES = {
+    "gemini": 'loads the .agents copy and warns "Skill conflict detected" '
+              "each session",
+    "codex": "lists both copies to the model",
+}
+
+
+def _duplicate_line(dup: store.ProjectDuplicate) -> str:
+    """Doctor's line for a project skill a host reads from two dirs.
+
+    No command removes one agent's copy: `boost uninstall` takes no
+    ``--agent``, and deleting boost's copy by hand reads as missing, which
+    `boost heal` restores. So the line names the copy to keep. Another
+    installer's copy is that installer's to remove, never boost's.
+    """
+    host = agents.display_name(dup.agent)
+    head = ("project skill %s is in two dirs %s reads, boost's %s and %s — "
+            "%s %s; " % (dup.name, host, dup.path, dup.other, host,
+                         HOST_DOES[dup.agent]))
+    if dup.other_agent is None:
+        return head + ("no boost command removes only its %s copy, so keep "
+                       "boost's and remove %s with the installer that wrote "
+                       "it: that copy is the installer's, not boost's"
+                       % (host, dup.other))
+    return head + ("both are boost's: the project lock records %s as its %s "
+                   "copy, which boost writes there while agents.%s.project_dir "
+                   "is .agents, and no boost command removes only one agent's "
+                   "copy" % (dup.other, dup.other_agent, dup.other_agent))
+
+
 def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
     """Project-scoped skills committed into this repo, and its lock.
 
     They do not touch the user store, so nothing else here sees them; a
     vendored skill that drifted from its committed digest is exactly what a
-    health check should surface.
+    health check should surface. So is one Gemini CLI or Codex reads twice,
+    because another copy sits in ``.agents/skills``: it follows the skill's
+    other lines, and reads only the lock and the disk, so it is asked
+    whatever ``agents_ok`` says.
     """
     rows = []
+    dups: dict[str, list[store.ProjectDuplicate]] = {}
+    for dup in (store.project_duplicates(base, skills) if base is not None
+                else ()):
+        dups.setdefault(dup.name, []).append(dup)
     err = projectlock.check(base) if base is not None else None
     if err:
         # It reads as no project skills, so the loop below finds nothing
@@ -293,6 +332,8 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
         rows.extend(Issue("project-skill", line, wrap, name)
                     for line, wrap in _project_lines(name, entry, base,
                                                      agents_ok))
+        rows.extend(Issue("project-duplicate", _duplicate_line(dup),
+                          subject=name) for dup in dups.get(name, ()))
     return rows
 
 

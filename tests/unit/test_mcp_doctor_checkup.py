@@ -200,6 +200,31 @@ class TestProjectSkills:
             "reinstall tdd-workflow --local` to discard local edits\n" + ONE,
             True)
 
+    def test_a_copy_gemini_cli_and_codex_also_read(self, local):
+        """Another installer's `.agents/skills` copy beside boost's: both
+        hosts read the skill twice, and the CLI exits 1 naming each."""
+        d = local / ".agents" / "skills" / "tdd-workflow"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: tdd-workflow\ndescription: theirs\n---\nbody\n",
+            encoding="utf-8")
+        assert _doctor() == (
+            "installed skills: 0\ninstalled rules: 0 · workflows: 0\n" + CENSUS
+            + "project skill tdd-workflow is in two dirs Codex reads, boost's "
+            ".codex/skills/tdd-workflow and .agents/skills/tdd-workflow — "
+            "Codex lists both copies to the model; no boost command removes "
+            "only its Codex copy, so keep boost's and remove "
+            ".agents/skills/tdd-workflow with the installer that wrote it: "
+            "that copy is the installer's, not boost's\n"
+            "project skill tdd-workflow is in two dirs Gemini CLI reads, "
+            "boost's .gemini/skills/tdd-workflow and "
+            ".agents/skills/tdd-workflow — Gemini CLI loads the .agents copy "
+            "and warns \"Skill conflict detected\" each session; no boost "
+            "command removes only its Gemini CLI copy, so keep boost's and "
+            "remove .agents/skills/tdd-workflow with the installer that wrote "
+            "it: that copy is the installer's, not boost's\n"
+            "2 issue(s) — run `boost doctor` for details", True)
+
     def test_a_project_lock_that_does_not_parse(self, local):
         lock = local / ".boost" / "skill-lock.json"
         lock.write_text("{broken", encoding="utf-8")
@@ -396,6 +421,12 @@ CHECKUP_LINES = (
      "never written for an enabled agent"),
     ("is reached through a symlink inside the repo",
      "reached through a symlink inside the repo"),
+    ("project skill %s is in two dirs %s reads",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
+    ("no boost command removes only its %s copy",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
+    ("both are boost's: the project lock records %s as its %s copy",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("skill %s is discoverable twice by %s",
      "a skill an agent such as Gemini CLI discovers twice"),
     ("%s — %s, then `boost sync` %s what it missed",

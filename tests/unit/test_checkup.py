@@ -558,6 +558,107 @@ class TestProjectSkills:
         assert checkup.issues("project", project=(None, {})) == []
 
 
+#: What `project-duplicate` says when another installer put a copy of
+#: tdd-workflow in `.agents/skills`, per host.
+FOREIGN_DUP = {
+    "codex": "project skill tdd-workflow is in two dirs Codex reads, boost's "
+             ".codex/skills/tdd-workflow and .agents/skills/tdd-workflow — "
+             "Codex lists both copies to the model; no boost command removes "
+             "only its Codex copy, so keep boost's and remove "
+             ".agents/skills/tdd-workflow with the installer that wrote it: "
+             "that copy is the installer's, not boost's",
+    "gemini": "project skill tdd-workflow is in two dirs Gemini CLI reads, "
+              "boost's .gemini/skills/tdd-workflow and "
+              ".agents/skills/tdd-workflow — Gemini CLI loads the .agents "
+              "copy and warns \"Skill conflict detected\" each session; no "
+              "boost command removes only its Gemini CLI copy, so keep "
+              "boost's and remove .agents/skills/tdd-workflow with the "
+              "installer that wrote it: that copy is the installer's, not "
+              "boost's"}
+
+
+class TestProjectDuplicates:
+    """A project skill Gemini CLI or Codex also reads in `.agents/skills`."""
+
+    @pytest.fixture()
+    def repo(self, tapped, tmp_path, monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        _git(repo, "init", "-q")
+        monkeypatch.chdir(repo)
+        return repo
+
+    @staticmethod
+    def _theirs(repo: Path, name: str = "tdd-workflow") -> None:
+        """What another installer leaves: a copy of its own, by name."""
+        d = repo / ".agents" / "skills" / "tdd-workflow"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: %s\ndescription: theirs\n---\nbody\n" % name,
+            encoding="utf-8")
+
+    def test_another_installers_copy_is_one_row_per_host(self, repo, boost):
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo)
+        assert checkup.issues("project") == [
+            Issue("project-duplicate", FOREIGN_DUP["codex"], True,
+                  "tdd-workflow"),
+            Issue("project-duplicate", FOREIGN_DUP["gemini"], True,
+                  "tdd-workflow")]
+
+    def test_the_agent_table_is_not_asked(self, repo, boost):
+        """Only the lock's rows and the disk are read, so an agent dir that
+        cannot resolve leaves this check standing."""
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo)
+        assert [r.line for r in checkup.issues("project", agents_ok=False)] \
+            == [FOREIGN_DUP["codex"], FOREIGN_DUP["gemini"]]
+
+    def test_another_skills_name_says_nothing(self, repo, boost):
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo, name="something-else")
+        assert checkup.issues("project") == []
+
+    def test_a_narrowed_install_asks_only_its_hosts(self, repo, boost):
+        boost("install", "--local", "tdd-workflow", "--agent", "gemini",
+              "--agent", "claude-code")
+        self._theirs(repo)
+        assert checkup.issues("project") == [
+            Issue("project-duplicate", FOREIGN_DUP["gemini"], True,
+                  "tdd-workflow")]
+
+    def test_it_follows_the_skills_other_lines(self, repo, boost):
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo)
+        md = repo / ".claude" / "skills" / "tdd-workflow" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nedit\n",
+                      encoding="utf-8")
+        assert [(r.check, r.line) for r in checkup.issues("project")] == [
+            ("project-skill", "project skill tdd-workflow modified since "
+             "install — run `boost reinstall tdd-workflow --local` to discard "
+             "local edits"),
+            ("project-duplicate", FOREIGN_DUP["codex"]),
+            ("project-duplicate", FOREIGN_DUP["gemini"])]
+
+    def test_boosts_own_codex_copy_in_agents_skills(self, repo, boost):
+        """`agents.codex.project_dir = .agents`: no other installer, and
+        Gemini CLI still loads two copies."""
+        boost("config", "set", "agents.codex.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        assert checkup.issues("project") == [Issue(
+            "project-duplicate", "project skill tdd-workflow is in two dirs "
+            "Gemini CLI reads, boost's .gemini/skills/tdd-workflow and "
+            ".agents/skills/tdd-workflow — Gemini CLI loads the .agents copy "
+            "and warns \"Skill conflict detected\" each session; both are "
+            "boost's: the project lock records .agents/skills/tdd-workflow as "
+            "its codex copy, which boost writes there while "
+            "agents.codex.project_dir is .agents, and no boost command "
+            "removes only one agent's copy", True, "tdd-workflow")]
+
+    def test_every_measured_host_has_its_sentence(self):
+        assert set(checkup.HOST_DOES) == set(store.AGENTS_DIR_READERS)
+
+
 class TestAgentDirs:
     def test_a_skill_gemini_discovers_twice(self, installed):
         mine = paths.home() / ".gemini" / "skills"

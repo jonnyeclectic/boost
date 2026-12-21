@@ -9,6 +9,8 @@ never looked at the project lock `boost list` reads.
 """
 from __future__ import annotations
 
+import json
+
 from boost_cli.commands import configuration
 from boost_cli.core import mcp, paths
 
@@ -51,6 +53,32 @@ class TestDoctorSeesSkillDrift:
         text, is_err = _tool("boost_doctor")
         assert ("skill commit-messages: modified since install (run `boost "
                 "quarantine --list` to review it") in text
+        assert is_err is True
+
+
+class TestDoctorSeesAProjectSkillReadTwice:
+    def test_both_doctors_name_the_same_lines(self, boost, tapped):
+        """Another installer's `.agents/skills` copy beside a `--local`
+        install: one line per host that reads both, in both doctors."""
+        from boost_cli.core import integrity
+        boost("install", "commit-messages", "--local")
+        text, is_err = _tool("boost_doctor")
+        assert is_err is False
+        base, _ = integrity.project_skills()
+        theirs = base / ".agents" / "skills" / "commit-messages"
+        theirs.mkdir(parents=True)
+        (theirs / "SKILL.md").write_text(
+            "---\nname: commit-messages\ndescription: theirs\n---\nbody\n",
+            encoding="utf-8")
+        checks = json.loads(boost("doctor", "--json", expect=1).out)["checks"]
+        want = [c["message"] for c in checks
+                if c["name"] == "project-duplicate"]
+        assert [m.split(" reads,")[0] for m in want] == [
+            "project skill commit-messages is in two dirs Codex",
+            "project skill commit-messages is in two dirs Gemini CLI"]
+        text, is_err = _tool("boost_doctor")
+        assert [ln for ln in text.splitlines() if ln in want] == want
+        assert "2 issue(s) — run `boost doctor` for details" in text
         assert is_err is True
 
 
