@@ -2519,8 +2519,13 @@ def _update_materialized(kind: str, installed: dict[str, dict], results,
                 dropped.append(_Dropped(kind, name, "%s %s" % (kind, name),
                                         lk, tapname, None))
             else:
-                out.warn("%s %s is no longer in tap %s — leaving as-is"
-                         % (kind, name, tapname))
+                # Folded only with the pointer on it: a held item's line is
+                # the bare one it always was.
+                prune = staleness.prune_offered(
+                    lk, project=lk.get("scope") == scopes.SCOPE_PROJECT)
+                out.warn(staleness.removed_upstream_message(
+                    "%s %s" % (kind, name), tapname, name, prune=prune),
+                    wrap=prune)
             continue
         # The lock's `source_file`, not scan order: one tap can ship a name
         # twice, and `matches[0]` refreshed the copy the user did not pick.
@@ -2812,8 +2817,10 @@ def _update_skill(name: str, lk: dict, scope: str, pbase, results,
                 "skill", name, label, lk, tapname,
                 pbase if scope == scopes.SCOPE_PROJECT else None))
         else:
-            out.warn("%s is no longer in tap %s — leaving as-is"
-                     % (label, tapname))
+            prune = staleness.prune_offered(
+                lk, project=scope == scopes.SCOPE_PROJECT)
+            out.warn(staleness.removed_upstream_message(
+                label, tapname, name, prune=prune), wrap=prune)
         return 0, 0, 0, 0
     # The lock's `source_dir`, not scan order: with two same-named copies in
     # one tap (`install --path` picked one), `matches[0]` silently swapped the

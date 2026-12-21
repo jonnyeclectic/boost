@@ -138,11 +138,45 @@ class TestDriftRemovedUpstream:
 
         hints = self._hints(boost)
         assert hints["brainstorming"] == (
+            "source-missing", "boost update --prune removes it if "
+            "unmodified; boost uninstall brainstorming, or keep as-is")
+        assert hints["house-rule"] == (
+            "source-missing", "boost update --prune removes it if "
+            "unmodified; boost uninstall house-rule, or keep as-is")
+        assert ("boost update --prune removes it if unmodified; boost "
+                "uninstall brainstorming, or keep as-is") in _said(
+            boost("drift"))
+        # The command the hint names does what it says.
+        r = boost("update", "--prune", "--yes")
+        assert "pruned brainstorming — no longer in tap up" in r.out
+        assert "pruned rule house-rule — no longer in tap up" in r.out
+
+    def test_a_held_removed_item_is_not_offered_prune(
+            self, boost, fixture_tap_src, tmp_path, monkeypatch):
+        # `--prune` keeps a pinned item and a repo-scope one (a `--local`
+        # skill, a project rule), so their hints name `uninstall` alone.
+        src = self._tap_with_rule(boost, fixture_tap_src, tmp_path)
+        boost("install", "jira-integration")
+        boost("pin", "jira-integration")
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        monkeypatch.chdir(repo)
+        boost("install", "brainstorming", "--local")
+        boost("install", "house-rule", "--scope", "project")
+        _git(src, "rm", "-rq", "skills/brainstorming", "rules/house.mdc",
+             "skills/jira-integration")
+        _git(src, "commit", "-qm", "rm")
+        boost("update")
+
+        hints = self._hints(boost)
+        assert hints["jira-integration"] == (
+            "source-missing", "boost uninstall jira-integration, or keep "
+            "as-is")
+        assert hints["brainstorming"] == (
             "source-missing", "boost uninstall brainstorming, or keep as-is")
         assert hints["house-rule"] == (
             "source-missing", "boost uninstall house-rule, or keep as-is")
-        assert "boost uninstall brainstorming, or keep as-is" in _said(
-            boost("drift"))
+        assert "--prune" not in boost("drift").out
 
     def test_untapped_source_still_hints_retap(self, boost, fixture_tap_src,
                                                tmp_path):

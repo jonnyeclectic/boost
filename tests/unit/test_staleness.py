@@ -204,6 +204,54 @@ class TestOutdatedFooterRemovedUpstream:
         assert "source missing" not in footer
 
 
+class TestOutdatedFooterOffersPrune:
+    """`boost update --prune` is the command built for a removed-upstream
+    row, and it checks the copy is unmodified first; `prunable` counts the
+    removed rows it may act on (no repo, pin or quarantine hold)."""
+
+    def test_one_removed_and_prunable(self):
+        assert staleness.outdated_footer(1, 1, removed=1, prunable=1) == (
+            "1 outdated · removed upstream — `boost update` can't bring it "
+            "back; `boost update --prune` removes it if unmodified; `boost "
+            "uninstall` it, or keep this copy as-is")
+
+    def test_every_removed_row_prunable(self):
+        assert staleness.outdated_footer(2, 2, removed=2, prunable=2) == (
+            "2 outdated · removed upstream — `boost update` can't bring them "
+            "back; `boost update --prune` removes them if unmodified; `boost "
+            "uninstall` them, or keep these copies as-is")
+
+    def test_some_removed_rows_held_names_how_many_go(self):
+        assert staleness.outdated_footer(3, 3, removed=3, prunable=2) == (
+            "3 outdated · removed upstream — `boost update` can't bring them "
+            "back; `boost update --prune` removes 2 of them if unmodified; "
+            "`boost uninstall` them, or keep these copies as-is")
+
+    def test_none_prunable_keeps_the_uninstall_wording(self):
+        assert staleness.outdated_footer(2, 2, removed=2, prunable=0) == (
+            staleness.outdated_footer(2, 2, removed=2))
+        assert "--prune" not in staleness.outdated_footer(2, 2, removed=2)
+
+    def test_itemised_bucket_offers_prune(self):
+        assert staleness.outdated_footer(5, 3, removed=1, prunable=1) == (
+            "5 outdated · 2 upstream (`boost update` upgrades, pinned and "
+            "quarantined items stay put) · 2 source missing (re-tap or "
+            "`boost uninstall`) · 1 removed upstream (`boost update --prune` "
+            "removes it if unmodified; `boost uninstall`, or keep as-is)")
+
+    def test_itemised_bucket_names_how_many_go(self):
+        assert staleness.outdated_footer(3, 3, removed=2, prunable=1) == (
+            "3 outdated · 1 source missing (re-tap or `boost uninstall`) · "
+            "2 removed upstream (`boost update --prune` removes 1 of them if "
+            "unmodified; `boost uninstall`, or keep as-is)")
+
+    def test_itemised_bucket_with_every_removed_row_prunable(self):
+        footer = staleness.outdated_footer(3, 2, removed=2, prunable=2)
+        assert footer.endswith(
+            " · 2 removed upstream (`boost update --prune` removes them if "
+            "unmodified; `boost uninstall`, or keep as-is)")
+
+
 class TestRemovedUpstreamRemedy:
     """One source for `outdated`'s footer and `drift`'s hint."""
 
@@ -218,6 +266,63 @@ class TestRemovedUpstreamRemedy:
     def test_named_and_quoted(self):
         assert (staleness.removed_upstream_remedy("x", quote=True)
                 == "`boost uninstall x`, or keep as-is")
+
+    def test_named_and_prunable_offers_prune_first(self):
+        assert (staleness.removed_upstream_remedy("brainstorming", prunable=1)
+                == "boost update --prune removes it if unmodified; boost "
+                   "uninstall brainstorming, or keep as-is")
+
+    def test_quoted_and_prunable(self):
+        assert (staleness.removed_upstream_remedy("x", quote=True, prunable=1)
+                == "`boost update --prune` removes it if unmodified; `boost "
+                   "uninstall x`, or keep as-is")
+
+    def test_several_removed_all_prunable(self):
+        assert (staleness.removed_upstream_remedy(quote=True, prunable=2,
+                                                  removed=2)
+                == "`boost update --prune` removes them if unmodified; "
+                   "`boost uninstall`, or keep as-is")
+
+    def test_several_removed_some_prunable(self):
+        assert (staleness.removed_upstream_remedy(prunable=2, removed=3)
+                == "boost update --prune removes 2 of them if unmodified; "
+                   "boost uninstall, or keep as-is")
+
+    def test_prune_offer_defaults_to_one_plain_item(self):
+        assert (staleness.prune_offer(1)
+                == "boost update --prune removes it if unmodified")
+        assert (staleness.prune_offer(1, quote=True)
+                == "`boost update --prune` removes it if unmodified")
+
+    def test_prune_offer_is_empty_when_nothing_may_go(self):
+        assert staleness.prune_offer(0) == ""
+        assert staleness.prune_offer(0, 3, quote=True) == ""
+
+    def test_update_warning_offers_prune_then_uninstall(self):
+        assert (staleness.removed_upstream_message(
+            "brainstorming", "tap", "brainstorming", prune=True)
+            == "brainstorming is no longer in tap tap — leaving as-is; "
+               "`boost update --prune` removes it if unmodified, or `boost "
+               "uninstall brainstorming`")
+
+    def test_update_warning_labels_a_rule_and_names_it_bare(self):
+        assert (staleness.removed_upstream_message(
+            "rule style", "up", "style", prune=True)
+            == "rule style is no longer in tap up — leaving as-is; `boost "
+               "update --prune` removes it if unmodified, or `boost "
+               "uninstall style`")
+
+    def test_update_warning_for_a_held_item_is_unchanged(self):
+        # `--prune` keeps a repo, pinned or quarantined item: the line is
+        # what it always was rather than a pointer at a refusal.
+        assert (staleness.removed_upstream_message(
+            "brainstorming (project)", "tap", "brainstorming", prune=False)
+            == "brainstorming (project) is no longer in tap tap — leaving "
+               "as-is")
+
+    def test_prune_command_constant(self):
+        # The flag `boost update` takes; a typo here is a hint that fails.
+        assert staleness.PRUNE_COMMAND == "boost update --prune"
 
 
 class TestKindChangedMessage:

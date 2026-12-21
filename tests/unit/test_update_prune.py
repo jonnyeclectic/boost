@@ -76,6 +76,24 @@ class TestPrunable:
         assert staleness.prunable(held, **everything) == (
             True, staleness.OUTDATED_REMOVED_UPSTREAM)
 
+    @pytest.mark.parametrize("project", [False, True])
+    @pytest.mark.parametrize("pinned", [False, True])
+    @pytest.mark.parametrize("quarantined", [False, True])
+    def test_prune_offered_agrees_with_prunable(self, project, pinned,
+                                                quarantined):
+        # The hints offer `--prune` from the holds alone; with the tap and
+        # the bytes favourable, `prunable` must reach the same answer, or a
+        # hint names a command that keeps the very item it pointed at.
+        entry = {"pinned": pinned, "quarantined": quarantined}
+        offered = staleness.prune_offered(entry, project=project)
+        assert offered is (not (project or pinned or quarantined))
+        assert offered is staleness.prunable(entry,
+                                             **_ok(project=project))[0]
+
+    def test_prune_offered_reads_a_bare_row_as_unheld(self):
+        assert staleness.prune_offered({}, project=False) is True
+        assert staleness.prune_offered({}, project=True) is False
+
     def test_reason_constants_are_distinct_words(self):
         reasons = [staleness.PRUNE_NOT_CONFIGURED, staleness.PRUNE_NOT_CLONED,
                    staleness.PRUNE_BEHIND,

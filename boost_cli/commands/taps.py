@@ -910,14 +910,18 @@ def cmd_outdated(argv) -> int:
               whole=("NAME",))
     print()
     missing = [r for r in results if r["reason"] == staleness.SOURCE_MISSING]
-    removed = sum(1 for r in missing if r["tap"] in configured)
+    removed = [r for r in missing if r["tap"] in configured]
+    # The removed rows `boost update --prune` may take: it keeps a repo,
+    # pinned or quarantined one, so the footer must not offer it for those.
+    prunable = sum(1 for r in removed if staleness.prune_offered(
+        r, project=r["scope"] == scopes.SCOPE_PROJECT))
     reasons = [r["reason"] for r in results]
     # Only a row `boost update` would otherwise take is held by these two: a
     # rewound or missing row is already counted under its own reason.
     upgrades = [r for r in results
                 if r["reason"] in (staleness.VERSION, staleness.CONTENT)]
     out.dim(staleness.outdated_footer(
-        len(results), len(missing), removed,
+        len(results), len(missing), len(removed), prunable=prunable,
         source_changed=reasons.count(staleness.SOURCE_CHANGED),
         not_cloned=reasons.count(staleness.NOT_CLONED),
         downgrade=reasons.count(staleness.DOWNGRADE),
