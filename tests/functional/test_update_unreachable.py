@@ -194,6 +194,9 @@ class TestOneDeadTapAmongLiveOnes:
         rows = _clones({"d/0": "https://dead.example/d/0.git", **live})
         config.save({"taps": [_pinned(), *rows]})
         _use(monkeypatch, state, 'echo "%s" >&2; exit 128' % REFUSED)
+        # The tap's first clone stamped already: drop it, so the stamp seen
+        # after is this update's.
+        paths.tap_refresh_marker().unlink(missing_ok=True)
         r = boost("update", "--taps-only", expect=0)
         assert "could not reach" not in r.out + r.err
         assert ("! d/0: git ls-remote failed: %s" % REFUSED) in r.out

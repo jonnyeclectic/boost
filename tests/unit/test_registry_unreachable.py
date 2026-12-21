@@ -211,10 +211,12 @@ class TestTimeouts:
 
 
 class TestOnlyRemoteTapsAreEvidence:
-    def test_pinned_local_and_wheel_taps_neither_count_nor_stop(
+    def test_pinned_and_local_taps_neither_count_nor_stop(
             self, sandbox, pulls, monkeypatch, tmp_path):
         """On a real install 285 of 470 taps are pinned: they finish first
-        and must not read as the network answering."""
+        and must not read as the network answering. The local tap that
+        pulled is work done all the same, so the run is not one that
+        refreshed nothing (:class:`TestWorkThatAsksNoRemote`)."""
         _jobs(monkeypatch, 1)
         monkeypatch.setattr(registry, "off_pin", lambda tap: None)
         local = tmp_path / "local-src"
@@ -238,7 +240,7 @@ class TestOnlyRemoteTapsAreEvidence:
             "o/r02": "not checked: https://github.com looked unreachable"}
         assert stopped == [registry.Stopped(
             ("https://github.com",), RESOLVE, ("o/r00",), ("o/r01", "o/r02"),
-            answered=False)]
+            answered=True)]
 
     def test_remote_host(self, sandbox):
         """The wave is per transport too: a firewall that drops port 22
@@ -573,3 +575,296 @@ class TestInFlight:
         # further back in the queue is started.
         assert {"o/r00", "o/r01"} <= set(pulls) <= {"o/r00", "o/r01",
                                                      "o/r02"}
+
+
+def _remote(tmp_path):
+    """A `git` whose ls-remote answers at once and whose fetch waits for a
+    ``release`` file (30 s at most), recording its pid in ``fetch.pid`` and
+    leaving ``fetched`` if it was released rather than killed."""
+    exe = tmp_path / "git"
+    exe.write_text(
+        '#!/bin/sh\n'
+        'case "$1" in\n'
+        '  ls-remote) exit 0;;\n'
+        '  fetch) echo $$ > "%(d)s/fetch.pid"; i=0\n'
+        '    while [ ! -e "%(d)s/release" ] && [ $i -lt 1500 ]; do\n'
+        '      sleep 0.02; i=$((i+1)); done\n'
+        '    [ -e "%(d)s/release" ] && touch "%(d)s/fetched"; exit 0;;\n'
+        'esac\n'
+        'exit 2\n' % {"d": tmp_path}, encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
+def _answers(exe, probed):
+    """A pull whose probe answers, then whose fetch runs as long as ``exe``
+    makes it -- real git calls, under the tap's switch."""
+    def pull():
+        env = dict(os.environ)
+        gitutil._exec([str(exe), "ls-remote"], cwd=None, timeout=60, env=env)
+        probed.set()
+        gitutil._exec([str(exe), "fetch"], cwd=None, timeout=60, env=env)
+        return "aaaaaaa → bbbbbbb"
+    return pull
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a POSIX shell script stands in for git")
+class TestAnAnsweredHostIsNeverGivenUp:
+    """An answer counts the moment a network git hears one, not when the
+    tap's whole update returns. A tap whose probe answered and whose fetch
+    took a while used to have its fetch killed once ``min(jobs, n)`` other
+    taps on its host had failed to reach it: "not checked", a run that
+    said no remote answered, exit 1 and no refresh stamp."""
+
+    def test_a_slow_fetch_after_an_answered_probe_is_not_killed(
+            self, sandbox, pulls, monkeypatch, tmp_path):
+        """Three workers, four taps on one host. r00's probe answers; r01,
+        r02 and r03 -- the whole first wave to finish -- fail to reach the
+        host only after it has; r00's fetch is let go only once all three
+        have been recorded, so the wave is full while it runs."""
+        _jobs(monkeypatch, 3)
+        exe = _remote(tmp_path)
+        names = ["o/r%02d" % i for i in range(4)]
+        _taps(sandbox, [(n, GH % i) for i, n in enumerate(names)])
+        probed = threading.Event()
+        recorded: list = []
+        real = registry._Reach.saw
+
+        def saw(self, name, cause, *args, **kwargs):
+            real(self, name, cause, *args, **kwargs)
+            if cause:
+                recorded.append(name)
+                if len(recorded) == 3:
+                    (tmp_path / "release").touch()
+        monkeypatch.setattr(registry._Reach, "saw", saw)
+
+        def fails(i):
+            def fail():
+                assert probed.wait(20)
+                return _unreachable(GH % i)
+            return fail
+        pulls.outcome.update({n: fails(i) for i, n in enumerate(names) if i})
+        pulls.outcome["o/r00"] = _answers(exe, probed)
+        stopped: list = []
+        results, failures = registry.update(stopped=stopped)
+        assert sorted(recorded) == names[1:]
+        assert (tmp_path / "fetched").exists()
+        assert results == {"o/r00": "aaaaaaa → bbbbbbb"}
+        assert failures == {n: _unreachable(GH % i).message
+                            for i, n in enumerate(names) if i}
+        assert stopped == []
+        assert paths.tap_refresh_marker().exists()
+
+    def test_ctrl_c_still_kills_a_fetch_on_an_answered_host(
+            self, sandbox, pulls, monkeypatch, tmp_path):
+        """An answered host is never given up, but Ctrl-C is not a give-up:
+        it stops everything, a fetch on a host that answered included.
+
+        The interrupt is r00's, first in the pool's order, so the main
+        thread meets it at once -- as it does a real Ctrl-C -- rather than
+        after waiting on r01's result."""
+        _jobs(monkeypatch, 2)
+        exe = _remote(tmp_path)
+        _taps(sandbox, [("o/r00", GH % 0), ("o/r01", GH % 1)])
+
+        def interrupt():
+            _wait_for(tmp_path / "fetch.pid")
+            raise KeyboardInterrupt
+        pulls.outcome.update({"o/r00": interrupt,
+                              "o/r01": _answers(exe, threading.Event())})
+        t0 = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            registry.update()
+        # The fetch waits 30 s for a release that never comes.
+        assert time.monotonic() - t0 < 10
+        pid = int((tmp_path / "fetch.pid").read_text(encoding="utf-8"))
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        assert not (tmp_path / "fetched").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a POSIX shell script stands in for git")
+class TestTheOrderOfAnswerAndGiveUp:
+    """:class:`registry._Reach` fed by hand. An answer and a full wave of
+    failures are ordered by one lock: whichever lands first decides."""
+
+    @pytest.fixture()
+    def reach(self, sandbox):
+        _taps(sandbox, [("o/r00", GH % 0), ("o/r01", GH % 1),
+                        ("o/r02", GH % 2)])
+        return registry._Reach(registry.list_taps(), 2, False)
+
+    def _probe(self, reach, tmp_path):
+        """r00's probe, a real git call that exits 0 under its switch."""
+        exe = tmp_path / "git"
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o755)
+        with reach.switch("o/r00").bound():
+            gitutil._exec([str(exe), "ls-remote"], cwd=None, timeout=30,
+                          env=dict(os.environ))
+
+    def test_an_answer_first_and_the_host_is_never_given_up(self, reach,
+                                                            tmp_path):
+        self._probe(reach, tmp_path)
+        reach.saw("o/r01", "gone")
+        reach.saw("o/r02", "gone")
+        assert reach.down == []
+        assert not reach.switch("o/r00").thrown
+        assert reach.stopped(["o/r00", "o/r01", "o/r02"]) is None
+
+    def test_the_answer_needs_no_tap_to_have_finished(self, reach, tmp_path):
+        """Nothing has returned from its update yet, and the run has
+        already been answered."""
+        self._probe(reach, tmp_path)
+        assert reach.answered is True
+
+    def test_a_full_wave_first_and_a_late_answer_takes_nothing_back(
+            self, reach):
+        """The host's other taps are already killed and its next git is
+        refused, so an answer landing after the give-up changes nothing:
+        the host stays down and the run still answered nothing."""
+        reach.saw("o/r01", "gone")
+        reach.saw("o/r02", "gone")
+        switch = reach.switch("o/r00")
+        assert switch.thrown
+        switch.heard()
+        assert reach.down == ["https://github.com"]
+        assert reach.answered is False
+        assert reach.stopped(["o/r00", "o/r01", "o/r02"]) == registry.Stopped(
+            ("https://github.com",), "gone", ("o/r01", "o/r02"), (),
+            answered=False)
+
+    def test_a_tap_that_asks_no_remote_has_no_listener(self, sandbox,
+                                                       tmp_path):
+        """A local tap's fetch succeeding is not a remote answering."""
+        local = tmp_path / "src"
+        local.mkdir()
+        _taps(sandbox, [("local", str(local)), ("o/r00", GH % 0)])
+        reach = registry._Reach(registry.list_taps(), 1, False)
+        exe = tmp_path / "git"
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o755)
+        with reach.switch("local").bound():
+            gitutil._exec([str(exe), "fetch"], cwd=None, timeout=30,
+                          env=dict(os.environ))
+        assert reach.answered is False
+        reach.saw("o/r00", "gone")
+        assert reach.down == ["https://github.com"]
+
+
+class TestWorkThatAsksNoRemote:
+    """A run whose every network tap sat on a host given up on still did
+    something if a local-path or ``file://`` tap pulled, or boost's own tap
+    was re-copied from the wheel: today's exit code and refresh stamp, and
+    a dead host with nothing skipped reads as its taps' own failures. Only a
+    pin held still is no work at all -- "no remote answered" is for a run
+    that refreshed nothing."""
+
+    def _dead(self, sandbox, monkeypatch, extra, n=3):
+        _jobs(monkeypatch, 1)
+        _taps(sandbox, [*extra, *(("o/r%02d" % i, GH % i)
+                                  for i in range(n))])
+
+    @pytest.fixture()
+    def local(self, tmp_path):
+        path = tmp_path / "local-src"
+        path.mkdir()
+        return path
+
+    @pytest.mark.parametrize("url", ["path", "file"])
+    def test_a_local_tap_that_pulled_is_work(self, sandbox, pulls,
+                                             monkeypatch, local, url):
+        src = str(local) if url == "path" else local.as_uri()
+        self._dead(sandbox, monkeypatch, [("local", src)])
+        pulls.outcome["o/r00"] = _unreachable(GH % 0)
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert results == {"local": "already up to date"}
+        assert stopped == [registry.Stopped(
+            ("https://github.com",), RESOLVE, ("o/r00",), ("o/r01", "o/r02"),
+            answered=True)]
+        assert paths.tap_refresh_marker().exists()
+
+    @pytest.mark.parametrize("pin, summary", [
+        (None, "cloned"), ("a" * 40, "cloned at aaaaaaa")])
+    def test_a_local_tap_cloned_is_work(self, sandbox, pulls, monkeypatch,
+                                        local, pin, summary):
+        """A local tap with no clone yet is cloned, pinned or not."""
+        monkeypatch.setattr(registry, "_reclone", lambda tap, at: None)
+        self._dead(sandbox, monkeypatch, [])
+        row = {"name": "local", "url": str(local), "curated": False}
+        if pin:
+            row["pin"] = pin
+        config.mutate(lambda cfg: cfg["taps"].insert(0, row))
+        pulls.outcome["o/r00"] = _unreachable(GH % 0)
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert results == {"local": summary}
+        assert [s.answered for s in stopped] == [True]
+        assert paths.tap_refresh_marker().exists()
+
+    def test_the_wheel_tap_refreshed_is_work(self, sandbox, pulls,
+                                             monkeypatch):
+        from boost_cli.core import builtin
+        self._dead(sandbox, monkeypatch,
+                   [(builtin.BUILTIN_TAP, builtin.BUILTIN_URL)])
+        pulls.outcome["o/r00"] = _unreachable(GH % 0)
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert results == {
+            builtin.BUILTIN_TAP: "refreshed from the installed package"}
+        assert [s.answered for s in stopped] == [True]
+        assert paths.tap_refresh_marker().exists()
+
+    def test_a_pin_put_back_is_work(self, sandbox, pulls, monkeypatch):
+        monkeypatch.setattr(registry, "off_pin", lambda tap: "b" * 40)
+        monkeypatch.setattr(gitutil, "checkout_commit",
+                            lambda *a, **k: None)
+        self._dead(sandbox, monkeypatch,
+                   [("p/0", "https://github.com/p/0.git", "a" * 40)])
+        pulls.outcome["o/r00"] = _unreachable(GH % 0)
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert results == {"p/0": "bbbbbbb → aaaaaaa (back on its pin)"}
+        assert [s.answered for s in stopped] == [True]
+        assert paths.tap_refresh_marker().exists()
+
+    def test_a_pin_held_still_is_not(self, sandbox, pulls, monkeypatch):
+        monkeypatch.setattr(registry, "off_pin", lambda tap: None)
+        self._dead(sandbox, monkeypatch,
+                   [("p/0", "https://github.com/p/0.git", "a" * 40)])
+        pulls.outcome["o/r00"] = _unreachable(GH % 0)
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert results == {"p/0": "pinned at aaaaaaa (skipped)"}
+        assert [s.answered for s in stopped] == [False]
+        assert not paths.tap_refresh_marker().exists()
+
+    def test_a_local_tap_that_failed_is_not(self, sandbox, pulls,
+                                            monkeypatch, local):
+        self._dead(sandbox, monkeypatch, [("local", str(local))])
+        pulls.outcome["local"] = BoostError("git fetch failed: not a repo")
+        pulls.outcome["o/r00"] = _unreachable(GH % 0)
+        stopped: list = []
+        results, _ = registry.update(stopped=stopped)
+        assert results == {}
+        assert [s.answered for s in stopped] == [False]
+        assert not paths.tap_refresh_marker().exists()
+
+    def test_one_dead_remote_beside_local_work_reads_as_today(
+            self, sandbox, pulls, monkeypatch, local):
+        """The only network tap, on a dead self-hosted remote: one tap is
+        no evidence the network is down, and the local tap refreshed."""
+        _jobs(monkeypatch, 1)
+        _taps(sandbox, [("local", str(local)),
+                        ("d/0", "https://git.dead.example/d/0.git")])
+        dead = _unreachable("https://git.dead.example/d/0.git")
+        pulls.outcome["d/0"] = dead
+        stopped: list = []
+        results, failures = registry.update(stopped=stopped)
+        assert stopped == []
+        assert results == {"local": "already up to date"}
+        assert failures == {"d/0": dead.message}
+        assert paths.tap_refresh_marker().exists()

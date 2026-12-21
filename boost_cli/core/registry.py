@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import os
 import re
 import sys
@@ -1813,9 +1814,12 @@ class Stopped(NamedTuple):
     ``hosts`` were given up on; ``cause`` is git's own words for the first
     host's first failure; ``failed`` are the taps whose failures decided it,
     each still in ``failures`` under its own message; ``skipped`` were never
-    checked. ``answered`` is whether any remote answered this run: False is
-    a run that reached nothing, which fails `boost update` and does not count
-    as a refresh.
+    checked. ``answered`` is whether this run refreshed anything: a remote
+    answered, or a tap that asks none -- a local path or ``file://`` remote,
+    boost's own wheel tap -- was refreshed. False is a run whose every
+    network tap sat on a host given up on and that did nothing else (a pin
+    held still is nothing): it fails `boost update` and does not count as a
+    refresh.
     """
     hosts: tuple[str, ...]
     cause: str
@@ -1847,32 +1851,65 @@ class _Reach:
     with any answer -- success, or a refusal like a 404 -- and the host is
     reachable for the rest of the run, which goes exactly as before.
 
+    **An answer counts the moment it is heard.** A network git under a
+    host's switch that exits 0 -- a probe that answered, typically -- makes
+    the host reachable then and there (:meth:`_heard`), not when that tap's
+    whole update returns. A tap whose probe answered and whose fetch then
+    took a minute used to be killed mid-fetch by a wave of its siblings
+    stalling meanwhile, and the run said no remote answered. A switch is
+    only ever thrown for a host nothing has answered; the give-up and an
+    answer take one lock, so whichever lands first decides.
+
     Per host, not per run: a refused connection fails in 0 ms where a
     healthy probe takes 0.4 s, so a dead self-hosted remote could fill the
     first completions on its own while github.com was still answering.
 
     A host given up on is reported (:meth:`stopped`) when some of its taps
-    were never tried, or when no remote answered at all. One that failed all
-    its taps and skipped none, while other remotes answered -- a single tap
-    on a dead domain, say -- reads exactly as it did before: each tap's own
-    failure, today's exit code, today's refresh stamp.
+    were never tried, or when the run refreshed nothing at all. One that
+    failed all its taps and skipped none, while the run refreshed something
+    -- a single tap on a dead domain beside live remotes or local taps, say
+    -- reads exactly as it did before: each tap's own failure, today's exit
+    code, today's refresh stamp.
     """
 
     def __init__(self, taps: list[Tap], jobs: int, force: bool):
         self._host = {t.name: _remote_host(t, force) for t in taps}
         sizes = Counter(h for h in self._host.values() if h)
+        self._lock = threading.Lock()
         #: Finished taps each undecided host still needs; 0 once decided.
         self._left = {h: min(jobs, n) for h, n in sizes.items()}
         self._wave: dict[str, list[tuple[str, str]]] = {h: [] for h in sizes}
-        self._switch = {h: gitutil.KillSwitch() for h in ("", *sizes)}
-        self._lock = threading.Lock()
+        # The taps that ask no remote share one switch nobody listens to:
+        # Ctrl-C throws it, and a local fetch succeeding is no remote's answer.
+        self._switch = {h: gitutil.KillSwitch(
+            on_answer=functools.partial(self._heard, h)) for h in sizes}
+        self._switch[""] = gitutil.KillSwitch()
         self.down: list[str] = []
         self.failed: set[str] = set()
         self.skipped: set[str] = set()
         #: Each down host's first failure, in git's words.
         self.cause: dict[str, str] = {}
-        #: Whether any remote answered: a tap with a host and no ``cause``.
+        #: Whether any remote answered: a network git that succeeded, or a
+        #: tap with a host that finished for any reason but the network.
         self.answered = False
+        #: Whether a tap that asks no remote did work: a local path or
+        #: ``file://`` remote pulled or cloned, the wheel tap re-copied, a
+        #: pin put back. Not a pin held still, which did nothing at all.
+        self.worked = False
+
+    def _heard(self, host: str) -> None:
+        """A network git for ``host`` succeeded: the host answered.
+
+        Under the lock the give-up holds while it throws the host's switch.
+        An answer first and the host is never given up, whatever its other
+        taps do after. A give-up first and the answer changes nothing: the
+        host's other taps are already killed and this tap's next git is
+        refused, so it is "not checked" like them."""
+        with self._lock:
+            if host in self.down:
+                return
+            self.answered = True
+            self._left[host] = 0
 
     def switch(self, name: str) -> gitutil.KillSwitch:
         """The switch tap ``name``'s git calls run under."""
@@ -1884,12 +1921,17 @@ class _Reach:
             self.skipped.add(name)
         return "%s: %s looked unreachable" % (NOT_CHECKED, self._host[name])
 
-    def saw(self, name: str, cause: str) -> None:
+    def saw(self, name: str, cause: str, *, worked: bool = False) -> None:
         """Record a finished tap: ``cause`` is why its remote could not be
-        reached, "" for any other outcome."""
+        reached, "" for any other outcome; ``worked`` is whether it
+        succeeded having done something, which for a tap that asks no
+        remote is all it can say."""
         host = self._host[name]
         with self._lock:
-            if host and not cause:
+            if not host:
+                self.worked = self.worked or worked
+                return
+            if not cause:
                 self.answered = True
             if host in self.down:
                 if cause:
@@ -1922,7 +1964,8 @@ class _Reach:
         """What was given up on and is worth one line, in ``order``; None if
         nothing was."""
         unseen = {self._host[n] for n in self.skipped}
-        hosts = [h for h in self.down if h in unseen or not self.answered]
+        refreshed = self.answered or self.worked
+        hosts = [h for h in self.down if h in unseen or not refreshed]
         if not hosts:
             return None
         return Stopped(
@@ -1931,7 +1974,7 @@ class _Reach:
                   if n in self.failed and self._host[n] in hosts),
             # A skipped tap's host is in ``unseen``, so always in ``hosts``.
             tuple(n for n in order if n in self.skipped),
-            self.answered)
+            refreshed)
 
 
 def update(name: str | None = None, force: bool = False,
@@ -1969,7 +2012,10 @@ def update(name: str | None = None, force: bool = False,
     hours at 300 s — and then printed a failure apiece. Its remaining taps
     land in ``failures`` as :data:`NOT_CHECKED`, and a :class:`Stopped`
     saying what was given up on is appended to ``stopped`` when one is
-    passed; a run that reached no remote does not count as a refresh.
+    passed; a run that refreshed nothing -- no remote answered, and no tap
+    that asks none did any work -- does not count as a refresh. A host that
+    answered once, even only a probe whose fetch is still running, is never
+    given up on.
 
     **Ctrl-C returns at once.** It lands in the main thread, which kills
     every network git still running in the pool and cancels the queue
@@ -1983,15 +2029,17 @@ def update(name: str | None = None, force: bool = False,
     results: dict = {}
     failures: dict = {}
 
-    def work(tap: Tap) -> tuple[str, bool]:
-        """Do the git work for one tap. Returns ``(summary, clear_pin)`` —
-        ``clear_pin`` is true when ``force`` moved a previously pinned tap and
-        its pin must be dropped. That drop is *reported* here but not *done*
-        here: dropping a pin is a `config.json` read-modify-write, and doing
-        it from a pool worker — once per tap — would race the same way
-        concurrent `registry.add` calls do (see `add_many`'s own single-write
-        comment). The caller collects every tap that needs one and clears
-        them all in one write after the pool finishes.
+    def work(tap: Tap) -> tuple[str, bool, bool]:
+        """Do the git work for one tap. Returns ``(summary, clear_pin,
+        held)`` — ``clear_pin`` is true when ``force`` moved a previously
+        pinned tap and its pin must be dropped. That drop is *reported* here
+        but not *done* here: dropping a pin is a `config.json`
+        read-modify-write, and doing it from a pool worker — once per tap —
+        would race the same way concurrent `registry.add` calls do (see
+        `add_many`'s own single-write comment). The caller collects every tap
+        that needs one and clears them all in one write after the pool
+        finishes. ``held`` is true for a pinned tap left exactly where it
+        was: nothing ran, so it is no sign the run refreshed anything.
         """
         if tap.url.startswith(WHEEL_SCHEME):
             # boost's own tap arrives with the wheel, so there is no remote
@@ -2005,7 +2053,7 @@ def update(name: str | None = None, force: bool = False,
             # module scope: `builtin` imports this module.
             from . import builtin
             builtin.ensure_tap()
-            return "refreshed from the installed package", False
+            return "refreshed from the installed package", False, False
         elif not tap.is_cloned or tap.is_broken_clone:
             # A clone dir with no `.git` takes this branch too: `pull` can
             # only fail there ("not a git repository"), forever, and the
@@ -2026,8 +2074,8 @@ def update(name: str | None = None, force: bool = False,
             pin = tap.pin if not force else None
             _reclone(tap, pin)
             if pin:
-                return "cloned at %s" % pin[:7], False
-            return "cloned", bool(tap.pin)
+                return "cloned at %s" % pin[:7], False, False
+            return "cloned", bool(tap.pin), False
         elif tap.pin and not force:
             # A pinned tap is held at one commit on purpose: prebuilt
             # vectors are keyed to it, and moving the clone would make
@@ -2049,10 +2097,10 @@ def update(name: str | None = None, force: bool = False,
                 except gitutil.CommitNotUpstream as err:
                     raise pin_missing(tap, tap.pin, err.url) from err
                 return ("%s → %s (back on its pin)"
-                        % (head[:7], tap.pin[:7]), False)
-            return "pinned at %s (skipped)" % tap.pin[:7], False
+                        % (head[:7], tap.pin[:7]), False, False)
+            return "pinned at %s (skipped)" % tap.pin[:7], False, True
         return (gitutil.pull(tap.path, verify=_signing_guard(tap)),
-                bool(tap.pin))
+                bool(tap.pin), False)
 
     to_clear: list[str] = []
 
@@ -2072,7 +2120,7 @@ def update(name: str | None = None, force: bool = False,
         # A single named target: nothing to parallelize, and its failure is
         # the direct answer to the question asked, not a collected one.
         tap = targets[0]
-        summary, clear_pin = work(tap)
+        summary, clear_pin, _ = work(tap)
         results[tap.name] = finalize(tap.name, summary, clear_pin)
     else:
         jobs = tap_jobs(None)
@@ -2084,7 +2132,7 @@ def update(name: str | None = None, force: bool = False,
                 return tap.name, None, False, reach.skip(tap.name)
             try:
                 with switch.bound():
-                    summary, clear_pin = work(tap)
+                    summary, clear_pin, held = work(tap)
             except gitutil.Cancelled:
                 return tap.name, None, False, reach.skip(tap.name)
             except BoostError as err:
@@ -2094,7 +2142,7 @@ def update(name: str | None = None, force: bool = False,
                 # or path. See gitutil._git_error for why that line is now
                 # the one we show.
                 return tap.name, None, False, err.message
-            reach.saw(tap.name, "")
+            reach.saw(tap.name, "", worked=not held)
             return tap.name, summary, clear_pin, None
 
         # pool.map yields in call order regardless of completion order (same
@@ -2133,6 +2181,7 @@ def update(name: str | None = None, force: bool = False,
     if results and (stop is None or stop.answered):
         # Stamped on any successful sweep, including one where every tap was
         # already current: "refreshed" is about having asked, not about having
-        # found something. A sweep that reached no remote did not ask.
+        # found something. A sweep that reached no remote and refreshed
+        # nothing else did not ask.
         mark_refreshed()
     return results, failures

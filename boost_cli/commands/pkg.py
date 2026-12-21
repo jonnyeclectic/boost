@@ -2990,8 +2990,10 @@ def cmd_update(argv: list[str]) -> int:
         # nothing was refreshed at all. This early return predates that rule
         # and kept answering 0 with every tap dead — and a cron'd
         # `boost update --taps-only` exists precisely to notice that morning.
-        # A run that reached no remote is non-zero too: a pinned tap's
-        # "skipped" sits in `results`, so it would otherwise be 0.
+        # A run that reached no remote and refreshed nothing else is non-zero
+        # too: a pinned tap's "skipped" sits in `results`, so it would
+        # otherwise be 0. A local tap that pulled, or boost's own re-copied,
+        # is a refresh, and keeps the 0 it always had.
         return 1 if refused or nothing_answered or (
             failures and not results) else 0
 
@@ -3066,7 +3068,8 @@ def cmd_update(argv: list[str]) -> int:
     # A tap refused by provenance policy is the exception: that is a security
     # answer, not a flaky upstream, and a cron'd update must not read it as 0.
     # So is a `--prune` removal that failed: the item it said goes is still
-    # installed. And a run that reached no remote, as with --taps-only.
+    # installed. And a run that reached no remote and refreshed nothing
+    # else, as with --taps-only.
     return 1 if (refused or nothing_answered or (failures and not results)
                  or prune_failed) else 0
 

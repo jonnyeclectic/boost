@@ -407,6 +407,61 @@ class TestKillSwitch:
         assert switch.thrown is True
 
 
+def _exits(tmp_path, rc):
+    """An executable that exits ``rc`` at once."""
+    exe = tmp_path / "git"
+    exe.write_text("#!/bin/sh\nexit %d\n" % rc, encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a POSIX shell script stands in for git")
+class TestHeard:
+    """A network git that exits 0 under a switch is its remote answering,
+    and the switch says so the moment it ends -- not when the tap's whole
+    update does, which a slow fetch after a quick probe can put a minute
+    later, long enough for the host to be given up on in between."""
+
+    @pytest.mark.parametrize("sub", NETWORK)
+    def test_a_network_git_that_succeeds_is_heard(self, tmp_path, sub):
+        heard = []
+        switch = gitutil.KillSwitch(
+            on_answer=lambda: heard.append(switch._lock.locked()))
+        with switch.bound():
+            proc = gitutil._exec([str(_exits(tmp_path, 0)), sub], cwd=None,
+                                 timeout=30, env=dict(os.environ))
+        assert proc.returncode == 0
+        # Once, and with the switch's own lock free: the listener takes its
+        # own lock, and the give-up holds that one while it throws this.
+        assert heard == [False]
+
+    @pytest.mark.parametrize("rc", [1, 128])
+    def test_a_failure_is_not(self, tmp_path, rc):
+        """A killed git fails with nothing on stderr too: only a success
+        is sure to have come from the remote."""
+        heard = []
+        switch = gitutil.KillSwitch(on_answer=lambda: heard.append(1))
+        with switch.bound():
+            gitutil._exec([str(_exits(tmp_path, rc)), "ls-remote"], cwd=None,
+                          timeout=30, env=dict(os.environ))
+        assert heard == []
+
+    def test_a_local_git_is_not(self, tmp_path):
+        heard = []
+        switch = gitutil.KillSwitch(on_answer=lambda: heard.append(1))
+        with switch.bound():
+            gitutil._exec([str(_exits(tmp_path, 0)), "reset"], cwd=None,
+                          timeout=30, env=dict(os.environ))
+        assert heard == []
+
+    def test_a_switch_with_no_listener_is_fine(self, tmp_path):
+        with gitutil.KillSwitch().bound():
+            proc = gitutil._exec([str(_exits(tmp_path, 0)), "fetch"],
+                                 cwd=None, timeout=30, env=dict(os.environ))
+        assert proc.returncode == 0
+
+
 class _Clock:
     """A `time` stand-in whose clock moves only when the fake git waits."""
 

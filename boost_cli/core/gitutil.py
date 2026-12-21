@@ -235,12 +235,30 @@ class KillSwitch:
     later call refused, each raising :class:`Cancelled`. A local subcommand
     already running is left to finish: it takes milliseconds, and a killed
     `reset` would leave ``index.lock`` behind.
+
+    A network subcommand under it that exits 0 has heard from its remote,
+    and :meth:`heard` calls ``on_answer`` the moment it does -- not when the
+    caller's whole job returns, which a slow fetch after a quick probe puts
+    long after the remote answered. Whoever decides to throw a switch for a
+    remote that looks down listens here, so a remote that answered is never
+    one it gives up on. :meth:`throw` itself stays unconditional: Ctrl-C
+    stops a remote that answered too.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, on_answer: Callable[[], None] | None = None) -> None:
         self._lock = threading.Lock()
         self._live: dict[subprocess.Popen, str] = {}
+        self._on_answer = on_answer
         self.thrown = False
+
+    def heard(self) -> None:
+        """A network git under this switch exited 0: tell the listener.
+
+        Called with no lock of this switch held, because the listener takes
+        its own lock, and the thread that throws a switch on a host it gave
+        up on holds that lock while it takes this one."""
+        if self._on_answer is not None:
+            self._on_answer()
 
     @contextlib.contextmanager
     def bound(self):
@@ -320,7 +338,10 @@ def _exec(argv: list[str], *, cwd: str | None, timeout: float,
 
     Under a thrown :class:`KillSwitch` it raises :class:`Cancelled` without
     starting anything, and a network subcommand the switch killed raises it
-    too, rather than returning a failure the caller would act on.
+    too, rather than returning a failure the caller would act on. A network
+    subcommand that exits 0 under a switch tells it so (:meth:`KillSwitch.
+    heard`) before returning. Only a success: a killed git fails with
+    nothing on stderr as well, so no failure is sure to be the remote's.
     """
     switch = _bound_switch()
     sub = _subcommand(argv[1:])
@@ -352,9 +373,11 @@ def _exec(argv: list[str], *, cwd: str | None, timeout: float,
         finally:
             if switch is not None:
                 switch._release(proc)
-    if (switch is not None and switch.thrown and proc.returncode != 0
-            and sub in NETWORK_SUBCOMMANDS):
-        raise _cancelled(sub)
+    if switch is not None and sub in NETWORK_SUBCOMMANDS:
+        if proc.returncode == 0:
+            switch.heard()
+        elif switch.thrown:
+            raise _cancelled(sub)
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
