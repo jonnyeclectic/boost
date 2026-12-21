@@ -577,13 +577,18 @@ class TestPinnedBehindTheInstall:
         old = _rev(tap, "HEAD~1")
         _retarget(old)
         r = boost("update")
-        # Taken from the base tree (e441fe74) on the same steps.
+        # Plain `update` as it is without the holds (the base tree plus the
+        # removed-upstream hint): the holds must not change it.
         assert (r.out, r.err, r.rc) == (
             "  ✓ tap: pinned at %s (skipped)\n"
             "  1 tap pinned and left alone — `boost update --force` moves it "
             "too, dropping its pin\n"
-            "  ! rule house-style is no longer in tap tap — leaving as-is\n"
-            "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
+            "  ! rule house-style is no longer in tap tap — leaving as-is;\n"
+            "    `boost update --prune` removes it if unmodified, or\n"
+            "    `boost uninstall house-style`\n"
+            "  ! workflow ship-it is no longer in tap tap — leaving as-is;\n"
+            "    `boost update --prune` removes it if unmodified, or\n"
+            "    `boost uninstall ship-it`\n"
             "  ✓ nothing to refresh — all taps pinned\n" % old[:7], "", 0)
 
 
@@ -711,9 +716,15 @@ class TestRenamedUpstream:
         r = boost("update")
         assert (_shas(r.out), r.err, r.rc) == (
             "  ✓ tap: OLD → NEW\n"
-            "  ! brainstorming is no longer in tap tap — leaving as-is\n"
-            "  ! rule style is no longer in tap tap — leaving as-is\n"
-            "  ! workflow ship-it is no longer in tap tap — leaving as-is\n"
+            "  ! brainstorming is no longer in tap tap — leaving as-is;\n"
+            "    `boost update --prune` removes it if unmodified, or\n"
+            "    `boost uninstall brainstorming`\n"
+            "  ! rule style is no longer in tap tap — leaving as-is; "
+            "`boost update --prune`\n"
+            "    removes it if unmodified, or `boost uninstall style`\n"
+            "  ! workflow ship-it is no longer in tap tap — leaving as-is;\n"
+            "    `boost update --prune` removes it if unmodified, or\n"
+            "    `boost uninstall ship-it`\n"
             "  ✓ everything up to date\n", "", 0)
 
     def test_update_without_prune_is_unchanged_for_a_kind_change(
@@ -727,5 +738,7 @@ class TestRenamedUpstream:
         r = boost("update")
         assert (_shas(r.out), r.err, r.rc) == (
             "  ✓ tap: OLD → NEW\n"
-            "  ! rule style is no longer in tap tap — leaving as-is\n"
+            "  ! rule style is no longer in tap tap — leaving as-is; "
+            "`boost update --prune`\n"
+            "    removes it if unmodified, or `boost uninstall style`\n"
             "  ✓ everything up to date\n", "", 0)
