@@ -180,6 +180,9 @@ class TestRefused:
         assert _said(r).count("!") == 1
         assert "untap" not in r.out + r.err
         assert "fixture-tap: pinned at" in r.out
+        # --taps-only has no closing line, and gains none.
+        assert "no tap was refreshed" not in r.out
+        assert "everything up to date" not in r.out
         assert _git_locks() == []
 
     def test_the_full_update_exits_non_zero_too(self, boost, thirty,
