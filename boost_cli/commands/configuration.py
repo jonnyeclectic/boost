@@ -1943,15 +1943,23 @@ def _tool_list(args: dict):
     lines = []
     # `[modified]` hashes each installed skill copy, as `boost list` does --
     # the one cost here beyond the lock reads, 0.2-0.4 ms per fixture skill.
+    # `[missing]` is one stat per skill row, and a row it marks skips the
+    # hash: there is no copy to hash, as `boost list` skips it for `gone`.
     for kind, section in everything.items():
         for n, e in sorted(section.items()):
             where = scopes.project_label(e) if kind != "skill" else None
+            # A key that is no path component (a hand-edited `a:b`) cannot
+            # be joined onto the store, and must not fail the whole list.
+            gone = (kind == "skill" and util.is_safe_component(n)
+                    and store.missing_from_store(n, e))
             lines.append("%s v%s (%s)%s%s%s"
                          % (n, e.get("version", "?"), e.get("tap", "?"),
                             "" if kind == "skill" else " [%s]" % kind,
                             " [project %s]" % where if where else "",
-                            mcp.state_marks(e, kind == "skill" and integrity
-                                            .locally_edited(kind, n, e))))
+                            mcp.state_marks(
+                                e, kind == "skill" and not gone
+                                and integrity.locally_edited(kind, n, e),
+                                missing=gone)))
     if project:
         lines.append("project skills (%s):" % _tilde(pbase))
         lines.extend("%s v%s (%s) [project]%s"
@@ -2060,6 +2068,17 @@ def _tool_info(args: dict):
                                             catalog.split_name(name)[1])
         lines.extend(("installed: yes (%s)" % entry.get("installed_at", "?"),
                       "agents: %s" % agents_s))
+        if kind == "skill" and pbase is None:
+            # `boost info`'s store row, right under the agents it qualifies:
+            # without it a skill whose copy is gone read as installed and
+            # reaching every agent named above. A repo has no store.
+            bare = catalog.split_name(name)[1]
+            held = (store.held_reason(bare, entry) if store.is_held(entry)
+                    else None)
+            sline = mcp.store_line(held, util.is_safe_component(bare)
+                                   and store.missing_from_store(bare, entry))
+            if sline:
+                lines.append(sline)
         where = (_tilde(pbase) if pbase is not None
                  else scopes.project_label(entry))
         if where:
@@ -2074,6 +2093,11 @@ def _tool_info(args: dict):
             lines.append("pinned: yes")
         if entry.get("quarantined"):
             lines.append("quarantined: yes")
+        if entry.get("sidelined_by"):
+            # `boost info`'s "sidelined by" row: no agent loads it, on
+            # purpose. Without it a sidelined skill read like any other.
+            lines.append("sidelined: yes (by `boost %s`)"
+                         % entry["sidelined_by"])
     else:
         lines.append("installed: no")
     return "\n".join(lines), False
@@ -3085,8 +3109,9 @@ REGISTRY.register(
     "The skills, rules and workflows already installed on this machine — "
     "capability you own and may not know you own. "
     "Returns one line each: name, version, tap, a [rule] or [workflow] marker "
-    "where it is not a skill, [pinned] where the version is held, and "
-    "[quarantined] or [sidelined] where no agent loads it, then a "
+    "where it is not a skill, [pinned] where the version is held, "
+    "[quarantined] or [sidelined] where no agent loads it, and [missing] "
+    "where its store copy is gone (`boost heal` restores it), then a "
     "closing count per kind. That count is the other half of the answer: it is "
     "what this machine holds, not what exists, and a kind sitting at zero is a "
     "kind nothing here could have loaded. boost_search is what reads the "
@@ -3119,7 +3144,9 @@ REGISTRY.register(
     # that returns the body.
     "Where one skill, rule or workflow came from, by name, and whether it is "
     "already here — its kind, tap, version, install state, and which agents "
-    "it reached. It is the STATUS of an item, not its contents: the description "
+    "it reached, with a store line when its copy is missing or held aside "
+    "and a sidelined line when it was unlinked on purpose. "
+    "It is the STATUS of an item, not its contents: the description "
     "it echoes is the same one-liner boost_search returned, so to read what "
     "the item actually says, call boost_read. Reach for boost_info when a "
     "name arrives from somewhere else — a teammate, a README, a repo you are "

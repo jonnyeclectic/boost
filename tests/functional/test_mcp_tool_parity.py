@@ -154,3 +154,145 @@ class TestQuarantineIsVisible:
                 ) in text
         text, _ = _tool("boost_read", name="commit-messages")
         assert "quarantined" not in text.split("\n\n")[0]
+
+
+def _rpc(tool, **args):
+    """One tools/call through the server's own request handler."""
+    resp = mcp.handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": tool, "arguments": args}},
+        version="0", registry=configuration.REGISTRY)
+    assert resp is not None
+    result = resp["result"]
+    return result["content"][0]["text"], result.get("isError", False)
+
+
+class TestStoreStateIsVisible:
+    """A skill whose store copy is gone read as a healthy install over MCP.
+
+    `boost list` flags it `missing` and warns no agent can load it; `boost
+    info` prints `store missing (`boost heal` restores it)`, or `held aside`
+    with the way back for a quarantined or sidelined copy. boost_list showed
+    the row bare, and boost_info said "installed: yes" over an agents line
+    naming agents whose links lead nowhere.
+    """
+
+    def test_list_marks_a_row_whose_store_copy_is_gone(self, boost, tapped,
+                                                       monkeypatch):
+        import shutil
+
+        boost("install", "commit-messages", "brainstorming")
+        shutil.rmtree(paths.store_dir() / "brainstorming")
+        hashed = []
+        real = configuration.integrity.locally_edited
+
+        def spy(kind, name, entry, base=None):
+            hashed.append(name)
+            return real(kind, name, entry, base=base)
+
+        monkeypatch.setattr(configuration.integrity, "locally_edited", spy)
+        text, is_err = _rpc("boost_list")
+        assert is_err is False
+        assert text.splitlines()[:2] == [
+            "brainstorming v1.4.0 (fixture-tap) [missing]",
+            "commit-messages v1.0.2 (fixture-tap)"]
+        # The stat answers the row: hashing a copy that is not there is the
+        # cost this tool's "instant" cannot afford, and has nothing to say.
+        assert hashed == ["commit-messages"]
+        # Not monkeypatch.undo(): that would also undo the sandbox's HOME.
+        monkeypatch.setattr(configuration.integrity, "locally_edited", real)
+        row = next(line for line in boost("list").out.splitlines()
+                   if line.startswith("brainstorming "))
+        assert row.rstrip().endswith("missing")
+
+    def test_an_unsafe_lock_key_does_not_fail_the_whole_list(self, boost,
+                                                              tapped):
+        """A hand-edited lock row named ``a:b`` cannot be joined onto the
+        store, so the missing check skips it rather than raising: before
+        the check, boost_list listed every row, and one bad key must not
+        cost the agent the rest of them."""
+        import json
+
+        boost("install", "commit-messages", "brainstorming")
+        lock = paths.store_dir() / ".skill-lock.json"
+        data = json.loads(lock.read_text(encoding="utf-8"))
+        data["skills"]["a:b"] = dict(data["skills"]["brainstorming"])
+        lock.write_text(json.dumps(data), encoding="utf-8")
+        text, is_err = _rpc("boost_list")
+        assert is_err is False
+        rows = text.splitlines()
+        assert "a:b v1.4.0 (fixture-tap)" in rows
+        assert "brainstorming v1.4.0 (fixture-tap)" in rows
+        assert "commit-messages v1.0.2 (fixture-tap)" in rows
+
+    def test_a_held_copy_is_not_missing(self, boost, tapped):
+        boost("install", "commit-messages", "brainstorming")
+        boost("quarantine", "brainstorming")
+        assert not (paths.store_dir() / "brainstorming").exists()
+        text, _ = _rpc("boost_list")
+        assert text.splitlines()[0] == (
+            "brainstorming v1.4.0 (fixture-tap) [quarantined]")
+
+    def test_info_says_the_store_copy_is_gone(self, boost, tapped):
+        import shutil
+
+        from boost_cli.core import integrity, lockfile
+        boost("install", "brainstorming")
+        shutil.rmtree(paths.store_dir() / "brainstorming")
+        entry = lockfile.get_skill("brainstorming")
+        assert entry is not None
+        text, is_err = _rpc("boost_info", name="brainstorming")
+        assert is_err is False
+        assert text == "\n".join((
+            "name: brainstorming",
+            "version: 1.4.0",
+            "tap: fixture-tap",
+            "upstream description: Structured ideation & divergent-thinking "
+            "facilitation",
+            "latest: 1.4.0",
+            "installed: yes (%s)" % entry["installed_at"],
+            "agents: %s" % integrity.reach_line("skill", entry,
+                                                "brainstorming"),
+            "store: missing — `boost heal` restores it"))
+        cli = boost("info", "brainstorming").out
+        assert "`boost heal` restores it" in cli
+
+    def test_info_names_a_sideline_and_what_returns_it(self, boost, tapped):
+        boost("install", "commit-messages", "brainstorming")
+        boost("focus", "commit-messages")
+        text, is_err = _rpc("boost_info", name="brainstorming")
+        assert is_err is False
+        lines = text.splitlines()
+        assert lines[lines.index("agents: none") + 1:] == [
+            "store: held aside — `boost focus --clear` puts it back",
+            "sidelined: yes (by `boost focus`)"]
+        cli = boost("info", "brainstorming").out
+        assert "held aside — `boost focus --clear` puts it back" in cli
+
+    def test_info_names_a_quarantine_hold_and_its_release(self, boost,
+                                                          tapped):
+        boost("install", "brainstorming")
+        boost("quarantine", "brainstorming")
+        text, _ = _rpc("boost_info", name="brainstorming")
+        lines = text.splitlines()
+        assert lines[lines.index("agents: none") + 1:] == [
+            "store: held aside — `boost quarantine --release brainstorming` "
+            "puts it back",
+            "quarantined: yes"]
+
+    def test_an_intact_install_has_no_store_line(self, boost, tapped):
+        boost("install", "brainstorming")
+        text, _ = _rpc("boost_info", name="brainstorming")
+        assert not any(line.startswith(("store:", "sidelined:"))
+                       for line in text.splitlines())
+        listed, _ = _rpc("boost_list")
+        assert listed.splitlines()[0] == "brainstorming v1.4.0 (fixture-tap)"
+
+    def test_a_project_install_has_no_store_to_be_missing_from(self, boost,
+                                                                tapped):
+        # A repo has no canonical store: its absence there is not damage.
+        boost("install", "brainstorming", "--local")
+        text, _ = _rpc("boost_info", name="brainstorming")
+        assert "store:" not in text
+        listed, _ = _rpc("boost_list")
+        assert "[missing]" not in listed

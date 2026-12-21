@@ -453,7 +453,8 @@ def str_arg(args: Mapping, key: str) -> str | None:
 READ_LIMIT = 12000
 
 
-def state_marks(entry: dict | None, modified: bool = False) -> str:
+def state_marks(entry: dict | None, modified: bool = False, *,
+                missing: bool = False) -> str:
     """``boost_list``'s trailing markers for one lock row.
 
     ``[pinned]`` holds the version; ``[quarantined]`` and ``[sidelined]``
@@ -462,12 +463,31 @@ def state_marks(entry: dict | None, modified: bool = False) -> str:
     promises exactly that, while CLI `boost list` flagged it. ``[modified]``
     is the caller's answer from :func:`integrity.locally_edited`: an agent
     told an edited copy is the tap's procedure reads the wrong one.
+    ``[missing]`` is :func:`store.missing_from_store`'s, first as in `boost
+    list`'s FLAGS: a skill with no store copy reads as a normal row
+    otherwise, while every agent it names holds a link to nothing.
     """
     e = entry or {}
-    return "".join((" [modified]" if modified else "",
+    return "".join((" [missing]" if missing else "",
+                    " [modified]" if modified else "",
                     " [pinned]" if e.get("pinned") else "",
                     " [quarantined]" if e.get("quarantined")
                     else " [sidelined]" if e.get("sidelined_by") else ""))
+
+
+def store_line(held: tuple[str, str] | None, missing: bool) -> str | None:
+    """``boost_info``'s ``store:`` line for a user-scope skill, or None.
+
+    ``held`` is :func:`store.held_reason` for a copy held aside and None
+    otherwise; ``missing`` is :func:`store.missing_from_store`. Worded as
+    `boost info`'s store row. Held wins: `boost heal` leaves a held copy
+    alone, so pointing it there loops — that is why `held_reason` exists.
+    """
+    if held is not None:
+        return "store: held aside — %s" % held[1]
+    if missing:
+        return "store: missing — `boost heal` restores it"
+    return None
 
 
 def held_line(name: str, entry: dict | None) -> str | None:

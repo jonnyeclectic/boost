@@ -1303,6 +1303,7 @@
       "search_cost": 22054,
       "serve_stdio": 43797,
       "state_marks": 15436,
+      "store_line": 4700,
       "str_arg": 10261,
       "tap_line": 5383,
       "unreranked_note": 16213
@@ -3859,6 +3860,7 @@
       "search_cost": 25,
       "serve_stdio": 79,
       "state_marks": 33,
+      "store_line": 10,
       "str_arg": 16,
       "tap_line": 10,
       "unreranked_note": 33

@@ -1300,6 +1300,25 @@ class TestListDescriptionCarriesItsOwnTrigger:
         assert len(desc["boost_list"]) < len(desc["boost_search"]) / 2
 
 
+class TestStoreStateIsDeclared:
+    """A marker or line a reply can carry is named where the agent reads it.
+
+    boost_list marks a skill whose store copy is gone `[missing]`, and
+    boost_info adds a `store:` line for it and for a copy held aside, and a
+    `sidelined:` line. An agent never told a marker exists reads it as noise.
+    """
+
+    def test_boost_list_names_the_missing_marker(self):
+        low = _descriptions()["boost_list"].lower()
+        assert "[missing] where its store copy is gone" in low
+        assert "boost heal" in low
+
+    def test_boost_info_names_the_store_line(self):
+        low = _descriptions()["boost_info"].lower()
+        assert "a store line when its copy is missing or held aside" in low
+        assert "a sidelined line when it was unlinked on purpose" in low
+
+
 class TestCoverageLine:
     """`boost_list`'s footer: the exact half of the answer, and no more.
 

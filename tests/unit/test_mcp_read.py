@@ -21,6 +21,8 @@ own name perfectly.
 """
 from __future__ import annotations
 
+import pytest
+
 from boost_cli.core import mcp
 
 
@@ -410,6 +412,34 @@ class TestHeldItemsAreMarked:
         assert mcp.state_marks(None, modified=True) == " [modified]"
         assert mcp.state_marks({"pinned": True}, True) == (
             " [modified] [pinned]")
+
+    def test_a_row_missing_from_the_store_is_marked_first(self):
+        # `boost list`'s FLAGS order: missing, modified, pinned, then the
+        # held states. Keyword-only, like the CLI's `gone` set it mirrors.
+        assert mcp.state_marks({}, missing=True) == " [missing]"
+        assert mcp.state_marks(None, missing=False) == ""
+        assert mcp.state_marks({"pinned": True}, missing=True) == (
+            " [missing] [pinned]")
+        assert mcp.state_marks({"pinned": True}, True, missing=True) == (
+            " [missing] [modified] [pinned]")
+        assert mcp.state_marks({"sidelined_by": "focus"}, missing=True) == (
+            " [missing] [sidelined]")
+        with pytest.raises(TypeError):
+            mcp.state_marks({}, False, True)  # type: ignore[misc]
+
+    def test_store_line(self):
+        # `boost info`'s store row, in boost_info's `key: value` shape.
+        assert mcp.store_line(None, False) is None
+        assert mcp.store_line(None, True) == (
+            "store: missing — `boost heal` restores it")
+        held = ("sidelined by `boost focus`",
+                "`boost focus --clear` puts it back")
+        assert mcp.store_line(held, False) == (
+            "store: held aside — `boost focus --clear` puts it back")
+        # Held wins: a held copy is away on purpose, and `boost heal` leaves
+        # it alone, so naming heal for it would loop.
+        assert mcp.store_line(held, True) == (
+            "store: held aside — `boost focus --clear` puts it back")
 
     def test_held_line(self):
         assert mcp.held_line("x", None) is None
