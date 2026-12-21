@@ -1930,7 +1930,10 @@ def _tool_list(args: dict):
     for kind, section in everything.items():
         for n, e in sorted(section.items()):
             where = scopes.project_label(e) if kind != "skill" else None
-            gone = kind == "skill" and store.missing_from_store(n, e)
+            # A key that is no path component (a hand-edited `a:b`) cannot
+            # be joined onto the store, and must not fail the whole list.
+            gone = (kind == "skill" and util.is_safe_component(n)
+                    and store.missing_from_store(n, e))
             lines.append("%s v%s (%s)%s%s%s"
                          % (n, e.get("version", "?"), e.get("tap", "?"),
                             "" if kind == "skill" else " [%s]" % kind,
@@ -2054,7 +2057,8 @@ def _tool_info(args: dict):
             bare = catalog.split_name(name)[1]
             held = (store.held_reason(bare, entry) if store.is_held(entry)
                     else None)
-            sline = mcp.store_line(held, store.missing_from_store(bare, entry))
+            sline = mcp.store_line(held, util.is_safe_component(bare)
+                                   and store.missing_from_store(bare, entry))
             if sline:
                 lines.append(sline)
         where = (_tilde(pbase) if pbase is not None

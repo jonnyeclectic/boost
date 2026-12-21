@@ -205,6 +205,26 @@ class TestStoreStateIsVisible:
                    if line.startswith("brainstorming "))
         assert row.rstrip().endswith("missing")
 
+    def test_an_unsafe_lock_key_does_not_fail_the_whole_list(self, boost,
+                                                              tapped):
+        """A hand-edited lock row named ``a:b`` cannot be joined onto the
+        store, so the missing check skips it rather than raising: before
+        the check, boost_list listed every row, and one bad key must not
+        cost the agent the rest of them."""
+        import json
+
+        boost("install", "commit-messages", "brainstorming")
+        lock = paths.store_dir() / ".skill-lock.json"
+        data = json.loads(lock.read_text(encoding="utf-8"))
+        data["skills"]["a:b"] = dict(data["skills"]["brainstorming"])
+        lock.write_text(json.dumps(data), encoding="utf-8")
+        text, is_err = _rpc("boost_list")
+        assert is_err is False
+        rows = text.splitlines()
+        assert "a:b v1.4.0 (fixture-tap)" in rows
+        assert "brainstorming v1.4.0 (fixture-tap)" in rows
+        assert "commit-messages v1.0.2 (fixture-tap)" in rows
+
     def test_a_held_copy_is_not_missing(self, boost, tapped):
         boost("install", "commit-messages", "brainstorming")
         boost("quarantine", "brainstorming")
