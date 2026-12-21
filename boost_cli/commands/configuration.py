@@ -3253,8 +3253,8 @@ REGISTRY.register(
     "skill and blocks installing or uninstalling one until it is repaired; "
     "a project "
     "skill that is missing, edited, never written for an enabled agent, or "
-    "reached through a symlink inside the repo; a skill Gemini CLI or Codex "
-    "discovers twice; and an agent dir boost cannot write. A clean reply says "
+    "reached through a symlink inside the repo; a skill an agent such as "
+    "Gemini CLI discovers twice; and an agent dir boost cannot write. A clean reply says "
     "what it checked; `boost doctor` runs the full check. Worth a call when a "
     "skill does not seem to be loading, or before "
     "you rely on one for something that matters.",

@@ -397,7 +397,7 @@ CHECKUP_LINES = (
     ("is reached through a symlink inside the repo",
      "reached through a symlink inside the repo"),
     ("skill %s is discoverable twice by %s",
-     "a skill Gemini CLI or Codex discovers twice"),
+     "a skill an agent such as Gemini CLI discovers twice"),
     ("%s — %s, then `boost sync` %s what it missed",
      "an agent dir boost cannot write"),
     ("agent dir %s — %s, then `boost sync` writes what it missed",
