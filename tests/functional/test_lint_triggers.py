@@ -287,6 +287,58 @@ class TestTriggers:
                                "--json").out)
         assert (doc["failed"], doc["skills"][0]["triggers"]) == (0, [])
 
+    @pytest.mark.parametrize("desc", [
+        "Computes α, β, γ, δ, ε, ζ, η, θ risk statistics for equity "
+        "portfolios.",
+        "Parses ﬁle ﬂags from conﬁg ﬁles, oﬄine proﬁles, workﬂow "
+        "deﬁnitions and ﬁnal outputs.",
+        "".join(chr(ord(c) + 0xfee0) if c.isalpha() else c for c in
+                "Reviews pull requests and flags risky diffs in backend "
+                "service code."),
+        "Translates UI strings into Japanese, e.g. 設定を保存しました and "
+        "ファイルが見つかりません.",
+        "Explains database 触发器 objects and their firing order in "
+        "PostgreSQL schemas for backend developers.",
+        "Documents the Japanese grammar noun 場合 and its usage patterns for "
+        "learners writing business emails."],
+        ids=["greek", "ligature", "fullwidth", "i18n-ja", "en-marker-zh",
+             "en-marker-ja"])
+    def test_strict_fails_english_with_other_letters_in_it(
+            self, boost, sandbox, tmp_path, desc):
+        # English prose that has no when-clause, whatever other letters it
+        # holds: noted, and --strict fails on it.
+        d = tmp_path / "english"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: english\ndescription: %s\nversion: 1.0.0\n---\n%s"
+            % (desc, BODY), encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict", expect=1)
+        assert r.out.splitlines() == [
+            "  english  80/100", "    body is short (<200 chars)",
+            "    trigger: " + PDF_TRIGGERS[0]["note"],
+            "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
+
+    def test_strict_passes_a_cjk_when_clause_among_latin_names(
+            self, boost, sandbox, tmp_path):
+        # zhaoxuya520/reverse-skill dotnet-reverse, verbatim: 22% of its
+        # letters are CJK, and its when-clause is 时使用.
+        d = tmp_path / "dotnet-reverse"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: dotnet-reverse\ndescription: .NET / C# 二进制逆向。"
+            "当目标是 .NET assembly（PE 头含 CLR、.exe/.dll 托管程序）、C# "
+            "编译产物（含 NativeAOT）、红队 Sharp* 工具（Rubeus / SharpHound "
+            "/ SharpHound 等）、.NET 混淆程序（ConfuserEx / SmartAssembly / "
+            "Babel / Eazfuscator）、.NET loader / info-stealer / 套壳 "
+            "malware 时使用。优先用 dnSpyEx + de4dot，需要 AI 直接操作时联动 "
+            "dnSpy MCP。不用于纯 native 二进制（走 reverse-engineering / "
+            "ida-reverse）。\nversion: 1.0.0\n---\n" + BODY,
+            encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict")
+        assert r.out.splitlines() == [
+            "  dotnet-reverse  80/100", "    body is short (<200 chars)",
+            "  ✓ 1 skill passes lint (min 40)"]
+
     def test_strict_also_reports_a_low_score_the_same_way(
             self, boost, sandbox, tmp_path):
         _skills(tmp_path)
