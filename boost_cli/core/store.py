@@ -9134,15 +9134,18 @@ class ProjectDuplicate:
 
     ``path`` is boost's row for ``agent``, as the project lock records it;
     ``other`` the ``.agents/skills`` copy beside it. Both are repo-relative.
-    ``other_agent`` is the agent whose own boost row records ``other`` (an
-    agent whose project dir is ``.agents``), or None when another installer
-    put it there.
+    ``other_agent`` and ``other_row`` name the boost row ``other`` resolves
+    to (an agent whose project dir is ``.agents``, or one whose dir a link
+    makes ``other``), else both are None and another installer put it
+    there. ``other_agent == agent`` when a link makes ``other`` boost's
+    ``path`` itself.
     """
     name: str
     agent: str
     path: str
     other: str
     other_agent: str | None
+    other_row: str | None
 
 
 def project_duplicates(base,
@@ -9168,9 +9171,10 @@ def project_duplicates(base,
     Windsurf is unmeasured. None of them is flagged.
 
     Matched by the ``.agents`` dir named like boost's copy, then by the
-    frontmatter ``name`` both ``SKILL.md`` files declare. Codex gets the same
-    name test, so a different skill that happens to share a dir name is no
-    duplicate for either host. Scanning every ``.agents/skills/*/SKILL.md``
+    frontmatter ``name`` both ``SKILL.md`` files declare, read as the host
+    reads it (:func:`_host_name`): a copy the host skips is not a second
+    copy. Codex gets the same name test, so a different skill that happens
+    to share a dir name is no duplicate for either host. Scanning every ``.agents/skills/*/SKILL.md``
     for the name would also catch a copy under another dir name, but it
     reads every file another installer put there on every doctor run.
     Installers name the dir after the skill, as boost does, so what the
@@ -9179,7 +9183,9 @@ def project_duplicates(base,
     Cost: a repo with no ``.agents/skills`` dir pays one ``stat``. With one,
     each gemini or codex row pays a ``stat`` of the ``.agents`` copy's
     ``SKILL.md``. Only when that file exists does it also pay a containment
-    check, two realpaths for codex and two ``SKILL.md`` reads. No tree is
+    check, two realpaths for codex and two ``SKILL.md`` reads, each read
+    once. A duplicate found then pays a realpath per row of its skill, to
+    find whose copy the ``.agents`` one is (:func:`_owner`). No tree is
     walked.
 
     A row whose own path is ``.agents/skills/<name>`` is never compared with
@@ -9208,23 +9214,98 @@ def project_duplicates(base,
                                 and os.path.realpath(ours / "SKILL.md")
                                 == os.path.realpath(theirs)):
                 continue
-            said = _declared_name(leaf, ours)
-            if not said or said != _declared_name(leaf, root / leaf):
+            said = _host_name(agent, ours)
+            if not said or said != _host_name(agent, root / leaf):
                 continue
-            owner = next((r.get("agent") for r in rows
-                          if r.get("path") == str(other)), None)
-            found.append(ProjectDuplicate(name, agent, rel, str(other), owner))
+            found.append(ProjectDuplicate(name, agent, rel, str(other),
+                                          *_owner(base, rows, m, root / leaf)))
     return sorted(found, key=lambda d: (d.name, d.agent))
 
 
-def _declared_name(name: str, skill_dir: Path) -> str:
-    """The frontmatter ``name`` a host keys ``skill_dir`` on, or "".
+#: Gemini CLI 0.61.0's ``FRONTMATTER_REGEX`` (``skillLoader.js``). Anchored
+#: at the first byte only, so a byte-order mark or a ``--- `` fails it, and
+#: the block ends at the first line that *starts* with ``---``.
+_GEMINI_FENCE = re.compile(r"---\r?\n([\s\S]*?)\r?\n---")
 
-    "" for no ``SKILL.md``, an unreadable or unclosed one, or no ``name``:
-    Gemini CLI skips such a file, so two of them never collide.
+#: Its fallback parser's test for each key the file must declare: a line,
+#: at any indent and with any value, nested ones included.
+_GEMINI_KEYS = tuple(re.compile(r"^\s*%s:" % k, re.M)
+                     for k in ("name", "description"))
+
+#: Codex refuses a longer ``name``: "exceeds maximum length of 64
+#: characters".
+CODEX_NAME_MAX = 64
+
+
+def _codex_block(text: str) -> str:
+    """The frontmatter Codex reads off ``text``, or "" when it finds none.
+
+    The first line and the closing one must each be ``---`` once trimmed,
+    so a byte-order mark, ``...`` or ``----`` leaves none.
     """
-    meta = read_skill_meta(name, skill_dir)
-    return util.frontmatter_text(meta[0], "name") if meta else ""
+    lines = text.splitlines()
+    fences = [i for i, line in enumerate(lines) if line.strip() == "---"]
+    if len(fences) < 2 or fences[0] != 0:
+        return ""
+    return "\n".join(lines[1:fences[1]])
+
+
+def _host_name(agent: str, skill_dir: Path) -> str:
+    """The ``name`` ``agent``'s host lists ``skill_dir`` under, or "".
+
+    "" when that host skips the ``SKILL.md``, so a copy it skips never
+    collides with one it loads. The two hosts disagree, as measured on a
+    table of files (``tests/unit/test_project_duplicates.py`` ``LOADS``):
+
+    * **Gemini CLI** 0.61.0 takes the file when :data:`_GEMINI_FENCE`
+      matches and the block has a ``name:`` and a ``description:`` line.
+      Its fallback parser takes any value there, so an empty or map-valued
+      ``description`` still loads.
+    * **Codex** 0.179.0 wants :func:`_codex_block`, a ``description`` that
+      is a non-blank string ("missing field `description`", "invalid type:
+      map") and a ``name`` of at most :data:`CODEX_NAME_MAX` characters.
+
+    Both key a copy on the ``name`` boost's parser reads. Where a host's
+    reading is unmeasured or reaches past that, this answers "" and the
+    pair is not flagged: a number as ``description`` (Codex loads it), and
+    a copy with no ``name``, which Codex lists under its dir's name and
+    Gemini CLI skips. A missed duplicate costs a warning; a false one
+    costs a non-zero exit.
+    """
+    from . import frontmatter
+
+    text = read_skill_text(skill_dir.name, skill_dir) or ""
+    if agent == "codex":
+        meta = frontmatter.parse_block(_codex_block(text))
+        desc = meta.get("description")
+        name = util.frontmatter_text(meta, "name")
+        loads = (isinstance(desc, str) and desc.strip() != ""
+                 and len(name) <= CODEX_NAME_MAX)
+        return name if loads else ""
+    fence = _GEMINI_FENCE.match(text)
+    block = fence.group(1) if fence else ""
+    if not all(key.search(block) for key in _GEMINI_KEYS):
+        return ""
+    return util.frontmatter_text(frontmatter.parse_block(block), "name")
+
+
+def _owner(base, rows: list, judged: dict,
+           theirs: Path) -> tuple[str | None, str | None]:
+    """``(agent, path)`` of the boost row ``theirs`` is, else ``(None, None)``.
+
+    By resolved path, never by spelling: ``.agents/skills`` linked to
+    ``../.claude/skills`` is a common way to hand Claude Code's skills to
+    other hosts, and then the ``.agents`` copy is boost's claude-code copy
+    under another name. Deleting it as another installer's deletes boost's.
+    Another row is preferred to ``judged``, the one the duplicate is about,
+    which answers only when a link makes both paths one dir.
+    """
+    real = os.path.realpath(theirs)
+    hits = [r for r in rows
+            if (p := scopes.resolve_in_base(base, r.get("path"))) is not None
+            and os.path.realpath(p) == real]
+    hit = next((r for r in hits if r is not judged), judged if hits else None)
+    return (hit.get("agent"), hit.get("path")) if hit else (None, None)
 
 
 def remove_duplicate_discovery(dup: DuplicateDiscovery) -> bool:

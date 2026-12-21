@@ -54,10 +54,13 @@ class TestGemini:
         assert store.project_duplicates(
             repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == [
             ProjectDuplicate(name="x", agent="gemini", path=".gemini/skills/x",
-                             other=".agents/skills/x", other_agent=None)]
+                             other=".agents/skills/x", other_agent=None,
+                             other_row=None)]
 
     @needs_symlinks
     def test_both_links_to_one_dir_are_still_a_duplicate(self, repo):
+        """And the `.agents` copy is boost's own row reached again, so it
+        is never called another installer's."""
         real = _skill(repo / "vendor" / "x")
         for d in (".gemini", ".agents"):
             (repo / d / "skills").mkdir(parents=True)
@@ -66,7 +69,8 @@ class TestGemini:
         assert store.project_duplicates(
             repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == [
             ProjectDuplicate("x", "gemini", ".gemini/skills/x",
-                             ".agents/skills/x", None)]
+                             ".agents/skills/x", "gemini",
+                             ".gemini/skills/x")]
 
     def test_another_frontmatter_name_is_no_duplicate(self, repo):
         _skill(repo / ".gemini" / "skills" / "x")
@@ -82,7 +86,7 @@ class TestGemini:
         assert store.project_duplicates(
             repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == [
             ProjectDuplicate("x", "gemini", ".gemini/skills/x",
-                             ".agents/skills/x", None)]
+                             ".agents/skills/x", None, None)]
 
     def test_two_missing_names_never_match(self, repo):
         """Gemini CLI skips a SKILL.md with no name, so it loads neither."""
@@ -107,10 +111,13 @@ class TestGemini:
         assert store.project_duplicates(
             repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == []
 
-    def test_boosts_own_copy_gone_is_the_missing_lines_not_this(self, repo):
+    @pytest.mark.parametrize("host", ["gemini", "codex"])
+    def test_boosts_own_copy_gone_is_the_missing_lines_not_this(self, repo,
+                                                                host):
         _skill(repo / ".agents" / "skills" / "x")
+        (repo / (".%s" % host) / "skills" / "x").mkdir(parents=True)
         assert store.project_duplicates(
-            repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == []
+            repo, {"x": _entry((host, ".%s/skills/x" % host))}) == []
 
 
 class TestCodex:
@@ -122,7 +129,7 @@ class TestCodex:
         assert store.project_duplicates(
             repo, {"x": _entry(("codex", ".codex/skills/x"))}) == [
             ProjectDuplicate("x", "codex", ".codex/skills/x",
-                             ".agents/skills/x", None)]
+                             ".agents/skills/x", None, None)]
 
     @needs_symlinks
     def test_one_file_reached_twice_is_none(self, repo):
@@ -160,7 +167,7 @@ class TestWhichRowsAreAsked:
         def refuse(*_a, **_k):
             raise AssertionError("a row was asked with no .agents/skills")
         monkeypatch.setattr(store.scopes, "resolve_in_base", refuse)
-        monkeypatch.setattr(store, "read_skill_meta", refuse)
+        monkeypatch.setattr(store, "read_skill_text", refuse)
         monkeypatch.setattr(Path, "is_file", refuse)
         monkeypatch.setattr(os.path, "realpath", refuse)
         assert store.project_duplicates(
@@ -219,13 +226,13 @@ class TestWhichRowsAreAsked:
                   for n in ("b", "a")}
         assert store.project_duplicates(repo, skills) == [
             ProjectDuplicate("a", "codex", ".codex/skills/a",
-                             ".agents/skills/a", None),
+                             ".agents/skills/a", None, None),
             ProjectDuplicate("a", "gemini", ".gemini/skills/a",
-                             ".agents/skills/a", None),
+                             ".agents/skills/a", None, None),
             ProjectDuplicate("b", "codex", ".codex/skills/b",
-                             ".agents/skills/b", None),
+                             ".agents/skills/b", None, None),
             ProjectDuplicate("b", "gemini", ".gemini/skills/b",
-                             ".agents/skills/b", None)]
+                             ".agents/skills/b", None, None)]
 
 
 class TestBoostsOwnAgentsCopy:
@@ -238,7 +245,8 @@ class TestBoostsOwnAgentsCopy:
             repo, {"x": _entry(("gemini", ".gemini/skills/x"),
                                ("codex", ".agents/skills/x"))}) == [
             ProjectDuplicate("x", "gemini", ".gemini/skills/x",
-                             ".agents/skills/x", "codex")]
+                             ".agents/skills/x", "codex",
+                             ".agents/skills/x")]
 
     def test_codex_lists_boosts_gemini_copy_beside_its_own(self, repo):
         _skill(repo / ".codex" / "skills" / "x")
@@ -247,10 +255,185 @@ class TestBoostsOwnAgentsCopy:
             repo, {"x": _entry(("gemini", ".agents/skills/x"),
                                ("codex", ".codex/skills/x"))}) == [
             ProjectDuplicate("x", "codex", ".codex/skills/x",
-                             ".agents/skills/x", "gemini")]
+                             ".agents/skills/x", "gemini",
+                             ".agents/skills/x")]
 
     def test_a_row_is_never_compared_with_itself(self, repo):
         _skill(repo / ".agents" / "skills" / "x")
         assert store.project_duplicates(
             repo, {"x": _entry(("gemini", ".agents/skills/x"),
                                ("codex", ".agents/skills/x"))}) == []
+
+
+def _md(d: Path, text: str) -> Path:
+    """A skill dir whose SKILL.md is ``text``, byte for byte."""
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_bytes(text.encode("utf-8"))
+    return d
+
+
+#: SKILL.md files, and whether each host loads one: measured 2026-12-21 with
+#: `gemini skills list --all` (Gemini CLI 0.61.0, trusted folder) and
+#: `skills/list` over `codex app-server` (Codex 0.179.0). A host that skips
+#: the file reads one copy at most, so two of them are no duplicate for it.
+LOADS = {
+    "plain": ("---\nname: x\ndescription: d\n---\nbody\n", True, True),
+    "no description": ("---\nname: x\nversion: 1.0.0\n---\nbody\n",
+                       False, False),
+    "empty description": ("---\nname: x\ndescription:\n---\nbody\n",
+                          True, False),
+    "quoted empty description": ('---\nname: x\ndescription: ""\n---\n'
+                                 'body\n', True, False),
+    "blank description": ('---\nname: x\ndescription: "   "\n---\nbody\n',
+                          True, False),
+    "map description": ("---\nname: x\ndescription:\n  en: d\n---\nbody\n",
+                        True, False),
+    "list description": ("---\nname: x\ndescription:\n  - d\n---\nbody\n",
+                         True, False),
+    "only a nested description": ("---\nname: x\nmetadata:\n  description: d"
+                                  "\n---\nbody\n", True, False),
+    "byte-order mark": ("﻿---\nname: x\ndescription: d\n---\nbody\n",
+                        False, False),
+    "opening fence with a trailing space": (
+        "--- \nname: x\ndescription: d\n---\nbody\n", False, True),
+    "indented opening fence": ("  ---\nname: x\ndescription: d\n---\nbody\n",
+                               False, True),
+    "closed by ...": ("---\nname: x\ndescription: d\n...\nbody\n",
+                      False, False),
+    "closed by ----": ("---\nname: x\ndescription: d\n----\nbody\n",
+                       True, False),
+    "indented closing fence": ("---\nname: x\ndescription: d\n  ---\nbody\n",
+                               False, True),
+    "CRLF": ("---\r\nname: x\r\ndescription: d\r\n---\r\nbody\r\n",
+             True, True),
+    "64-character name": ("---\nname: %s\ndescription: d\n---\nbody\n"
+                          % ("n" * 64), True, True),
+    "65-character name": ("---\nname: %s\ndescription: d\n---\nbody\n"
+                          % ("n" * 65), True, False),
+    "unclosed": ("---\nname: x\ndescription: d\nbody\n", False, False),
+    "empty file": ("", False, False),
+    "a rule in the body": ("---\nname: x\ndescription: d\n---\nbody\n---\n"
+                           "more\n", True, True),
+}
+
+
+class TestOnlyWhatTheHostLoads:
+    """A copy the host skips is not a second copy, whatever its ``name``."""
+
+    @pytest.mark.parametrize("host", ["gemini", "codex"])
+    @pytest.mark.parametrize("variant", sorted(LOADS))
+    def test_two_copies_count_only_if_the_host_loads_them(self, repo, host,
+                                                          variant):
+        text, gemini, codex = LOADS[variant]
+        for d in (".%s" % host, ".agents"):
+            _md(repo / d / "skills" / "x", text)
+        want = [ProjectDuplicate("x", host, ".%s/skills/x" % host,
+                                 ".agents/skills/x", None, None)]
+        loads = gemini if host == "gemini" else codex
+        assert store.project_duplicates(
+            repo, {"x": _entry((host, ".%s/skills/x" % host))}) == (
+            want if loads else [])
+
+    @pytest.mark.parametrize("host", ["gemini", "codex"])
+    @pytest.mark.parametrize("ours_ok", [True, False])
+    def test_one_copy_the_host_skips_is_none(self, repo, host, ours_ok):
+        """`gh skill install` writes a skill boost's tap ships without a
+        description, beside boost's own copy, or the other way round."""
+        ok, bad = LOADS["plain"][0], LOADS["no description"][0]
+        _md(repo / (".%s" % host) / "skills" / "x", ok if ours_ok else bad)
+        _md(repo / ".agents" / "skills" / "x", bad if ours_ok else ok)
+        assert store.project_duplicates(
+            repo, {"x": _entry((host, ".%s/skills/x" % host))}) == []
+
+
+@needs_symlinks
+class TestTheOwnerIsFoundByResolvedPath:
+    """``.agents/skills`` linked to another dir boost writes is boost's copy.
+
+    Linking ``.agents/skills`` to ``../.claude/skills`` is a common way to
+    hand Claude Code's skills to other hosts. Matched by spelling, boost's
+    claude-code copy read as another installer's, and deleting it as told
+    deleted boost's own.
+    """
+
+    @staticmethod
+    def _link(repo: Path, at: str, to: str) -> None:
+        (repo / at).parent.mkdir(parents=True, exist_ok=True)
+        (repo / at).symlink_to(to, target_is_directory=True)
+
+    def test_agents_skills_linked_to_claudes_is_boosts_claude_copy(self,
+                                                                   repo):
+        for d in (".claude", ".gemini", ".codex"):
+            _skill(repo / d / "skills" / "x")
+        self._link(repo, ".agents/skills", "../.claude/skills")
+        skills = {"x": _entry(("claude-code", ".claude/skills/x"),
+                              ("gemini", ".gemini/skills/x"),
+                              ("codex", ".codex/skills/x"))}
+        assert store.project_duplicates(repo, skills) == [
+            ProjectDuplicate("x", "codex", ".codex/skills/x",
+                             ".agents/skills/x", "claude-code",
+                             ".claude/skills/x"),
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", "claude-code",
+                             ".claude/skills/x")]
+
+    def test_a_link_to_the_judged_rows_own_copy_is_that_row(self, repo):
+        """``.agents/skills -> ../.gemini/skills``: Gemini CLI reads boost's
+        one copy twice, and no other row is it."""
+        _skill(repo / ".gemini" / "skills" / "x")
+        self._link(repo, ".agents/skills", "../.gemini/skills")
+        assert store.project_duplicates(
+            repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == [
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", "gemini",
+                             ".gemini/skills/x")]
+
+    def test_boosts_dir_linked_into_agents_skills_is_boosts(self, repo):
+        """``.gemini/skills -> ../.agents/skills``, made after the install:
+        the `.agents` copy is boost's gemini copy, which Codex lists beside
+        its own."""
+        _skill(repo / ".agents" / "skills" / "x")
+        _skill(repo / ".codex" / "skills" / "x")
+        self._link(repo, ".gemini/skills", "../.agents/skills")
+        skills = {"x": _entry(("gemini", ".gemini/skills/x"),
+                              ("codex", ".codex/skills/x"))}
+        assert store.project_duplicates(repo, skills) == [
+            ProjectDuplicate("x", "codex", ".codex/skills/x",
+                             ".agents/skills/x", "gemini",
+                             ".gemini/skills/x"),
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", "gemini",
+                             ".gemini/skills/x")]
+
+    def test_another_row_is_preferred_to_the_judged_one(self, repo):
+        _skill(repo / ".claude" / "skills" / "x")
+        self._link(repo, ".gemini/skills", "../.claude/skills")
+        self._link(repo, ".agents/skills", "../.claude/skills")
+        skills = {"x": _entry(("gemini", ".gemini/skills/x"),
+                              ("claude-code", ".claude/skills/x"))}
+        assert store.project_duplicates(repo, skills) == [
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", "claude-code",
+                             ".claude/skills/x")]
+
+    def test_a_link_out_of_boosts_rows_is_nobodys(self, repo):
+        _skill(repo / ".gemini" / "skills" / "x")
+        _skill(repo / "vendor" / "x")
+        self._link(repo, ".agents/skills/x", "../../vendor/x")
+        assert store.project_duplicates(
+            repo, {"x": _entry(("gemini", ".gemini/skills/x"))}) == [
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", None, None)]
+
+    def test_a_row_outside_the_repo_owns_nothing(self, repo):
+        """A committed absolute path that happens to name the `.agents` copy
+        is refused, as every lock path out of the repo is."""
+        _skill(repo / ".gemini" / "skills" / "x")
+        theirs = _skill(repo / ".agents" / "skills" / "x")
+        skills = {"x": {"materializations": [
+            {"agent": "gemini", "path": ".gemini/skills/x"},
+            {"agent": "cursor", "path": str(theirs)},
+            {"agent": "windsurf"}]}}
+        assert store.project_duplicates(repo, skills) == [
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", None, None)]

@@ -427,6 +427,8 @@ CHECKUP_LINES = (
      "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("both are boost's: the project lock records %s as its %s copy",
      "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
+    ("both paths are one dir through a symlink, boost's %s copy",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("skill %s is discoverable twice by %s",
      "a skill an agent such as Gemini CLI discovers twice"),
     ("%s — %s, then `boost sync` %s what it missed",
@@ -439,6 +441,13 @@ CHECKUP_LINES = (
 NOT_A_LINE = (
     "no doctor section %r (one of %s)",              # a caller's ValueError
     " once %s is %s",                                # the no-cache line's tail
+    " as %s, the same dir through a symlink",        # a duplicate's via
+    "%s's",                                          # a host, possessive
+    # The two ends of a both-are-boost's duplicate line.
+    ", so %s is the spare: `boost uninstall --local %s`, then `boost install "
+    "--local %s%s` writes every copy but %s",
+    "; boost will not reinstall it while a symlink inside the repo redirects "
+    "%s, so settle that first",
     "`git -C %s checkout -- %s` restores the committed cop%s, or ",
 )
 

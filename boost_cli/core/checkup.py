@@ -282,7 +282,8 @@ HOST_DOES = {
 }
 
 
-def _duplicate_line(dup: store.ProjectDuplicate, entry: dict) -> str:
+def _duplicate_line(dup: store.ProjectDuplicate, entry: dict,
+                    spare: Collection[str], bent: list[str]) -> str:
     """Doctor's line for a project skill a host reads from two dirs.
 
     No command removes one agent's copy: `boost uninstall` takes no
@@ -291,7 +292,13 @@ def _duplicate_line(dup: store.ProjectDuplicate, entry: dict) -> str:
     installer's copy is that installer's to remove, never boost's. When the
     ``.agents`` copy is boost's own, the host reads it anyway, so boost's
     copy for the host is the spare, and an install narrowed to the agents
-    ``entry`` records, less that one, writes every copy but it.
+    ``entry`` records, less every ``spare`` one, writes every copy but
+    theirs. Each host flagged that way is in ``spare``, so the lines for
+    one skill name one command, and it settles all of them. Not while a
+    row of the skill is ``bent`` (:func:`integrity.project_redirected`):
+    the uninstall leaves that copy and the install refuses it, so the line
+    defers to that row's own. When a link makes the ``.agents`` path boost's
+    copy for the host itself, nothing is spare and the link is the fault.
     """
     host = agents.display_name(dup.agent)
     head = ("project skill %s is in two dirs %s reads, boost's %s and %s — "
@@ -302,16 +309,31 @@ def _duplicate_line(dup: store.ProjectDuplicate, entry: dict) -> str:
                        "boost's and remove %s with the installer that wrote "
                        "it: that copy is the installer's, not boost's"
                        % (host, dup.other))
+    if dup.other_agent == dup.agent:
+        return head + ("both paths are one dir through a symlink, boost's %s "
+                       "copy, so neither is spare and no boost command "
+                       "removes one: %s reads it twice until that symlink "
+                       "goes, and deleting either path through it deletes "
+                       "boost's copy" % (host, host))
+    via = ("" if dup.other_row == dup.other else
+           " as %s, the same dir through a symlink" % dup.other)
+    head += ("both are boost's: the project lock records %s as its %s copy, "
+             "which %s reads anyway%s" % (dup.other_row, dup.other_agent,
+                                          host, via))
+    if bent:
+        return head + ("; boost will not reinstall it while a symlink "
+                       "inside the repo redirects %s, so settle that first"
+                       % ", ".join(bent))
     keep = dict.fromkeys(m.get("agent") for m in entry["materializations"]
-                         if m.get("agent") != dup.agent)
+                         if m.get("agent") not in spare)
     name = util.shell_arg(dup.name)
-    return head + ("both are boost's: the project lock records %s as its %s "
-                   "copy, which %s reads anyway, so %s is the spare: `boost "
-                   "uninstall --local %s`, then `boost install --local %s%s` "
-                   "writes every copy but %s's"
-                   % (dup.other, dup.other_agent, host, dup.path, name, name,
+    return head + (", so %s is the spare: `boost uninstall --local %s`, then "
+                   "`boost install --local %s%s` writes every copy but %s"
+                   % (dup.path, name, name,
                       "".join(" --agent " + util.shell_arg(str(a))
-                              for a in keep), host))
+                              for a in keep),
+                      " and ".join("%s's" % agents.display_name(a)
+                                   for a in sorted(spare))))
 
 
 def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
@@ -341,8 +363,14 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
         rows.extend(Issue("project-skill", line, wrap, name)
                     for line, wrap in _project_lines(name, entry, base,
                                                      agents_ok))
-        rows.extend(Issue("project-duplicate", _duplicate_line(dup, entry),
-                          subject=name) for dup in dups.get(name, ()))
+        mine = dups.get(name, [])
+        spare = {d.agent for d in mine
+                 if d.other_agent not in (None, d.agent)}
+        bent = integrity.project_redirected(entry, base) if mine else []
+        rows.extend(Issue("project-duplicate",
+                          _duplicate_line(dup, entry, spare, bent),
+                          subject=name)
+                    for dup in mine)
     return rows
 
 
