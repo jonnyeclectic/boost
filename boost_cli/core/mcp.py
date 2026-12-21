@@ -676,7 +676,7 @@ def coverage_line(installed: dict, *, tapped: int,
             "--defaults` to add the recommended registries." % body)
 
 
-def tap_line(*, tapped: int, total: int, items: int) -> str:
+def tap_line(*, tapped: int, total: int, items: int, failing: int = 0) -> str:
     """``boost_doctor``'s tap census. ``tapped`` is the CONFIGURED count.
 
     The leading number is what an agent reads as "how many registries can
@@ -692,8 +692,20 @@ def tap_line(*, tapped: int, total: int, items: int) -> str:
     says where the extra tap came from — otherwise ``taps: 0`` above
     ``1 items available`` is a contradiction the agent has to guess at. A
     machine with no builtin is byte-identical to before.
+
+    ``failing`` is how many of the configured taps have a doctor line of
+    their own (the ``taps`` section of ``checkup.issues``): a clone that lost
+    its ``.git`` or sits off its pin, a catalogue scanned at another commit.
+    Counted as reachable, they read "taps: 1" over a tap no search could
+    trust, so they come off the leading number, which then says of how many
+    — "1 of 2 synced", the CLI's word for the same count. ``tapped`` itself
+    is unchanged, because the setup sentence keys on it: one broken tap is
+    not a machine with nothing tapped.
     """
     extra = " + boost's own" if total > tapped else ""
+    if failing:
+        return ("taps: %d of %d synced%s (%d items available)"
+                % (tapped - failing, tapped, extra, items))
     return "taps: %d%s (%d items available)" % (tapped, extra, items)
 
 

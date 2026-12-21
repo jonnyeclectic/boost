@@ -21,7 +21,7 @@ class TestDoctorSeesSkillDrift:
     def test_an_edited_skill_is_an_issue_not_healthy(self, boost, tapped):
         boost("install", "commit-messages")
         text, is_err = _tool("boost_doctor")
-        assert "healthy — no issues found" in text
+        assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
         assert is_err is False
 
         md = paths.store_dir() / "commit-messages" / "SKILL.md"

@@ -187,7 +187,7 @@ class TestInstallPullsInRequires:
         notes = [ln for ln in text.splitlines() if ln.startswith("note:")]
         assert [n.split(":")[1].split()[0] for n in notes] == ["Claude", "1"]
         # A note, as on the CLI, not an issue.
-        assert text.endswith("healthy — no issues found")
+        assert text.endswith(configuration.DOCTOR_CLEAN)
         assert is_err is False
 
     def test_doctor_says_nothing_when_requirements_are_met(self, boost, tapped):

@@ -1931,6 +1931,24 @@ class TestDoctorTapLine:
         assert mcp.tap_line(tapped=0, total=0, items=0) == \
             "taps: 0 (0 items available)"
 
+    def test_a_failing_tap_is_not_counted_as_reachable(self):
+        # The CLI calls the same count "synced": a clone that lost its .git,
+        # sits off its pin, or holds a catalog from another commit.
+        assert mcp.tap_line(tapped=3, total=3, items=120, failing=1) == \
+            "taps: 2 of 3 synced (120 items available)"
+
+    def test_every_tap_failing_still_says_how_many_there_are(self):
+        assert mcp.tap_line(tapped=1, total=1, items=5, failing=1) == \
+            "taps: 0 of 1 synced (5 items available)"
+
+    def test_a_failing_tap_beside_the_builtin(self):
+        assert mcp.tap_line(tapped=5, total=6, items=900, failing=2) == \
+            "taps: 3 of 5 synced + boost's own (900 items available)"
+
+    def test_none_failing_is_the_line_it_always_was(self):
+        assert mcp.tap_line(tapped=3, total=3, items=120, failing=0) == \
+            mcp.tap_line(tapped=3, total=3, items=120)
+
 
 class TestDoctorToolOnACorruptConfig:
     """The MCP twin of CLI doctor's `config` issue: with config.json
@@ -2039,7 +2057,7 @@ class TestDoctorToolOnStoreDirsBoostDidNotInstall:
         text, is_error = configuration._tool_doctor({})
         assert ("~/.agents/skills/synced holds no SKILL.md, so it is not a skill "
                 "— left alone") in text
-        assert "healthy — no issues found" in text
+        assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
         assert is_error is False
 
     def test_a_copy_is_worded_and_its_prune_left_to_the_user(self, installed):

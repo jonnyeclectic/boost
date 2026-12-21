@@ -26,6 +26,7 @@ from ..core import (
     bootstrap,
     builtin,
     catalog,
+    checkup,
     complete,
     config,
     frontmatter,
@@ -2561,6 +2562,22 @@ def _install_lines(res: store.InstallResult, entry: dict) -> list[str]:
 
 
 def _tool_doctor(args: dict):
+    # A read-only tool writes nothing: its item census and a project skill's
+    # source lookup both reach `catalog.load_tap`, which rebuilds a missing
+    # cache — the one a "has no catalog cache" line below would name.
+    with catalog.no_rescan():
+        return _doctor_reply()
+
+
+#: The clean reply. Not "healthy": git, the config's shape, the cache and
+#: log dirs, the journal and a crashed boost's leftovers are still checked
+#: by `boost doctor` alone, so this says what it covered and where the rest is.
+DOCTOR_CLEAN = ("no issues found — checked installs, store, lock file, links, "
+                "taps, policy, project skills and agent dirs; `boost doctor` "
+                "runs the full check")
+
+
+def _doctor_reply():
     # Same rule as CLI `boost doctor`: one agent whose `dir` cannot resolve
     # makes `known_agents` raise, and both `sync_plan` and the materialization
     # digest below reach it. Name the key and skip those two, rather than let
@@ -2583,6 +2600,14 @@ def _tool_doctor(args: dict):
     taps = registry.list_taps()
     tapped = builtin.configured_tap_count()
     everything = lockfile.all_installed()
+    # The checks CLI `boost doctor` runs on top of the store/lock plan, in its
+    # words (core/checkup): this reply called a machine "healthy" over each.
+    # Less a dir row whose block a link line below already names with its
+    # fix: one file in the way, stated and counted once.
+    named = {path for _n, _a, path in plan.get("blocked_links", ())}
+    shared = [row for row in checkup.issues(agents_ok=not agent_errs,
+                                            skills=everything["skill"])
+              if not (row.check == "agent-dir" and row.subject in named)]
     lines = ["installed skills: %d" % len(everything["skill"]),
              "installed rules: %d · workflows: %d"
              % (len(everything["rule"]), len(everything["workflow"])),
@@ -2595,7 +2620,10 @@ def _tool_doctor(args: dict):
              # install — to produce this one integer; `kind_counts` does the
              # same reads without the accumulation.
              mcp.tap_line(tapped=tapped, total=len(taps),
-                          items=sum(catalog.kind_counts().values()))]
+                          items=sum(catalog.kind_counts().values()),
+                          failing=sum(1 for row in shared
+                                      if row.check == "tap"
+                                      and not builtin.is_builtin(row.subject)))]
     # The buckets of tuples, and the ones whose remedy depends on the lock, get
     # sentences in `boost sync`'s words, so this surface names whose a thing
     # is and what to do about it rather than printing a repr.
@@ -2707,8 +2735,9 @@ def _tool_doctor(args: dict):
                    "checks were skipped" % (n, e.message, n)
                    for n, e in agent_errs]
     lines.extend(agent_lines)
+    lines.extend(row.line for row in shared)
     total = (issues + len(mat_issues) + len(skill_drift) + len(agent_lines)
-             + lock_bad)
+             + len(shared) + lock_bad)
     # A machine with no taps has nothing to disagree about, so every check
     # above passes and the old reply called it "healthy" — directly under the
     # line saying `taps: 0 (0 items available)`. That is the one state where
@@ -2753,8 +2782,8 @@ def _tool_doctor(args: dict):
         lines.append("note: " + unmet)
     if total == 0:
         if tapped:
-            lines.append("healthy — no issues found")
-    elif mat_issues or skill_drift or cfg_err or agent_lines:
+            lines.append(DOCTOR_CLEAN)
+    elif mat_issues or skill_drift or cfg_err or agent_lines or shared:
         # Not `boost sync`: an unresolvable agent dir makes sync refuse too.
         lines.append("%d issue(s) — run `boost doctor` for details" % total)
     else:
@@ -3112,11 +3141,25 @@ REGISTRY.register(
     "Prove the skills you think are installed are actually usable. Reports how "
     "many skills, rules and workflows are installed, how many taps and items "
     "are reachable (including the case where nothing is tapped at all, which "
-    "is a setup step rather than a fault), and "
+    "is a setup step rather than a fault; a tap whose clone or catalog is "
+    "broken, stale or off its pin is not counted, so the line reads `N of M "
+    "synced`), and "
     "anything the store and the lock file disagree about — and when they do "
     "disagree it points at the next action, `boost sync` — though some classes "
     "need `boost sync --prune` — rather than leaving you a "
-    "symptom. Worth a call when a skill does not seem to be loading, or before "
+    "symptom. It also names, each with its fix: a policy.json or canonical "
+    "store that refuses every install; a quarantined or sidelined skill an "
+    "agent may still load; each failing tap on a line of its own — not "
+    "cloned, a broken clone, a clone off its pin, a git lock file in its "
+    "clone, no catalog cache, or a stale catalog; a project lock file "
+    "(.boost/skill-lock.json) boost cannot read, which hides every project "
+    "skill and blocks installing or uninstalling one until it is repaired; "
+    "a project "
+    "skill that is missing, edited, never written for an enabled agent, or "
+    "reached through a symlink inside the repo; a skill Gemini CLI or Codex "
+    "discovers twice; and an agent dir boost cannot write. A clean reply says "
+    "what it checked; `boost doctor` runs the full check. Worth a call when a "
+    "skill does not seem to be loading, or before "
     "you rely on one for something that matters.",
     {"type": "object", "properties": {}},
     _tool_doctor)

@@ -21,6 +21,8 @@ that ship in the same GitHub registries:
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import difflib
 import glob
 import hashlib
@@ -31,7 +33,7 @@ import re
 import sys
 import threading
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePath
 
 from ..errors import BoostError
@@ -1203,16 +1205,47 @@ def load_tap(tap: registry.Tap, rebuild: bool = False) -> list[dict]:
     all degrade cleanly on a missing field, so refusing to answer would cost the
     user their catalogue to buy a digest.
     """
-    if not rebuild:
+    # Under `no_rescan` the caller writes nothing: whatever the cache holds,
+    # stale or not, and nothing at all for a tap with no readable cache.
+    frozen = _NO_RESCAN.get()
+    if not rebuild or frozen:
         cached = _cached_tap(tap)
         if cached is not None:
             skills, current = cached
-            if current or not tap.is_cloned:
+            if current or frozen or not tap.is_cloned:
                 return skills
             _say_rescanning()
-    if tap.is_cloned:
+    if tap.is_cloned and not frozen:
         return rebuild_tap(tap)
     return []
+
+
+#: Set while a read-only caller holds :func:`no_rescan`.
+_NO_RESCAN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "boost_catalog_no_rescan", default=False)
+
+
+@contextlib.contextmanager
+def no_rescan() -> Iterator[None]:
+    """Serve every tap catalogue as it is on disk while this is held.
+
+    :func:`load_tap` rescans a missing, corrupt or older-format cache and
+    writes it, the right default for a command whose answer depends on the
+    catalogue. The MCP ``boost_doctor`` is read-only, and it reached that
+    rescan twice: its item census (:func:`kind_counts`) rebuilt a deleted
+    cache — so the "has no catalog cache" line it now carries could never
+    fire, doctor curing what it had come to report — and the source lookup
+    for a project skill whose files are gone (``store.project_source_moved``
+    -> :func:`find_installed`) can read every tap on a miss. Held, every
+    load serves the cache it finds, stale or not, and an unreadable one as
+    empty; ``rebuild=True`` is not honoured either. :func:`cached_entries`
+    is the same rule for one caller; this is it for a whole call tree.
+    """
+    token = _NO_RESCAN.set(True)
+    try:
+        yield
+    finally:
+        _NO_RESCAN.reset(token)
 
 
 #: Whether this process has said it is rescanning stale caches: said once.
