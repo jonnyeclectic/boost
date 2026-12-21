@@ -1381,6 +1381,27 @@ def _fetched_target(repo: Path, before: str) -> str:
     return target
 
 
+def _fetch(repo: Path, args: list[str]) -> subprocess.CompletedProcess:
+    """``git -C repo <args>`` (a fetch), unchecked, removing the
+    ``shallow.lock`` it took if it is killed.
+
+    A fetch that runs out of time, or that a thrown :class:`KillSwitch`
+    stops (Ctrl-C during `boost update`), cannot remove its own lock, and
+    every later fetch of the tap would fail on "Unable to create ...
+    shallow.lock: File exists" (as in :func:`unshallow`). A lock that was
+    there before is another git's and is left. A fetch that fails by itself
+    has already removed its own.
+    """
+    lock = Path(repo) / ".git" / "shallow.lock"
+    held = lock.exists()
+    try:
+        return run(["-C", str(repo), *args], check=False)
+    except (GitTimeout, Cancelled):
+        if not held:
+            lock.unlink(missing_ok=True)
+        raise
+
+
 def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
     """Update a clone to the remote's current default branch, keeping it as
     shallow as it is. Returns a one-line summary.
@@ -1401,18 +1422,7 @@ def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
     branch, remote, tracked = follow_default_branch(repo)
     current = tracked and _at_remote_head(repo, before, branch, remote)
     if not current:
-        lock = Path(repo) / ".git" / "shallow.lock"
-        held = lock.exists()
-        try:
-            proc = run(["-C", str(repo), "fetch", *_depth(repo), "--quiet",
-                        "origin"], check=False)
-        except (GitTimeout, Cancelled):
-            # A killed fetch cannot remove the lock it took, and every later
-            # fetch of the tap would fail on it (as in :func:`unshallow`).
-            # One that was there before is another git's.
-            if not held:
-                lock.unlink(missing_ok=True)
-            raise
+        proc = _fetch(repo, ["fetch", *_depth(repo), "--quiet", "origin"])
         if proc.returncode != 0:
             stderr = (proc.stderr or "") + (proc.stdout or "")
             _raise_git_error("git fetch failed", remote_url(repo) or str(repo),
@@ -1561,8 +1571,8 @@ def checkout_commit(repo: Path, sha: str,
     have = run(["-C", str(repo), "cat-file", "-e", sha + "^{commit}"],
                check=False)
     if have.returncode != 0:
-        fetched = run(["-C", str(repo), "fetch", "--quiet", *_depth(repo),
-                       "--filter=blob:none", "origin", sha], check=False)
+        fetched = _fetch(repo, ["fetch", "--quiet", *_depth(repo),
+                                "--filter=blob:none", "origin", sha])
         if fetched.returncode != 0:
             text = fetched.stderr or fetched.stdout or ""
             if any(m in text.lower() for m in _MISSING_COMMIT):

@@ -545,3 +545,42 @@ class TestKilledFetch:
         with pytest.raises(BoostError):
             gitutil.pull(repo)
         assert (repo / ".git" / "shallow.lock").exists()
+
+
+class TestKilledPinFetch:
+    """The same for the fetch that puts a pinned tap back on its pin: it
+    runs in `boost update`'s pool too, so Ctrl-C can now kill it."""
+
+    SHA = "c" * 40
+
+    @pytest.fixture()
+    def repo(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        return tmp_path
+
+    def _fetch_dies(self, monkeypatch, repo, exc):
+        def run(args, **kw):
+            if "fetch" in args:
+                (repo / ".git" / "shallow.lock").write_text("", encoding="utf-8")
+                raise exc
+            return FakeProc(1)  # cat-file -e: the pinned commit is not here
+        monkeypatch.setattr(gitutil, "run", run)
+
+    @pytest.mark.parametrize("exc", [
+        gitutil.Cancelled("git fetch not run: the update was stopped"),
+        gitutil.GitTimeout("git fetch timed out after 300s",
+                           subcommand="fetch")])
+    def test_a_killed_fetch_takes_its_lock_with_it(self, repo, monkeypatch,
+                                                   exc):
+        self._fetch_dies(monkeypatch, repo, exc)
+        with pytest.raises(type(exc)):
+            gitutil.checkout_commit(repo, self.SHA)
+        assert not (repo / ".git" / "shallow.lock").exists()
+
+    def test_a_lock_already_there_is_someone_elses(self, repo, monkeypatch):
+        lock = repo / ".git" / "shallow.lock"
+        lock.write_text("theirs", encoding="utf-8")
+        self._fetch_dies(monkeypatch, repo, gitutil.Cancelled("x"))
+        with pytest.raises(gitutil.Cancelled):
+            gitutil.checkout_commit(repo, self.SHA)
+        assert lock.read_text(encoding="utf-8") == ""   # git's write, not removed
