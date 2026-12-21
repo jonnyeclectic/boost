@@ -2966,11 +2966,13 @@ def cmd_update(argv: list[str]) -> int:
             "verified commit — `boost trust verify` shows why"
             % (len(refused), "s" if len(refused) != 1 else "",
                "their" if len(refused) != 1 else "its"), "muted"))
+    # Advice only for a tap with its own line, but the count is every tap not
+    # refreshed: a host's line stands for taps that are not up to date either.
     if len(dead) > len(refused) + len(unpinnable) + len(locked):
         out.info(out.role(
             "%d of %d taps could not be refreshed — the rest are up to date. "
             "Drop a dead one with `boost untap <name>`."
-            % (len(dead) - len(refused) - len(unpinnable) - len(locked),
+            % (len(failures) - len(refused) - len(unpinnable) - len(locked),
                len(results) + len(failures)),
             "muted"))
     if pinned_skips:

@@ -208,6 +208,45 @@ class TestOneDeadTapAmongLiveOnes:
         assert paths.tap_refresh_marker().exists()
 
 
+SSH_REFUSED = "ssh: connect to host github.com port 22: Connection refused"
+
+
+class TestOneHostDownAnotherAnswering:
+    def test_the_advice_counts_the_taps_under_the_host_line_too(
+            self, boost, tapped, state, monkeypatch):
+        """Port 22 refused, https answering: twelve ssh taps are one line,
+        and three https taps on a host that answered fail one by one. "the
+        rest are up to date" said 3 of 16 while the twelve ssh taps were
+        not refreshed either. Four https taps in a pool of four: the live
+        one is in its host's wave, so that host is never given up."""
+        ssh = {"s/%02d" % i: "git@github.com:o/s%02d.git" % i
+               for i in range(12)}
+        https = {"h/00": "https://github.com/live/h00.git",
+                 **{"h/%02d" % i: "https://github.com/o/h%02d.git" % i
+                    for i in range(1, 4)}}
+        config.save({"taps": _clones({**ssh, **https})})
+        real = shutil.which("git")
+        _use(monkeypatch, state,
+             'case "$("%s" -C "$2" remote get-url origin)" in\n'
+             '  git@*) echo "%s" >&2; echo "fatal: Could not read from '
+             'remote repository." >&2;;\n'
+             '  *) echo "%s" >&2;;\n'
+             "esac\n"
+             "exit 128" % (real, SSH_REFUSED, REFUSED))
+        paths.tap_refresh_marker().unlink(missing_ok=True)
+        r = boost("update", "--taps-only", expect=0)
+        said = re.findall(
+            r"! could not reach ssh://github\.com \(%s\) — (\d+) taps failed, "
+            r"(\d+) taps not checked" % re.escape(SSH_REFUSED), _said(r))
+        assert [sum(map(int, s)) for s in said] == [12]
+        assert "✓ h/00: already up to date" in r.out
+        for i in range(1, 4):
+            assert "! h/%02d: git fetch failed: %s" % (i, REFUSED) in r.out
+        assert ("15 of 16 taps could not be refreshed — the rest are up to "
+                "date. Drop a dead one with `boost untap <name>`.") in _said(r)
+        assert paths.tap_refresh_marker().exists()
+
+
 class TestStalled:
     def test_the_first_wave_times_out_and_the_rest_are_not_asked(
             self, boost, thirty, monkeypatch):
