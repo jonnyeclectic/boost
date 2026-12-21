@@ -34,6 +34,10 @@ REFUSED = ("fatal: unable to access 'https://github.com/o/r.git/': Failed to "
            "connect to github.com port 443 after 0 ms: Couldn't connect to "
            "server")
 
+#: How a full `boost update` closes when no tap was refreshed: plain, not
+#: the green check mark of a run that did its job.
+NOTHING_REFRESHED = "\n  no tap was refreshed\n"
+
 
 def _fake_git(bin_dir: Path, log: Path, remote: str) -> None:
     """Put a `git` on PATH whose ls-remote/fetch/clone ``remote`` does.
@@ -185,6 +189,44 @@ class TestRefused:
         _use(monkeypatch, thirty, 'echo "%s" >&2; exit 128' % REFUSED)
         r = boost("update", expect=1)
         assert r.out.count("could not reach https://github.com") == 1
+        # It closed on "✓ everything up to date, except the taps above"
+        # with no tap refreshed: a check mark over a run that reached
+        # nothing. A pin held still is not a refresh.
+        assert r.out.endswith(NOTHING_REFRESHED)
+        assert "✓ everything up to date" not in r.out
+
+    def test_with_no_pinned_tap_beside_them(self, boost, tapped, state,
+                                            monkeypatch):
+        """Every tap on the dead host, none held still: ``results`` is
+        empty, and the run closed on the same check mark."""
+        rows = _clones({"o/r%02d" % i: "https://github.com/o/r%02d.git" % i
+                        for i in range(6)})
+        config.save({"taps": rows})
+        _use(monkeypatch, state, 'echo "%s" >&2; exit 128' % REFUSED)
+        r = boost("update", expect=1)
+        assert r.out.count("could not reach https://github.com") == 1
+        assert r.out.endswith(NOTHING_REFRESHED)
+        assert "✓ everything up to date" not in r.out
+
+    def test_a_host_that_answered_keeps_the_check_mark(self, boost, tapped,
+                                                       state, monkeypatch):
+        """github.com is still given up on and its unchecked taps are still
+        one line, but a tap on another host answered: the run refreshed
+        something, and closes exactly as it always did."""
+        rows = _clones({"o/r%02d" % i: "https://github.com/o/r%02d.git" % i
+                        for i in range(12)})
+        live = _clones({"l/0": "https://live.example/live/l0.git"})
+        config.save({"taps": [_pinned(), *rows, *live]})
+        _use(monkeypatch, state, 'echo "%s" >&2; exit 128' % REFUSED)
+        r = boost("update", expect=0)
+        said = re.findall(r"(\d+) taps failed, (\d+) taps not checked",
+                          _said(r))
+        assert [sum(map(int, s)) for s in said] == [12]
+        assert int(said[0][1]) > 0
+        assert "✓ l/0: already up to date" in r.out
+        assert r.out.endswith(
+            "  ✓ everything up to date, except the taps above\n")
+        assert "no tap was refreshed" not in r.out
 
 
 class TestOneDeadTapAmongLiveOnes:
@@ -269,6 +311,18 @@ class TestStalled:
         # killed probe's helpers would be waited on for their 60 s sleep.
         assert took < 30
         assert _git_locks() == []
+
+    def test_the_full_update_closes_on_no_tap_refreshed(self, boost, thirty,
+                                                        monkeypatch):
+        """The case the check mark was first seen on: a stalled network,
+        one line for the host, then "✓ everything up to date, except the
+        taps above" at exit 1."""
+        _use(monkeypatch, thirty, "sleep 60")
+        monkeypatch.setattr(gitutil, "PROBE_TIMEOUT", 1)
+        r = boost("update", expect=1)
+        assert "(git ls-remote timed out after 1s)" in _said(r)
+        assert r.out.endswith(NOTHING_REFRESHED)
+        assert "✓ everything up to date" not in r.out
 
 
 class TestCtrlC:
