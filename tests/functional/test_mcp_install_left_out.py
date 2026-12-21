@@ -127,6 +127,23 @@ class TestWhatTheInstallLeftOut:
             "so it is empty",
             "scope: user — every project on this machine"]
 
+    @_POSIX_LINKS
+    def test_a_project_install_names_them_too(self, left_tap, repo):
+        # The project copy leaves the link out as well. `install --local`
+        # prints only the submodule line; this reply names both, because the
+        # file is missing from the copy either way.
+        text, is_err = _call("boost_install", name="leftout", scope="project")
+        assert is_err is False
+        assert not (repo / ".claude" / "skills" / "leftout" /
+                    "outside.md").exists()
+        after = _after(text.splitlines(), "to use it now:")
+        assert after[:2] == [
+            "leftout: not copied — the link outside.md → /etc/hosts leads "
+            "outside the tap",
+            "leftout: vendor is a git submodule, which boost does not fetch, "
+            "so it is empty"]
+        assert after[2].startswith("scope: project (")
+
     def test_a_plugin_covered_claude_code_link_is_explained(
             self, left_tap, claude_plugin):
         claude_plugin("plugged", body=(left_tap / "skills" / "plugged" /
