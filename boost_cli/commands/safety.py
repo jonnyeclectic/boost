@@ -16,7 +16,7 @@ import re
 import shlex
 import sys
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from itertools import chain
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -96,14 +96,16 @@ def _audit_text(text: str) -> list[tuple[str, str, int, str]]:
 
     One finding per (line, label): where audit's own pattern and an
     injectscan rule name the same thing on the same line, the worse severity
-    is kept. Ordered by line, then label.
+    is kept. Ordered by line, then label. ``snippet`` is the whole line,
+    trimmed: a baseline fingerprints all of it, and the table prints the
+    first ``installscan.SNIPPET_CHARS``.
     """
     hits: dict[tuple[int, str], tuple[str, str]] = {}
 
     def keep(severity, label, line_no, snippet):
         prev = hits.get((line_no, label))
         if prev is None or _SEV_RANK[severity] < _SEV_RANK[prev[0]]:
-            hits[(line_no, label)] = (severity, snippet[:90])
+            hits[(line_no, label)] = (severity, snippet)
 
     for pat, severity, label in _AUDIT_PATTERNS:
         for m in pat.finditer(text):
@@ -114,10 +116,12 @@ def _audit_text(text: str) -> list[tuple[str, str, int, str]]:
     for i, line in enumerate(text.splitlines(), 1):
         if _CRED_POST.search(line) and _CRED_HINT.search(line):
             keep("MED", "credential-exfil", i, line.strip())
-    for f in injectscan.scan_text(text):
-        if f.rule_id not in _INJECT_SKIP:
-            keep(_INJECT_SEV[f.severity],
-                 _INJECT_LABEL.get(f.rule_id, f.rule_id), f.line, f.snippet)
+    found = [f for f in injectscan.scan_text(text)
+             if f.rule_id not in _INJECT_SKIP]
+    for f, line in zip(found, installscan.whole_lines(text, found),
+                       strict=True):
+        keep(_INJECT_SEV[f.severity],
+             _INJECT_LABEL.get(f.rule_id, f.rule_id), f.line, line)
     return [(sev, label, line_no, snip)
             for (line_no, label), (sev, snip) in sorted(hits.items())]
 
@@ -205,7 +209,8 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
     ``located`` gives each finding its ``at`` and ``line``
     (``installscan.merge_located``), for SARIF and the baseline; a finding
     that is not in a file's text is placed at its item's main file, and
-    carries the ``item`` it is about, since that file can be shared."""
+    carries the ``item`` it is about, since that file can be shared, and so
+    does every finding in a rule or workflow."""
     # Both scopes: a skill installed `--local` is loaded by the agent from
     # the repo's copy, so that copy is what gets scanned.
     installed = integrity.installed_skills()
@@ -281,6 +286,8 @@ def _scan_installed(pol: dict, located: bool = False) -> _AuditScan:
                           kind, name, m, expected.get(m.get("path", ""))))
                       is not None]
             for f in merge(copies):
+                if located:   # its file can be every rule's: CLAUDE.md
+                    f["item"] = installscan.policy_item(kind, name)
                 findings.setdefault(name, []).append(f)
 
     missing_n = len(missing_store) + len(missing_project)
@@ -302,19 +309,27 @@ def _repo_where(p: Path, base: Path | None) -> str:
 def _local_copy(target: str, local: Path,
                 base: Path | None) -> tuple[installscan.Copy, Path | None]:
     """A local file or directory TARGET, read and scanned, and the skill
-    directory it is (None for a single file). ``base`` is the repo."""
+    directory it is (None for a single file). ``base`` is the repo.
+
+    A directory is read as a path import would land it (``within`` None:
+    the user's own links are followed wherever they lead), so a linked
+    ``scripts/`` is read through the link."""
     root, files = installscan.target_files(local)
     if not root.exists():
         raise BoostError("no such file or directory: %s" % target,
                          hint="pass a skill directory, a file, or a catalog "
                               "name (`tap:name` picks the tap)")
-    if not files:
-        # Nothing read is not "scanned and clean".
-        raise BoostError(
-            "nothing to scan in %s: no SKILL.md and no %s file"
-            % (target, "/".join(sorted(installscan.SCAN_SUFFIXES))),
-            hint="pass the skill directory, or name the file itself")
-    parts = _read_parts(files, strict=True)
+    with ExitStack() as stack:
+        if root.is_dir():
+            files = installscan.skill_files(
+                stack.enter_context(store.landed_view(root, None)))
+        if not files:
+            # Nothing read is not "scanned and clean".
+            raise BoostError(
+                "nothing to scan in %s: no SKILL.md and no %s file"
+                % (target, "/".join(sorted(installscan.SCAN_SUFFIXES))),
+                hint="pass the skill directory, or name the file itself")
+        parts = _read_parts(files, strict=True)
     # One file's hits carry its name as their part, so that copy's root is
     # the directory it is in.
     where = _repo_where(root if root.is_dir() else root.parent, base)
@@ -328,12 +343,15 @@ def _catalog_copy(entry: dict) -> tuple[installscan.Copy, Path | None]:
 
     A skill comes through ``store.source_dir_for``: a tap clone holds Markdown
     only, and the scripts beside SKILL.md are on disk once that has widened
-    the checkout. A rule or workflow is its raw source file, the text install
-    scans."""
+    the checkout. It is read as the install lands it (``store.landed_view``,
+    bounded as the install is), so a directory linked in from the tap is
+    read and a link out of it is not. A rule or workflow is its raw source
+    file, the text install scans."""
     kind = entry.get("kind") or catalog.KIND_SKILL
     if kind == catalog.KIND_SKILL:
         sdir = store.source_dir_for(entry)
-        parts = _read_parts(installscan.skill_files(sdir), strict=True)
+        with store.landed_view(sdir, store.source_bound(entry)) as view:
+            parts = _read_parts(installscan.skill_files(view), strict=True)
         return _parts_copy(parts, "%s/" % paths.tilde(sdir)), sdir
     src = store.source_file_for(entry)
     text = _read_parts([("", src)], strict=True)[0][1]
@@ -467,7 +485,8 @@ def cmd_audit(argv):
 
     # Read before anything is scanned, so a missing baseline fails at once
     # rather than after a tap is cloned.
-    accepted = (installscan.load_baseline(Path(args.baseline).expanduser())
+    accepted = (installscan.load_baseline(Path(args.baseline).expanduser(),
+                                          _rewrite_command(args))
                 if args.baseline else None)
     located = bool(args.sarif or args.baseline or args.update_baseline)
     pol = policy.load()
@@ -543,6 +562,16 @@ def cmd_audit(argv):
                 scanned, _s(scanned)))
     _report_ci_files(args, findings, new)
     return rc
+
+
+def _rewrite_command(args) -> str:
+    """The one command that rewrites this run's ``--baseline FILE``: the same
+    TARGETs and ``--path``, with ``--update-baseline`` in its place, quoted
+    for this platform's shell (``util.shell_join``)."""
+    argv = ["boost", "audit", *args.targets]
+    if args.path:
+        argv += ["--path", args.path]
+    return util.shell_join([*argv, "--update-baseline", args.baseline])
 
 
 def _printed(findings: dict) -> dict:
@@ -1190,7 +1219,8 @@ def _attest_sbom(ap, args) -> int:
         return 0
     dest = paths.expand(args.out)
     try:
-        util.atomic_write_text(dest, text)
+        # The user's file, like --sarif's: umask mode, and through a symlink.
+        util.write_user_file(dest, text)
     except OSError as e:
         raise BoostError("cannot write %s: %s" % (paths.tilde(dest),
                                                   e.strerror or e),

@@ -589,3 +589,70 @@ class TestRenderSkill:
         # Asked before the Gemini branches: a skill row is never TOML.
         assert workflows.render("gemini", workflows.SLOT_SKILL, "reviewer",
                                 SUBAGENT) == want
+
+    def test_a_user_invoked_only_source_keeps_the_key_as_a_literal_true(self):
+        # A host that honours the key reads `true` whatever the source wrote:
+        # `yes`, `On` and `1` are Claude Code's spellings, not every host's.
+        for spelling in ("true", "yes", "On", "1", '" TRUE "'):
+            raw = ("---\ndescription: d\ndisable-model-invocation: %s\n"
+                   "tools: Bash\n---\nBody\n" % spelling)
+            assert workflows.render_skill("r", "d", raw) == (
+                "---\nname: r\ndescription: d\n"
+                "disable-model-invocation: true\n---\n\nBody\n"), spelling
+            assert workflows.render(None, workflows.SLOT_SKILL, "r", raw) == (
+                workflows.render_skill("r", "d", raw))
+
+    @pytest.mark.parametrize("spelling", ["false", "no", "0", "2", "y", "",
+                                          "[true]"])
+    def test_any_other_value_of_the_key_is_dropped_as_before(self, spelling):
+        raw = ("---\ndescription: d\ndisable-model-invocation: %s\n---\nBody\n"
+               % spelling)
+        assert workflows.render_skill("r", "d", raw) == (
+            "---\nname: r\ndescription: d\n---\n\nBody\n")
+
+
+class TestSkillRenders:
+    """Every text boost has written as a workflow's copy: the evidence a
+    store dir is that copy when the lock that recorded it is gone."""
+
+    def test_an_ordinary_source_has_one(self):
+        assert workflows.skill_renders("reviewer", SUBAGENT) == (
+            workflows.render_skill("reviewer", "Reviews a diff for bugs",
+                                   SUBAGENT),)
+
+    def test_a_user_invoked_only_source_has_the_copy_before_the_key_too(self):
+        raw = ("---\ndescription: d\ndisable-model-invocation: yes\n---\n"
+               "Body\n")
+        assert workflows.skill_renders("r", raw) == (
+            "---\nname: r\ndescription: d\ndisable-model-invocation: true\n"
+            "---\n\nBody\n",
+            "---\nname: r\ndescription: d\n---\n\nBody\n")
+        assert workflows.skill_renders("r", raw)[0] == workflows.render(
+            None, workflows.SLOT_SKILL, "r", raw)
+
+
+class TestUserInvokedOnly:
+    """``disable-model-invocation`` read as Claude Code reads it (``Ie``)."""
+
+    @pytest.mark.parametrize("value", [True, "true", "TRUE", " yes ", "On",
+                                       "on", 1, 1.0, "1", " 1\n"])
+    def test_the_hosts_truthy_spellings(self, value):
+        assert workflows.user_invoked_only(
+            {"disable-model-invocation": value}) is True
+
+    @pytest.mark.parametrize("value", [False, "false", "no", "off", 0, 2, "y",
+                                       "2", "", None, [True], {"a": True},
+                                       "true, really"])
+    def test_anything_else_is_not(self, value):
+        assert workflows.user_invoked_only(
+            {"disable-model-invocation": value}) is False
+
+    def test_absent_is_not(self):
+        assert workflows.user_invoked_only({}) is False
+        # The key exactly: another spelling is another key to the host.
+        assert workflows.user_invoked_only(
+            {"disable_model_invocation": True,
+             "disableModelInvocation": True}) is False
+
+    def test_the_key_is_the_hosts(self):
+        assert workflows.NO_MODEL_KEY == "disable-model-invocation"

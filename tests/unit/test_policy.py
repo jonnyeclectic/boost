@@ -211,31 +211,38 @@ class TestCheckInstalledVersion:
         assert policy.check_installed_version({"version": ""}) == []
 
 
-class TestCheckInstalledMeta:
+class TestCheckInstalledCopy:
     """Retrospective require_description + denied_capabilities, run against a
-    skill's store copy (frontmatter + body) rather than a catalog entry.
+    skill's store copy as written rather than a catalog entry.
     """
 
     def test_off_by_default(self, sandbox):
-        assert policy.check_installed_meta({"description": ""}, "body") == []
+        assert policy.check_installed_copy(_copy("")) == []
 
     def test_require_description(self, sandbox):
         set_policy(require_description=True)
         msg = "skill has no description (required by policy)"
-        assert policy.check_installed_meta({"description": ""}, "b") == [msg]
-        assert policy.check_installed_meta({}, "b") == [msg]
-        assert policy.check_installed_meta(
-            {"description": "does things"}, "b") == []
+        assert policy.check_installed_copy(_copy('description: ""\n')) == [msg]
+        assert policy.check_installed_copy(_copy("")) == [msg]
+        assert policy.check_installed_copy(
+            _copy("description: does things\n")) == []
+
+    def test_an_unclosed_fence_is_not_judged_for_a_description(self, sandbox):
+        # boost's reader finds no frontmatter in it, which is not the same
+        # fact as a skill with no description; policy check reports it not
+        # checked instead.
+        set_policy(require_description=True)
+        assert policy.check_installed_copy("---\nname: x\nbody\n") == []
 
     def test_folds_in_check_capabilities(self, sandbox):
         set_policy(denied_capabilities=["network"])
-        v = policy.check_installed_meta(
-            {"description": "x", "capabilities": ["network"]}, "body")
+        v = policy.check_installed_copy(
+            _copy("description: x\ncapabilities: [network]\n"))
         assert v == ["declares the 'network' capability, denied by policy"]
 
     def test_both_checks_accumulate(self, sandbox):
         set_policy(require_description=True, denied_capabilities=["network"])
-        v = policy.check_installed_meta({"capabilities": ["network"]}, "body")
+        v = policy.check_installed_copy(_copy("capabilities: [network]\n"))
         assert v == [
             "skill has no description (required by policy)",
             "declares the 'network' capability, denied by policy",
@@ -246,7 +253,38 @@ class TestCheckInstalledMeta:
         cfg = config.load()
         cfg["policy_enforce"] = False
         config.save(cfg)
-        assert policy.check_installed_meta({"description": ""}, "b") == []
+        assert policy.check_installed_copy(_copy('description: ""\n')) == []
+
+    # The copy is cut once, where its own frontmatter ends: a body that opens
+    # with a `---` rule is not cut as frontmatter again.
+    def test_reads_a_command_below_a_rule_in_the_body(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        text = _copy("description: x\n",
+                     "---\n```\n---\n```\nStatus: !`git status`\n")
+        assert policy.check_installed_copy(text) == [
+            "looks like it uses 'shell' (detected), denied by policy"]
+
+    def test_does_not_read_the_body_as_frontmatter(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        text = _copy("description: x\n", "---\n[ref]: https://x\n---\n")
+        assert policy.check_installed_copy(text) == []
+
+    # Claude Code ends this frontmatter at the `---` inside the description,
+    # so the command is in the body it runs; boost's split kept it in the
+    # frontmatter, and the check that read only that split passed it.
+    def test_reads_the_body_where_claude_code_cuts_it(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        text = "---\nname: m\ndescription: a --- b !`git status`\n---\nBody.\n"
+        assert policy.check_installed_copy(text) == [
+            "looks like it uses 'shell' (detected), denied by policy"]
+
+
+def _copy(fields: str, body: str = "body\n") -> str:
+    """A store copy: a closed frontmatter block holding ``fields``, then ``body``."""
+    return "---\nname: x\n%s---\n%s" % (fields, body)
 
 
 class TestMaxSkillsViolation:
@@ -312,6 +350,24 @@ class TestCheckCapabilities:
                    enforce_detected_capabilities=True)
         v = policy.check_capabilities({}, body)
         assert v == ["looks like it uses 'network' (detected), denied by policy"]
+
+    # Text is the file as written: Claude Code ends this frontmatter at the
+    # `---` in the comment and runs its hooks, which boost's own reader,
+    # finding no `---` line, never sees.
+    def test_cuts_the_file_where_claude_code_does(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        text = "---\nhooks: {Stop: [x]}\n# ---\nBody.\n"
+        shell = ["looks like it uses 'shell' (detected), denied by policy"]
+        assert policy.check_capabilities({}, text) == shell
+        assert policy.check_file_capabilities(text) == shell
+
+    def test_a_file_declares_what_its_frontmatter_names(self, sandbox):
+        set_policy(denied_capabilities=["network"])
+        assert policy.check_file_capabilities(
+            "---\ncapabilities: [network]\n---\nBody.\n") == [
+            "declares the 'network' capability, denied by policy"]
+        assert policy.check_file_capabilities("Body.\n") == []
 
 
 class TestCheckTapSigning:

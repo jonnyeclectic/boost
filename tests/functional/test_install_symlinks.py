@@ -288,3 +288,32 @@ class TestLinkTargetsToFetch:
         (skill / "d").symlink_to("../../pkg")
         assert sorted(store.link_targets_to_fetch(repo, skill)) == [
             "missing.py", "pkg"]
+
+
+class TestLinkLoops:
+    def test_two_skills_linking_each_other_install(self, boost,
+                                                   fixture_tap_src, tmp_path):
+        """``a/peer -> ../b`` beside ``b/peer -> ../a`` failed the install
+        ("could not copy a into the skill store") once the nested copy grew
+        too long for the filesystem. Each is copied once; the closing link is
+        named like any other the copy leaves out."""
+        tap_dir = tmp_path / "loop-tap"
+        shutil.copytree(fixture_tap_src, tap_dir)
+        for name, peer in (("loop-a", "loop-b"), ("loop-b", "loop-a")):
+            d = tap_dir / "skills" / name
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(
+                "---\nname: %s\ndescription: half of a loop\n---\n\nx\n"
+                % name, encoding="utf-8")
+            (d / "peer").symlink_to("../%s" % peer)
+        _git(tap_dir, "add", "-A")
+        _git(tap_dir, "commit", "-qm", "add a loop")
+        boost("tap", tap_dir)
+        r = boost("install", "loop-a")
+        flat = " ".join((r.out + r.err).split())
+        assert ("loop-a: not copied — the link peer/peer → ../loop-a loops "
+                "back over the skill") in flat
+        dest = paths.store_dir() / "loop-a"
+        assert (dest / "peer" / "SKILL.md").read_text(
+            encoding="utf-8").startswith("---\nname: loop-b\n")
+        assert not os.path.lexists(dest / "peer" / "peer")

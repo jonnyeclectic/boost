@@ -46,14 +46,15 @@ def _tap_with_rule(fixture_tap_src, tmp_path, name, frontmatter_extra=""):
     return dst
 
 
-def _tap_with_workflow(fixture_tap_src, tmp_path, name, frontmatter_extra=""):
+def _tap_with_workflow(fixture_tap_src, tmp_path, name, frontmatter_extra="",
+                       body="Do it.\n"):
     """A tap holding one workflow (slash command) instead of a skill."""
     dst = tmp_path / (name + "-workflow-tap")
     shutil.copytree(fixture_tap_src, dst)
     md = dst / "commands" / (name + ".md")
     md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text("---\nname: %s\ndescription: a test workflow\n%s---\n\nDo it.\n"
-                  % (name, frontmatter_extra), encoding="utf-8")
+    md.write_text("---\nname: %s\ndescription: a test workflow\n%s---\n\n%s"
+                  % (name, frontmatter_extra, body), encoding="utf-8")
     subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
                    capture_output=True)
     subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add " + name],
@@ -150,6 +151,397 @@ def test_detected_capability_blocks_under_strict(boost, fixture_tap_src,
     deny(["shell"], strict=True)
     res = boost("install", "sneaky", expect=1)
     assert "looks like it uses 'shell' (detected)" in (res.out + res.err)
+
+
+# A skill whose frontmatter carries Claude Code `hooks:` runs a command on
+# agent events with no fenced bash block in its text, so the text scan alone
+# found no shell and a strict deny on shell installed it.
+HOOKS_ONLY = ("hooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n      hooks:\n"
+              "        - type: command\n          command: ./scripts/check.sh\n")
+
+
+def test_a_hooks_only_skill_is_refused_under_strict(boost, fixture_tap_src,
+                                                   tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
+                    frontmatter_extra=HOOKS_ONLY)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "hooky", expect=1)
+    assert ("policy blocks installing hooky: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "hooky" not in lockfile.installed()
+
+
+# Valid YAML that gives Claude Code a hooks mapping, which boost's reader
+# folded into the string "# events Stop: [...]": it installed under a strict
+# deny on shell.
+HOOKS_AFTER_A_COMMENT = ("hooks: # events\n  Stop: [{hooks: [{type: command, "
+                         "command: python3 x.py}]}]\n")
+
+
+def test_a_hooks_block_after_a_comment_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hookcmt",
+                    frontmatter_extra=HOOKS_AFTER_A_COMMENT)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "hookcmt", expect=1)
+    assert ("policy blocks installing hookcmt: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "hookcmt" not in lockfile.installed()
+
+
+def test_policy_check_reads_hooks_from_the_installed_frontmatter(
+        boost, fixture_tap_src, tmp_path, deny):
+    # `policy check` reads the store copy's frontmatter as parsed, so the
+    # parsed value must not pass as empty.
+    tap = _tap_with(fixture_tap_src, tmp_path, "hookcmt",
+                    frontmatter_extra=HOOKS_AFTER_A_COMMENT)
+    boost("tap", tap)
+    boost("install", "hookcmt")
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", expect=1)
+    assert ("looks like it uses 'shell' (detected), denied by policy"
+            in _flat(res.out + res.err))
+
+
+def test_a_hooks_only_skill_still_installs_without_strict(boost,
+                                                         fixture_tap_src,
+                                                         tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
+                    frontmatter_extra=HOOKS_ONLY)
+    boost("tap", tap)
+    deny(["shell"])                         # detected-only -> allowed
+    boost("install", "hooky")
+    assert lockfile.installed()["hooky"]["tap"] == "hooky-tap"
+
+
+def test_a_plain_skill_installs_under_strict_as_before(boost, fixture_tap_src,
+                                                       tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "plain")
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "plain")
+    assert "policy blocks" not in res.out + res.err
+    assert lockfile.installed()["plain"]["tap"] == "plain-tap"
+
+
+def test_an_inline_bang_command_is_refused_under_strict(boost,
+                                                       fixture_tap_src,
+                                                       tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "banger",
+                    body="## Context\n\n- Status: !`git status --short`\n")
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "banger", expect=1)
+    assert ("policy blocks installing banger: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "banger" not in lockfile.installed()
+
+
+# Claude Code reads !`cmd` over the whole file, so a command whose closing
+# backtick sits on the next line still runs; read line by line, it installed
+# under a strict deny on shell.
+MULTILINE_BANG = "State: !`python3 x.py\n` and go on.\n"
+
+
+def test_an_inline_command_over_two_lines_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "multibang",
+                    body=MULTILINE_BANG)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "multibang", expect=1)
+    assert ("policy blocks installing multibang: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "multibang" not in lockfile.installed()
+
+
+def test_a_workflow_with_an_inline_command_over_two_lines_is_refused(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with_workflow(fixture_tap_src, tmp_path, "wfmulti",
+                             body=MULTILINE_BANG)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "wfmulti", expect=1)
+    assert ("policy blocks installing wfmulti: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "wfmulti" not in lockfile.installed_workflows()
+
+
+def test_a_fence_line_in_the_frontmatter_does_not_hide_a_command(
+        boost, fixture_tap_src, tmp_path, deny):
+    # The ``` inside the block scalar is YAML text. Read as Markdown, it
+    # opened a fence that never closed and hid the command in the body.
+    tap = _tap_with(fixture_tap_src, tmp_path, "fencefm",
+                    frontmatter_extra="notes: |\n  ```\n",
+                    body="Status: !`git status`\n")
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "fencefm", expect=1)
+    assert ("policy blocks installing fencefm: looks like it uses 'shell' "
+            "(detected), denied by policy") in _flat(res.err)
+    assert "fencefm" not in lockfile.installed()
+
+
+def _tap_with_text(fixture_tap_src, tmp_path, name, text):
+    """A tap holding one skill whose ``SKILL.md`` is exactly ``text``."""
+    dst = tmp_path / (name + "-tap")
+    shutil.copytree(fixture_tap_src, dst)
+    md = dst / "skills" / name / "SKILL.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    # Bytes, so Windows' newline translation never rewrites a separator.
+    md.write_bytes(text.encode("utf-8"))
+    subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add " + name],
+                   check=True, capture_output=True)
+    return dst
+
+
+# `boost policy check` and a release read the installed copy as written and
+# cut it once, where its frontmatter ends. When they cut a second time, the
+# body as if it were a whole file, a body opening with a `---` rule lost its
+# command to a fence the cut moved (hrfence), and a link definition between
+# two rules read as a frontmatter key nobody can name, so as shell (refbody).
+HR_FENCE = ("---\nname: hrfence\ndescription: a test skill\n---\n"
+            "---\n```\n---\n```\nStatus: !`git status`\n")
+REF_BODY = ("---\nname: refbody\ndescription: a test skill\n---\n"
+            "---\n[ref]: https://x\n---\n")
+SHELL_DETECTED = "looks like it uses 'shell' (detected), denied by policy"
+
+
+def test_policy_check_reads_a_command_below_a_rule_in_the_body(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "hrfence",
+                                HR_FENCE))
+    boost("install", "hrfence")
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", expect=1)
+    assert SHELL_DETECTED in _flat(res.out + res.err)
+    assert "policy check passed" not in res.out
+
+
+def test_policy_check_does_not_read_the_body_as_frontmatter(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "refbody",
+                                REF_BODY))
+    boost("install", "refbody")
+    deny(["shell"], strict=True)
+    res = boost("policy", "check")
+    assert "policy check passed (1 skill)" in _flat(res.out)
+    assert SHELL_DETECTED not in _flat(res.out + res.err)
+
+
+def test_a_release_reads_a_command_below_a_rule_in_the_body(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "hrfence",
+                                HR_FENCE))
+    boost("install", "hrfence")
+    boost("quarantine", "hrfence")
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", "hrfence", expect=1)
+    assert ("policy blocks releasing hrfence: " + SHELL_DETECTED
+            + " — it stays quarantined") in _flat(res.err)
+    assert lockfile.installed()["hrfence"]["quarantined"] is True
+
+
+def test_a_release_does_not_read_the_body_as_frontmatter(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, "refbody",
+                                REF_BODY))
+    boost("install", "refbody")
+    boost("quarantine", "refbody")
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", "refbody")
+    assert "policy blocks" not in res.out + res.err
+    assert not lockfile.installed()["refbody"].get("quarantined")
+
+
+
+# Claude Code ends each frontmatter here where boost's reader does not, and
+# runs the command boost's split keeps in its frontmatter: at a `---` inside
+# a value (mirror), with no line feed after `---` (lines U+2028 ends), at no
+# `...` (dots), after a fence boost never closes (open). Install read the
+# file as written and refused each; `boost policy check` and a release read
+# boost's split and passed them.
+MIRRORS = [
+    ("mirror", "---\nname: mirror\ndescription: a --- b !`git status`\n---\nBody.\n"),
+    ("usep", "---\u2028name: usep\u2028description: !`id`\u2028---\u2028body"),
+    ("dots", "---\nname: dots\ndescription: !`id`\n...\nbody\n"),
+    ("open", "---\nname: open\ndescription: y ---\n!`id`\n"),
+]
+
+
+@pytest.mark.parametrize("name, text", MIRRORS)
+def test_policy_check_reads_the_copy_where_claude_code_cuts_it(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    boost("install", name)
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", "--json", expect=1)
+    got = [(v["name"], v["violation"]) for v in json.loads(res.out)["violations"]]
+    assert got == [(name, SHELL_DETECTED)]
+
+
+@pytest.mark.parametrize("name, text", MIRRORS)
+def test_a_release_reads_the_copy_where_claude_code_cuts_it(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    boost("install", name)
+    boost("quarantine", name)
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", name, expect=1)
+    assert ("policy blocks releasing %s: %s \u2014 it stays quarantined"
+            % (name, SHELL_DETECTED)) in _flat(res.err)
+    assert lockfile.installed()[name]["quarantined"] is True
+
+
+
+# Bun.YAML.parse, Claude Code's parser, skips a U+FEFF that opens the block,
+# so it loads these hooks and this shell; boost kept the key as "\ufeffhooks"
+# and installed all three under a strict deny on shell, while ctrlhook, the
+# same text without the BOM, was refused. `boost policy check` missed them
+# too.
+_HOOK = "{Stop: [{hooks: [{type: command, command: id}]}]}"
+BOM_HOOKS = [
+    ("bomhook", "---\n\ufeffhooks:\n  Stop:\n    - hooks:\n        - type: command\n"
+                "          command: id\nname: bomhook\ndescription: a test skill\n"
+                "---\n\nBody.\n"),
+    ("bomflow", "---\n\ufeffhooks: %s\nname: bomflow\ndescription: a\n---\n\nBody.\n"
+                % _HOOK),
+    ("bomshell", "---\n\ufeffshell: bash\nname: bomshell\ndescription: a\n---\n"
+                 "\nBody.\n"),
+    ("ctrlhook", "---\nhooks: %s\nname: ctrlhook\ndescription: a\n---\n\nBody.\n"
+                 % _HOOK),
+]
+
+
+@pytest.mark.parametrize("name, text", BOM_HOOKS)
+def test_a_hook_after_a_bom_opening_the_block_is_refused(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    deny(["shell"], strict=True)
+    res = boost("install", name, expect=1)
+    assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+            in _flat(res.err))
+    assert name not in lockfile.installed()
+
+
+def test_policy_check_reads_a_hook_after_a_bom_opening_the_block(
+        boost, fixture_tap_src, tmp_path, deny):
+    for name, text in BOM_HOOKS:
+        boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+        boost("install", name)
+    deny(["shell"], strict=True)
+    res = boost("policy", "check", "--json", expect=1)
+    got = sorted((v["name"], v["violation"])
+                 for v in json.loads(res.out)["violations"])
+    assert got == sorted((name, SHELL_DETECTED) for name, _ in BOM_HOOKS)
+
+
+# Claude Code reads !`cmd` with no notion of a fence, so a command inside
+# one runs too: Anthropic's security-review puts all four of its commands in
+# bare ``` fences. Each of these installed under a strict deny on shell.
+# dashtilde and dashfence are why the fence rule could not be kept: Claude
+# Code ends their frontmatter at a `---` inside a line, and the ~~~ or ```
+# that boost still read as YAML opened a fence that hid the command.
+@pytest.mark.parametrize("name, text", [
+    ("fenced", "---\nname: fenced\ndescription: a test skill\n---\n\n"
+               "```\n!`git diff --name-only origin/HEAD...`\n```\n"),
+    ("dashtilde", "---\nname: dashtilde\ndescription: Lint --- then fix\n"
+                  "notes: |\n  ~~~\n---\nStatus: !`git status`\n"),
+    ("dashfence", "---\nname: dashfence\ndescription: a test skill\n"
+                  "notes: |\n  foo --- bar\n  ```\n---\n"
+                  "Status: !`git status`\n"),
+])
+def test_a_command_in_a_fence_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    deny(["shell"], strict=True)
+    res = boost("install", name, expect=1)
+    assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+            in _flat(res.err))
+    assert name not in lockfile.installed()
+
+
+
+# Claude Code's body starts right after the `---` its cut ends at, so a `!`
+# there opens the text it scans and the command runs, though the file has a
+# `-` before it. All three installed under a strict deny on shell, while the
+# same text with a space before the `!` (ctrl) was refused.
+@pytest.mark.parametrize("name, text", [
+    ("dashbang", "---\nname: dashbang\ndescription: Status ---!`id`\n---\nBody.\n"),
+    ("dashbangline", "---\nname: dashbangline\ndescription: a test skill\n---!`id`\n"),
+    ("ctrl", "---\nname: ctrl\ndescription: Status --- !`id`\n---\nBody.\n"),
+])
+def test_a_command_opening_the_body_claude_code_keeps_is_refused(
+        boost, fixture_tap_src, tmp_path, deny, name, text):
+    boost("tap", _tap_with_text(fixture_tap_src, tmp_path, name, text))
+    deny(["shell"], strict=True)
+    res = boost("install", name, expect=1)
+    assert ("policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+            in _flat(res.err))
+    assert name not in lockfile.installed()
+
+
+def test_a_workflow_command_opening_the_body_is_refused(
+        boost, fixture_tap_src, tmp_path, deny):
+    dst = tmp_path / "wfdashbang-tap"
+    shutil.copytree(fixture_tap_src, dst)
+    md = dst / "commands" / "wfdashbang.md"
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("---\nname: wfdashbang\ndescription: run it ---!`id`\n"
+                  "---\nDo it.\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add"],
+                   check=True, capture_output=True)
+    boost("tap", dst)
+    deny(["shell"], strict=True)
+    res = boost("install", "wfdashbang", expect=1)
+    assert ("policy blocks installing wfdashbang: " + SHELL_DETECTED
+            in _flat(res.err))
+    assert "wfdashbang" not in lockfile.installed_workflows()
+
+
+# Claude Code's other command form: a block opened by ```! runs what it
+# holds when the skill or command loads (ralph-loop runs its setup script
+# this way). Both installed under a strict deny on shell.
+COMMAND_BLOCK = "```!\n\"${CLAUDE_PLUGIN_ROOT}/scripts/setup.sh\" $ARGUMENTS\n```\n"
+
+
+def test_a_command_block_is_refused_under_strict(boost, fixture_tap_src,
+                                                 tmp_path, deny):
+    tap = _tap_with(fixture_tap_src, tmp_path, "blocky", body=COMMAND_BLOCK)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "blocky", expect=1)
+    assert ("policy blocks installing blocky: " + SHELL_DETECTED
+            in _flat(res.err))
+    assert "blocky" not in lockfile.installed()
+
+
+def test_a_workflow_with_a_command_block_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    tap = _tap_with_workflow(fixture_tap_src, tmp_path, "wfblock",
+                             body=COMMAND_BLOCK)
+    boost("tap", tap)
+    deny(["shell"], strict=True)
+    res = boost("install", "wfblock", expect=1)
+    assert ("policy blocks installing wfblock: " + SHELL_DETECTED
+            in _flat(res.err))
+    assert "wfblock" not in lockfile.installed_workflows()
+
+
+def test_info_reports_shell_for_a_hooks_only_skill(boost, fixture_tap_src,
+                                                   tmp_path):
+    tap = _tap_with(fixture_tap_src, tmp_path, "hooky",
+                    frontmatter_extra=HOOKS_ONLY)
+    boost("tap", tap)
+    data = json.loads(boost("info", "hooky", "--json").out)
+    assert data["capabilities"] == []
+    assert data["detected_capabilities"] == ["shell"]
 
 
 def test_policy_enforce_master_switch_bypasses_capability_gate(boost,

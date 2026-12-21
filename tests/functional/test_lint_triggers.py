@@ -218,6 +218,59 @@ class TestTriggers:
         assert doc["failed"] == 1
         assert doc["skills"][0]["triggers"] == PDF_TRIGGERS
 
+    def test_strict_labels_the_notes_that_fail_it(self, boost, sandbox,
+                                                  tmp_path):
+        # Each trigger note is a reason the run fails, so it says so; the
+        # score's "description is thin" goes where the trigger note gives
+        # the same advice.
+        _skills(tmp_path)
+        r = _run(boost, tmp_path, ("<TMP>/pdf-tools", "<TMP>/long-notes",
+                                   "--triggers", "--strict"), 1)
+        assert r.out.splitlines() == [
+            "  pdf-tools   75/100",
+            "    body is short (<200 chars)",
+            *("    trigger: " + t["note"] for t in PDF_TRIGGERS),
+            "  long-notes  70/100",
+            "    description exceeds 1024 chars — agent hosts truncate it",
+            "    body is short (<200 chars)",
+            *("    trigger: " + t["note"] for t in LONG_TRIGGERS),
+            "  ! 2 of 2 skills below 40, with errors or with trigger notes"]
+        assert r.err == ""
+
+    def test_strict_keeps_a_thin_score_note_no_trigger_note_repeats(
+            self, boost, sandbox, tmp_path):
+        # Eight content words in 31 characters: thin by length, not by
+        # word count, so the score's note is the only one that says so.
+        d = tmp_path / "acronyms"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: acronyms\ndescription: PDF OCR CSV XLS ZIP TAR GIT "
+            "SSH\nversion: 1.0.0\n---\n" + BODY, encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict", expect=1)
+        assert r.out.splitlines() == [
+            "  acronyms  75/100",
+            "    description is thin (<40 chars)",
+            "    body is short (<200 chars)",
+            "    trigger: " + NO_WHEN,
+            "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
+
+    def test_strict_paints_trigger_notes_in_the_warn_role(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        from boost_cli.core import output
+        monkeypatch.setenv("BOOST_COLOR", "always")
+        _skills(tmp_path)
+        lines = boost("lint", str(tmp_path / "long-notes"), "--triggers",
+                      "--strict", expect=1).out.splitlines()
+        note = "trigger: " + LONG_TRIGGERS[0]["note"]
+        assert "    " + output.role(note, "warn") in lines
+        assert "    " + output.role("body is short (<200 chars)",
+                                    "muted") in lines
+        # Without --strict nothing fails on them: muted, as before.
+        lines = boost("lint", str(tmp_path / "long-notes"),
+                      "--triggers").out.splitlines()
+        assert "    " + output.role(LONG_TRIGGERS[0]["note"],
+                                    "muted") in lines
+
     def test_strict_passes_a_skill_without_notes(self, boost, sandbox,
                                                  tmp_path):
         d = tmp_path / "pdf-forms"
@@ -233,6 +286,95 @@ class TestTriggers:
         doc = json.loads(boost("lint", str(d), "--triggers", "--strict",
                                "--json").out)
         assert (doc["failed"], doc["skills"][0]["triggers"]) == (0, [])
+
+    @pytest.mark.parametrize("desc", [
+        "Computes α, β, γ, δ, ε, ζ, η, θ risk statistics for equity "
+        "portfolios.",
+        "Parses ﬁle ﬂags from conﬁg ﬁles, oﬄine proﬁles, workﬂow "
+        "deﬁnitions and ﬁnal outputs.",
+        "".join(chr(ord(c) + 0xfee0) if c.isalpha() else c for c in
+                "Reviews pull requests and flags risky diffs in backend "
+                "service code."),
+        "Translates UI strings into Japanese, e.g. 設定を保存しました and "
+        "ファイルが見つかりません.",
+        "Explains database 触发器 objects and their firing order in "
+        "PostgreSQL schemas for backend developers.",
+        "Documents the Japanese grammar noun 場合 and its usage patterns for "
+        "learners writing business emails.",
+        "Fits α, β, γ, δ, λ, μ, σ, ω parameters of GARCH volatility models.",
+        "Checks Chinese copy such as 欢迎使用我们的产品请先登录您的账户 for "
+        "tone.",
+        "Exports 使用时段 and 使用频率 reports per tenant for billing "
+        "analysts.",
+        "Configures Azure Functions 定时触发器 and 队列触发器 bindings, "
+        "retries and logging.",
+        "Shows 实时使用量 and 剩余配额 dashboards for cloud GPU quota planning "
+        "teams.",
+        "Explains the phrase 場合によって in business Japanese for language "
+        "learners.",
+        "Adds ﷺ ﷺ ﷺ ﷺ after names in hadith exports and sermon notes.",
+        "Translates UI strings, e.g. 保存する場合は確認してください, for mobile "
+        "apps and websites.",
+        "Tidies " + "・" * 40 + " bullet menus for docs pages."],
+        ids=["greek", "ligature", "fullwidth", "i18n-ja", "en-marker-zh",
+             "en-marker-ja", "greek-math", "i18n-zh", "zh-usage-period",
+             "zh-timer-trigger", "zh-realtime-usage", "ja-depending",
+             "ar-honorific4", "quoted-ja-when", "cjk-bullets"])
+    def test_strict_fails_english_with_other_letters_in_it(
+            self, boost, sandbox, tmp_path, desc):
+        # English prose that has no when-clause, whatever other letters it
+        # holds: noted, and --strict fails on it.
+        d = tmp_path / "english"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: english\ndescription: %s\nversion: 1.0.0\n---\n%s"
+            % (desc, BODY), encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict", expect=1)
+        assert r.out.splitlines() == [
+            "  english  80/100", "    body is short (<200 chars)",
+            "    trigger: " + PDF_TRIGGERS[0]["note"],
+            "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
+
+    def test_strict_fails_a_cjk_when_clause_among_latin_names(
+            self, boost, sandbox, tmp_path):
+        # zhaoxuya520/reverse-skill dotnet-reverse, verbatim: 22% of its
+        # letters are CJK, so it is read as English, as on main, and its
+        # when-clause, 时使用, is not read.
+        d = tmp_path / "dotnet-reverse"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: dotnet-reverse\ndescription: .NET / C# 二进制逆向。"
+            "当目标是 .NET assembly（PE 头含 CLR、.exe/.dll 托管程序）、C# "
+            "编译产物（含 NativeAOT）、红队 Sharp* 工具（Rubeus / SharpHound "
+            "/ SharpHound 等）、.NET 混淆程序（ConfuserEx / SmartAssembly / "
+            "Babel / Eazfuscator）、.NET loader / info-stealer / 套壳 "
+            "malware 时使用。优先用 dnSpyEx + de4dot，需要 AI 直接操作时联动 "
+            "dnSpy MCP。不用于纯 native 二进制（走 reverse-engineering / "
+            "ida-reverse）。\nversion: 1.0.0\n---\n" + BODY,
+            encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict", expect=1)
+        assert r.out.splitlines() == [
+            "  dotnet-reverse  80/100", "    body is short (<200 chars)",
+            "    trigger: " + PDF_TRIGGERS[0]["note"],
+            "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
+
+    @pytest.mark.parametrize("desc", [
+        "プルリクエストをレビューし、差分の問題点を指摘します。ユーザーがプル"
+        "リクエストを開いたときに使用してください。",
+        "풀 리퀘스트를 검토하고 변경 사항의 문제를 지적합니다. 사용자가 풀 "
+        "리퀘스트를 열 때 사용하세요."], ids=["ja", "ko"])
+    def test_strict_passes_cjk_text(self, boost, sandbox, tmp_path, desc):
+        # Most of its letters are CJK: neither thin by character count nor
+        # noted for a when-clause WHEN cannot read.
+        d = tmp_path / "cjk"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: cjk\ndescription: %s\nversion: 1.0.0\n---\n%s"
+            % (desc, BODY), encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict")
+        assert r.out.splitlines() == [
+            "  cjk  80/100", "    body is short (<200 chars)",
+            "  ✓ 1 skill passes lint (min 40)"]
 
     def test_strict_also_reports_a_low_score_the_same_way(
             self, boost, sandbox, tmp_path):

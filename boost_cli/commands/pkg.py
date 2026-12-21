@@ -925,6 +925,9 @@ def _preview_skill_copy(e: dict, seen: dict | None, as_skill: bool | None,
     desc = workflows.skill_description(slot, meta)
     if desc is None:
         return
+    if store.copy_withheld(workflows.user_invoked_only(meta), as_skill, seen):
+        out.info("  %s" % store.USER_ONLY_NOTE, wrap=True)
+        return
     blocker = store.skill_copy_blocker(
         e["name"], seen, workflows.render_skill(e["name"], desc, raw))
     if blocker:
@@ -1835,6 +1838,7 @@ def cmd_sync(argv: list[str]) -> int:
                    if integ.problem == "older" else [])
         records += store.hold_legacy_copies(dry=True)
         records += store.backfill_tap_urls(dry=True)
+        records += store.retire_user_only_copies(dry=True)
         records += store.backfill_row_hashes(dry=True)
         for line in records:
             (out.warn if store.is_unrepaired(line) else out.info)(
@@ -2355,30 +2359,67 @@ class _Dropped(NamedTuple):
     base: Path | None       # the repo of a project skill row, else None
 
 
-def _prune_facts(row: _Dropped) -> dict:
-    """What :func:`staleness.prunable` needs to know about ``row``.
+def _installed_skill_md(row: _Dropped) -> Path | None:
+    """The SKILL.md of ``row``'s installed copy, if it is a skill: in its
+    repo for a project row, else in the canonical store."""
+    if row.kind != "skill":
+        return None
+    if row.base is not None:
+        found = integrity.project_skill_dir(row.lk, row.base)
+        return found / "SKILL.md" if found is not None else None
+    try:
+        return store.skill_store_dir(row.name) / "SKILL.md"
+    except BoostError:
+        return None
 
-    ``renamed`` is always False: a rule or workflow whose file the tap still
-    catalogues under another name gets `renamed_message` and never reaches
-    the collector. ``shipped`` asks the clone itself, as a second witness to
-    the catalogue having no row of that name.
+
+def _prune_facts(row: _Dropped, pool: list[dict],
+                 shas: dict[str, str | None]) -> tuple[dict, dict]:
+    """What :func:`staleness.prunable` needs to know about ``row``, and what
+    :func:`staleness.prune_hold_message` needs to word its reason.
+
+    ``pool`` is the catalogue of ``row``'s tap and ``shas`` the run's memo of
+    its file digests. ``renamed`` is whether that tap ships the item under
+    another name or kind (:func:`catalog.rename_successor`); a rule or
+    workflow whose own file the tap catalogues under another name gets
+    `renamed_message` instead and never reaches the collector. ``shipped``
+    asks the clone itself, as a second witness to the catalogue having no
+    row of that name. ``behind`` asks the clone whether it holds the commit
+    the row came from: at most one git call per row, and none for a row
+    that recorded no commit or an unpinned shallow clone
+    (:func:`registry.behind_install`).
     """
     try:
         tap = registry.get(row.tap)
     except BoostError:
         tap = None
     cloned = tap is not None and tap.is_cloned and not tap.is_broken_clone
-    return {"configured": tap is not None, "cloned": cloned,
-            "shipped": bool(cloned and tap is not None
-                            and catalog.lock_source_present(row.lk, tap.path)),
-            "renamed": False,
-            "project": (row.base is not None
-                        or row.lk.get("scope") == scopes.SCOPE_PROJECT),
-            "copy": integrity.prune_copy_state(row.kind, row.name, row.lk,
-                                               base=row.base)}
+    commit = str(row.lk.get("commit") or "")
+    moved = (catalog.rename_successor(row.lk, row.kind, row.name, pool,
+                                      tap.path, _installed_skill_md(row),
+                                      shas)
+             if cloned and tap is not None else None)
+    facts = {"configured": tap is not None, "cloned": cloned,
+             "behind": bool(cloned and tap is not None
+                            and registry.behind_install(tap, commit)),
+             "shipped": bool(cloned and tap is not None
+                             and catalog.lock_source_present(row.lk,
+                                                             tap.path)),
+             "renamed": moved is not None,
+             "project": (row.base is not None
+                         or row.lk.get("scope") == scopes.SCOPE_PROJECT),
+             "copy": integrity.prune_copy_state(row.kind, row.name, row.lk,
+                                                base=row.base)}
+    return facts, {"pin": tap.pin if tap is not None else "",
+                   "commit": commit,
+                   "successor": (None if moved is None else
+                                 (str(moved.get("kind") or "skill"),
+                                  str(moved["name"]))),
+                   "local": facts["project"]}
 
 
-def _prune_dropped(rows: list[_Dropped], yes: bool) -> tuple[int, int]:
+def _prune_dropped(rows: list[_Dropped], yes: bool,
+                   index: dict[str, list[dict]]) -> tuple[int, int]:
     """`boost update --prune`: uninstall the dropped items that qualify.
 
     :func:`staleness.prunable` decides; each item it keeps is named with its
@@ -2386,16 +2427,24 @@ def _prune_dropped(rows: list[_Dropped], yes: bool) -> tuple[int, int]:
     as a batch (``yes`` or BOOST_ASSUME_YES skip the question), and removed
     through :func:`store.uninstall` at user scope and by kind, so a
     same-named item of another kind or in a repo is never the one removed.
-    Returns ``(pruned, failed)``.
+    ``index`` is the run's :func:`catalog.name_index`, split once into the
+    dropped rows' taps for the rename lookup. Returns ``(pruned, failed)``.
     """
+    pools: dict[str, list[dict]] = {r.tap: [] for r in rows}
+    for e in itertools.chain.from_iterable(index.values()):
+        if e.get("tap") in pools:
+            pools[e["tap"]].append(e)
+    shas: dict[str, str | None] = {}
     go: list[_Dropped] = []
     for row in rows:
-        ok, reason = staleness.prunable(row.lk, **_prune_facts(row))
+        facts, wording = _prune_facts(row, pools[row.tap], shas)
+        ok, reason = staleness.prunable(row.lk, **facts)
         if ok:
             go.append(row)
         else:
             out.warn(staleness.prune_hold_message(row.kind, row.label,
-                                                  row.name, row.tap, reason),
+                                                  row.name, row.tap, reason,
+                                                  **wording),
                      wrap=True)
     if not go:
         return 0, 0
@@ -2474,8 +2523,13 @@ def _update_materialized(kind: str, installed: dict[str, dict], results,
                 dropped.append(_Dropped(kind, name, "%s %s" % (kind, name),
                                         lk, tapname, None))
             else:
-                out.warn("%s %s is no longer in tap %s — leaving as-is"
-                         % (kind, name, tapname))
+                # Folded only with the pointer on it: a held item's line is
+                # the bare one it always was.
+                prune = staleness.prune_offered(
+                    lk, project=lk.get("scope") == scopes.SCOPE_PROJECT)
+                out.warn(staleness.removed_upstream_message(
+                    "%s %s" % (kind, name), tapname, name, prune=prune),
+                    wrap=prune)
             continue
         # The lock's `source_file`, not scan order: one tap can ship a name
         # twice, and `matches[0]` refreshed the copy the user did not pick.
@@ -2767,8 +2821,10 @@ def _update_skill(name: str, lk: dict, scope: str, pbase, results,
                 "skill", name, label, lk, tapname,
                 pbase if scope == scopes.SCOPE_PROJECT else None))
         else:
-            out.warn("%s is no longer in tap %s — leaving as-is"
-                     % (label, tapname))
+            prune = staleness.prune_offered(
+                lk, project=scope == scopes.SCOPE_PROJECT)
+            out.warn(staleness.removed_upstream_message(
+                label, tapname, name, prune=prune), wrap=prune)
         return 0, 0, 0, 0
     # The lock's `source_dir`, not scan order: with two same-named copies in
     # one tap (`install --path` picked one), `matches[0]` silently swapped the
@@ -3014,8 +3070,12 @@ def cmd_update(argv: list[str]) -> int:
         held += h
         pinned_held += p
         quarantined_held += q
-    pruned, prune_failed = (_prune_dropped(dropped, args.yes) if dropped
-                            else (0, 0))
+    # A copy written before the author's disable-model-invocation was read,
+    # for a workflow that did not move upstream and so was not reinstalled.
+    for line in store.retire_user_only_copies():
+        out.info(line, wrap=True)
+    pruned, prune_failed = (_prune_dropped(dropped, args.yes, index)
+                            if dropped else (0, 0))
     if held:
         # Never "everything up to date" over items it just declined to touch.
         out.info(out.role("%d item%s held back — see above"

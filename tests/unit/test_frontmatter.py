@@ -891,16 +891,24 @@ class TestQuotedScalarReview:
         # PyYAML's long-line style ends every line in a backslash. Building
         # the value a line at a time re-copied it per line: 0.28 s at 20k
         # lines, 1.2 s at 40k, 7.3 s at 100k. Joined once, 400k lines take
-        # about 0.1 s; the per-line build would take about two minutes. The
-        # bound sits far from both, so neither a slow runner nor a fast one
-        # decides the result. (Not counted like `TestFoldIsLinear`: the cost
-        # was inside one call, not in the number of calls.)
-        lines = 400_000
-        text = ('d: "' + ("x" * 30 + B + "\n  ") * lines + '"')
-        start = time.perf_counter()
-        meta = frontmatter.parse_block(text)
-        assert time.perf_counter() - start < 5
-        assert meta["d"] == "x" * 30 * lines
+        # about 0.1 s. (Not counted like `TestFoldIsLinear`: the cost was
+        # inside one call, not in the number of calls.)
+        # Judged by how the cost scales, not by a clock: CI's mutation plan
+        # runs this suite under mutmut's trampolines, ~50x slower, which put
+        # the old 400k-line run at ~4.7 s against a 5 s bound. 8x the lines
+        # may cost up to 24x the time (scripts/perf_gate.py's margin); the
+        # per-line build is ~64x.
+        def best(lines: int) -> float:
+            text = ('d: "' + ("x" * 30 + B + "\n  ") * lines + '"')
+            times = []
+            for _ in range(3):
+                start = time.perf_counter()
+                meta = frontmatter.parse_block(text)
+                times.append(time.perf_counter() - start)
+                assert meta["d"] == "x" * 30 * lines
+            return min(times)
+
+        assert best(100_000) < 24 * best(12_500)
 
     @pytest.mark.parametrize(("fm", "want"), [
         ("description: 'See\n  #42 for details\n  today'\n",

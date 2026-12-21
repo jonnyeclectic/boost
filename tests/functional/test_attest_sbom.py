@@ -10,11 +10,19 @@ byte-for-byte here, and every run without ``--sbom`` must still match it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import stat
+import sys
+from pathlib import Path
 
 import pytest
 
 from boost_cli.core import lockfile, paths
+
+posix_only = pytest.mark.skipif(sys.platform == "win32",
+                                reason="symlinks and POSIX modes")
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 FIXED = "2020-01-02T03:04:05Z"
@@ -289,6 +297,70 @@ class TestOutputFile:
         assert r.out == ""
         assert "cannot write ~/a-file/sbom.json" in r.err
         assert "check the output path exists and is writable" in r.err
+
+
+@contextlib.contextmanager
+def _umask(mask: int):
+    """Run the block under ``mask``; the umask is process-wide."""
+    old = os.umask(mask)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def _mode(p: Path) -> int:
+    return stat.S_IMODE(p.stat().st_mode)
+
+
+@posix_only
+class TestOutputFileIsTheUsers:
+    """``-o FILE`` is a file the user asked for, written like ``audit --sarif``
+    writes one: ``util.write_user_file``, not the 0600 replace boost keeps
+    for its own state. That writer made a new export 0600, reset an existing
+    0644 one to 0600, and swapped a symlink for a detached regular file —
+    leaving the file the link named stale while the success line said
+    "wrote"."""
+
+    @pytest.mark.parametrize(("mask", "want"), [(0o022, 0o644),
+                                                (0o027, 0o640)],
+                             ids=["umask-022", "umask-027"])
+    def test_a_new_file_gets_the_umask_mode(self, boost, seeded, mask, want):
+        dest = paths.home() / "sbom.cdx.json"
+        with _umask(mask):
+            boost("attest", "--sbom", "cyclonedx", "-o", dest)
+        assert _mode(dest) == want
+
+    def test_an_existing_file_keeps_its_mode(self, boost, seeded,
+                                             monkeypatch):
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", EPOCH)
+        stdout = boost("attest", "--sbom", "cyclonedx").out
+        dest = paths.home() / "sbom.cdx.json"
+        dest.write_text("{}", encoding="utf-8")
+        dest.chmod(0o640)   # neither 0600 nor what umask 022 would give
+        with _umask(0o022):
+            boost("attest", "--sbom", "cyclonedx", "-o", dest)
+        assert _mode(dest) == 0o640
+        assert dest.read_text(encoding="utf-8") == stdout
+
+    def test_a_symlinked_destination_is_written_through(self, boost, seeded,
+                                                        monkeypatch):
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", EPOCH)
+        stdout = boost("attest", "--sbom", "cyclonedx").out
+        real = paths.home() / "shared" / "real.json"
+        real.parent.mkdir()
+        real.write_text("{}", encoding="utf-8")
+        real.chmod(0o644)
+        link = paths.home() / "latest.json"
+        link.symlink_to(Path("shared", "real.json"))
+        with _umask(0o077):
+            r = boost("attest", "--sbom", "cyclonedx", "-o", link)
+        assert link.is_symlink()
+        assert os.readlink(link) == str(Path("shared", "real.json"))
+        assert real.read_text(encoding="utf-8") == stdout
+        assert _mode(real) == 0o644
+        assert r.out == ("  ✓ wrote CycloneDX 1.6 SBOM of 4 items → "
+                         "~/shared/real.json\n")
 
 
 class TestUsage:

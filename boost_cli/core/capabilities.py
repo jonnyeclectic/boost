@@ -17,8 +17,20 @@ Two signals, deliberately kept separate:
 * **detected** — a heuristic scan of the skill's text for capability *tells*
   (a ``curl`` command, a fenced ``bash`` block, an ``rm``). Useful for audit and
   for catching a skill that under-declares, but fuzzy — an example URL in prose
-  reads as "network". So detected capabilities gate an install only under an
-  explicit opt-in (``policy enforce_detected_capabilities``), never by default.
+  reads as "network". Frontmatter Claude Code runs as a command (``hooks``,
+  ``shell``) counts as a detected shell too. So detected capabilities gate an
+  install only under an explicit opt-in (``policy
+  enforce_detected_capabilities``), never by default.
+
+What Claude Code runs was read off its 2.1.337 bundle, so the next person can
+re-check it against a newer release: ``OLe`` collects a skill's commands,
+matching ``VFr`` (the inline !`cmd`) on the text after ``rmt`` blanks plain
+code spans, and ``KFr`` (a ```` ```! ```` block,
+:func:`_runs_command_block`). Neither has any notion of a fenced code
+block, so a command inside one runs, and boost counts it. ``efs`` cuts the
+frontmatter at the first ``---`` anywhere (:func:`hostview.host_cut`), and
+``Bun.YAML.parse`` reads it. See :data:`_INLINE_COMMAND` and
+:func:`detect_meta` for where boost reads more than that, and why.
 
 The vocabulary is intentionally tiny and coarse. Three buckets a user actually
 reasons about ("I don't want anything on this machine touching the network")
@@ -27,6 +39,8 @@ beat a sprawling taxonomy nobody configures.
 from __future__ import annotations
 
 import re
+
+from . import frontmatter, hostview
 
 NETWORK = "network"
 SHELL = "shell"
@@ -63,6 +77,34 @@ _TELLS = {
 }
 _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
              for cap, pats in _TELLS.items()}
+
+# Claude Code's inline command, !`cmd`: it runs when the skill loads and its
+# output is spliced into the prompt. The `!` must start a token, at a line
+# start or after whitespace, `(` or `:`, so the end of a word (`Done!`) or a
+# `!` closing inline code (`$!`, `!!`, `^!`) is not one. Backtick pairing is
+# deliberately not consulted: a stray backtick earlier on the line would
+# pair with the command's own and hide it.
+#
+# Read off the Claude Code 2.1.337 bundle, where `OLe` collects the commands:
+# it matches `VFr`, /(?<=^|\s)!`([^`]+)`/gm, over the whole text after `rmt`
+# blanks the code spans that no `!` leads. So the command may run over several
+# lines, and the `!` may follow anything JS's `\s` matches: Python's `\s` has
+# all of that but U+FEFF, which is added here. `rmt` only ever removes a match,
+# so skipping it reads more, never less. `(` and `:` are boost's own
+# additions, and also only read more. `^` is the start of the text: every
+# later line start follows a line break, which `\s` already matches. A fence
+# does not stop it, as it does not stop Claude Code.
+_INLINE_COMMAND = re.compile(r"(?:^|(?<=[\s\ufeff(:]))!(?=`[^`]+`)")
+
+# JS's `\s`, exactly: the two languages disagree on U+FEFF (JS only) and on
+# \x1c-\x1f and \x85 (Python only), and Claude Code's regexes are JS.
+_JS_SPACE = (r"[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f"
+             r"\u205f\u3000\ufeff]")
+
+# The opener of Claude Code's command block with the JS whitespace its `\s*`
+# skips after it, and what closes the block (:func:`_runs_command_block`).
+_BLOCK_OPEN = re.compile("```!%s*" % _JS_SPACE)
+_BLOCK_CLOSE = "```"
 
 
 def declared(meta: dict) -> set[str]:
@@ -114,12 +156,191 @@ def detect(text: str) -> set[str]:
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
+    if _runs_commands(text):
+        found.add(SHELL)
     return found
+
+
+def _runs_commands(text: str) -> bool:
+    """Whether ``text`` holds a command Claude Code runs when it loads it:
+    an inline !`cmd` or a ```` ```! ```` block."""
+    return bool(_INLINE_COMMAND.search(text)) or _runs_command_block(text)
+
+
+def _runs_command_block(text: str) -> bool:
+    r"""Whether ``text`` holds a Claude Code ```` ```! ```` block that runs.
+
+    Claude Code 2.1.337 finds these with ``KFr``,
+    /```!\s*\n?([\s\S]*?)\n?```/g, over the whole text, and runs a block
+    whose text JS's ``trim`` does not leave blank. Read here as that regex
+    reads it, left to right and never overlapping: past the opener's run of
+    JS whitespace, the block holds everything up to the next ```` ``` ````,
+    which closes it, so it runs when anything sits between the two. An
+    unclosed block runs nothing. Not ported whole: in Python's ``re`` that
+    regex is quadratic in a run of spaces with no closer.
+    """
+    opener = _BLOCK_OPEN.search(text)
+    while opener:
+        end = text.find(_BLOCK_CLOSE, opener.end())
+        if end < 0:
+            return False
+        if end > opener.end():
+            return True
+        opener = _BLOCK_OPEN.search(text, end + len(_BLOCK_CLOSE))
+    return False
+
+
+# The strings a frontmatter value can read as and still provably hold nothing:
+# blank, `{}` or `[]`, each with an optional comment after a space. The
+# reader keeps `hooks: {Stop: [...]}` and `hooks: [] # none` as their text.
+_EMPTY_TEXT = re.compile(r"(?:\{\s*\}|\[\s*\])?(?:\s+#.*)?")
+
+# An anchor or a tag written before a key: `&k hooks:` and `!!str hooks:` are
+# both the key `hooks` to a YAML parser, and the reader keeps them as written.
+_KEY_PROPERTIES = re.compile(r"^(?:[&!]\S*\s+)+")
+
+# A key that starts like YAML the reader does not model: a flow mapping or
+# list, an alias, an explicit `?` key, an anchor or tag with nothing after it.
+# What it names cannot be read off it, so it might be `hooks`.
+_OPAQUE_KEY_START = tuple("{[*?&!")
+
+# Keys whose value can make Claude Code run a command. `<<` merges another
+# mapping's keys in, so it can bring a `hooks` key with it.
+_RUNS_KEYS = ("hooks", "shell", "<<")
+
+# Where str.splitlines breaks a line and Bun's YAML does not: Bun breaks at
+# \n and \r alone, so next to one of these a key moves for boost's reader
+# only (out of a comment, into a block scalar, to another indent), and a
+# value starts on a line of its own.
+_PY_ONLY_BREAK = re.compile("[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+# What a block must hold to hand YAML a `hooks` or `shell` key, however it
+# is spelled: the name itself (plain, quoted, after an anchor or a tag, in a
+# flow mapping, merged in from one), or a double-quoted key's escape.
+_MAY_NAME_A_RUNS_KEY = re.compile(r"hooks|shell|<<|\\")
+
+
+def _key_name(key) -> str | None:
+    """The name a YAML parser reads ``key`` as, or None if it can't be told.
+
+    The reader keeps a key as written: quotes, escapes, anchors and tags
+    included. A double-quoted key holding an escape (`"ho\\u006fks"`) is
+    None rather than decoded, and so is an empty key or one in
+    :data:`_OPAQUE_KEY_START`.
+    """
+    k = _KEY_PROPERTIES.sub("", str(key).strip())
+    if len(k) >= 2 and k[0] == k[-1] and k[0] in "'\"":
+        # Single quotes have no escapes but ``''``, which no name looked for
+        # holds; double quotes have many, and decoding them is not worth it.
+        inner = k[1:-1]
+        return None if k[0] == '"' and "\\" in inner else inner
+    return None if not k or k.startswith(_OPAQUE_KEY_START) else k
+
+
+def _filled(value) -> bool:
+    """Whether a frontmatter value might hold something, as the reader kept it.
+
+    A non-empty mapping or list does. So does any string that is not blank,
+    `{}` or `[]`: the reader folds YAML it does not model into a string, so
+    `hooks: # events` with a mapping under it arrives as
+    ``"# events Stop: [...]"``, and an anchor, a tag or an alias as text too.
+    A bool, a number or None holds no command.
+    """
+    if isinstance(value, (dict, list)):
+        return bool(value)
+    if isinstance(value, str):
+        return not _EMPTY_TEXT.fullmatch(value.strip())
+    return False
+
+
+def detect_meta(meta: dict) -> set[str]:
+    """Capabilities a skill's frontmatter shows it will exercise.
+
+    Claude Code runs a skill's ``hooks`` as commands on agent events while the
+    skill is active, and ``shell`` names the shell its !`cmd` lines run in.
+    Either means a shell runs with no fenced bash block anywhere in the text,
+    which :func:`detect` cannot see.
+
+    It fails closed, because ``meta`` comes from boost's own minimal reader
+    and Claude Code parses the same block as full YAML (Bun.YAML.parse in
+    2.1.337). A comment after ``hooks:``, an anchor, a tag, a quoted or
+    escaped key, a flow mapping over several lines, a merge key and an alias
+    all give Claude Code a real hooks mapping while the reader keeps text, or
+    a key spelled another way. So a ``hooks``, ``shell`` or ``<<`` value
+    counts unless it provably holds nothing (:func:`_filled`), whatever way
+    the key is spelled (:func:`_key_name`), and so does a key that cannot be
+    read at all. ``shell: true`` counts too; a bool ``hooks`` does not.
+    """
+    for key, value in meta.items():
+        name = _key_name(key)
+        if name == "shell" and value is True:
+            return {SHELL}
+        if (name is None or name in _RUNS_KEYS) and _filled(value):
+            return {SHELL}
+    return set()
+
+
+def _flow_root(block: str) -> bool:
+    """Whether a frontmatter ``block`` is one flow mapping holding something.
+
+    With its ``{`` on a line of its own, the reader drops that line and folds
+    a ``hooks`` key inside into another key's value, so :func:`detect_meta`
+    never sees it. Such a block counts whatever it holds.
+    """
+    lines = [line for line in block.splitlines()
+             if not line.lstrip().startswith("#")]
+    head = _KEY_PROPERTIES.sub("", " ".join(lines).strip())
+    return head.startswith("{") and not _EMPTY_TEXT.fullmatch(head)
+
+
+def detected(meta: dict, text: str) -> set[str]:
+    """What a skill shows evidence of, in its text or its frontmatter.
+
+    ``meta`` is boost's reading of the frontmatter, and ``text`` the file
+    as written: every caller passes the whole file, never a body boost
+    split off, so it is cut once, where Claude Code cuts it
+    (:func:`hostview.host_cut`). The two readers can end the block in
+    different places, and either counting is enough: the block Claude Code
+    reads is read too, and so is the body it keeps. That body can start
+    mid-line, right after a ``---`` in a value, and a ``!`` opening it
+    opens the text Claude Code scans for commands. With no cut there, the
+    whole file is the body, which :func:`detect` already reads.
+    """
+    found = detect(text) | detect_meta(meta)
+    cut = hostview.host_cut(text)
+    if cut is None:
+        return found
+    block, body = cut
+    if _runs_commands(body):
+        found.add(SHELL)
+    # Bun.YAML.parse skips one U+FEFF that opens the stream, so a block
+    # opening with one still opens with its first key: `hooks`, not
+    # "\ufeffhooks", which names nothing.
+    block = block.removeprefix("\ufeff")
+    found |= detect_meta(frontmatter.parse_block(block))
+    if _flow_root(block) or _lines_apart(block):
+        found.add(SHELL)
+    return found
+
+
+def _lines_apart(block: str) -> bool:
+    """Whether boost's reader and Bun's split ``block`` into different lines
+    and it might name a key that runs something.
+
+    The reader breaks at every :data:`_PY_ONLY_BREAK` and Bun at none, so
+    the two can read different keys at different depths, and no reading of
+    the reader's own shows which ones Bun has. Such a block counts if it
+    holds anything :data:`_MAY_NAME_A_RUNS_KEY` matches. None of the 52,023
+    rows on the 471-tap eval corpus has one of these characters in its
+    frontmatter.
+    """
+    return bool(_PY_ONLY_BREAK.search(block)
+                and _MAY_NAME_A_RUNS_KEY.search(block))
 
 
 def effective(meta: dict, text: str) -> set[str]:
     """Everything a skill declares *or* shows evidence of — the audit view."""
-    return declared(meta) | detect(text)
+    return declared(meta) | detected(meta, text)
 
 
 def violations(declared_caps: set[str], detected_caps: set[str],

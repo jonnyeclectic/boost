@@ -22,7 +22,11 @@
     // and fuzz.yml exists to mine NEW malformed inputs and ship them here as
     // reproducers, so the first one committed would have turned a prose-style
     // gate red for a reason that has nothing to do with prose.
-    "tests/fuzz/corpus/**"
+    "tests/fuzz/corpus/**",
+    // Prompt-injection attack samples the scanner eval must flag. Their bare
+    // URLs and odd markup are the payload; editing them to please a prose
+    // linter would change what the eval measures.
+    "tests/eval/scan_malicious/**"
   ],
   "config": {
     // Long lines are fine: prose wraps in the viewer, and tables/links often

@@ -352,7 +352,10 @@ _DRIFT_ROLE = {"in-sync": "success", "local-edits": "warn",
 
 def _drift_hint(name: str, status: str, tap: str = "",
                 tap_url: str = "", scope: str | None = None,
-                pinned: bool = False, unpin_flag: str = "") -> str:
+                pinned: bool = False, unpin_flag: str = "",
+                prune: bool = False) -> str:
+    # ``prune``: `boost update --prune` may remove this row once its tap drops
+    # it (`staleness.prune_offered`), so a removed-upstream hint offers it.
     # A reinstall of a project row needs `--local`: bare `reinstall` reads the
     # user lock and, given a same-named user install, reinstalls that instead.
     local = " --local" if scope == scopes.SCOPE_PROJECT else ""
@@ -389,14 +392,15 @@ def _drift_hint(name: str, status: str, tap: str = "",
         #
         # Still tapped is two states. A clone that is missing or broken is
         # what `update` repairs. A healthy clone without the entry means it
-        # was removed upstream, which `update` answers "no longer in tap —
-        # leaving as-is" — so hinting it looped. `outdated` words that state
-        # through the same helper.
+        # was removed upstream, which plain `update` answers "no longer in
+        # tap — leaving as-is" — so hinting it looped; `update --prune` acts.
+        # `outdated` words that state through the same helper.
         if not registry.is_tapped(tap):
             return registry.retap_hint(tap, tap_url)
         t = next((t for t in registry.list_taps() if t.name == tap), None)
         if t is not None and t.is_cloned and not t.is_broken_clone:
-            return staleness.removed_upstream_remedy(name)
+            return staleness.removed_upstream_remedy(name,
+                                                     prunable=int(prune))
         return "boost update"
     if status in ("store-missing", "misdirected-link"):
         return "boost heal"
@@ -2084,8 +2088,7 @@ def cmd_lint(argv):
                             out.role("%d/100" % r["score"], score_role)))
         for e in r["errors"]:
             print("    " + out.role("error: " + e, "danger"))
-        for n in r["notes"] + [t["note"] for t in r.get("triggers", ())]:
-            print("    " + out.role(n, "muted"))
+        _print_lint_notes(r["notes"], r.get("triggers", []), args.strict)
     _print_skipped(skipped)
     if failed:
         out.warn("%d of %d skill%s below %d%s"
@@ -2097,6 +2100,21 @@ def cmd_lint(argv):
            % (len(results), _s(len(results)),
               "passes" if len(results) == 1 else "pass", args.min_score))
     return 0
+
+
+def _print_lint_notes(notes: list[str], triggers: list[dict],
+                      strict: bool) -> None:
+    """One skill's score notes, muted, then its `--triggers` notes. Under
+    --strict each trigger note is a reason the run fails, so it is labelled
+    and in the warn role, and the score's thin note goes when a trigger
+    note already says the description is thin."""
+    if strict and any(t["kind"] == triggerlint.THIN for t in triggers):
+        notes = [n for n in notes if n != util.THIN_DESCRIPTION_NOTE]
+    for n in notes:
+        print("    " + out.role(n, "muted"))
+    for t in triggers:
+        print("    " + (out.role("trigger: " + t["note"], "warn") if strict
+                        else out.role(t["note"], "muted")))
 
 
 def _drift_label(row: dict) -> str:
@@ -2159,7 +2177,10 @@ def cmd_drift(argv):
                                  str(entry.get("tap_url") or ""),
                                  pinned=bool(entry.get("pinned")),
                                  unpin_flag=(" --global" if name in pskills
-                                             else "")))
+                                             else ""),
+                                 prune=staleness.prune_offered(
+                                     entry,
+                                     project=scope == scopes.SCOPE_PROJECT)))
         rows.append({"name": name, "kind": kind, "scope": scope,
                      "status": status, "hint": hint})
     for name, entry in sorted(pskills.items()):
@@ -2168,6 +2189,7 @@ def cmd_drift(argv):
         status = _drift_status_project(name, entry, pbase)
         # A missing project copy is re-materialized by `boost sync`
         # (`store.project_sync_plan`), not by heal's user-store repair.
+        # No `prune`: `boost update --prune` keeps a repo skill.
         hint = ("boost sync" if status == staleness.STORE_MISSING
                 else _drift_hint(name, status, entry.get("tap", ""),
                                  str(entry.get("tap_url") or ""),

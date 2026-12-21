@@ -1344,6 +1344,40 @@ def _is_sha(value: str) -> bool:
     return len(value) == 40 and all(c in "0123456789abcdef" for c in value.lower())
 
 
+#: Seconds :func:`is_ancestor` waits. It walks the local commit graph only,
+#: so this bounds a wedged git rather than a slow answer.
+ANCESTRY_TIMEOUT = 60
+
+#: A full object id: SHA-1's 40 hex digits or SHA-256's 64.
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def is_ancestor(repo: Path, commit: str, rev: str = "HEAD") -> bool:
+    """Whether ``repo`` shows ``commit`` in the history of ``rev`` (or as it).
+
+    False whenever it cannot show it: a commit the clone does not hold, a
+    shallow clone whose depth-1 history stops above it, anything but a full
+    object id (a ref name resolves to *something*, and a leading ``-`` is
+    git's), no git, a timeout. So False means "not shown", never "shown not
+    to be".
+
+    ``GIT_NO_LAZY_FETCH``: a blobless clone asks its promisor remote for an
+    object it lacks, so an unknown commit cost a network round trip (git
+    answered "upload-pack: not our ref") from a check that must stay local.
+    """
+    if not (has_git() and _OBJECT_ID.fullmatch(commit)):
+        return False
+    env = git_env()
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    try:
+        proc = _exec(["git", "-C", str(repo), "merge-base", "--is-ancestor",
+                      commit, rev], cwd=None, timeout=ANCESTRY_TIMEOUT,
+                     env=env)
+    except subprocess.TimeoutExpired:
+        return False
+    return proc.returncode == 0
+
+
 def tracks(repo: Path, rel: str) -> bool:
     """Whether git at ``repo`` tracks ``rel``, so `git checkout -- rel` restores it.
 

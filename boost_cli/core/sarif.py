@@ -31,7 +31,9 @@ _RANK = {"HIGH": 0, "MED": 1, "LOW": 2}
 #: reads 7.0 and up as high, 4.0 to 6.9 as medium and below that as low.
 SECURITY_SEVERITY = {"HIGH": "8.0", "MED": "5.0", "LOW": "2.0"}
 #: The ``partialFingerprints`` key a finding's baseline fingerprint goes in.
-FINGERPRINT_KEY = "boostAuditFinding/v1"
+#: v2 is taken over the whole line and a rule's or workflow's item
+#: (``installscan.BASELINE_VERSION`` 2); a v1 value is not comparable.
+FINGERPRINT_KEY = "boostAuditFinding/v2"
 
 _DRIVE = re.compile(r"[A-Za-z]:/")
 
