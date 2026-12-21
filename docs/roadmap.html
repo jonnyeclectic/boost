@@ -142,8 +142,8 @@
       <!-- ROADMAP:stats -->
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
-      <div class="stat"><b>84</b><span>Planned</span></div>
-      <div class="stat"><b>588</b><span>Loop finds</span></div>
+      <div class="stat"><b>86</b><span>Planned</span></div>
+      <div class="stat"><b>590</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -1804,6 +1804,34 @@ integer. boost never writes <code>1.0</code>, so this is cosmetic.</p>
           <span class="m">Impact <b>Med</b></span>
           <span class="m">Wow <b class="wow">★</b></span>
           <span class="m">a finding that spans lines is fingerprinted by its first line, so --baseline accepts a changed body below it</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="lint-triggers-script-residuals">
+        <div class="head"><span class="pill planned">Planned</span><span class="cat">Quality · Lint</span></div>
+        <h3>lint --triggers: close the script and when-clause residuals left after train 19</h3>
+        <p>Train 19 made <code>boost lint --triggers</code> read Chinese, Japanese and Korean text by character and count their own when-forms. Text whose letters are mostly Latin is judged exactly as on main, plus a "Use this skill for/to" rule. A property test pins that rule. These cases remain: (1) <b>CJK-only when-clause in English prose.</b> 46 catalogue rows and 4 eval rows, among them <code>zhaoxuya520/reverse-skill</code>, keep main's false no-when-clause note. Example: "Translates UI strings, e.g. 保存する場合は確認してください, for mobile apps." Every looser gate that was tried also matched CJK nouns (使用时段, 定时触发器) inside English. A fix needs a grammar check that the CJK run is a clause, not a noun. &middot; (2) <b>Other scripts.</b> Text whose letters are mostly Cyrillic, Greek or Arabic gets no note at all, where main noted it. One case is "Deploys apps to Яндекс Облако and VK Облако Сервисы платформы." The check should say it is English-only rather than stay silent. &middot; (3) <b>Thin note counts CJK punctuation.</b> <code>_thin_note</code> counts ・ (U+30FB) as a CJK character. So "Use when ・・・・・・・・・・・・・・・・" passes, where main said "0 content words". Fix: count only letters there, as the script measure already does. &middot; (4) <b>"Use this skill if".</b> The WHEN extension is <code>(?:\s+skill)?</code>, so it also accepts "use this skill if" and "use it skill for". It clears 0 catalogue rows. Narrow it if the rule should be literally for/to. &middot; (5) <b>Strict output.</b> Under <code>--triggers --strict</code>, the score's "description is thin (&lt;40 chars)" line is dropped when a trigger thin note exists. Without <code>--strict</code>, the thin advice prints twice. &middot; (6) <b>Unread forms.</b> Spanish and other Latin-script when-clauses are noted, 当…时 and トリガー are not read, and a CJK text of single-character tokens ("cjk-singles") gets a new thin note.
+
+Fixtures and repros are in the train 19 verifier notes (<code>~/.claude/debug/boost-cli-enhance-2026-12-06/</code>, workflow <code>wf_66d278cb-e88</code>).</p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Low</b></span>
+          <span class="m">Wow <b class="wow">★</b></span>
+          <span class="m">the trigger notes read English and CJK; six smaller cases are still noted wrongly or not at all</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="update-unreachable-network-residuals">
+        <div class="head"><span class="pill planned">Planned</span><span class="cat">UX · Update</span></div>
+        <h3>boost update on a dead network: the success line, partial hosts and the first wave</h3>
+        <p>Train 20 gives up an unreachable host after one 20-second probe, with one line for the host. Before, every tap waited git's own timeout and printed its own line: 300 s per fetch and 600 s per clone. These cases are left: (1) <b>Green success line when nothing was reached.</b> On a fully stalled network <code>boost update</code> prints the host's "could not reach …" line and then "✓ everything up to date, except the taps above", and exits 1. When no tap was refreshed it should say that, not show a check mark. Main never got this far: it waited out the clone timeout first. &middot; (2) <b>Partly answering host.</b> Once one tap on a host answers, the host is never given up, so each stalled sibling still costs its own 20 s probe and prints its own line. In the U60 scenario that is 11 lines and 60.6 s, against 300 s per tap on main. One line per host here would need a second give-up rule. &middot; (3) <b>First wave.</b> If a host's first <code>min(jobs, n)</code> taps all stall before a later tap's probe could answer, that later tap is reported "not checked", where main would have refreshed it. To reproduce, put the answering repo ninth in <code>config.json</code>, with the router set to <code>s00=pack:5 default=stall</code>. &middot; (4) <b>An answer just after the give-up.</b> A probe that exits 0 in the instant after the wave fills changes nothing, so its tap is still reported "not checked". It is a race and rare. &middot; (5) <b>Single-tap update.</b> <code>boost update &lt;name&gt;</code> on one uncloned tap now probes first too. On a stalled network it fails after 20 s with "git ls-remote timed out after 20s", where main waited 600 s and printed git's clone timeout.
+
+The harness that reproduces each case is a git daemon, a per-repo stall/forward/pack router and a tarpit. It is kept in <code>~/.claude/debug/boost-cli-enhance-2026-12-06/train20-net-harness/</code>.</p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★</b></span>
+          <span class="m">a dead network now costs 20 s and one line; four smaller cases are left</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

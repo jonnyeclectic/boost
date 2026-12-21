@@ -10,6 +10,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -121,7 +123,176 @@ class GitTimeout(BoostError):
     a killed one cannot, so only this failure can leave a ``.lock`` behind.
     A type rather than the wording, because a failure's own text can say
     "timed out after" too: curl's connect timeout does.
+
+    ``subcommand`` is the git subcommand that ran out of time, so a caller
+    can tell a remote that never answered (:data:`NETWORK_SUBCOMMANDS`) from
+    a local command that hung.
     """
+
+    def __init__(self, message: str, hint: str | None = None, *,
+                 subcommand: str = ""):
+        super().__init__(message, hint=hint)
+        self.subcommand = subcommand
+
+
+#: The git subcommands on the update path that talk to a remote. A timeout in
+#: one of them is the network's; :class:`KillSwitch` kills only these, since a
+#: local command finishes in milliseconds and may hold ``index.lock``.
+NETWORK_SUBCOMMANDS = frozenset({"ls-remote", "fetch", "clone"})
+
+
+class Unreachable(BoostError):
+    """git could not reach the remote at all: no connection, no name lookup.
+
+    The message is the one a plain failure would carry; the type is what
+    tells "the network is down" apart from "the remote said no" (a 404, a
+    refused key, a missing ref). ``cause`` is git's own line naming why, which
+    :func:`_git_error` would drop for ssh: its cause line comes before the
+    generic ``fatal: Could not read from remote repository``.
+    """
+
+    def __init__(self, message: str, *, cause: str):
+        super().__init__(message)
+        self.cause = cause
+
+
+class Cancelled(BoostError):
+    """A git call refused or killed because its :class:`KillSwitch` was
+    thrown: the caller stopped, so nothing about the remote is known."""
+
+
+#: What git prints, lowercased, when it never reached the remote. Captured
+#: from git 2.56.1 / curl 8.7.1 / OpenSSH 10.5p1 against a closed port and an
+#: unresolvable ``.invalid`` host, plus libc's strerror for the connect()
+#: failures ssh and ``git://`` print verbatim (macOS spells ETIMEDOUT
+#: "operation timed out", glibc "connection timed out") and libcurl's own
+#: text where git has no error buffer to show. ``tests/unit/
+#: test_gitutil_unreachable.py`` holds the captures. A proxy that answers
+#: ("CONNECT tunnel failed, response 502") is not here: something answered.
+_UNREACHABLE = (
+    "could not resolve host", "couldn't resolve host",     # curl, ssh
+    "could not resolve proxy", "couldn't resolve proxy",   # curl
+    "unable to look up",                                   # git://
+    "failed to connect to", "couldn't connect to server",  # curl
+    "timeout was reached",                                 # curl
+    "connection refused", "network is unreachable", "network is down",
+    "no route to host", "host is down",
+    "operation timed out", "connection timed out",
+)
+
+
+def unreachable_cause(stderr: str) -> str:
+    """git's line saying the remote was never reached, or "" if none does.
+
+    The first line holding a :data:`_UNREACHABLE` marker, without git's
+    ``fatal:`` and, for curl, without the ``unable to access '<url>':``
+    that says which tap rather than why.
+    """
+    for line in stderr.splitlines():
+        if any(m in line.lower() for m in _UNREACHABLE):
+            line = line.strip().removeprefix("fatal: ")
+            head, sep, tail = line.partition("': ")
+            return tail if sep and head.startswith("unable to access '") else line
+    return ""
+
+
+def network_cause(err: BaseException) -> str:
+    """Why ``err`` means the remote was never reached, or "" if it does not.
+
+    An :class:`Unreachable` names its cause; a :class:`GitTimeout` in a
+    network subcommand is its own (a remote that never answered); anything
+    else -- a refusal, a local failure, a :class:`Cancelled` -- is not the
+    network's doing.
+    """
+    if isinstance(err, Unreachable):
+        return err.cause
+    if isinstance(err, GitTimeout) and err.subcommand in NETWORK_SUBCOMMANDS:
+        return err.message
+    return ""
+
+
+#: The :class:`KillSwitch` each thread's git calls run under, if any.
+_BOUND = threading.local()
+
+
+def _bound_switch() -> KillSwitch | None:
+    """The calling thread's :class:`KillSwitch`, or None."""
+    return getattr(_BOUND, "switch", None)
+
+
+class KillSwitch:
+    """Stops a group of git calls from another thread.
+
+    `boost update` runs its taps in a thread pool, and nothing reaches a
+    worker's git from outside: Ctrl-C lands in the main thread only, and git
+    runs in its own session (:func:`_exec`), so the terminal's SIGINT never
+    reaches it either. Ctrl-C at 5 s into an update against a stalled network
+    measured 301 s to exit, every in-flight probe waiting out its timeout.
+
+    A thread runs its git calls under a switch with :meth:`bound`. Once
+    :meth:`throw` is called, from any thread, every running network
+    subcommand (:data:`NETWORK_SUBCOMMANDS`) under it is killed and every
+    later call refused, each raising :class:`Cancelled`. A local subcommand
+    already running is left to finish: it takes milliseconds, and a killed
+    `reset` would leave ``index.lock`` behind.
+
+    A network subcommand under it that exits 0 has heard from its remote,
+    and :meth:`heard` calls ``on_answer`` the moment it does -- not when the
+    caller's whole job returns, which a slow fetch after a quick probe puts
+    long after the remote answered. Whoever decides to throw a switch for a
+    remote that looks down listens here, so a remote that answered is never
+    one it gives up on. :meth:`throw` itself stays unconditional: Ctrl-C
+    stops a remote that answered too.
+    """
+
+    def __init__(self, on_answer: Callable[[], None] | None = None) -> None:
+        self._lock = threading.Lock()
+        self._live: dict[subprocess.Popen, str] = {}
+        self._on_answer = on_answer
+        self.thrown = False
+
+    def heard(self) -> None:
+        """A network git under this switch exited 0: tell the listener.
+
+        Called with no lock of this switch held, because the listener takes
+        its own lock, and the thread that throws a switch on a host it gave
+        up on holds that lock while it takes this one."""
+        if self._on_answer is not None:
+            self._on_answer()
+
+    @contextlib.contextmanager
+    def bound(self):
+        """Run the calling thread's git calls under this switch for the block."""
+        outer = _bound_switch()
+        _BOUND.switch = self
+        try:
+            yield self
+        finally:
+            _BOUND.switch = outer
+
+    def throw(self) -> None:
+        """Kill every running network git under this switch; refuse new ones."""
+        with self._lock:
+            self.thrown = True
+            live = [proc for proc, sub in self._live.items()
+                    if sub in NETWORK_SUBCOMMANDS]
+        for proc in live:
+            # A child its own thread has reaped may hand its pid on.
+            if proc.returncode is None:
+                _signal_tree(proc)
+
+    def _watch(self, proc: subprocess.Popen, subcommand: str) -> bool:
+        """Track a started child; False if the switch is already thrown."""
+        with self._lock:
+            if self.thrown:
+                return False
+            self._live[proc] = subcommand
+            return True
+
+    def _release(self, proc: subprocess.Popen) -> None:
+        """Stop tracking a child that is done."""
+        with self._lock:
+            self._live.pop(proc, None)
 
 
 def run(args: list[str], cwd: Path | None = None, check: bool = True,
@@ -140,7 +311,8 @@ def run(args: list[str], cwd: Path | None = None, check: bool = True,
     except subprocess.TimeoutExpired:
         name = _subcommand(args)
         raise GitTimeout("git%s timed out after %ds"
-                         % (" " + name if name else "", timeout)) from None
+                         % (" " + name if name else "", timeout),
+                         subcommand=name) from None
     if check and proc.returncode != 0:
         name = _subcommand(args)
         text = proc.stderr or proc.stdout or ""
@@ -163,7 +335,18 @@ def _exec(argv: list[str], *, cwd: str | None, timeout: float,
     still running, reparented to PID 1 and holding the connection, long after
     boost had exited. So git runs as the leader of its own session (POSIX) and
     the timeout kills the group; on Windows `taskkill /T` walks the tree.
+
+    Under a thrown :class:`KillSwitch` it raises :class:`Cancelled` without
+    starting anything, and a network subcommand the switch killed raises it
+    too, rather than returning a failure the caller would act on. A network
+    subcommand that exits 0 under a switch tells it so (:meth:`KillSwitch.
+    heard`) before returning. Only a success: a killed git fails with
+    nothing on stderr as well, so no failure is sure to be the remote's.
     """
+    switch = _bound_switch()
+    sub = _subcommand(argv[1:])
+    if switch is not None and switch.thrown:
+        raise _cancelled(sub)
     kwargs: dict = {}
     if sys.platform != "win32":
         kwargs["start_new_session"] = True
@@ -176,18 +359,71 @@ def _exec(argv: list[str], *, cwd: str | None, timeout: float,
                           errors="replace" if text else None,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           **kwargs) as proc:
+        if switch is not None and not switch._watch(proc, sub):
+            # Thrown between the check above and the start.
+            _kill_tree(proc)
+            raise _cancelled(sub)
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = _communicate(proc, timeout, switch, sub)
         except BaseException:
             # Ctrl-C too: in its own session git no longer gets the
             # terminal's SIGINT, and Popen's __exit__ would wait on it.
             _kill_tree(proc)
             raise
+        finally:
+            if switch is not None:
+                switch._release(proc)
+    if switch is not None and sub in NETWORK_SUBCOMMANDS:
+        if proc.returncode == 0:
+            switch.heard()
+        elif switch.thrown:
+            raise _cancelled(sub)
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+#: Seconds between kills of a network git whose switch was thrown. One kill
+#: is not always enough: a SIGKILL to the group that lands while git is
+#: forking misses the child being born, and that child holds the pipes open
+#: until its own timeout. Measured on macOS, throwing as soon as the child
+#: had started: 26 throws in 200 left a `sleep 60` running, 0 with this.
+_RESIGNAL = 0.2
+
+
+def _communicate(proc: subprocess.Popen, timeout: float,
+                 switch: KillSwitch | None, sub: str) -> tuple:
+    """``proc.communicate(timeout=timeout)``, killing ``proc``'s group again
+    every :data:`_RESIGNAL` seconds once ``switch`` is thrown, if ``sub`` is
+    one it kills. The leader is not reaped until its pipes close, so its pid
+    -- the group's id -- cannot be handed on while this waits."""
+    if switch is None or sub not in NETWORK_SUBCOMMANDS:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            return proc.communicate(timeout=min(_RESIGNAL, left))
+        except subprocess.TimeoutExpired:
+            if left <= _RESIGNAL:
+                raise
+            if switch.thrown:
+                _signal_tree(proc)
+
+
+def _cancelled(sub: str) -> Cancelled:
+    """The :class:`Cancelled` for a git `sub` a thrown switch stopped."""
+    return Cancelled("git %s not run: the update was stopped" % sub)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
     """Kill `proc` and every process it started, then reap it."""
+    _signal_tree(proc)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.communicate(timeout=5)
+
+
+def _signal_tree(proc: subprocess.Popen) -> None:
+    """Kill `proc` and every process it started, without reaping it: safe
+    from a thread other than the one waiting on `proc`."""
     if sys.platform == "win32":
         # Best effort, bounded: a taskkill that is missing or hangs must not
         # replace the timeout being reported with an error of its own.
@@ -199,8 +435,6 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     else:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.communicate(timeout=5)
 
 
 def _subcommand(args: list[str]) -> str:
@@ -407,7 +641,11 @@ def _raise_git_error(prefix: str, spec: str, stderr: str) -> None:
     cred = _credential_error(spec, stderr)
     if cred is not None:
         raise cred
-    raise BoostError("%s: %s" % (prefix, _git_error(stderr)))
+    message = "%s: %s" % (prefix, _git_error(stderr))
+    cause = unreachable_cause(stderr)
+    if cause:
+        raise Unreachable(message, cause=cause)
+    raise BoostError(message)
 
 
 def set_sparse_cone(repo: Path, patterns=SPARSE_PATTERNS) -> None:
@@ -1036,6 +1274,57 @@ def _depth(repo: Path) -> list[str]:
 _HEADS = "refs/heads/"
 _WILDCARD_REFSPEC = "+refs/heads/*:refs/remotes/origin/*"
 
+#: Seconds a probe (:func:`remote_default_branch`, :func:`probe_clone`)
+#: waits for the remote to answer.
+#: The probe is one small round trip: across 185 real taps on github.com it
+#: took 0.42 s on average with eight running at once, and 0.03 s against a
+#: local clone (n=30, max 0.034 s). It used to inherit :func:`run`'s 300 s,
+#: so a stalled proxy or half-dead VPN held each tap five minutes (one tap
+#: measured 300.2 s) and `boost update` over 185 taps about two hours. Twenty
+#: seconds is ~50x the healthy mean: a slow remote still answers, a dead one
+#: costs a wave of taps 20 s, not 300.
+PROBE_TIMEOUT = 20
+
+
+def _probe(args: list[str], doing: str) -> subprocess.CompletedProcess:
+    """``git <args>``, an ``ls-remote``, within :data:`PROBE_TIMEOUT` and
+    unchecked.
+
+    Raises :class:`Unreachable` when git never reached the remote, worded as
+    the ``doing`` it goes before ("git fetch", "git clone") would have
+    failed: git prints the same line for a refused connection or a failed
+    lookup from ls-remote as from fetch and clone, so the tap reads exactly
+    as it did before there was a probe. Any other failure is returned.
+    """
+    proc = run(args, check=False, timeout=PROBE_TIMEOUT)
+    if proc.returncode != 0:
+        stderr = (proc.stderr or "") + (proc.stdout or "")
+        cause = unreachable_cause(stderr)
+        if cause:
+            raise Unreachable("%s failed: %s" % (doing, _git_error(stderr)),
+                              cause=cause)
+    return proc
+
+
+def probe_clone(url: str) -> None:
+    """Ask ``url`` for its HEAD before cloning it, as :func:`pull` asks a
+    clone's remote before fetching.
+
+    A clone has no probe of its own: its remote can send every ref and then
+    be slow with the pack, and nothing says it answered until the clone
+    exits 0. This ``ls-remote`` exiting 0 does, at once, under a
+    :class:`KillSwitch` that listens (`boost update`). A stalled remote
+    costs :data:`PROBE_TIMEOUT` (:class:`GitTimeout`) where the clone would
+    wait 600 s; one never reached raises :class:`Unreachable`, worded as
+    the clone's failure (:func:`_probe`). Any other answer -- a 404, a
+    refused key -- is left for the clone to report in its own words.
+
+    An unsafe transport is not run: :func:`clone_shallow` refuses it.
+    """
+    if url.lstrip().lower().startswith(_UNSAFE_TRANSPORTS):
+        return
+    _probe(["ls-remote", "--", url, "HEAD"], "git clone")
+
 
 def remote_default_branch(repo: Path) -> tuple[str, str]:
     """The branch the remote's HEAD points at *now*, and the commit it names.
@@ -1043,12 +1332,19 @@ def remote_default_branch(repo: Path) -> tuple[str, str]:
     Asks the remote (``ls-remote --symref origin HEAD``) rather than reading
     ``origin/HEAD``, which git sets once at clone time and never refreshes. An
     old server, a dumb transport or a detached remote HEAD prints no symref
-    line, so the branch is ""; any failure is ``("", "")`` — the caller keeps
+    line, so the branch is ""; a failure is ``("", "")`` — the caller keeps
     today's behaviour. The commit comes from the same output, so knowing it
     costs no second round trip.
+
+    Except a failure to reach the remote at all, which raises
+    :class:`Unreachable`: the fetch that would follow could only wait on the
+    same dead network again, and a network that drops connections after 10 s
+    cost each tap both waits. It says "git fetch failed", the line that
+    fetch printed when it did run. A probe that runs out of
+    :data:`PROBE_TIMEOUT` raises :class:`GitTimeout`, as it always did.
     """
-    proc = run(["-C", str(repo), "ls-remote", "--symref", "origin", "HEAD"],
-               check=False)
+    proc = _probe(["-C", str(repo), "ls-remote", "--symref", "origin",
+                   "HEAD"], "git fetch")
     if proc.returncode != 0:
         return "", ""
     branch = sha = ""
@@ -1145,6 +1441,27 @@ def _fetched_target(repo: Path, before: str) -> str:
     return target
 
 
+def _fetch(repo: Path, args: list[str]) -> subprocess.CompletedProcess:
+    """``git -C repo <args>`` (a fetch), unchecked, removing the
+    ``shallow.lock`` it took if it is killed.
+
+    A fetch that runs out of time, or that a thrown :class:`KillSwitch`
+    stops (Ctrl-C during `boost update`), cannot remove its own lock, and
+    every later fetch of the tap would fail on "Unable to create ...
+    shallow.lock: File exists" (as in :func:`unshallow`). A lock that was
+    there before is another git's and is left. A fetch that fails by itself
+    has already removed its own.
+    """
+    lock = Path(repo) / ".git" / "shallow.lock"
+    held = lock.exists()
+    try:
+        return run(["-C", str(repo), *args], check=False)
+    except (GitTimeout, Cancelled):
+        if not held:
+            lock.unlink(missing_ok=True)
+        raise
+
+
 def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
     """Update a clone to the remote's current default branch, keeping it as
     shallow as it is. Returns a one-line summary.
@@ -1165,8 +1482,7 @@ def pull(repo: Path, verify: Callable[[str], None] | None = None) -> str:
     branch, remote, tracked = follow_default_branch(repo)
     current = tracked and _at_remote_head(repo, before, branch, remote)
     if not current:
-        proc = run(["-C", str(repo), "fetch", *_depth(repo), "--quiet",
-                    "origin"], check=False)
+        proc = _fetch(repo, ["fetch", *_depth(repo), "--quiet", "origin"])
         if proc.returncode != 0:
             stderr = (proc.stderr or "") + (proc.stdout or "")
             _raise_git_error("git fetch failed", remote_url(repo) or str(repo),
@@ -1315,8 +1631,8 @@ def checkout_commit(repo: Path, sha: str,
     have = run(["-C", str(repo), "cat-file", "-e", sha + "^{commit}"],
                check=False)
     if have.returncode != 0:
-        fetched = run(["-C", str(repo), "fetch", "--quiet", *_depth(repo),
-                       "--filter=blob:none", "origin", sha], check=False)
+        fetched = _fetch(repo, ["fetch", "--quiet", *_depth(repo),
+                                "--filter=blob:none", "origin", sha])
         if fetched.returncode != 0:
             text = fetched.stderr or fetched.stdout or ""
             if any(m in text.lower() for m in _MISSING_COMMIT):
