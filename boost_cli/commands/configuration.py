@@ -1826,7 +1826,10 @@ def _tool_search(args: dict):
     # narrows through the same function, so the two answer alike.
     keep = catalog.source_filter(tap, owner)
     scope = catalog.source_scope(tap, owner)
-    rag.ensure()  # build the full-content index on first use (BM25 by default)
+    # Build the full-content index on first use (BM25 by default). Its answer
+    # is whether a keyword index was consulted, which mcp.meaning_only_note
+    # needs before it may say that no keyword matched.
+    keyword_index = rag.ensure()
     # smart=True is stated, not inherited. It is `rag.search`'s default, so this
     # path was spending an LLM call per search by accident of a signature —
     # while the CLI makes the user ask for it with `--smart`. Measured on the
@@ -1839,7 +1842,9 @@ def _tool_search(args: dict):
     # worth it. Written down here so
     # the asymmetry with the CLI is a decision someone can revisit, not a
     # default nobody chose. It degrades on its own when no AI is configured.
-    rag_result = rag.search(query, limit=10, smart=True, entries=scope)
+    retrieval: dict = {}
+    rag_result = rag.search(query, limit=10, smart=True, entries=scope,
+                            report=retrieval)
     # Both empty branches route through mcp.no_results, which tells a real
     # miss apart from a machine that has never been tapped — the two used to
     # share one sentence, and the fresh-install case is the one an agent reads
@@ -1868,8 +1873,12 @@ def _tool_search(args: dict):
                           and rag.tokenizer_is_the_only_reader())
         dropped = rag.dropped_terms(query) if tokenized_only else []
         ignored = tokenized_only and rag.ignored_by_design(query)
-        empty = mcp.no_results(query, tapped=tapped, dropped=dropped,
-                               ignored=ignored, config_error=config.check())
+        # A filter read only the taps it kept, so its miss names the filter
+        # rather than sending the agent to GitHub past taps never read.
+        empty = mcp.no_results(
+            query, tapped=tapped, dropped=dropped, ignored=ignored,
+            config_error=config.check(), tap=tap, owner=owner,
+            kept=None if keep is None else builtin.configured_tap_count(keep))
         return "\n".join([empty, *skillssh.section(
             query, owner=owner, tap=tap)]), False
     # Name-keyed, the same test `lockfile.find_any` and `store.install` apply —
@@ -1892,6 +1901,12 @@ def _tool_search(args: dict):
     if note:
         lines.append(note)
     lines.append(_ranking_note(ranker))
+    # Under the ranking note whatever it names: a rerank orders the rows, it
+    # does not make them matches. The frontmatter fallback reports no engine.
+    meaning = mcp.meaning_only_note(query, retrieval.get("engine", ""),
+                                    keyword_index=keyword_index)
+    if meaning:
+        lines.append(meaning)
     lines.extend(skillssh.section(query, owner=owner, tap=tap))
     # Last, after skills.sh: how far the local search reached and what reaches
     # further (mcp.reach_note). Hit replies only — every empty branch above
@@ -2995,6 +3010,14 @@ _SEARCH_MISS = (
     "wasted turn: it means build it yourself, now knowing nothing already "
     "covers it — and on a machine with nothing tapped yet it says so and names "
     "the one command that fixes it, rather than reporting a miss. "
+    # Both replies below said something else until they were named here: a
+    # filtered miss read as a whole-catalogue one and pointed at GitHub, and
+    # rows no keyword matched came back under the rerank's label as answers.
+    "Narrowed by \"tap\" or \"owner\", an empty reply says only those taps "
+    "were read and which argument to drop to search the rest. When no "
+    "keyword in the query matched anything in the taps searched, the rows "
+    "that come back carry a line saying they are only the nearest by "
+    "meaning, not matches. "
     # The bound, verbatim from the server instructions: six of their seven
     # load-bearing elements were already duplicated into this description and
     # the seventh — the one that says when not to call — was in none of the

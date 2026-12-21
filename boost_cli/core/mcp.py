@@ -872,7 +872,8 @@ def has_non_ascii_letter(terms: Iterable[str]) -> bool:
 
 def no_results(query: str, *, tapped: int,
                dropped: Sequence[str] = (), ignored: bool = False,
-               config_error: str | None = None) -> str:
+               config_error: str | None = None, kept: int | None = None,
+               tap: str | None = None, owner: str | None = None) -> str:
     """The reply for a search that returned nothing.
 
     THREE different situations wore one sentence. On a configured machine
@@ -900,6 +901,15 @@ def no_results(query: str, *, tapped: int,
     (``rag.ignored_by_design``), which ``dropped`` leaves out on purpose, so
     `the and of` used to read as a genuine miss.
 
+    ``tap``/``owner`` are the fifth: the search read only the taps that
+    filter selected, ``kept`` of the ``tapped`` (:func:`reach_note`'s
+    count). A miss there said "no skills match" and pointed at GitHub,
+    while the taps left out, never read, may hold the answer — so it names
+    the filter and the argument to drop, as `boost search --tap` does, and
+    no GitHub. Only when the filter left a tap out: one that kept them all
+    read the whole catalogue, and its miss is the plain one. Each value is
+    caller text, so it is bounded like the query.
+
     Every echoing branch is bounded by :func:`echo` — see
     :data:`QUERY_ECHO_CHARS` for why the one reply an agent hits repeatedly
     must not cost it in proportion to what it typed.
@@ -924,6 +934,17 @@ def no_results(query: str, *, tapped: int,
         return ("%r holds only common words and punctuation, which the index "
                 "ignores, so nothing was searched. Retry with a plain-word "
                 "description of the task." % echo(query))
+    if (tap or owner) and kept is not None and kept < tapped:
+        where = " ".join(w for w in ("from tap %r" % echo(tap) if tap else "",
+                                     "by owner %r" % echo(owner) if owner
+                                     else "") if w)
+        drop = " and ".join('"%s"' % a for a, v in (("tap", tap),
+                                                    ("owner", owner)) if v)
+        return ("no skills, rules or workflows %s match %r — the filter left "
+                "%d of %d tapped %s unsearched; call boost_search again "
+                "without %s to search the rest"
+                % (where, echo(query), tapped - kept, tapped,
+                   "registry" if tapped == 1 else "registries", drop))
     if tapped > 0:
         # All three kinds, because the index holds all three, and the move
         # that follows: boost_discover_github is this server's own tool for
@@ -944,6 +965,41 @@ def no_results(query: str, *, tapped: int,
             "is a setup state, not a miss. Ask the user to run "
             "`boost tap --defaults` to add the recommended registries, then "
             "search again.")
+
+
+def meaning_only_note(query: str, engine: str, *, keyword_index: bool) -> str:
+    """boost_search's line for rows no keyword matched, or ``""``.
+
+    ``engine`` is the retrieval label (``rag.search``'s ``report``), not the
+    ranking one: an LLM rerank renames the order, and under "(ranked by
+    Claude relevance)" a page the dense index returned alone read as a
+    confident answer. k-NN returns its pool for any query at all, so those
+    rows are the nearest by meaning, not matches — `boost search` says so
+    in its count line (``output.meaning_only_footer``), and this is that
+    line for an agent, whatever ranked the rows.
+
+    ``keyword_index`` is whether the BM25 index was built and consulted:
+    without one, dense answers alone for every query and "no keyword
+    matched" would describe a search that never ran. A query holding a
+    letter in another script (:func:`has_non_ascii_letter`) always reaches
+    dense alone, since the index keeps ASCII runs only, and its relevant
+    top hit is no keyboard mash — the same exception the CLI makes.
+
+    "In the taps searched", because a ``tap``/``owner`` filter narrows the
+    keyword index too: on a machine with vectors a filtered search is never
+    empty, and "matched any item" was false for a keyword the taps the
+    filter left out do hold. The reach note below it says how many taps
+    that was.
+    """
+    from . import rag
+    if not keyword_index or engine != rag.DENSE_ONLY_ENGINE:
+        return ""
+    if has_non_ascii_letter(query.split()):
+        return ""
+    return ("\n(no keyword in the query matched any item in the taps "
+            "searched, so these rows are only the nearest by meaning, not "
+            "matches — read one before acting on it, and treat the search as "
+            "a miss if none fits.)")
 
 
 def engine_note() -> str:

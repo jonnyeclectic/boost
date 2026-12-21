@@ -2866,11 +2866,18 @@ def retrieve_or_fallback(query: str, k: int, kind: str | None = None,
 
 def search(query: str, limit: int = 10, kind: str | None = None,
            smart: bool = True,
-           entries: list[dict] | None = None) -> tuple[list[Hit], str] | None:
+           entries: list[dict] | None = None,
+           report: dict | None = None) -> tuple[list[Hit], str] | None:
     """Two-stage RAG search: dense-or-BM25 retrieve -> optional LLM rerank.
 
     Returns ``(hits, ranker_label)``, or ``None`` when no index exists yet so
     the caller can fall back to ``catalog.search``.
+
+    ``report``, when given, gets ``engine``: the retrieval label, which a
+    successful rerank replaces in the return value. It is the one thing that
+    says whether any keyword matched (:data:`DENSE_ONLY_ENGINE`), and
+    "ranked by Claude relevance" over rows no keyword matched read as a
+    confident answer.
     """
     k = max(60, limit * 4)
     if entries is None:
@@ -2885,6 +2892,8 @@ def search(query: str, limit: int = 10, kind: str | None = None,
             entries=entries)
     if hits is None:
         return None
+    if report is not None:
+        report["engine"] = engine
     if smart:
         # Hand the retrieval label down rather than dropping it: when the
         # rerank degrades, this is the only thing that knows what actually ran.
