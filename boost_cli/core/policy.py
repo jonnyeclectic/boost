@@ -460,22 +460,28 @@ def check_installed_version(entry: dict) -> list[str]:
     return []
 
 
-def check_installed_meta(meta: dict, text: str) -> list[str]:
+def check_installed_copy(text: str) -> list[str]:
     """require_description + denied_capabilities violations from a store copy.
 
-    ``meta``/``text`` are a skill's parsed frontmatter and body, as read from
-    its canonical store directory (there is no equivalent on-disk body for a
-    rule or workflow, so callers restrict this to skills). A caller that
-    could not read the store copy honestly must not call this at all — a
-    missing or unreadable file is "not checked", never a silent pass or a
-    false violation. Honors ``policy_enforce``.
+    ``text`` is a skill's ``SKILL.md`` as written in its canonical store
+    directory (there is no equivalent on-disk copy for a rule or workflow,
+    so callers restrict this to skills), read as install reads its source
+    (:func:`check_file_capabilities`). A caller that could not read the
+    copy must not call this at all — a missing or unreadable file is "not
+    checked", never a silent pass or a false violation. An unclosed fence
+    leaves boost's reader no frontmatter, which is not the same fact as a
+    skill with no description, so require_description is not judged on one
+    (the caller reports it not checked); what the text shows still counts.
+    Honors ``policy_enforce``.
     """
+    from . import frontmatter
     if not config.get("policy_enforce", True):
         return []
     v: list[str] = []
-    if load()["require_description"] and not meta.get("description"):
+    if (load()["require_description"] and not frontmatter.unclosed(text)
+            and not frontmatter.parse(text)[0].get("description")):
         v.append("skill has no description (required by policy)")
-    v.extend(check_capabilities(meta, text))
+    v.extend(check_file_capabilities(text))
     return v
 
 
@@ -495,12 +501,24 @@ def max_skills_violation(skill_count: int) -> str | None:
     return None
 
 
+def check_file_capabilities(text: str) -> list[str]:
+    """:func:`check_capabilities` for a file as written, frontmatter and all.
+
+    What install, a release, a restore and `boost policy check` all read,
+    so they decide alike: on the frontmatter boost reads and the one Claude
+    Code cuts, and on the body Claude Code keeps.
+    """
+    from . import frontmatter
+    return check_capabilities(frontmatter.parse(text)[0], text)
+
+
 def check_capabilities(meta: dict, text: str) -> list[str]:
     """Return capability-policy violations for a skill (empty = allowed).
 
     Separate from :func:`check_install` because it needs the skill's CONTENT,
     which the caller only has after resolving the source — check_install runs on
     the catalog entry alone. Honors the same ``policy_enforce`` master switch.
+    ``text`` is the file as written (:func:`capabilities.detected`).
     """
     if not config.get("policy_enforce", True):
         return []
@@ -510,7 +528,8 @@ def check_capabilities(meta: dict, text: str) -> list[str]:
     if not denied:
         return []
     return capabilities.violations(
-        capabilities.declared(meta), capabilities.detect(text),
+        capabilities.declared(meta),
+        capabilities.detected(meta, text),
         denied, bool(pol["enforce_detected_capabilities"]))
 
 

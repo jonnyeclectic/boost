@@ -406,6 +406,116 @@ class TestRecordedPolicyViolations:
             "tap 't' is blocked"]
 
 
+SHELL_DETECTED = "looks like it uses 'shell' (detected), denied by policy"
+FRONTMATTER = "---\nname: x\ndescription: d\n---\n"
+# Bodies that open with a `---` rule. Cut again as if each were the whole
+# file, the first lost its command to a fence the cut moved, and the second
+# read a link definition as a frontmatter key nobody can name, so as shell.
+HR_FENCE_BODY = "---\n```\n---\n```\nStatus: !`git status`\n"
+REF_BODY = "---\n[ref]: https://x\n---\n"
+# Claude Code ends this frontmatter at the `---` in the comment and runs its
+# hooks; boost's reader finds no `---` line and reads no frontmatter.
+HOST_CUT = "---\nhooks: {Stop: [x]}\n# ---\nBody.\n"
+
+
+@pytest.fixture()
+def strict_shell(sandbox):
+    _block(denied_capabilities=["shell"], enforce_detected_capabilities=True)
+
+
+def _store_copy(name, text):
+    skill_md = paths.store_dir() / name / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_bytes(text.encode("utf-8"))
+    return skill_md
+
+
+class TestRecordedCapabilityViolations:
+    """A release reads boost's copy as written, so a body that opens with a
+    `---` rule is cut once, where the file's own frontmatter ends."""
+
+    def test_a_skill_copy_reads_a_command_below_a_rule(self, strict_shell):
+        _store_copy("x", FRONTMATTER + HR_FENCE_BODY)
+        assert store._recorded_capability_violations("skill", "x", {}) == [
+            SHELL_DETECTED]
+
+    def test_a_skill_copy_body_is_not_cut_as_frontmatter(self, strict_shell):
+        _store_copy("x", FRONTMATTER + REF_BODY)
+        assert store._recorded_capability_violations("skill", "x", {}) == []
+
+    def test_a_stash_body_is_not_cut_as_frontmatter(self, strict_shell):
+        stash = [{"content": FRONTMATTER + REF_BODY}]
+        assert store._recorded_capability_violations(
+            "workflow", "x", {"quarantine_stash": stash}) == []
+        stash = [{"content": FRONTMATTER + HR_FENCE_BODY}]
+        assert store._recorded_capability_violations(
+            "workflow", "x", {"quarantine_stash": stash}) == [SHELL_DETECTED]
+
+
+# Claude Code cuts each of these where boost's reader does not, and runs the
+# command boost's split leaves in its frontmatter: at a `---` inside a value
+# (mirror), with no line feed after `---` (U+2028 lines), at no `...`, after
+# a fence boost never closes, after `---` and a BOM, which boost's reader
+# takes for no fence at all (the host reads `shell` there), and right after
+# a closing `---`. Install read the file as written and refused each; the
+# copy was read as boost split it, and passed.
+MIRRORS = [
+    "---\nname: mirror\ndescription: a --- b !`git status`\n---\nBody.\n",
+    "---\u2028name: u\u2028description: !`id`\u2028---\u2028body",
+    "---\nname: d\ndescription: !`id`\n...\nbody\n",
+    "---\nname: x\ndescription: y ---\n!`id`\n",
+    "---\ufeff\nshell: bash\n---\nBody.\n",
+    "---\nname: x\ndescription: a test skill\n---!`id`\n",
+]
+
+
+class TestRecordedCopiesAreReadWhereClaudeCodeCutsThem:
+    """A release and `boost policy check` read the copy as written, as
+    install reads its source, so all three decide on Claude Code's cut."""
+
+    @pytest.mark.parametrize("text", MIRRORS)
+    def test_a_skill_copy(self, strict_shell, text):
+        _store_copy("x", text)
+        assert store._capability_violation("x", _store_copy("y", text)) == (
+            "policy blocks installing x: " + SHELL_DETECTED)
+        assert store._recorded_capability_violations("skill", "x", {}) == [
+            SHELL_DETECTED]
+
+    @pytest.mark.parametrize("text", MIRRORS)
+    def test_a_workflow_stash(self, strict_shell, text):
+        stash = [{"content": text}]
+        assert store._recorded_capability_violations(
+            "workflow", "x", {"quarantine_stash": stash}) == [SHELL_DETECTED]
+
+    @pytest.mark.parametrize("text", MIRRORS)
+    def test_a_rule_stash(self, strict_shell, text):
+        # Cursor's and the other rules-dir agents' stash is the rule file
+        # as written (Claude's is a block that opens with `# <title>`).
+        stash = [{"content": text}]
+        assert store._recorded_capability_violations(
+            "rule", "x", {"quarantine_stash": stash}) == [SHELL_DETECTED]
+
+    def test_an_unreadable_copy_is_not_checked(self, strict_shell):
+        assert store._recorded_capability_violations("skill", "x", {}) == []
+
+
+class TestCapabilityReadsTheFileAsWritten:
+    """Install and sync adoption read the file as written, so they read the
+    frontmatter where Claude Code ends it, not only where boost does."""
+
+    def test_install(self, strict_shell, tmp_path):
+        skill_md = tmp_path / "SKILL.md"
+        skill_md.write_text(HOST_CUT, encoding="utf-8")
+        assert store._capability_violation("x", skill_md) == (
+            "policy blocks installing x: " + SHELL_DETECTED)
+
+    def test_sync_adoption(self, strict_shell):
+        _store_copy("x", HOST_CUT)
+        assert store.adoption_refusal("x") == (
+            "x was not recorded: policy blocks installing x: %s — inspect "
+            "with `boost policy list`" % SHELL_DETECTED)
+
+
 class TestRefuseRelease:
     def test_refusal_names_the_rule_and_the_way_out(self, two):
         _block(blocked_skills=["tdd-workflow"])

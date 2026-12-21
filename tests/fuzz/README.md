@@ -137,6 +137,68 @@ Each mismatch class it has found is a case in
 the normal suite holds the line without Bun; `test_diff_update_gate_fuzz.py`
 keeps the generator deterministic and wired to the gate.
 
+## Detected `shell`, against Claude Code itself
+
+`diff_capabilities.py` is the same kind of fuzz for the `shell` capability.
+Under a strict policy (`denied_capabilities: [shell]`,
+`enforce_detected_capabilities: true`) boost refuses a skill or a command
+that Claude Code would run something from: a frontmatter hook, a `shell`, an
+inline `` !`cmd` `` or a ```` ```! ```` block. Three reviews in a row found a
+file the host runs and boost read as shell-free, each because boost cut or
+parsed the text its own way. So the oracle is the host again:
+`host_commands.js` loads `Dd` and the two loader guards through
+`host_replay.js`, and cuts the command collector (`OLe`, with `rmt`, `awa`,
+`KFr`, `VFr` and the `uu` it imports) out of the same binary.
+
+```bash
+python3 tests/fuzz/diff_capabilities.py --texts 300000 --seed 19 \
+    --bundle "$(npm root -g)/@anthropic-ai/claude-code/bin/claude.exe" \
+    --bun "$(command -v bun)" --out "$TMPDIR/diff_capabilities"
+```
+
+Each generated text is written to disk and read back through boost's real
+paths, so the newline translation `read_text` does is in the test: install
+(`store._capability_violation`, which sync adoption and `boost info` read
+alike) and the installed copy (`store._recorded_capability_violations` for
+a skill's store copy and for a workflow's quarantine stash, which release,
+restore and `boost policy check` read). It exits 1 on any miss:
+
+| Count | Meaning | Bar |
+|---|---|---|
+| `miss_<path>` | the host runs something, the path refuses nothing | **0** |
+| `over_<path>` | the path refuses, the host runs nothing | reported |
+
+Measured on Claude Code 2.1.337 (2026-12-20), with the 38 fixed seeds
+first:
+
+| Seed | Texts | Host runs something | Misses (each path) | Overs (each path) |
+|---|---|---|---|---|
+| 19 | 300,038 | 189,471 | **0** | 76,180 |
+| 20 | 100,038 | 62,986 | **0** | 25,461 |
+| 21 | 100,038 | 63,247 | **0** | 25,390 |
+| 22 (holdout) | 100,038 | 63,278 | **0** | 25,389 |
+
+Seed 22 was run once, after the last fix. Before round 3 the same seed-19 texts missed 2,660 on install, 40,271 on
+the skill copy and 6,012 on the workflow stash. The three paths now agree on
+every text. The overs come from the generator, which leans hard on hooks and
+shell keys, and they are not a catalogue rate. In the every-211th sample at
+seed 19, 65% are a `hooks` or `shell` key the host does not load (a `shell`
+other than bash or powershell, a hooks value its guard drops), 26% a command
+the host's scan drops (in a code span, blank once trimmed), 6% another shell
+tell (a fenced bash block, `$(`, `subprocess`), and 4% a block boost fails
+closed on (a flow-mapping root, or lines split where Bun does not split
+them). `tests/unit/test_diff_capabilities_fuzz.py` replays 190 recorded
+misses, each with the host's verdict, without Bun.
+
+The host side runs on each body twice, as a custom command reads it and as
+a skill does (after `Base directory for this skill: <dir>` and a blank line).
+It leaves out `$ARGUMENTS` and the other substitutions, which run before the
+collector and can make a command out of `` Run $ARGUMENTS!`id` `` when the
+arguments are empty, unless the remote flag `bot_protected_tengu_resilient_duckling`
+turns on the guard (`iRn`) that stops them; so the oracle can under-report
+there, and boost does not model it either. The Bun version caveat above
+applies.
+
 ## OSS-Fuzz
 
 These targets follow the [OSS-Fuzz Python

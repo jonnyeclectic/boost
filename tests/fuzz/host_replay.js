@@ -115,8 +115,8 @@ function cutModule(src, signature) {
   return { body: body.slice(0, exp.index), names: exp[1].split(",") };
 }
 
-function loadHost(binary) {
-  const src = fs.readFileSync(binary).toString("latin1");
+// `src` is the binary read as latin1, for a caller that cuts more out of it.
+function loadHost(binary, src = fs.readFileSync(binary).toString("latin1")) {
   if (!src.includes("// Version: " + VERSION + "\n")) fail("not Claude Code " + VERSION + ": " + binary);
   // latin1 keeps byte offsets; the small functions cut here are pure ASCII.
   const small = [
@@ -376,14 +376,20 @@ function grants(mode, a, b) {
   return out;
 }
 
-const [binary, inPath, outPath] = process.argv.slice(2);
-if (!binary || !inPath || !outPath) fail("usage: host_replay.js <claude-binary> <cases.jsonl> <out.jsonl>");
-const H = loadHost(binary);
-const lines = fs.readFileSync(inPath, "utf8").split("\n").filter(Boolean);
-const out = [];
-for (const line of lines) {
-  const c = JSON.parse(line);
-  const a = side(H, c.old), b = side(H, c.new);
-  out.push(JSON.stringify({ id: c.id, grant: grants(c.mode, a, b), old: a, new: b }));
+// host_commands.js (diff_capabilities.py's oracle) loads the same readers
+// and guards through these, so the two fuzzes cut the binary one way.
+module.exports = { VERSION, fail, cutFunction, loadHost, modulesOf, bodyOf, exportsOf, moduleExporting };
+
+if (require.main === module) {
+  const [binary, inPath, outPath] = process.argv.slice(2);
+  if (!binary || !inPath || !outPath) fail("usage: host_replay.js <claude-binary> <cases.jsonl> <out.jsonl>");
+  const H = loadHost(binary);
+  const lines = fs.readFileSync(inPath, "utf8").split("\n").filter(Boolean);
+  const out = [];
+  for (const line of lines) {
+    const c = JSON.parse(line);
+    const a = side(H, c.old), b = side(H, c.new);
+    out.push(JSON.stringify({ id: c.id, grant: grants(c.mode, a, b), old: a, new: b }));
+  }
+  fs.writeFileSync(outPath, out.join("\n") + "\n");
 }
-fs.writeFileSync(outPath, out.join("\n") + "\n");
