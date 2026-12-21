@@ -3046,7 +3046,8 @@ REGISTRY.register(
     # that returns the body.
     "Where one skill, rule or workflow came from, by name, and whether it is "
     "already here — its kind, tap, version, install state, and which agents "
-    "it reached, with a store line when its copy is missing or held aside. "
+    "it reached, with a store line when its copy is missing or held aside "
+    "and a sidelined line when it was unlinked on purpose. "
     "It is the STATUS of an item, not its contents: the description "
     "it echoes is the same one-liner boost_search returned, so to read what "
     "the item actually says, call boost_read. Reach for boost_info when a "

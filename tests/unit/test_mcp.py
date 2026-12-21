@@ -1304,8 +1304,8 @@ class TestStoreStateIsDeclared:
     """A marker or line a reply can carry is named where the agent reads it.
 
     boost_list marks a skill whose store copy is gone `[missing]`, and
-    boost_info adds a `store:` line for it and for a copy held aside. An
-    agent that was never told the marker exists reads it as noise.
+    boost_info adds a `store:` line for it and for a copy held aside, and a
+    `sidelined:` line. An agent never told a marker exists reads it as noise.
     """
 
     def test_boost_list_names_the_missing_marker(self):
@@ -1316,6 +1316,7 @@ class TestStoreStateIsDeclared:
     def test_boost_info_names_the_store_line(self):
         low = _descriptions()["boost_info"].lower()
         assert "a store line when its copy is missing or held aside" in low
+        assert "a sidelined line when it was unlinked on purpose" in low
 
 
 class TestCoverageLine:
