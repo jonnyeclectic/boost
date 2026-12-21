@@ -1196,6 +1196,10 @@ def read_text_arg(value: str, flag: str, stdin=None) -> str:
     return text
 
 
+#: The score note for a description under 40 characters.
+THIN_DESCRIPTION_NOTE = "description is thin (<40 chars)"
+
+
 def score_skill(skill_dir: Path) -> tuple[int, list[str]]:
     """Heuristic quality score 0-100 for a skill directory, with notes.
 
@@ -1229,7 +1233,7 @@ def score_skill(skill_dir: Path) -> tuple[int, list[str]]:
         if len(desc) >= 40:
             score += 5
         else:
-            notes.append("description is thin (<40 chars)")
+            notes.append(THIN_DESCRIPTION_NOTE)
         if len(desc) > 1024:
             # The Agent Skills format caps descriptions at 1024 chars and
             # hosts truncate past it — a longer one still lints clean today,

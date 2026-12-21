@@ -2088,8 +2088,7 @@ def cmd_lint(argv):
                             out.role("%d/100" % r["score"], score_role)))
         for e in r["errors"]:
             print("    " + out.role("error: " + e, "danger"))
-        for n in r["notes"] + [t["note"] for t in r.get("triggers", ())]:
-            print("    " + out.role(n, "muted"))
+        _print_lint_notes(r["notes"], r.get("triggers", []), args.strict)
     _print_skipped(skipped)
     if failed:
         out.warn("%d of %d skill%s below %d%s"
@@ -2101,6 +2100,21 @@ def cmd_lint(argv):
            % (len(results), _s(len(results)),
               "passes" if len(results) == 1 else "pass", args.min_score))
     return 0
+
+
+def _print_lint_notes(notes: list[str], triggers: list[dict],
+                      strict: bool) -> None:
+    """One skill's score notes, muted, then its `--triggers` notes. Under
+    --strict each trigger note is a reason the run fails, so it is labelled
+    and in the warn role, and the score's thin note goes when a trigger
+    note already says the description is thin."""
+    if strict and any(t["kind"] == triggerlint.THIN for t in triggers):
+        notes = [n for n in notes if n != util.THIN_DESCRIPTION_NOTE]
+    for n in notes:
+        print("    " + out.role(n, "muted"))
+    for t in triggers:
+        print("    " + (out.role("trigger: " + t["note"], "warn") if strict
+                        else out.role(t["note"], "muted")))
 
 
 def _drift_label(row: dict) -> str:
