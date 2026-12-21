@@ -9240,9 +9240,14 @@ CODEX_NAME_MAX = 64
 #: written, which may start on the next line.
 _CODEX_VALUE = re.compile(r"^(?:name|description):\s*", re.M)
 
-#: A quoted scalar that closes, from its opening quote; on any line.
-_CODEX_QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"', re.S),
-                 "'": re.compile(r"'(?:[^']|'')*'")}
+#: A quoted scalar that closes, from its opening quote, on its line or a
+#: later one, with nothing but a comment after the closing quote. One that
+#: closes inside the next key's value (``"d`` then ``version: "1.0"``) is
+#: refused: "did not find expected key".
+_QUOTE_END = r"(?:[ \t]+#[^\n]*)?[ \t]*$"
+_CODEX_QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"' + _QUOTE_END,
+                                 re.S | re.M),
+                 "'": re.compile(r"'(?:[^']|'')*'" + _QUOTE_END, re.M)}
 
 #: A key at the left margin, as Codex's parser sees one: given twice, it
 #: refuses the file ("duplicate field"). A ``- `` line is a list item,

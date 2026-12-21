@@ -331,7 +331,21 @@ LOADS = {
                                  "body\n", True, False),
     "a quote left open across lines":('---\nname: x\ndescription: "d\n'
                                        '  e\n---\nbody\n', True, False),
-    "an alias on the line after its key": ("---\nname: x\ndescription:\n"
+    # "did not find expected key": the quote closes, in the next key.
+    "a quote that closes in the next key's value": (
+        '---\nname: x\ndescription: "d\nversion: "1.0"\n---\nbody\n',
+        True, False),
+    "a single quote that closes in the next key's value": (
+        "---\nname: x\ndescription: 'd\nversion: '1.0'\n---\nbody\n",
+        True, False),
+    "a quoted name that closes in the next key": (
+        '---\nname: "x\ndescription: "d"\n---\nbody\n', True, False),
+    "quoted values then another key": (
+        "---\nname: \"x\"\ndescription: 'd'\nversion: 1\n---\nbody\n",
+        True, True),
+    "a closed quote then a comment": (
+        '---\nname: x\ndescription: "d" # c\n---\nbody\n', True, True),
+    "an alias on the line after its key":("---\nname: x\ndescription:\n"
                                            "  *d\n---\nbody\n", True, False),
     # The same tests read off the value as written, not as boost's parser
     # leaves it: each of these loads in Codex, and 10 of 5,000 real files
@@ -346,6 +360,8 @@ LOADS = {
         '---\nname: x\ndescription: >\n  "d" e\n---\nbody\n', True, True),
     "a quote that closes on a later line": (
         '---\nname: x\ndescription: "d\n  e"\n---\nbody\n', True, True),
+    "an escaped line break in a quote": (
+        '---\nname: x\ndescription: "d\\\n  e"\n---\nbody\n', True, True),
     "two list items at the margin alike up to a colon": (
         "---\nname: x\ndescription: d\ntags:\n- a:b\n- a:c\n---\nbody\n",
         True, True),
