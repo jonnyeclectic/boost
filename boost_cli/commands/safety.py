@@ -1190,7 +1190,8 @@ def _attest_sbom(ap, args) -> int:
         return 0
     dest = paths.expand(args.out)
     try:
-        util.atomic_write_text(dest, text)
+        # The user's file, like --sarif's: umask mode, and through a symlink.
+        util.write_user_file(dest, text)
     except OSError as e:
         raise BoostError("cannot write %s: %s" % (paths.tilde(dest),
                                                   e.strerror or e),
