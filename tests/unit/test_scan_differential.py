@@ -406,7 +406,7 @@ class TestMutations:
         text = "---\nname: x\ndescription: 'Do it'\n---\nbody\n"
         changed = [t for _kind, t in DIFF.mutations(text)]
         assert [t for t in changed if re.search(
-            r"(?:<[a-z]+[^<>]*>|[\[*_`\"'“‘=~&])+(?:name|description)\b",
+            r"(?:<[a-z][^<>]*>|[\[*_`\"'“‘=~&])+(?:name|description)\b",
             t)] == []
         assert [t for t in changed if "description:&nbsp;" in t] == []
         assert "---\nname: x\ndescription: '[Do](#l) it'\n---\nbody\n" \
