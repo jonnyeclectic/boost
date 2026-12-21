@@ -97,8 +97,11 @@ class Located(NamedTuple):
 
 def skill_files(sdir: Path) -> list[tuple[str, Path]]:
     """``(relative posix path, path)`` for every file a scan reads under a
-    skill directory: SKILL.md first, then each SCAN_SUFFIXES file in sorted
-    order. Empty when ``sdir`` is not a directory.
+    skill directory: SKILL.md first, then each SCAN_SUFFIXES file sorted by
+    its path components as strings, so the order is the same on every
+    platform (a Windows path sorts without case, which put ``sub/notes.md``
+    before ``sub/SKILL.md`` there and nowhere else). Empty when ``sdir`` is
+    not a directory.
 
     Only the top-level SKILL.md is special, and only in being listed first:
     one further down (``docs/SKILL.md``, or each skill of a ``skills/`` dir
@@ -118,7 +121,7 @@ def skill_files(sdir: Path) -> list[tuple[str, Path]]:
         return []
     top = sdir / SKILL_MD
     files = [top] if top.is_file() else []
-    files += [p for p in sorted(sdir.rglob("*"))
+    files += [p for p in sorted(sdir.rglob("*"), key=lambda p: p.parts)
               if p.is_file() and p.suffix in SCAN_SUFFIXES and p != top]
     seen: set[str] = set()
     listed = []

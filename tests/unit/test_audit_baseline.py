@@ -437,7 +437,8 @@ class TestRewriteCommand:
     """The command an older baseline's error names: this run's TARGETs and
     ``--path``, with ``--update-baseline`` where ``--baseline`` was."""
 
-    def test_it_keeps_the_targets_and_the_path(self):
+    def test_it_keeps_the_targets_and_the_path(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
         args = argparse.Namespace(targets=["risky", "./my dir"],
                                   path="skills/risky", baseline="b.json")
         assert safety._rewrite_command(args) == (
