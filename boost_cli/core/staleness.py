@@ -219,6 +219,7 @@ COPY_UNVERIFIABLE = "unverifiable"
 #: Why :func:`prunable` keeps an item, one constant per failed condition.
 PRUNE_NOT_CONFIGURED = "tap not configured"
 PRUNE_NOT_CLONED = "tap not cloned"
+PRUNE_BEHIND = "tap behind its install"
 PRUNE_SHIPPED = "still shipped"
 PRUNE_RENAMED = "renamed upstream"
 PRUNE_PROJECT = "installed in a repo"
@@ -228,13 +229,16 @@ PRUNE_EDITED = "local edits"
 PRUNE_UNVERIFIED = "copy unverified"
 
 
-def prunable(entry: dict, *, configured: bool, cloned: bool, shipped: bool,
-             renamed: bool, project: bool, copy: str) -> tuple[bool, str]:
+def prunable(entry: dict, *, configured: bool, cloned: bool, behind: bool,
+             shipped: bool, renamed: bool, project: bool,
+             copy: str) -> tuple[bool, str]:
     """Whether `boost update --prune` may uninstall lock row ``entry``, and why.
 
     ``(True, OUTDATED_REMOVED_UPSTREAM)`` only when every condition holds:
     the tap is ``configured`` and ``cloned``, so its absence is read off a
-    real tree; it no longer ships the item (``shipped`` also covers the file
+    real tree, and not ``behind`` the commit the item was installed from
+    (:func:`registry.behind_install`), so that tree can speak for upstream;
+    it no longer ships the item (``shipped`` also covers the file
     the row came from still being in the clone) and it was not ``renamed``;
     the row is user scope (``project`` rows live in a repo the user shares),
     neither pinned nor quarantined; and ``copy`` is :data:`COPY_UNMODIFIED`,
@@ -244,6 +248,7 @@ def prunable(entry: dict, *, configured: bool, cloned: bool, shipped: bool,
     """
     checks = ((not configured, PRUNE_NOT_CONFIGURED),
               (not cloned, PRUNE_NOT_CLONED),
+              (behind, PRUNE_BEHIND),
               (shipped, PRUNE_SHIPPED),
               (renamed, PRUNE_RENAMED),
               (project, PRUNE_PROJECT),
@@ -258,7 +263,9 @@ def prunable(entry: dict, *, configured: bool, cloned: bool, shipped: bool,
 
 
 def prune_hold_message(kind: str, label: str, name: str, tap: str,
-                       reason: str) -> str:
+                       reason: str, *, pin: str = "", commit: str = "",
+                       successor: tuple[str, str] | None = None,
+                       local: bool = False) -> str:
     """Why `boost update --prune` left ``label`` alone, with the way past it.
 
     ``reason`` is one of :func:`prunable`'s. Each remedy is the one command
@@ -267,16 +274,44 @@ def prune_hold_message(kind: str, label: str, name: str, tap: str,
     edited skill's copy goes with ``uninstall``, but an edited rule or
     workflow file (or CLAUDE.md block) is left in place, so its message says
     that rather than promise a removal.
+
+    ``pin`` (the tap's) and ``commit`` (the row's) word
+    :data:`PRUNE_BEHIND`. "Cannot show descends from" because a shallow
+    clone cannot show it even when true. A pinned tap's way past is
+    `update --force`, which moves it and drops the pin; an unpinned one
+    whose history lost the commit has nothing to move, so it gets the
+    removal.
+
+    ``successor``, ``(kind, name)`` of what the tap ships the item as now
+    (:func:`catalog.rename_successor`), words :data:`PRUNE_RENAMED` as the
+    switch, as :func:`renamed_message` does; under the same name it is
+    another kind, so the old one is named by ``--kind``. A ``local`` (repo)
+    row switches in its repo: a plain install would land in user scope.
     """
     remove = "`boost uninstall %s` removes it" % name
+    renamed = "the tap catalogues its file under another name; %s" % remove
+    if successor is not None:
+        now_kind, now = successor
+        renamed = ("the tap ships it as %s %s now; %s`boost uninstall %s%s%s`,"
+                   " then `boost install %s:%s%s`, switches to it"
+                   % (now_kind, now, "in its repo, " if local else "",
+                      "--local " if local and kind == "skill" else "", name,
+                      " --kind %s" % kind if now_kind != kind else "",
+                      tap, now, " --local" if local else ""))
+    behind = ("tap %s is pinned at %s, which its clone cannot show descends "
+              "from %s, the commit it was installed from; `boost update "
+              "--force %s` moves the tap to its latest commit and drops the "
+              "pin" % (tap, pin[:7], commit[:7], tap) if pin else
+              "the history in tap %s's clone does not include %s, the commit "
+              "it was installed from; %s" % (tap, commit[:7], remove))
     why = {
         PRUNE_NOT_CONFIGURED: "tap %s is not configured; %s" % (tap, remove),
         PRUNE_NOT_CLONED: "tap %s has no clone to confirm it is gone; "
                           "`boost update %s` clones it" % (tap, tap),
+        PRUNE_BEHIND: behind,
         PRUNE_SHIPPED: "the file it was installed from is still in the tap, "
                        "so it may only have been renamed; %s" % remove,
-        PRUNE_RENAMED: "the tap catalogues its file under another name; %s"
-                       % remove,
+        PRUNE_RENAMED: renamed,
         PRUNE_PROJECT: ("it is installed in a repo; `boost uninstall --local "
                         "%s` there removes it" % name if kind == "skill"
                         else "it is installed in a repo; %s" % remove),

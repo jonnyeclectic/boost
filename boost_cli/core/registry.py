@@ -508,6 +508,32 @@ def retapped_since(lk: dict, tap: Tap) -> bool:
     return not (commit and gitutil.head_commit(tap.path) == commit)
 
 
+def behind_install(tap: Tap, commit: str) -> bool:
+    """Whether ``tap``'s clone cannot show it holds ``commit``, the one an
+    item was installed from, so the item may be missing from the checkout
+    rather than from upstream.
+
+    `boost update --prune` reads an absence from the clone as a removal,
+    which holds only while the clone sits at or past the install. A tap
+    pinned behind it (`tap --at`, or `update --shards` moving it back to an
+    older manifest commit) lacks every item added since, and the prune said
+    "no longer in tap" of items upstream still shipped.
+
+    A row with no ``commit`` (older than the field) is never behind: holding
+    those would end prune for every early install. A shallow clone is asked
+    only when pinned. The depth-1 fetch every GitHub tap takes cuts the
+    history `merge-base` walks, so its "no" there is the cut; unpinned, the
+    tap was just moved to upstream's own HEAD, which is the answer prune
+    wants. Pinned and shallow, a "no" holds, including over a pin moved past
+    a real removal: holding is the side that removes nothing.
+    """
+    if not commit:
+        return False
+    if not tap.pin and gitutil.is_shallow(tap.path):
+        return False
+    return not gitutil.is_ancestor(tap.path, commit)
+
+
 def _is_local(url: str) -> bool:
     return not (url.startswith("git@") or _SCHEME.match(url))
 
