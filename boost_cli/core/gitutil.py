@@ -1274,7 +1274,8 @@ def _depth(repo: Path) -> list[str]:
 _HEADS = "refs/heads/"
 _WILDCARD_REFSPEC = "+refs/heads/*:refs/remotes/origin/*"
 
-#: Seconds :func:`remote_default_branch` waits for the remote to answer.
+#: Seconds a probe (:func:`remote_default_branch`, :func:`probe_clone`)
+#: waits for the remote to answer.
 #: The probe is one small round trip: across 185 real taps on github.com it
 #: took 0.42 s on average with eight running at once, and 0.03 s against a
 #: local clone (n=30, max 0.034 s). It used to inherit :func:`run`'s 300 s,

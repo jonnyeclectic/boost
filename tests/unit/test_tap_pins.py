@@ -45,6 +45,8 @@ def fake_clone(monkeypatch):
         return "1111111 → 2222222"
 
     monkeypatch.setattr(gitutil, "clone_shallow", clone)
+    # `update` asks the remote before it clones a tap with no clone.
+    monkeypatch.setattr(gitutil, "probe_clone", lambda url: None)
     monkeypatch.setattr(gitutil, "checkout_commit", checkout)
     monkeypatch.setattr(gitutil, "pull", pull)
     monkeypatch.setattr(policy, "check_tap_signing", lambda path: [])
