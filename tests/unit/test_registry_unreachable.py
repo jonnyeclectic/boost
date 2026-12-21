@@ -494,8 +494,10 @@ class TestTheLine:
 def _sleeper(tmp_path):
     """A `git` that records its pid per tap, then sleeps a minute."""
     exe = tmp_path / "git"
-    exe.write_text('#!/bin/sh\necho $$ > "%s/started.$2"\nsleep 60\n'
-                   'touch "%s/finished.$2"\n' % (tmp_path, tmp_path),
+    # Written aside and renamed, so a reader never sees an empty pid file.
+    exe.write_text('#!/bin/sh\necho $$ > "%(d)s/.started.$2" && '
+                   'mv "%(d)s/.started.$2" "%(d)s/started.$2"\nsleep 60\n'
+                   'touch "%(d)s/finished.$2"\n' % {"d": tmp_path},
                    encoding="utf-8")
     exe.chmod(0o755)
     return exe
@@ -586,7 +588,8 @@ def _remote(tmp_path):
         '#!/bin/sh\n'
         'case "$1" in\n'
         '  ls-remote) exit 0;;\n'
-        '  fetch) echo $$ > "%(d)s/fetch.pid"; i=0\n'
+        '  fetch) echo $$ > "%(d)s/.fetch.pid"; '
+        'mv "%(d)s/.fetch.pid" "%(d)s/fetch.pid"; i=0\n'
         '    while [ ! -e "%(d)s/release" ] && [ $i -lt 1500 ]; do\n'
         '      sleep 0.02; i=$((i+1)); done\n'
         '    [ -e "%(d)s/release" ] && touch "%(d)s/fetched"; exit 0;;\n'
@@ -698,7 +701,8 @@ def _cloner(tmp_path, monkeypatch, probe="exit 0"):
         'echo "$sub" >> "%(d)s/calls"\n'
         'case "$sub" in\n'
         '  ls-remote) %(probe)s;;\n'
-        '  clone) echo $$ > "%(d)s/clone.pid"; i=0\n'
+        '  clone) echo $$ > "%(d)s/.clone.pid"; '
+        'mv "%(d)s/.clone.pid" "%(d)s/clone.pid"; i=0\n'
         '    while [ ! -e "%(d)s/release" ] && [ $i -lt 1500 ]; do\n'
         '      sleep 0.02; i=$((i+1)); done\n'
         '    [ -e "%(d)s/release" ] && touch "%(d)s/cloned"; exit 0;;\n'

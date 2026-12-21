@@ -40,7 +40,8 @@ def _fake_git(bin_dir: Path, log: Path, remote: str) -> None:
 
     ``remote`` is shell run in place of the network subcommand; the real git
     answers everything else. Each network call appends to ``log`` and leaves
-    ``started.<n>`` (holding its pid) and, if it ever ends on its own,
+    ``started.<n>`` (holding its pid, renamed into place so it is never
+    seen empty) and, if it ever ends on its own,
     ``finished.<n>`` beside it. A clone whose origin names ``/live/`` is a
     remote that answers: its probe reports the clone's own branch and HEAD,
     so the update finds it current and needs no fetch.
@@ -63,12 +64,15 @@ def _fake_git(bin_dir: Path, log: Path, remote: str) -> None:
         "  esac\n"
         "fi\n"
         'n=$$\n'
-        'echo $$ > "%s/started.$n"\n'
+        # Written aside and renamed: a fake killed between the redirect's
+        # open and its write would leave an empty marker for _all_dead.
+        'echo $$ > "%s/.started.$n" && mv "%s/.started.$n" "%s/started.$n"\n'
         "%s\n"
         'status=$?\n'
         'touch "%s/finished.$n"\n'
         "exit $status\n"
-        % (real, log, real, real, real, log.parent, remote, log.parent),
+        % (real, log, real, real, real, log.parent, log.parent, log.parent,
+           remote, log.parent),
         encoding="utf-8")
     script.chmod(0o755)
 

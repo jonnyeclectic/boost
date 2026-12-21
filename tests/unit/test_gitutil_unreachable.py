@@ -327,8 +327,10 @@ class TestProbeBeforeAClone:
 def _sleeper(tmp_path, name="git"):
     """An executable that sleeps until killed, recording its pid."""
     exe = tmp_path / name
-    exe.write_text('#!/bin/sh\necho $$ > "%s/pid.$1"\nsleep 60\n'
-                   % tmp_path, encoding="utf-8")
+    # Written aside and renamed, so _wait_for never sees an empty pid file.
+    exe.write_text('#!/bin/sh\necho $$ > "%(d)s/.pid.$1" && '
+                   'mv "%(d)s/.pid.$1" "%(d)s/pid.$1"\nsleep 60\n'
+                   % {"d": tmp_path}, encoding="utf-8")
     exe.chmod(0o755)
     return exe
 
