@@ -2949,9 +2949,12 @@ def cmd_update(argv: list[str]) -> int:
         # remedy plus one re-run is the whole fix. `--taps-only` never reads
         # the lock, so it still runs. Both locks: the repo's is walked too.
         integrity.require_readable_locks()
+    # A host whose first wave of taps all failed to reach it is given up on,
+    # and reported as one line rather than a failure per tap.
+    stopped: list[registry.Stopped] = []
     try:
         results, failures = registry.update(args.tap or None,
-                                            force=args.force)
+                                            force=args.force, stopped=stopped)
     except registry.NoSuchTap as e:
         # `install` and `outdated` both say "`boost update` upgrades", so
         # `boost update <installed skill>` is a natural reading of them.
@@ -2991,17 +2994,24 @@ def cmd_update(argv: list[str]) -> int:
     _resync_vectors(moved)
     # Report the dead ones by name, after the successes, so a broken upstream
     # reads as one line of bad news rather than as the whole command failing.
-    for tname, err in failures.items():
+    # The taps of a host given up on are that host's one line instead: a dead
+    # network is not 185 dead upstreams, and `untap` is no advice for it.
+    unreached = {t for stop in stopped for t in (*stop.failed, *stop.skipped)}
+    nothing_answered = any(not stop.answered for stop in stopped)
+    dead = {t: e for t, e in failures.items() if t not in unreached}
+    for tname, err in dead.items():
         out.warn("%s: %s" % (tname, err))
-    refused = [t for t, e in failures.items() if registry.POLICY_REFUSAL in e]
+    for stop in stopped:
+        out.warn(stop.line(), wrap=True)
+    refused = [t for t, e in dead.items() if registry.POLICY_REFUSAL in e]
     # A pin whose commit is gone upstream is a live tap: `untap` is the wrong
     # advice, and `--force` (which works) is the advice.
-    unpinnable = [t for t, e in failures.items() if registry.PIN_MISSING in e]
+    unpinnable = [t for t, e in dead.items() if registry.PIN_MISSING in e]
     for tname in unpinnable:
         out.info(out.role(registry.pin_missing_remedy(tname), "muted"))
     # A lock a killed git left in the clone fails every command there, and the
     # tap is fine: `untap` would throw away a healthy clone over one file.
-    locked = {t: lock for t, e in failures.items()
+    locked = {t: lock for t, e in dead.items()
               if t not in unpinnable and (lock := gitutil.git_lock_path(e))}
     for tname, lock in locked.items():
         out.info(out.role("%s: %s" % (tname, gitutil.lock_hint(lock, gitutil.TAP_CLONE)),
@@ -3012,7 +3022,9 @@ def cmd_update(argv: list[str]) -> int:
             "verified commit — `boost trust verify` shows why"
             % (len(refused), "s" if len(refused) != 1 else "",
                "their" if len(refused) != 1 else "its"), "muted"))
-    if len(failures) > len(refused) + len(unpinnable) + len(locked):
+    # Advice only for a tap with its own line, but the count is every tap not
+    # refreshed: a host's line stands for taps that are not up to date either.
+    if len(dead) > len(refused) + len(unpinnable) + len(locked):
         out.info(out.role(
             "%d of %d taps could not be refreshed — the rest are up to date. "
             "Drop a dead one with `boost untap <name>`."
@@ -3036,7 +3048,12 @@ def cmd_update(argv: list[str]) -> int:
         # nothing was refreshed at all. This early return predates that rule
         # and kept answering 0 with every tap dead — and a cron'd
         # `boost update --taps-only` exists precisely to notice that morning.
-        return 1 if refused or (failures and not results) else 0
+        # A run that reached no remote and refreshed nothing else is non-zero
+        # too: a pinned tap's "skipped" sits in `results`, so it would
+        # otherwise be 0. A local tap that pulled, or boost's own re-copied,
+        # is a refresh, and keeps the 0 it always had.
+        return 1 if refused or nothing_answered or (
+            failures and not results) else 0
 
     # Before any comparison: a row with no `tap_url` is one
     # `registry.source_changed` cannot protect.
@@ -3113,8 +3130,10 @@ def cmd_update(argv: list[str]) -> int:
     # A tap refused by provenance policy is the exception: that is a security
     # answer, not a flaky upstream, and a cron'd update must not read it as 0.
     # So is a `--prune` removal that failed: the item it said goes is still
-    # installed.
-    return 1 if refused or (failures and not results) or prune_failed else 0
+    # installed. And a run that reached no remote and refreshed nothing
+    # else, as with --taps-only.
+    return 1 if (refused or nothing_answered or (failures and not results)
+                 or prune_failed) else 0
 
 
 # ── reinstall ────────────────────────────────────────────────────────────
