@@ -2944,8 +2944,9 @@ _SEARCH_MISS = (
     # rows no keyword matched came back under the rerank's label as answers.
     "Narrowed by \"tap\" or \"owner\", an empty reply says only those taps "
     "were read and which argument to drop to search the rest. When no "
-    "keyword in the query matched anything, the rows that come back carry a "
-    "line saying they are only the nearest by meaning, not matches. "
+    "keyword in the query matched anything in the taps searched, the rows "
+    "that come back carry a line saying they are only the nearest by "
+    "meaning, not matches. "
     # The bound, verbatim from the server instructions: six of their seven
     # load-bearing elements were already duplicated into this description and
     # the seventh — the one that says when not to call — was in none of the

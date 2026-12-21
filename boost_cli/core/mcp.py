@@ -972,15 +972,22 @@ def meaning_only_note(query: str, engine: str, *, keyword_index: bool) -> str:
     letter in another script (:func:`has_non_ascii_letter`) always reaches
     dense alone, since the index keeps ASCII runs only, and its relevant
     top hit is no keyboard mash — the same exception the CLI makes.
+
+    "In the taps searched", because a ``tap``/``owner`` filter narrows the
+    keyword index too: on a machine with vectors a filtered search is never
+    empty, and "matched any item" was false for a keyword the taps the
+    filter left out do hold. The reach note below it says how many taps
+    that was.
     """
     from . import rag
     if not keyword_index or engine != rag.DENSE_ONLY_ENGINE:
         return ""
     if has_non_ascii_letter(query.split()):
         return ""
-    return ("\n(no keyword in the query matched any item, so these rows are "
-            "only the nearest by meaning, not matches — read one before "
-            "acting on it, and treat the search as a miss if none fits.)")
+    return ("\n(no keyword in the query matched any item in the taps "
+            "searched, so these rows are only the nearest by meaning, not "
+            "matches — read one before acting on it, and treat the search as "
+            "a miss if none fits.)")
 
 
 def engine_note() -> str:

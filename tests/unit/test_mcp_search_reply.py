@@ -21,9 +21,10 @@ MISS = ("no skills, rules or workflows match %s — call boost_discover_github "
         "here has tapped")
 
 #: The line under a dense-only page.
-MEANING = ("\n(no keyword in the query matched any item, so these rows are "
-           "only the nearest by meaning, not matches — read one before acting "
-           "on it, and treat the search as a miss if none fits.)")
+MEANING = ("\n(no keyword in the query matched any item in the taps searched, "
+           "so these rows are only the nearest by meaning, not matches — read "
+           "one before acting on it, and treat the search as a miss if none "
+           "fits.)")
 
 
 class TestAFilteredMissNamesTheFilter:
@@ -142,8 +143,9 @@ class TestTheDescriptionNamesBothReplies:
         assert ("Narrowed by \"tap\" or \"owner\", an empty reply says only "
                 "those taps were read and which argument to drop to search "
                 "the rest." in desc)
-        assert ("the rows that come back carry a line saying they are only "
-                "the nearest by meaning, not matches." in desc)
+        assert ("When no keyword in the query matched anything in the taps "
+                "searched, the rows that come back carry a line saying they "
+                "are only the nearest by meaning, not matches." in desc)
 
     def test_the_registered_spec_carries_it(self):
         from boost_cli.commands import configuration
@@ -266,3 +268,31 @@ class TestBoostSearchSaysNoKeywordMatched:
         text = self._call(monkeypatch, engine=rag.DENSE_ONLY_ENGINE,
                           query="代码审查")
         assert text == self._reply(["b", "a"], "\n(ranked by Claude relevance)")
+
+    def test_a_filtered_search_claims_only_the_taps_it_read(self, sandbox,
+                                                            monkeypatch):
+        # With vectors built a filtered search is never empty, so it is this
+        # line, not the filtered miss, that answers a keyword the taps left
+        # out do hold — and it must not say the keyword matched nothing.
+        from boost_cli.commands import configuration
+        monkeypatch.setenv("BOOST_NO_RERANK_CACHE", "1")
+        monkeypatch.setattr(rag.ai, "available", lambda: True)
+        monkeypatch.setattr(rag.ai, "ask", lambda *a, **k: '["b", "a"]')
+        monkeypatch.setattr(configuration.rag, "ensure", lambda: True)
+        monkeypatch.setattr(rag, "retrieve_filtered", lambda *a, **k: (
+            list(self.ENTRIES), rag.DENSE_ONLY_ENGINE, 60, False))
+        monkeypatch.setattr(
+            configuration.registry, "list_taps",
+            lambda: [configuration.registry.Tap(name=n, url="https://x/" + n)
+                     for n in ("a/x", "b/y")])
+        monkeypatch.setattr(configuration.catalog, "load_tap", lambda _t: [])
+        text, err = configuration.REGISTRY.call(
+            "boost_search", {"query": "jira", "tap": "a/x"})
+        assert err is False
+        assert text == "\n".join([
+            "b — d (a/x)", "a — d (a/x)",
+            "\n(none of these are installed on this machine.)",
+            "\n(ranked by Claude relevance)", MEANING,
+            "\n" + mcp.reach_note(2, kept=1)])
+        assert "in the taps searched" in MEANING
+        assert mcp.reach_note(2, kept=1).startswith("searched 1 tapped ")
