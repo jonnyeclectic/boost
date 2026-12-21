@@ -415,10 +415,25 @@ NOT_A_LINE = (
 def _checkup_sources() -> set[str]:
     """Every ``"..." % args`` template in core/checkup, and every
     ``module.*_line(...)`` it calls for a line written elsewhere."""
-    import ast
-
     from boost_cli.core import checkup
-    tree = ast.parse(Path(checkup.__file__).read_text(encoding="utf-8"))
+    return _templates(Path(checkup.__file__).read_text(encoding="utf-8"))
+
+
+def _templates(src: str) -> set[str]:
+    """What :func:`_checkup_sources` reads out of one module's source.
+
+    A function mutmut named ``*__mutmut_<n>`` is one mutant of the code and
+    is skipped; ``*__mutmut_orig`` is the code as written and is read.
+    """
+    import ast
+    import re
+
+    tree = ast.parse(src)
+    mutant = re.compile(r"__mutmut_\d+$")
+    for fn in ast.walk(tree):
+        if (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and mutant.search(fn.name)):
+            fn.body = []
     found = set()
     for node in ast.walk(tree):
         if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)
@@ -454,6 +469,18 @@ class TestTheDescriptionNamesEveryLineTheChecksWrite:
                          if s not in NOT_A_LINE
                          and not any(f in s for f, _ in CHECKUP_LINES))
         assert unnamed == []
+
+    def test_the_scan_skips_mutmut_copies_only(self):
+        """Under the mutation gate core/checkup is mutmut's rewrite, which
+        holds every mutant as its own function -- `"XXonce %s isXX"`,
+        `"ONCE %S IS"` -- next to `__mutmut_orig`, the code as written. The
+        stats run read those copies as lines nobody named, and failed the
+        shard before a mutant ran (PR #1498, mutation-plan)."""
+        src = ('def x_f__mutmut_orig(a):\n    return "kept %s" % a\n'
+               'def x_f__mutmut_1(a):\n    return "XXkept %sXX" % a\n'
+               'def xǁCǁm__mutmut_12(self, a):\n    return "KEPT %S" % a\n'
+               'def plain(a):\n    return "also %s" % a\n')
+        assert _templates(src) == {"kept %s", "also %s"}
 
     def test_every_row_still_matches_a_line(self):
         """And a row whose template is gone fails too, so this table stays

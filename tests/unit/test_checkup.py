@@ -466,7 +466,9 @@ class TestProjectSkills:
         _commit_in_clone()
         rel = [m["path"] for m in _rows(repo)
                if m["path"] != ".claude/skills/tdd-workflow"]
-        assert sorted(rel) == sorted(str(d.relative_to(repo)) for d in gone)
+        # The lock records '/'-joined paths on every platform.
+        assert sorted(rel) == sorted(d.relative_to(repo).as_posix()
+                                     for d in gone)
         assert [r.line for r in checkup.issues("project")][1] == (
             "project skill tdd-workflow is missing %s, and its tap has moved "
             "since the project lock was written, so `boost heal` restores it "
