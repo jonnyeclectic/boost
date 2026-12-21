@@ -9236,6 +9236,16 @@ _GEMINI_KEYS = tuple(re.compile(r"^\s*%s:" % k, re.M)
 #: characters".
 CODEX_NAME_MAX = 64
 
+#: How a value boost's lenient parser keeps as text starts when Codex's
+#: YAML parser refuses the file: an alias ("unknown anchor") or a quote
+#: that never closes ("unexpected end of stream"). A quoted value that
+#: does close has lost its quotes by then.
+_CODEX_YAML_ONLY = ("*", '"', "'")
+
+#: A key at the left margin, as Codex's parser sees one: given twice, it
+#: refuses the file ("duplicate field").
+_TOP_KEY = re.compile(r"^([^\s#:][^:\n]*):", re.M)
+
 
 def _codex_block(text: str) -> str:
     """The frontmatter Codex reads off ``text``, or "" when it finds none.
@@ -9263,7 +9273,10 @@ def _host_name(agent: str, skill_dir: Path) -> str:
       ``description`` still loads.
     * **Codex** 0.179.0 wants :func:`_codex_block`, a ``description`` that
       is a non-blank string ("missing field `description`", "invalid type:
-      map") and a ``name`` of at most :data:`CODEX_NAME_MAX` characters.
+      map") and a ``name`` of at most :data:`CODEX_NAME_MAX` characters,
+      in YAML its strict parser takes. Boost's parser is lenient, so the
+      refusals measured past it are named (:data:`_CODEX_YAML_ONLY`, a key
+      given twice); other YAML Codex refuses is not modelled.
 
     Both key a copy on the ``name`` boost's parser reads. Where a host's
     reading is unmeasured or reaches past that, this answers "" and the
@@ -9276,11 +9289,16 @@ def _host_name(agent: str, skill_dir: Path) -> str:
 
     text = read_skill_text(skill_dir.name, skill_dir) or ""
     if agent == "codex":
-        meta = frontmatter.parse_block(_codex_block(text))
+        block = _codex_block(text)
+        meta = frontmatter.parse_block(block)
         desc = meta.get("description")
         name = util.frontmatter_text(meta, "name")
+        keys = _TOP_KEY.findall(block)
         loads = (isinstance(desc, str) and desc.strip() != ""
-                 and len(name) <= CODEX_NAME_MAX)
+                 and len(name) <= CODEX_NAME_MAX
+                 and not desc.startswith(_CODEX_YAML_ONLY)
+                 and not name.startswith(_CODEX_YAML_ONLY)
+                 and len(keys) == len(set(keys)))
         return name if loads else ""
     fence = _GEMINI_FENCE.match(text)
     block = fence.group(1) if fence else ""

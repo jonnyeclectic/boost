@@ -98,15 +98,14 @@ def test_a_skill_neither_host_loads_is_no_duplicate(boost, tapped, repo,
                        capture_output=True)
     boost("tap", tap)
     boost("install", "--local", "nodesc")
-    clean = boost("doctor", expect=None)
+    clean = boost("doctor")
     theirs = repo / ".agents" / "skills" / "nodesc"
     theirs.mkdir(parents=True)
     (theirs / "SKILL.md").write_text(text, encoding="utf-8")
-    again = boost("doctor", expect=None)
+    again = boost("doctor")
     assert (again.rc, again.out, again.err) == (clean.rc, clean.out,
                                                 clean.err)
-    assert "project-duplicate" not in boost("doctor", "--json",
-                                            expect=None).out
+    assert "project-duplicate" not in boost("doctor", "--json").out
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege")

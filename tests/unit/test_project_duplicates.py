@@ -272,10 +272,11 @@ def _md(d: Path, text: str) -> Path:
     return d
 
 
-#: SKILL.md files, and whether each host loads one: measured 2026-12-21 with
-#: `gemini skills list --all` (Gemini CLI 0.61.0, trusted folder) and
-#: `skills/list` over `codex app-server` (Codex 0.179.0). A host that skips
-#: the file reads one copy at most, so two of them are no duplicate for it.
+#: SKILL.md files, and whether each host loads one: every row measured
+#: 2026-12-21 with `gemini skills list --all` (Gemini CLI 0.61.0, trusted
+#: folder) and `skills/list` over `codex app-server` (Codex 0.179.0). A host
+#: that skips the file reads one copy at most, so two of them are no
+#: duplicate for it.
 LOADS = {
     "plain": ("---\nname: x\ndescription: d\n---\nbody\n", True, True),
     "no description": ("---\nname: x\nversion: 1.0.0\n---\nbody\n",
@@ -312,6 +313,20 @@ LOADS = {
                           % ("n" * 65), True, False),
     "unclosed": ("---\nname: x\ndescription: d\nbody\n", False, False),
     "empty file": ("", False, False),
+    "text before the fence": ("intro\n---\nname: x\ndescription: d\n---\n"
+                              "body\n", False, False),
+    "a name with a space": ("---\nname: Fancy X\ndescription: d\n---\n"
+                            "body\n", True, True),
+    # YAML boost's parser reads as text and Codex's refuses: "unknown
+    # anchor", "unexpected end of stream", "duplicate field".
+    "an alias for a description": ("---\nname: x\ndescription: *d\n---\n"
+                                   "body\n", True, False),
+    "an alias for a name": ("---\nname: *x\ndescription: d\n---\nbody\n",
+                            True, False),
+    "a quote left open": ('---\nname: x\ndescription: "d\n---\nbody\n',
+                          True, False),
+    "a key given twice": ("---\nname: x\ndescription: d\ndescription: e\n"
+                          "---\nbody\n", True, False),
     "a rule in the body": ("---\nname: x\ndescription: d\n---\nbody\n---\n"
                            "more\n", True, True),
 }
