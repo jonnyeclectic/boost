@@ -6,17 +6,20 @@ An agent decides whether to load a skill from its listing text alone: the
 ``description``, with ``when_to_use`` appended, cut at :data:`listing.CAP`
 characters by Claude Code (see :mod:`listing`). A description that says what
 a skill is but never when to use it often never fires. Of the 38,764 skill
-descriptions in boost's catalogue, 9,442 (24.4%) have no when-clause that
-:data:`WHEN` or :data:`CJK_WHEN` reads as they stand. Four notes:
+descriptions in boost's catalogue, 9,499 (24.5%) have no when-clause that
+the rules for :data:`NO_WHEN` below find. Four notes:
 
 * :data:`NO_WHEN`: no when-clause anywhere. A non-empty ``when_to_use``
-  is a when-clause whatever its wording. :data:`WHEN` reads English, and
-  :data:`CJK_WHEN` a few common Chinese, Japanese and Korean forms where
-  at least one letter in :data:`CJK_ONE_IN` is CJK. Text whose letters are
-  mostly in another script, counted after NFKC, that matches neither gets
-  no note: the regexes cannot tell whether it has one. Latin-script text in
-  another language ("Úsalo cuando ...") is read as English, and is noted;
-  so is CJK prose whose letters are mostly English names.
+  is a when-clause whatever its wording. Otherwise the text's letters,
+  each character counted once (:func:`_letters`), decide what reads it.
+  :data:`WHEN` reads English in any text, and where Latin letters are at
+  least as many as all the others it alone decides. :data:`CJK_WHEN` reads
+  a few common Chinese, Japanese and Korean forms, only where CJK letters
+  outnumber all the others. Text whose letters are mostly in another script
+  that matches neither gets no note: the regexes cannot tell whether it has
+  one. So Latin-script text in another language ("Úsalo cuando ...") is
+  read as English and noted, and so is CJK prose whose letters are mostly
+  English names, even where it has a CJK when-clause.
 * :data:`WHEN_CUT`: the first when-clause starts at or past :data:`listing.CAP`
   in the joined text, so Claude Code never shows it.
 * :data:`THIN`: the text only repeats the name, or has fewer than
@@ -63,20 +66,22 @@ WHEN = re.compile(r"\bwhen(?:ever)?\b"
                   r"|\bif\s+the\s+user\b|\btrigger", re.IGNORECASE)
 #: Hangul syllables that end in ㄹ, the ending a verb takes before 때.
 _RIEUL = "".join(chr(c) for c in range(0xAC08, 0xD7A4, 28))
-#: A when-clause in Chinese, Japanese or Korean, as grammar rather than as a
-#: noun. Chinese: 时使用 / 使用时 / 的时候 ("use when", "when using",
-#: "when"), 时触发 / 触发此 ("triggers when", "trigger this"), 触发词 /
-#: 触发关键词 / 触发条件 / 触发方式 / 触发场景 / 触发： (what triggers it)
-#: and 使用此技能 ("use this skill"). Japanese: 場合に / 場合は / 場合、 /
-#: 場合。 / ときに / 時に ("when", "in the case"). Korean: 때 after a verb's
-#: ㄹ ending ("when doing") and 사용하세요 ("use it"). The nouns and adverbs
-#: those are built from are not: 触发器 ("a trigger" in a database), 場合
-#: alone ("case"), 使用时间 / 使用时长 ("usage time"), 同時に ("at once")
-#: and 이 때문에 ("because of this").
+#: A when-clause in Chinese, Japanese or Korean. Chinese: 时使用 / 使用时 /
+#: 的时候 ("use when", "when using", "when"), 时触发 / 触发此 ("triggers
+#: when", "trigger this"), 触发词 / 触发关键词 / 触发条件 / 触发方式 /
+#: 触发场景 / 触发： (what triggers it) and 使用此技能 ("use this skill").
+#: Japanese: 場合に / 場合は / 場合、 / 場合。 / ときに / 時に ("when", "in
+#: the case"). Korean: 때 after a verb's ㄹ ending ("when doing") and
+#: 사용하세요 ("use it"). A bare noun does not match (触发器, "a trigger";
+#: 場合, "case"; 이 때문에, "because of this"), but a noun built on a form
+#: does (使用时段, "usage period"; 定时触发器, "timer trigger"; 同時に, "at
+#: once"). :func:`_clause_start` reads it only where most letters are CJK,
+#: text that is never noted as having no when-clause, so the most such a
+#: noun can do is call a clause cut that is not there.
 CJK_WHEN = re.compile(
-    r"时使用|使用时(?![间长])|的时候|时\s*触发|触发此"
+    r"时使用|使用时|的时候|时\s*触发|触发此"
     r"|触发(?:词|关键词|条件|方式|场景|\s*[：:])|使用此技能"
-    r"|場合[には、。]|ときに|(?<!同)時に"
+    r"|場合[には、。]|ときに|時に"
     r"|[" + _RIEUL + r"]\s*때|사용하세요")
 #: Phrasing that presses an agent to pick the skill. "must use it only
 #: when", "sparingly" or "with care" narrows rather than presses. "for any
@@ -114,12 +119,6 @@ _CJK = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf"
 #: tap; 1.9 and 2.4 on the 20-repo eval corpus), and Korean 2.3 Hangul (22
 #: pairs). Rounding down errs toward not calling a description thin.
 CHARS_PER_WORD = 2
-#: :data:`CJK_WHEN` is read only where at least one letter in this many is
-#: CJK. A CJK noun quoted in English prose is 2 to 5% of its letters; the
-#: Chinese prose around English names that has a CJK when-clause and no
-#: English one starts at 14% in boost's catalogue (zhaoxuya520/reverse-skill
-#: edr-bypass-re, then 22% and 27%).
-CJK_ONE_IN = 10
 
 _NO_WHEN_NOTE = 'no when-clause ("Use when ...") — an agent may never pick it'
 _NAME_ONLY_NOTE = "description only repeats the name — say what it does"
@@ -141,28 +140,27 @@ def content_words(text: str) -> list[str]:
     return [w for w in _words(_CJK.sub(" ", text)) if w not in STOPWORDS]
 
 
+def _is_letter(ch: str) -> bool:
+    return unicodedata.category(ch)[0] == "L"
+
+
 def _letters(text: str) -> tuple[int, int, int]:
-    """``text``'s letters as (Latin, CJK, other script), counted after NFKC
-    folds ligatures and fullwidth forms into the letters they stand for.
-    Each CJK character counts. Any other letter counts only in a run of two
-    or more, so a lone α or Й used as a symbol is not a word of Greek or
-    Russian; a combining mark carries a run on and is not a letter."""
+    """``text``'s letters as (Latin, CJK, other script). Each character
+    counts once if Unicode calls it a letter, and not at all otherwise, so
+    a combining mark or CJK punctuation such as ・ counts for nothing. NFKC
+    only says which script a compatibility character is in: ﬁ and a
+    fullwidth Ａ are one Latin letter each, ﷺ one Arabic letter, and a
+    halfwidth ｶ one CJK one. A character whose fold holds no letter is
+    placed by itself."""
     latin = cjk = other = 0
-    run: list[str] = []
-    for ch in unicodedata.normalize("NFKC", text) + " ":
-        kind = unicodedata.category(ch)[0]
-        if kind == "M":
-            continue
-        if kind == "L" and not _CJK.match(ch):
-            run.append(ch)
-            continue
-        if len(run) > 1:
-            n = sum(1 for c in run if c.isascii()
-                    or unicodedata.name(c, "").startswith("LATIN "))
-            latin += n
-            other += len(run) - n
-        run = []
-        cjk += _CJK.match(ch) is not None
+    for ch in filter(_is_letter, text):
+        ch = next(filter(_is_letter, unicodedata.normalize("NFKC", ch)), ch)
+        if _CJK.match(ch):
+            cjk += 1
+        elif unicodedata.name(ch, "").startswith("LATIN "):
+            latin += 1
+        else:
+            other += 1
     return latin, cjk, other
 
 
@@ -178,13 +176,13 @@ def _clause_start(joined: str, desc: str, when_to_use: str,
                   letters: tuple[int, int, int]) -> int | None:
     """Where the first when-clause starts in ``joined``, or None.
 
-    :data:`CJK_WHEN` counts only where at least one in
-    :data:`CJK_ONE_IN` of ``letters`` is CJK. ``when_to_use`` starts one
-    past the description: :func:`listing.cost` joins the two with a space.
+    :data:`CJK_WHEN` counts only where CJK ``letters`` outnumber all the
+    others; anywhere else :data:`WHEN` alone decides. ``when_to_use`` starts
+    one past the description: :func:`listing.cost` joins the two with a
+    space.
     """
-    patterns = [WHEN]
-    if letters[1] * CJK_ONE_IN >= sum(letters):
-        patterns.append(CJK_WHEN)
+    latin, cjk, other = letters
+    patterns = [WHEN, CJK_WHEN] if cjk > latin + other else [WHEN]
     starts = [m.start() for m in (p.search(joined) for p in patterns) if m]
     if when_to_use:
         starts.append(len(desc) + 1)

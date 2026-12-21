@@ -10,6 +10,7 @@ and the cases it stays quiet on.
 """
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -325,7 +326,9 @@ class TestCjkByCharacter:
 
 #: zhaoxuya520/reverse-skill, verbatim: Chinese prose around English names,
 #: so that most of its letters are Latin (14%, 22% and 31% are CJK), with a
-#: CJK when-clause (触发关键词：, 时使用, 时触发) and no English one.
+#: CJK when-clause (触发关键词：, 时使用, 时触发) and no English one. Read as
+#: English, as on main, so noted: the price of never reading a CJK form in
+#: text whose letters are mostly Latin.
 REVERSE_SKILL = {
     "edr-bypass-re": (
         "逆向防御方实现 → 红队针对性绕过。把 EDR / Defender / AV 的 hook "
@@ -360,35 +363,24 @@ REVERSE_SKILL = {
 }
 
 
-def _mixed(text: str) -> str:
-    """``text``, once it is checked to be read for CJK_WHEN and not to be
-    mostly another script: so that only a when-clause can spare it."""
-    latin, cjk, other = triggerlint._letters(text)
-    assert cjk * triggerlint.CJK_ONE_IN >= latin + cjk + other, text
-    assert cjk + other <= latin, text
-    return text
-
-
-def _mixed_filler(n: int) -> str:
-    """Exactly ``n`` characters, a fifth of their letters CJK, no clause."""
-    s = ("解析表格 parse pdf tables " * 100)[:n]
-    return s[:-1] + "x" if s.endswith(" ") else s
+def _past_the_cap_in_cjk(text: str) -> str:
+    """``text`` after 1,536 characters of Chinese with no when-clause: where
+    most letters are CJK, so CJK_WHEN is read, and at the cap. Text whose
+    letters are mostly CJK never gets the no-when-clause note, so a cut
+    note is the one thing a CJK form can change, and only here."""
+    return HAN * 96 + text
 
 
 class TestOtherScripts:
-    """WHEN reads English and CJK_WHEN the common CJK forms. Text whose
-    letters are mostly in another script that matches none of them gets no
-    when-clause note: whether it has one is not something a regex can
-    tell."""
+    """WHEN reads English everywhere, and CJK_WHEN the common CJK forms only
+    where CJK letters outnumber all the others. Text whose letters are
+    mostly in another script that matches neither gets no when-clause note:
+    whether it has one is not something a regex can tell."""
 
     PLAIN = TestWhenClause.PLAIN
 
-    def test_the_constant(self):
-        assert triggerlint.CJK_ONE_IN == 10
-
-    # Each form after English text with CJK enough to be read: neither the
-    # script nor the share decides, so only the form can stand for the
-    # clause.
+    # Each form at the cap of text that is mostly CJK: the cut note is how
+    # it shows that it was read.
     @pytest.mark.parametrize("clause", [
         "需要读取发票时使用。", "读取发票和收据请使用此技能。",
         "读取发票收据使用时请先登录。", "用户读取发票的时候。",
@@ -412,61 +404,69 @@ class TestOtherScripts:
              "ja-jini-shiyou", "ja-jini", "ko-hal-ttae",
              "ko-hal-ttae-unspaced", "ko-yeol-ttae", "ko-sayonghaseyo"])
     def test_each_cjk_marker_counts(self, clause):
-        assert notes(description=_mixed(self.PLAIN + " " + clause)) == []
+        assert [n["kind"] for n in notes(
+            description=_past_the_cap_in_cjk(clause))] == [
+            triggerlint.WHEN_CUT]
 
     @pytest.mark.parametrize("text", [
-        "实时处理发票和收据。", "使用工具处理发票。", "請求書を同時に処理する。",
-        "이 때문에 청구서를 처리.", "그때 청구서를 처리.", "触れる請求書を処理。",
-        "数据库触发器处理发票。", "发票反馈闭环触发。", "触发后处理发票。",
-        "請求書の場合の処理方法。", "统计发票的使用时间。",
-        "统计发票的使用时长。", "有时候处理发票。"])
+        "实时处理发票和收据。", "使用工具处理发票。", "이 때문에 청구서를 처리.",
+        "그때 청구서를 처리.", "触れる請求書を処理。", "数据库触发器处理发票。",
+        "发票反馈闭环触发。", "触发后处理发票。", "請求書の場合の処理方法。",
+        "有时候处理发票。"])
     def test_cjk_near_misses_do_not_count(self, text):
-        assert notes(description=_mixed(self.PLAIN + " " + text)) == [
-            note(triggerlint.NO_WHEN, NO_WHEN)]
+        assert notes(description=_past_the_cap_in_cjk(text)) == []
 
-    def test_the_catalogue_mixed_text_with_a_marker(self):
-        # zhaoxuya520/reverse-skill dotnet-reverse, cut short: more Latin
-        # letters than CJK, so only 时使用 stands for the clause.
-        assert notes(description=_mixed(
-            ".NET / C# 二进制逆向。当目标是 .NET assembly（PE 头含 CLR、"
-            ".exe/.dll 托管程序）、C# 编译产物（含 NativeAOT）、红队 Sharp* "
-            "工具（Rubeus / SharpHound 等）、.NET 混淆程序（ConfuserEx / "
-            "SmartAssembly / Babel / Eazfuscator）、.NET loader / "
-            "info-stealer / 套壳 malware 时使用。")) == []
+    @pytest.mark.parametrize("text", [
+        "统计发票的使用时间。", "统计发票的使用时段。", "配置定时触发器。",
+        "显示实时使用量。", "請求書を同時に処理する。", "場合によって処理する。"],
+        ids=["shiyong-shijian", "shiyong-shiduan", "dingshi-chufaqi",
+             "shishi-shiyongliang", "doji-ni", "baai-ni-yotte"])
+    def test_a_noun_built_on_a_form_counts_in_cjk_text(self, text):
+        # A limit, pinned so it is not mistaken for coverage: 使用时段
+        # ("usage period") holds 使用时, 定时触发器 ("timer trigger") 时触发.
+        # Only text mostly in CJK reads the forms, and there the most such a
+        # noun can do is call a clause cut that is not there.
+        assert [n["kind"] for n in notes(
+            description=_past_the_cap_in_cjk(text))] == [
+            triggerlint.WHEN_CUT]
 
     @pytest.mark.parametrize("name", list(REVERSE_SKILL))
     def test_the_catalogue_rows_whose_letters_are_mostly_latin(self, name):
-        desc = _mixed(REVERSE_SKILL[name])
-        assert notes(description=desc) == []
-        # The form is all that spares it.
-        assert notes(description=triggerlint.CJK_WHEN.sub(
-            "处理", desc)) == [note(triggerlint.NO_WHEN, NO_WHEN)]
+        # Given up on purpose: Latin letters outnumber the CJK ones, so
+        # the text is read as English, and noted as on main.
+        assert notes(description=REVERSE_SKILL[name]) == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
 
-    def test_the_share_that_reads_cjk_forms(self):
-        # 2 CJK letters to 18 Latin is one in ten: read. One Latin letter
-        # more, and the same form is not.
-        assert notes(description="Converts docs to pdfs 時に") == [
-            note(triggerlint.THIN, "description has 3 content words and 2 "
-                 "CJK characters (2 count as a word), fewer than 8 — say "
-                 "more about what it does")]
-        assert [n["kind"] for n in notes(
-            description="Converts docs to pdfsx 時に")] == [
-            triggerlint.NO_WHEN, triggerlint.THIN]
+    def test_cjk_forms_are_read_only_where_most_letters_are_cjk(self):
+        # 512 Latin and 512 CJK letters, then 需要时使用 at the cap, then
+        # Latin ones. One CJK letter ahead, the form is read and is cut; a
+        # tie is read as Latin, so the text has no when-clause.
+        body = "表格 ab " * 256 + "需要时使用 "
+        assert triggerlint._letters(body + "xxxx") == (516, 517, 0)
+        assert notes(description=body + "xxxx") == [_cut(listing.CAP + 3)]
+        assert notes(description=body + "xxxxx") == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
 
-    def test_a_marker_past_the_cap_is_cut(self):
-        desc = _mixed(_mixed_filler(listing.CAP - 1) + " 需要时使用")
-        assert notes(description=desc) == [_cut(listing.CAP + 3)]
+    def test_other_scripts_count_against_the_cjk_share(self):
+        # The same with Cyrillic in place of Latin: 517 CJK letters to 516
+        # Cyrillic read the form; to 517 they do not, and the text, mostly
+        # another script, gets no note at all.
+        body = "表格 аб " * 256 + "需要时使用 "
+        assert triggerlint._letters(body + "абвг") == (0, 517, 516)
+        assert notes(description=body + "абвг") == [_cut(listing.CAP + 3)]
+        assert notes(description=body + "абвгд") == []
 
     def test_a_marker_past_the_cap_in_english_is_not_read(self):
-        # Five CJK letters after 1,535 characters of English: too few to be
-        # read, so the text has no when-clause at all.
+        # Five CJK letters after 1,535 characters of English: most letters
+        # are Latin, so the text has no when-clause at all.
         assert notes(description=filler(listing.CAP - 1) + " 需要时使用") == [
             note(triggerlint.NO_WHEN, NO_WHEN)]
 
-    def test_a_marker_past_the_cap_is_cut_in_cjk_text_too(self):
+    def test_a_marker_past_the_cap_is_cut_in_cjk_text(self):
         # Mostly CJK, so with no marker it would get no note at all.
         assert notes(description=HAN * 96 + "需要时使用") == [
             _cut(96 * 16 + 3)]
+        assert notes(description=HAN * 96 + "需要审查代码") == []
 
     @pytest.mark.parametrize("desc", [
         # ForceInjection/domain-driven-design-skills ddd-model-review,
@@ -495,14 +495,12 @@ class TestOtherScripts:
             "（Hooks）和智能体（Agents）定义。")) == [
             note(triggerlint.NO_WHEN, NO_WHEN)]
 
-    def test_a_quoted_cjk_when_form_counts_like_a_quoted_when(self):
-        # A limit, pinned so it is not mistaken for coverage: a CJK string
-        # quoted in English that is a when-clause in its own language reads
-        # as one, as WHEN reads the "when" of a quoted English string. A
-        # regex cannot tell a quote from the CJK half of a bilingual
-        # description, and those are real.
+    def test_a_quoted_cjk_when_form_in_english_is_not_read(self):
+        # English prose quoting a CJK when-form is read as English, as on
+        # main, while WHEN still reads the "when" of a quoted English string.
         assert notes(description="Translates UI strings into Japanese, e.g. "
-                     "保存する場合は確認してください.") == []
+                     "保存する場合は確認してください.") == [
+            note(triggerlint.NO_WHEN, NO_WHEN)]
         assert notes(description='Translates UI strings, e.g. "Saved when '
                      'closed".') == [note(triggerlint.THIN, "description "
                      "has 7 content words, fewer than 8 — say more about "
@@ -523,20 +521,29 @@ class TestOtherScripts:
         assert [n["kind"] for n in notes(
             description="Parse " + other + other[-1])] == [triggerlint.THIN]
 
-    def test_a_lone_letter_counts_in_no_script(self):
-        # A letter on its own is a symbol, whatever its script: 5 Latin
-        # letters to 5 CJK is a tie however many Greek ones stand alone,
-        # and 5 to 6 is mostly CJK however many Latin ones do.
+    def test_a_lone_letter_counts_like_any_other(self):
+        # 5 Latin letters to 4 CJK and one Greek is a tie; a second Greek
+        # letter makes the text mostly another script.
         assert [n["kind"] for n in notes(
-            description="Parse 表格を読む α β γ")] == [
+            description="Parse 表格を読 α")] == [
             triggerlint.NO_WHEN, triggerlint.THIN]
         assert [n["kind"] for n in notes(
-            description="Parse x y z 表格を読むむ")] == [triggerlint.THIN]
+            description="Parse 表格を読 α β")] == [triggerlint.THIN]
+
+    @pytest.mark.parametrize("desc", [
+        "Fits α, β, γ, δ, λ, μ, σ, ω.", "Maps Й, Ц, У, К, Е, Н, Г, Ш, Щ keys."],
+        ids=["greek", "cyrillic"])
+    def test_symbols_that_outnumber_the_prose_are_mostly_another_script(
+            self, desc):
+        # A limit, pinned so it is not mistaken for coverage: 8 Greek
+        # letters to 4 Latin, and 9 Cyrillic to 8, are mostly another script
+        # whether they are words or symbols, so no when-clause note.
+        assert notes(description=desc) == []
 
     def test_a_combining_mark_is_not_a_letter(self):
-        # "q̃q": NFKC has no q̃ to compose, so the tilde stays a mark. It is
-        # not a letter and does not end the run: 7 Latin letters, which tie
-        # with 7 CJK and lose to 8.
+        # "q̃q": NFKC has no q̃ to compose, so the tilde stays a mark, and a
+        # mark is not a letter: 7 Latin letters, which tie with 7 CJK and
+        # lose to 8.
         assert [n["kind"] for n in notes(
             description="Parse q̃q 表格を読む読む")] == [
             triggerlint.NO_WHEN, triggerlint.THIN]
@@ -548,18 +555,36 @@ class TestOtherScripts:
         ("Prüft Änderungen", (15, 0, 0)),   # Latin-1 Supplement
         ("Kiểm thử", (7, 0, 0)),            # Latin Extended Additional
         ("ʃə ðə", (4, 0, 0)),               # IPA: named LATIN, past 024F
-        ("ﬁle ｆｌａｇｓ", (9, 0, 0)),     # NFKC: ligature and fullwidth
-        ("ｶﾀｶﾅ", (0, 4, 0)),               # NFKC: halfwidth Katakana
+        ("ﬁle ｆｌａｇｓ", (8, 0, 0)),     # ﬁ is one Latin letter
+        ("ﬄ", (1, 0, 0)),                   # ffl too
+        ("𝐩𝐮𝐥𝐥", (4, 0, 0)),                 # mathematical bold: Latin
+        ("ｶﾀｶﾅ", (0, 4, 0)),               # halfwidth Katakana: CJK
+        ("ｶﾞ", (0, 2, 0)),                 # its voiced mark folds to no
+                                            # letter: CJK by its own block
+        ("ﷺ", (0, 0, 1)),                   # one Arabic letter, not 15
+        ("ﹰ", (0, 0, 1)),                   # folds to a space and a mark:
+                                            # Arabic by its own name
+        ("・・・゠〜。", (0, 0, 0)),         # CJK punctuation: no letters
         ("Обработка PDF", (3, 0, 9)),
         ("PDF 工具", (3, 2, 0)),
-        ("α β x 工", (0, 1, 0)),             # lone letters are symbols
-        ("Ω µs", (1, 0, 1)),                # NFKC makes µ the Greek μ
-        ("q̃q", (2, 0, 0)),            # a mark carries the run on
-        ("हिन्दी", (0, 0, 3))],              # ह न द; the rest are marks
-        ids=["de", "vi", "ipa", "nfkc-latin", "nfkc-kana", "ru", "zh",
-             "lone", "micro", "mark", "hi"])
+        ("α β x 工", (1, 1, 2)),             # a lone letter counts
+        ("Ω µs", (1, 0, 2)),                # µ folds to the Greek μ
+        ("q̃q", (2, 0, 0)),            # the tilde is a mark
+        ("हिन्दी", (0, 0, 3)),               # ह न द; the rest are marks
+        ("２０２４ 2.0", (0, 0, 0))],          # digits are not letters
+        ids=["de", "vi", "ipa", "ligature", "ligature-3", "math-bold",
+             "halfwidth-kana", "halfwidth-voiced", "honorific",
+             "arabic-isolated-mark", "cjk-punctuation", "ru", "zh", "lone",
+             "micro", "mark", "hi", "digits"])
     def test_the_letter_count(self, text, letters):
         assert triggerlint._letters(text) == letters
+
+    def test_each_character_counts_once_after_its_script_is_found(self):
+        # NFKC only says which script a character belongs to: ﷺ folds to
+        # fifteen Arabic letters and is one, ﬃ to three Latin ones and is
+        # one.
+        assert len(unicodedata.normalize("NFKC", "ﷺ")) == 18
+        assert triggerlint._letters("ﷺ ﬃ") == (1, 0, 1)
 
     def test_cjk_characters_count_one_letter_each(self):
         # "pdf" against 2, 3 and 4 characters: a tie is Latin.
@@ -612,67 +637,80 @@ def _fullwidth(text: str) -> str:
                    else c for c in text)
 
 
-class TestEnglishWithOtherLetters:
-    """Whether text is mostly in another script is a count of its letters,
-    taken after NFKC folds ligatures and fullwidth forms back into Latin,
-    with a lone letter read as a symbol rather than a word. English prose
-    that quotes CJK strings, uses Greek letters as symbols, or is set in
-    ligatures or fullwidth forms is English, and still noted."""
+#: English prose with no when-clause, with other letters in it, and those
+#: letters no more than the Latin ones: each is read as English, as on main.
+LATIN_MAJORITY = {
+    # Symbols, ligatures and fullwidth forms, one letter per character.
+    "greek": "Computes α, β, γ, δ, ε, ζ, η, θ risk statistics for equity "
+             "portfolios.",
+    "greek-math": "Fits α, β, γ, δ, λ, μ, σ, ω parameters of GARCH "
+                  "volatility models.",
+    "ligature8": "Parses ﬁle ﬂags from conﬁg ﬁles, oﬄine proﬁles, workﬂow "
+                 "deﬁnitions and ﬁnal outputs.",
+    "fullwidth8": _fullwidth("Reviews pull requests and flags risky diffs in "
+                             "backend service code."),
+    "fullwidth-ligature": _fullwidth(
+        "Checks config files and flags stale workflow definitions in "
+        "repos.").replace("ｆｉ", "ﬁ"),
+    # ﷺ folds to fifteen Arabic letters, and is one.
+    "ar-honorific4": "Adds ﷺ ﷺ ﷺ ﷺ after names in hadith exports and sermon "
+                     "notes.",
+    # Forty ・ are punctuation, not letters: 29 Latin letters to none.
+    "cjk-bullets": "Tidies " + "・" * 40 + " bullet menus for docs pages.",
+    # Quoted CJK strings: 34 CJK letters to 36 Latin at the most.
+    "i18n-ja": "Translates UI strings into Japanese, e.g. 設定を保存しました "
+               "and ファイルが見つかりません.",
+    "i18n-zh": "Checks Chinese copy such as 欢迎使用我们的产品请先登录您的账户 "
+               "for tone.",
+    "i18n-ja-longer": "Translates UI strings into Japanese, e.g. 設定を保存し"
+                      "ました, ファイルが見つかりません and 接続できません.",
+    "i18n-ja3": "Translates UI strings into Japanese, e.g. 設定を保存しました, "
+                "ファイルが見つかりません and 接続がタイムアウトしました.",
+    "i18n-ko": "Reviews Korean release notes such as 새 버전이 출시되었습니다 "
+               "for tone.",
+    # CJK nouns that hold, or are, a CJK when-form: 触发器 ("a trigger"),
+    # 場合 ("case"), 使用时段 ("usage period", 使用时), 定时触发器 ("timer
+    # trigger", 时触发), 实时使用量 ("real-time usage", 时使用), 場合によって
+    # ("depending on the case", 場合に).
+    "en-marker-zh": "Explains database 触发器 objects and their firing order "
+                    "in PostgreSQL schemas for backend developers.",
+    "en-marker-ja": "Documents the Japanese grammar noun 場合 and its usage "
+                    "patterns for learners writing business emails.",
+    "zh-nouns": "Explains 数据库触发器 objects, 存储过程 and views.",
+    "ja-nouns": "Teaches 場合 and 時間 as nouns, with 例文 for business email "
+                "learners.",
+    "zh-usage-time": "Tracks iOS and Android 应用使用时间 per user and per "
+                     "day.",
+    "zh-usage-period": "Exports 使用时段 and 使用频率 reports per tenant for "
+                       "billing analysts.",
+    "zh-timer-trigger": "Configures Azure Functions 定时触发器 and 队列触发器 "
+                        "bindings, retries and logging.",
+    "zh-realtime-usage": "Shows 实时使用量 and 剩余配额 dashboards for cloud "
+                         "GPU quota planning teams.",
+    "ja-depending": "Explains the phrase 場合によって in business Japanese "
+                    "for language learners.",
+    # A CJK when-form quoted in English prose.
+    "zh-quoted-form": "Explains how Chinese copywriters phrase 需要时使用 on "
+                      "product pages for international marketing teams.",
+    "ja-quoted-form": "Shows learners how the phrase 書く場合は is used in "
+                      "formal Japanese business correspondence and email "
+                      "etiquette.",
+    "quoted-ja-when": "Translates UI strings, e.g. 保存する場合は確認してくだ"
+                      "さい, for mobile apps and websites.",
+}
 
-    @pytest.mark.parametrize("desc", [
-        "Computes α, β, γ, δ, ε, ζ, η, θ risk statistics for equity "
-        "portfolios.",
-        "Fits α, β, γ, δ, λ, μ, σ, ω parameters of GARCH volatility models.",
-        "Parses ﬁle ﬂags from conﬁg ﬁles, oﬄine proﬁles, workﬂow "
-        "deﬁnitions and ﬁnal outputs.",
-        _fullwidth("Reviews pull requests and flags risky diffs in backend "
-                   "service code."),
-        "Translates UI strings into Japanese, e.g. 設定を保存しました and "
-        "ファイルが見つかりません.",
-        "Checks Chinese copy such as 欢迎使用我们的产品请先登录您的账户 for "
-        "tone.",
-        # Symbols outnumbering the prose's own letters.
-        "Fits α, β, γ, δ, λ, μ, σ, ω.",
-        "Maps Й, Ц, У, К, Е, Н, Г, Ш, Щ keys.",
-        # Fullwidth and a ligature in one word.
-        _fullwidth("Checks config files and flags stale workflow "
-                   "definitions in repos.").replace("ｆｉ", "ﬁ"),
-        # Quoted Japanese at 27 of 61 letters, and quoted Korean.
-        "Translates UI strings into Japanese, e.g. 設定を保存しました, "
-        "ファイルが見つかりません and 接続できません.",
-        "Reviews Korean release notes such as 새 버전이 출시되었습니다 for "
-        "tone."],
-        ids=["greek", "greek-math", "ligature8", "fullwidth8", "i18n-ja",
-             "i18n-zh", "greek-short", "cyrillic-short", "fullwidth-ligature",
-             "i18n-ja-longer", "i18n-ko"])
-    def test_is_noted(self, desc):
-        assert notes(description=desc) == [note(triggerlint.NO_WHEN, NO_WHEN)]
 
+class TestLatinMajority:
+    """Where the Latin letters are at least as many as all the others, each
+    character counted once, the text is read as English and WHEN alone
+    decides: what main read, with "Use this skill for/to" added. No other
+    script's letters, no CJK form and no fold can tip it."""
 
-class TestCjkNounInEnglish:
-    """The CJK when-clause forms are grammar, and are read only where CJK
-    is at least a tenth of the letters. A CJK noun, or a CJK form quoted
-    in English prose, is not a when-clause."""
-
-    @pytest.mark.parametrize("desc", [
-        "Explains database 触发器 objects and their firing order in "
-        "PostgreSQL schemas for backend developers.",
-        "Documents the Japanese grammar noun 場合 and its usage patterns for "
-        "learners writing business emails.",
-        # Enough CJK to be read, so the form alone must refuse: 触发器
-        # ("trigger" the object), 場合 ("case"), 使用时间 ("usage time").
-        "Explains 数据库触发器 objects, 存储过程 and views.",
-        "Teaches 場合 and 時間 as nouns, with 例文 for business email "
-        "learners.",
-        "Tracks iOS and Android 应用使用时间 per user and per day.",
-        # A when-form quoted in English prose: too little CJK to be read.
-        "Explains how Chinese copywriters phrase 需要时使用 on product pages "
-        "for international marketing teams.",
-        "Shows learners how the phrase 書く場合は is used in formal Japanese "
-        "business correspondence and email etiquette."],
-        ids=["en-marker-zh", "en-marker-ja", "zh-nouns", "ja-nouns",
-             "zh-usage-time", "zh-quoted-form", "ja-quoted-form"])
-    def test_is_not_a_when_clause(self, desc):
+    @pytest.mark.parametrize("name", list(LATIN_MAJORITY))
+    def test_is_noted(self, name):
+        desc = LATIN_MAJORITY[name]
+        latin, cjk, other = triggerlint._letters(desc)
+        assert latin >= cjk + other, desc
         assert notes(description=desc) == [note(triggerlint.NO_WHEN, NO_WHEN)]
 
 

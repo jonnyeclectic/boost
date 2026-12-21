@@ -300,9 +300,26 @@ class TestTriggers:
         "Explains database 触发器 objects and their firing order in "
         "PostgreSQL schemas for backend developers.",
         "Documents the Japanese grammar noun 場合 and its usage patterns for "
-        "learners writing business emails."],
+        "learners writing business emails.",
+        "Fits α, β, γ, δ, λ, μ, σ, ω parameters of GARCH volatility models.",
+        "Checks Chinese copy such as 欢迎使用我们的产品请先登录您的账户 for "
+        "tone.",
+        "Exports 使用时段 and 使用频率 reports per tenant for billing "
+        "analysts.",
+        "Configures Azure Functions 定时触发器 and 队列触发器 bindings, "
+        "retries and logging.",
+        "Shows 实时使用量 and 剩余配额 dashboards for cloud GPU quota planning "
+        "teams.",
+        "Explains the phrase 場合によって in business Japanese for language "
+        "learners.",
+        "Adds ﷺ ﷺ ﷺ ﷺ after names in hadith exports and sermon notes.",
+        "Translates UI strings, e.g. 保存する場合は確認してください, for mobile "
+        "apps and websites.",
+        "Tidies " + "・" * 40 + " bullet menus for docs pages."],
         ids=["greek", "ligature", "fullwidth", "i18n-ja", "en-marker-zh",
-             "en-marker-ja"])
+             "en-marker-ja", "greek-math", "i18n-zh", "zh-usage-period",
+             "zh-timer-trigger", "zh-realtime-usage", "ja-depending",
+             "ar-honorific4", "quoted-ja-when", "cjk-bullets"])
     def test_strict_fails_english_with_other_letters_in_it(
             self, boost, sandbox, tmp_path, desc):
         # English prose that has no when-clause, whatever other letters it
@@ -318,10 +335,11 @@ class TestTriggers:
             "    trigger: " + PDF_TRIGGERS[0]["note"],
             "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
 
-    def test_strict_passes_a_cjk_when_clause_among_latin_names(
+    def test_strict_fails_a_cjk_when_clause_among_latin_names(
             self, boost, sandbox, tmp_path):
         # zhaoxuya520/reverse-skill dotnet-reverse, verbatim: 22% of its
-        # letters are CJK, and its when-clause is 时使用.
+        # letters are CJK, so it is read as English, as on main, and its
+        # when-clause, 时使用, is not read.
         d = tmp_path / "dotnet-reverse"
         d.mkdir()
         (d / "SKILL.md").write_text(
@@ -334,9 +352,28 @@ class TestTriggers:
             "dnSpy MCP。不用于纯 native 二进制（走 reverse-engineering / "
             "ida-reverse）。\nversion: 1.0.0\n---\n" + BODY,
             encoding="utf-8")
-        r = boost("lint", str(d), "--triggers", "--strict")
+        r = boost("lint", str(d), "--triggers", "--strict", expect=1)
         assert r.out.splitlines() == [
             "  dotnet-reverse  80/100", "    body is short (<200 chars)",
+            "    trigger: " + PDF_TRIGGERS[0]["note"],
+            "  ! 1 of 1 skill below 40, with errors or with trigger notes"]
+
+    @pytest.mark.parametrize("desc", [
+        "プルリクエストをレビューし、差分の問題点を指摘します。ユーザーがプル"
+        "リクエストを開いたときに使用してください。",
+        "풀 리퀘스트를 검토하고 변경 사항의 문제를 지적합니다. 사용자가 풀 "
+        "리퀘스트를 열 때 사용하세요."], ids=["ja", "ko"])
+    def test_strict_passes_cjk_text(self, boost, sandbox, tmp_path, desc):
+        # Most of its letters are CJK: neither thin by character count nor
+        # noted for a when-clause WHEN cannot read.
+        d = tmp_path / "cjk"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            "---\nname: cjk\ndescription: %s\nversion: 1.0.0\n---\n%s"
+            % (desc, BODY), encoding="utf-8")
+        r = boost("lint", str(d), "--triggers", "--strict")
+        assert r.out.splitlines() == [
+            "  cjk  80/100", "    body is short (<200 chars)",
             "  ✓ 1 skill passes lint (min 40)"]
 
     def test_strict_also_reports_a_low_score_the_same_way(
