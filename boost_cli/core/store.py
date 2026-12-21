@@ -9117,6 +9117,116 @@ def duplicate_discovery() -> list[DuplicateDiscovery]:
     return sorted(found, key=lambda d: (d.agent, d.name))
 
 
+#: Project-scope agents whose host was measured reading ``<repo>/.agents/skills``
+#: beside the dir boost copies their skill into, and whether that host
+#: collapses two paths that resolve to one file. Named rather than read off
+#: the agent table: a hand-added agent is no measured host, and a disabled
+#: agent's committed copy is still there for its host to read.
+AGENTS_DIR_READERS = {"gemini": False, "codex": True}
+
+#: The project dir both of them read, repo-relative.
+PROJECT_AGENTS_SKILLS = PurePosixPath(".agents", "skills")
+
+
+@dataclass(frozen=True)
+class ProjectDuplicate:
+    """One project skill a host reads from two dirs.
+
+    ``path`` is boost's row for ``agent``, as the project lock records it;
+    ``other`` the ``.agents/skills`` copy beside it. Both are repo-relative.
+    ``other_agent`` is the agent whose own boost row records ``other`` (an
+    agent whose project dir is ``.agents``), or None when another installer
+    put it there.
+    """
+    name: str
+    agent: str
+    path: str
+    other: str
+    other_agent: str | None
+
+
+def project_duplicates(base,
+                       skills: Mapping[str, dict]) -> list[ProjectDuplicate]:
+    """Boost's project copies that a host also reads in ``.agents/skills``.
+
+    :func:`duplicate_discovery` for a repo. Two hosts read
+    ``<base>/.agents/skills`` beside the dir boost writes their copy into:
+
+    * **Gemini CLI** 0.61.0 reads ``.gemini/skills`` then ``.agents/skills``
+      (in a trusted folder, launched at the repo root). One frontmatter
+      ``name`` in both loads the ``.agents`` copy and prints "Skill conflict
+      detected" every session. It compares nominal paths, so two symlinks to
+      one dir still conflict: here, too, only the name decides.
+    * **Codex** 0.179.0 and 0.156.1 read ``.codex/skills`` and
+      ``.agents/skills`` side by side and list every copy to the model,
+      collapsing two only when they resolve to one ``SKILL.md``. So a pair
+      whose ``SKILL.md`` realpaths agree is none.
+
+    Only boost's own rows for those two agents are asked, at the paths the
+    lock records, so a configured dir is followed rather than assumed. Cursor
+    de-duplicates silently and Claude Code does not read ``.agents/skills``;
+    Windsurf is unmeasured. None of them is flagged.
+
+    Matched by the ``.agents`` dir named like boost's copy, then by the
+    frontmatter ``name`` both ``SKILL.md`` files declare. Codex gets the same
+    name test, so a different skill that happens to share a dir name is no
+    duplicate for either host. Scanning every ``.agents/skills/*/SKILL.md``
+    for the name would also catch a copy under another dir name, but it
+    reads every file another installer put there on every doctor run.
+    Installers name the dir after the skill, as boost does, so what the
+    lookup misses is a dir someone renamed by hand.
+
+    Cost: a repo with no ``.agents/skills`` dir pays one ``stat``. With one,
+    each gemini or codex row pays a ``stat`` of the ``.agents`` copy's
+    ``SKILL.md``. Only when that file exists does it also pay a containment
+    check, two realpaths for codex and two ``SKILL.md`` reads. No tree is
+    walked.
+
+    A row whose own path is ``.agents/skills/<name>`` is never compared with
+    itself. It still counts as the *other* copy for the agent whose row is
+    elsewhere: Gemini CLI loads both all the same.
+    """
+    root = Path(base) / PROJECT_AGENTS_SKILLS
+    if not root.is_dir():
+        return []
+    found = []
+    for name, entry in skills.items():
+        rows = entry.get("materializations") or []
+        for m in rows:
+            agent, rel = m.get("agent"), m.get("path")
+            if agent not in AGENTS_DIR_READERS or not isinstance(rel, str):
+                continue
+            leaf = PurePosixPath(rel).name
+            other = PROJECT_AGENTS_SKILLS / leaf
+            if not util.is_safe_component(leaf) or PurePosixPath(rel) == other:
+                continue
+            theirs = root / leaf / "SKILL.md"
+            if not theirs.is_file():
+                continue
+            ours = scopes.resolve_in_base(base, rel)
+            if ours is None or (AGENTS_DIR_READERS[agent]
+                                and os.path.realpath(ours / "SKILL.md")
+                                == os.path.realpath(theirs)):
+                continue
+            said = _declared_name(leaf, ours)
+            if not said or said != _declared_name(leaf, root / leaf):
+                continue
+            owner = next((r.get("agent") for r in rows
+                          if r.get("path") == str(other)), None)
+            found.append(ProjectDuplicate(name, agent, rel, str(other), owner))
+    return sorted(found, key=lambda d: (d.name, d.agent))
+
+
+def _declared_name(name: str, skill_dir: Path) -> str:
+    """The frontmatter ``name`` a host keys ``skill_dir`` on, or "".
+
+    "" for no ``SKILL.md``, an unreadable or unclosed one, or no ``name``:
+    Gemini CLI skips such a file, so two of them never collide.
+    """
+    meta = read_skill_meta(name, skill_dir)
+    return util.frontmatter_text(meta[0], "name") if meta else ""
+
+
 def remove_duplicate_discovery(dup: DuplicateDiscovery) -> bool:
     """Delete one duplicate discovery path. True if it was removed.
 
