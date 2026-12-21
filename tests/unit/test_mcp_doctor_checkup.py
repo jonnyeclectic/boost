@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -456,8 +457,11 @@ class TestTheDescriptionNamesEveryLineTheChecksWrite:
         return {s["name"]: s["description"]
                 for s in configuration.REGISTRY.specs()}["boost_doctor"]
 
-    @pytest.mark.parametrize("fragment,named", CHECKUP_LINES,
-                             ids=[f for f, _ in CHECKUP_LINES])
+    # pytest.param, not ``ids=[...]``: pytest 9.2 re-escapes a list id on
+    # every collection in one process, and mutmut collects twice -- see
+    # test_its_ids_survive_a_second_collection_in_one_process.
+    @pytest.mark.parametrize("fragment,named", [
+        pytest.param(f, n, id=f) for f, n in CHECKUP_LINES])
     def test_the_description_names_the_line(self, fragment, named):
         assert named in self._desc()
 
@@ -490,6 +494,34 @@ class TestTheDescriptionNamesEveryLineTheChecksWrite:
                  if not any(f in s for s in sources)]
         assert stale == []
         assert [s for s in NOT_A_LINE if s not in sources] == []
+
+    def test_its_ids_survive_a_second_collection_in_one_process(self):
+        """mutmut lists the suite and then runs the clean tests in ONE
+        process, so every id is collected twice. pytest 9.2 escapes an id
+        given through ``ids=[...]`` again on each pass -- ``—`` reads
+        ``\\u2014`` the first time and ``\\\\u2014`` the second -- and the
+        clean run then asks for ids that no longer exist: pytest exits 4 and
+        six mutation shards stopped before a mutant ran (PR #1498)."""
+        script = (
+            "import sys, pytest\n"
+            "seen = []\n"
+            "class P:\n"
+            "    def pytest_collection_modifyitems(self, items):\n"
+            "        seen.append(sorted(i.nodeid for i in items))\n"
+            "for _ in range(2):\n"
+            "    pytest.main(['-qqq', '--collect-only', '-o', 'addopts=',\n"
+            "                 '-p', 'no:cacheprovider', '-p', 'no:randomly',\n"
+            "                 sys.argv[1] + '::TestTheDescriptionNames"
+            "EveryLineTheChecksWrite'], plugins=[P()])\n"
+            "first, second = seen\n"
+            "print(sorted(set(first) ^ set(second)))\n"
+            "sys.exit(0 if first and first == second else 1)\n")
+        here = Path(__file__)
+        done = subprocess.run(
+            [sys.executable, "-c", script, str(here)],
+            cwd=here.parents[2], capture_output=True, text=True,
+            timeout=120, check=False)
+        assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
 
 
 class TestBoostsOwnTapBeforeItsCatalogIsBuilt:
