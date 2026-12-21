@@ -113,6 +113,18 @@ class TestQuarantinedSkillStillLoadable:
             "where Gemini CLI and Codex load it — run `boost heal`\n" + ONE,
             True)
 
+    def test_a_sidelined_copy_left_in_the_store_is_named(self, installed):
+        """What an older `boost disable` left: the lock row sidelined, the
+        copy still in the store. The links stay, so the listing note does."""
+        def sideline(lock):
+            lock["skills"]["brainstorming"]["sidelined_by"] = "disable"
+        lockfile.mutate(sideline)
+        assert _doctor() == (
+            HEAD + CENSUS
+            + "sidelined skill brainstorming is still in ~/.agents/skills, "
+            "where Gemini CLI and Codex load it — run `boost heal`\n"
+            + NOTE + ONE, True)
+
     def test_an_agent_quarantine_could_not_unlink_is_named(self, installed,
                                                            boost):
         boost("quarantine", "brainstorming")
@@ -338,15 +350,119 @@ class TestTheDescriptionNamesTheNewLines:
         return {s["name"]: s["description"]
                 for s in configuration.REGISTRY.specs()}["boost_doctor"]
 
-    def test_it_names_each_new_class(self):
+    def test_it_names_the_census_and_the_clean_reply(self):
+        """Each line a check adds is CHECKUP_LINES' to pin, below."""
         desc = self._desc()
-        for phrase in ("policy.json", "canonical store", "quarantined skill",
-                       "project skill", "discovers twice", "agent dir",
-                       "N of M synced", "`boost doctor` runs the full check"):
+        for phrase in ("N of M synced", "`boost doctor` runs the full check"):
             assert phrase in desc, phrase
 
     def test_it_no_longer_promises_a_bare_healthy(self):
         assert "healthy" not in self._desc()
+
+
+#: Every line ``core/checkup`` can add to the reply, by a fragment of its
+#: template there, beside the words boost_doctor's description names it by.
+#: The first pass named five classes and a test of five hand-picked phrases
+#: passed while the project-lock line and the sidelined line went unnamed.
+CHECKUP_LINES = (
+    ("the next `boost policy set` moves it aside",
+     "a policy.json or canonical store that refuses every install"),
+    ("policy.json holds %s = %s",
+     "a policy.json or canonical store that refuses every install"),
+    ("every install is refused until it is fixed; %s",
+     "a policy.json or canonical store that refuses every install"),
+    ("tap %s not cloned — run `boost update %s` to clone it at its pin",
+     "not cloned"),
+    ("tap %s not cloned — run `boost update`", "not cloned"),
+    ("registry.broken_clone_line", "a broken clone"),
+    ("tap %s is pinned at %s but its clone is at %s", "a clone off its pin"),
+    ("tap %s has %s in its clone", "a git lock file in its clone"),
+    ("tap %s has no catalog cache", "no catalog cache"),
+    ("tap %s catalog is stale", "a stale catalog"),
+    ("%s skill %s is still in %s, where Gemini CLI and Codex load it",
+     "a quarantined or sidelined skill an agent may still load"),
+    ("quarantined skill %s may still be linked for %s",
+     "a quarantined or sidelined skill an agent may still load"),
+    ("boost sees no project skills here",
+     "a project lock file (.boost/skill-lock.json) boost cannot read"),
+    ("its tap has moved since the project lock was written",
+     "a project skill that is missing"),
+    ("project skill %s is missing %s — run `boost heal`",
+     "a project skill that is missing"),
+    ("project skill %s is in .boost but its files are gone",
+     "a project skill that is missing"),
+    ("project skill %s modified since install", "edited"),
+    ("project skill %s was never written for %s",
+     "never written for an enabled agent"),
+    ("is reached through a symlink inside the repo",
+     "reached through a symlink inside the repo"),
+    ("skill %s is discoverable twice by %s",
+     "a skill Gemini CLI or Codex discovers twice"),
+    ("%s — %s, then `boost sync` %s what it missed",
+     "an agent dir boost cannot write"),
+    ("agent dir %s — %s, then `boost sync` writes what it missed",
+     "an agent dir boost cannot write"),
+)
+
+#: Templates in core/checkup that are not a line of their own.
+NOT_A_LINE = (
+    "no doctor section %r (one of %s)",              # a caller's ValueError
+    " once %s is %s",                                # the no-cache line's tail
+    "`git -C %s checkout -- %s` restores the committed cop%s, or ",
+)
+
+
+def _checkup_sources() -> set[str]:
+    """Every ``"..." % args`` template in core/checkup, and every
+    ``module.*_line(...)`` it calls for a line written elsewhere."""
+    import ast
+
+    from boost_cli.core import checkup
+    tree = ast.parse(Path(checkup.__file__).read_text(encoding="utf-8"))
+    found = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)
+                and isinstance(node.left, ast.Constant)
+                and isinstance(node.left.value, str)):
+            found.add(node.left.value)
+        elif (isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name)
+              and node.func.attr.endswith("_line")):
+            found.add("%s.%s" % (node.func.value.id, node.func.attr))
+    return found
+
+
+class TestTheDescriptionNamesEveryLineTheChecksWrite:
+    """Bar 4: a reply that gains a line names it in tools/list."""
+
+    @staticmethod
+    def _desc() -> str:
+        return {s["name"]: s["description"]
+                for s in configuration.REGISTRY.specs()}["boost_doctor"]
+
+    @pytest.mark.parametrize("fragment,named", CHECKUP_LINES,
+                             ids=[f for f, _ in CHECKUP_LINES])
+    def test_the_description_names_the_line(self, fragment, named):
+        assert named in self._desc()
+
+    def test_every_line_checkup_writes_has_a_row(self):
+        """A template added to core/checkup without a row here fails, so
+        its line cannot reach the reply unnamed."""
+        sources = _checkup_sources()
+        unnamed = sorted(s for s in sources
+                         if s not in NOT_A_LINE
+                         and not any(f in s for f, _ in CHECKUP_LINES))
+        assert unnamed == []
+
+    def test_every_row_still_matches_a_line(self):
+        """And a row whose template is gone fails too, so this table stays
+        the list of what the reply can say rather than of what it once did."""
+        sources = _checkup_sources()
+        stale = [f for f, _ in CHECKUP_LINES
+                 if not any(f in s for s in sources)]
+        assert stale == []
+        assert [s for s in NOT_A_LINE if s not in sources] == []
 
 
 class TestBoostsOwnTapBeforeItsCatalogIsBuilt:
