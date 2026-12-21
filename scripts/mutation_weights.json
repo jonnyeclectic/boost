@@ -1011,7 +1011,7 @@
       "weigh": 31533
     },
     "installscan.py": {
-      "_baseline_file": 1306,
+      "_identity": 1306,
       "_is_fingerprint": 1463,
       "as_lines": 2379,
       "baseline_text": 9926,
@@ -3544,7 +3544,7 @@
       "weigh": 71
     },
     "installscan.py": {
-      "_baseline_file": 7,
+      "_identity": 7,
       "_is_fingerprint": 8,
       "as_lines": 5,
       "baseline_text": 53,

@@ -277,7 +277,11 @@ AS_INSTALLED = "as-installed"
 
 
 class Hit(NamedTuple):
-    """One audit finding in one copy of an installed item."""
+    """One audit finding in one copy of an installed item.
+
+    ``snippet`` is its whole line, trimmed (from where it opens, for an HTML
+    comment): what tells two findings apart. The table and SARIF print its
+    first :data:`SNIPPET_CHARS` characters."""
     severity: str
     label: str
     part: str       # file within the copy (a skill's SKILL.md), "" for one file
@@ -307,10 +311,38 @@ class Copy(NamedTuple):
 
 
 #: The keys of one finding as `boost audit` prints and dumps it.
-#: :func:`merge_located` adds ``at`` and ``line`` to them, and
-#: :func:`stamp_fingerprints` adds ``fingerprint``; none of those three is
+#: :func:`merge_located` adds ``at``, ``line`` and ``text`` to them, and
+#: :func:`stamp_fingerprints` adds ``fingerprint``; none of those four is
 #: printed.
 FINDING_KEYS = ("severity", "label", "file", "snippet")
+
+#: How much of a finding's line `boost audit` prints, in its table and in a
+#: SARIF message. Display only: the whole line (``text``) is what a baseline
+#: fingerprints, so a different command past this column is a new finding.
+SNIPPET_CHARS = 90
+
+
+def whole_lines(text: str,
+                findings: Sequence[injectscan.Finding]) -> list[str]:
+    """Each injectscan finding in ``text`` with its snippet run on to the end
+    of its line.
+
+    injectscan quotes 200 characters, and a baseline must tell apart two lines
+    that differ after that. A line rule numbers lines as ``splitlines`` does
+    and quotes its line trimmed; the HTML-comment rule counts newlines and
+    quotes from where the comment opens. Either way the snippet starts what
+    is returned. A snippet that is not on its line, which neither rule
+    produces, is returned as it is. A leading BOM, which injectscan drops,
+    is before the snippet on line 1, so it is never part of what is returned.
+    """
+    layouts = (text.splitlines(), text.split("\n"))
+    out = []
+    for f in findings:
+        lines = layouts[f.rule_id == injectscan.HTML_COMMENT_DIRECTIVE.id]
+        line = lines[f.line - 1] if 0 < f.line <= len(lines) else ""
+        at = line.find(f.snippet)
+        out.append(line[at:].rstrip() if at >= 0 else f.snippet)
+    return out
 
 
 def files_digest(parts: Sequence[tuple[str, str]]) -> str:
@@ -334,8 +366,8 @@ def merge_copies(copies: Sequence[Copy]) -> list[dict]:
 
     A copy whose digest was already seen is skipped, so identical copies are
     one scan. When the rest all report the same findings — by severity, label,
-    file part and snippet, not line — the first copy's are returned as one
-    copy's always were. When they differ, each finding is reported once, at
+    file part and whole line, not line number — the first copy's are returned
+    as one copy's always were. When they differ, each finding is reported once, at
     the first copy that has it, and every file is named by its copy.
     """
     return [{k: f[k] for k in FINDING_KEYS} for f in merge_located(copies)]
@@ -343,10 +375,11 @@ def merge_copies(copies: Sequence[Copy]) -> list[dict]:
 
 def merge_located(copies: Sequence[Copy]) -> list[dict]:
     """:func:`merge_copies`, each finding also carrying where it is: ``at``,
-    the path of its file (the copy's ``root`` plus the hit's part), and
-    ``line``, its line in that file. ``file`` is display text and names no
-    item (``SKILL.md:3`` is every skill's), so a finding is located and
-    fingerprinted from these."""
+    the path of its file (the copy's ``root`` plus the hit's part), ``line``,
+    its line in that file, and ``text``, its whole line. ``file`` is display
+    text and names no item (``SKILL.md:3`` is every skill's), and ``snippet``
+    is cut for display, so a finding is located and fingerprinted from these.
+    """
     distinct: list[Copy] = []
     seen: set[str] = set()
     for c in copies:
@@ -361,8 +394,9 @@ def merge_located(copies: Sequence[Copy]) -> list[dict]:
         found.extend({"severity": h.severity, "label": h.label,
                       "file": "%s%s:%d" % (c.plain if agree else c.located,
                                            h.part, h.line),
-                      "snippet": h.snippet, "at": c.root + h.part,
-                      "line": h.line + c.offset}
+                      "snippet": h.snippet[:SNIPPET_CHARS],
+                      "at": c.root + h.part, "line": h.line + c.offset,
+                      "text": h.snippet}
                      for h in c.hits if _hit_key(h) not in reported)
         reported |= {_hit_key(h) for h in c.hits}
     return found
@@ -378,18 +412,26 @@ def _hit_key(h: Hit) -> tuple[str, str, str, str]:
 # twenty draws a HIGH, so a repo running it in CI was red for good or had it
 # switched off. A baseline holds the fingerprints of accepted findings and the
 # audit then fails only on one it does not hold. A fingerprint is the label,
-# the file and the snippet with its whitespace normalised: not the line, so a
-# moved line is the same finding, and a path that is relative to the repo or
-# to ``~``, so the same finding hashes the same on another machine. A policy
-# finding on an installed item is about the item, not a place in a file, so
-# its "file" is the item (:func:`policy_item`): every rule's block is in
-# ~/.claude/CLAUDE.md, and keyed by that file, accepting one blocked rule
-# accepted every rule blocked after it.
+# the file and the whole line with its whitespace normalised: not the line
+# number, so a moved line is the same finding; not the 90 characters audit
+# prints, so a different command past that column is a new one; and a path
+# that is relative to the repo or to ``~``, so the same finding hashes the
+# same on another machine. A finding in an installed rule or workflow also
+# carries its item (:func:`policy_item`): every rule's block is in
+# ~/.claude/CLAUDE.md, and keyed by that file alone, accepting one rule's
+# `curl | sh` accepted the same line in every rule installed after it. A
+# policy finding is about the item, not a place in a file, so it is
+# fingerprinted by the item and no file: keyed by the file, accepting one
+# blocked rule accepted every rule blocked after it.
 
-#: The baseline format `boost audit --update-baseline` writes.
-BASELINE_VERSION = 1
+#: The baseline format `boost audit --update-baseline` writes. Version 2
+#: fingerprints a finding's whole line and its rule or workflow; a version 1
+#: file holds fingerprints of neither, so it is refused, not read.
+BASELINE_VERSION = 2
 
-_UPDATE_HINT = "write one with `boost audit --update-baseline FILE`"
+#: The command that writes a baseline, as a hint names it.
+UPDATE_COMMAND = "boost audit --update-baseline FILE"
+_UPDATE_HINT = "write one with `%s`" % UPDATE_COMMAND
 
 
 def normalise_snippet(snippet: str) -> str:
@@ -397,45 +439,61 @@ def normalise_snippet(snippet: str) -> str:
     return " ".join(snippet.split())
 
 
-def fingerprint(label: str, file: str, snippet: str) -> str:
+def fingerprint(label: str, file: str, snippet: str, item: str = "") -> str:
     """The sha256 that identifies one audit finding in a baseline."""
-    blob = json.dumps([label, file, normalise_snippet(snippet)])
+    blob = json.dumps([label, item, file, normalise_snippet(snippet)])
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def policy_item(kind: str, name: str) -> str:
-    """The ``item`` a policy finding on an installed item carries: its kind
-    and name, which name it on any machine and whichever agent holds it."""
+    """The ``item`` a finding on an installed rule or workflow, or a policy
+    finding on any installed item, carries: its kind and name, which name it
+    on any machine and whichever agent holds it."""
     return "%s:%s" % (kind, name)
 
 
-def _baseline_file(name: str, f: dict) -> str:
-    """The file a finding is fingerprinted by: its ``item`` when it has one
-    (a policy finding, which several items can place in one shared file),
-    else where it is, else, for one with nothing on disk, its item's name,
-    so two items' findings never share a fingerprint."""
-    return f.get("item") or f["at"] or name
+def _identity(name: str, f: dict) -> tuple[str, str]:
+    """``(item, file)`` a finding is fingerprinted by. ``item`` is the one it
+    carries (a rule's or workflow's, whose file several items share), else
+    ``""``. ``file`` is where it is; ``""`` for a finding with an item and no
+    line, which is about the item rather than a place in its file; and, for
+    one with nothing on disk, its item's name, so two items' findings never
+    share a fingerprint."""
+    item = f.get("item", "")
+    if item and not f["line"]:
+        return item, ""
+    return item, f["at"] or name
 
 
 def stamp_fingerprints(findings: dict[str, list[dict]]) -> None:
     """Give each located finding (:func:`merge_located`) its ``fingerprint``."""
     for name, fs in findings.items():
         for f in fs:
-            f["fingerprint"] = fingerprint(f["label"], _baseline_file(name, f),
-                                           f["snippet"])
+            item, file = _identity(name, f)
+            f["fingerprint"] = fingerprint(f["label"], file, _text(f), item)
+
+
+def _text(f: dict) -> str:
+    """What a finding says: its whole line (``text``), or, for one that is
+    not a line in a file (a policy finding), its snippet."""
+    return f.get("text", f["snippet"])
 
 
 def baseline_text(findings: dict[str, list[dict]]) -> str:
     """The baseline file for stamped ``findings``: each finding once, sorted
-    by file, label and fingerprint so a rewrite diffs cleanly."""
-    rows = {f["fingerprint"]: {"fingerprint": f["fingerprint"],
-                               "severity": f["severity"],
-                               "label": f["label"],
-                               "file": _baseline_file(name, f),
-                               "snippet": f["snippet"]}
-            for name, fs in findings.items() for f in fs}
+    by item, file, label and fingerprint so a rewrite diffs cleanly. A row
+    holds what its fingerprint is taken over, the whole line it accepts
+    included, so a reviewer sees all of it."""
+    rows = {}
+    for name, fs in findings.items():
+        for f in fs:
+            item, file = _identity(name, f)
+            rows[f["fingerprint"]] = {"fingerprint": f["fingerprint"],
+                                      "severity": f["severity"],
+                                      "label": f["label"], "item": item,
+                                      "file": file, "snippet": _text(f)}
     ordered = sorted(rows.values(),
-                     key=itemgetter("file", "label", "fingerprint"))
+                     key=itemgetter("item", "file", "label", "fingerprint"))
     return json.dumps({"version": BASELINE_VERSION, "findings": ordered},
                       indent=2) + "\n"
 
@@ -445,12 +503,20 @@ def _is_fingerprint(v: object) -> bool:
             and all(c in "0123456789abcdef" for c in v))
 
 
-def load_baseline(path: Path) -> frozenset[str]:
+def _older(version: object) -> bool:
+    """True for a baseline version an earlier boost wrote."""
+    return type(version) is int and 0 < version < BASELINE_VERSION
+
+
+def load_baseline(path: Path, rewrite: str = UPDATE_COMMAND) -> frozenset[str]:
     """The accepted fingerprints in the baseline at ``path``.
 
     Fails closed: a file that is missing, unreadable or not a baseline raises
     rather than accepting nothing, which would fail a CI run for the wrong
-    reason, or everything, which would pass it."""
+    reason, or everything, which would pass it. A baseline an earlier boost
+    wrote matches none of today's fingerprints, so it raises once, naming
+    ``rewrite``, the command that writes it again, rather than reporting
+    every finding as new."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as e:
@@ -462,6 +528,13 @@ def load_baseline(path: Path) -> frozenset[str]:
         doc = json.loads(text)
     except ValueError as e:
         raise bad from e
+    if isinstance(doc, dict) and _older(doc.get("version")):
+        raise BoostError(
+            "%s is a version %d baseline, and this boost reads version %d: "
+            "fingerprints now cover a finding's whole line and its rule or "
+            "workflow" % (path, doc["version"], BASELINE_VERSION),
+            hint="rewrite it, then review what it accepts: `%s`" % rewrite,
+            wrap=True)
     rows = doc.get("findings") if isinstance(doc, dict) else None
     if (not isinstance(doc, dict) or doc.get("version") != BASELINE_VERSION
             or not isinstance(rows, list)
