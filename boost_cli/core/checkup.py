@@ -282,13 +282,16 @@ HOST_DOES = {
 }
 
 
-def _duplicate_line(dup: store.ProjectDuplicate) -> str:
+def _duplicate_line(dup: store.ProjectDuplicate, entry: dict) -> str:
     """Doctor's line for a project skill a host reads from two dirs.
 
     No command removes one agent's copy: `boost uninstall` takes no
     ``--agent``, and deleting boost's copy by hand reads as missing, which
     `boost heal` restores. So the line names the copy to keep. Another
-    installer's copy is that installer's to remove, never boost's.
+    installer's copy is that installer's to remove, never boost's. When the
+    ``.agents`` copy is boost's own, the host reads it anyway, so boost's
+    copy for the host is the spare, and an install narrowed to the agents
+    ``entry`` records, less that one, writes every copy but it.
     """
     host = agents.display_name(dup.agent)
     head = ("project skill %s is in two dirs %s reads, boost's %s and %s — "
@@ -299,10 +302,16 @@ def _duplicate_line(dup: store.ProjectDuplicate) -> str:
                        "boost's and remove %s with the installer that wrote "
                        "it: that copy is the installer's, not boost's"
                        % (host, dup.other))
+    keep = dict.fromkeys(m.get("agent") for m in entry["materializations"]
+                         if m.get("agent") != dup.agent)
+    name = util.shell_arg(dup.name)
     return head + ("both are boost's: the project lock records %s as its %s "
-                   "copy, which boost writes there while agents.%s.project_dir "
-                   "is .agents, and no boost command removes only one agent's "
-                   "copy" % (dup.other, dup.other_agent, dup.other_agent))
+                   "copy, which %s reads anyway, so %s is the spare: `boost "
+                   "uninstall --local %s`, then `boost install --local %s%s` "
+                   "writes every copy but %s's"
+                   % (dup.other, dup.other_agent, host, dup.path, name, name,
+                      "".join(" --agent " + util.shell_arg(str(a))
+                              for a in keep), host))
 
 
 def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
@@ -332,7 +341,7 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
         rows.extend(Issue("project-skill", line, wrap, name)
                     for line, wrap in _project_lines(name, entry, base,
                                                      agents_ok))
-        rows.extend(Issue("project-duplicate", _duplicate_line(dup),
+        rows.extend(Issue("project-duplicate", _duplicate_line(dup, entry),
                           subject=name) for dup in dups.get(name, ()))
     return rows
 

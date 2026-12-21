@@ -642,7 +642,8 @@ class TestProjectDuplicates:
 
     def test_boosts_own_codex_copy_in_agents_skills(self, repo, boost):
         """`agents.codex.project_dir = .agents`: no other installer, and
-        Gemini CLI still loads two copies."""
+        Gemini CLI still loads two copies. It loads the `.agents` one
+        anyway, so the remedy drops Gemini CLI's own."""
         boost("config", "set", "agents.codex.project_dir", ".agents")
         boost("install", "--local", "tdd-workflow")
         assert checkup.issues("project") == [Issue(
@@ -651,9 +652,34 @@ class TestProjectDuplicates:
             ".agents/skills/tdd-workflow — Gemini CLI loads the .agents copy "
             "and warns \"Skill conflict detected\" each session; both are "
             "boost's: the project lock records .agents/skills/tdd-workflow as "
-            "its codex copy, which boost writes there while "
-            "agents.codex.project_dir is .agents, and no boost command "
-            "removes only one agent's copy", True, "tdd-workflow")]
+            "its codex copy, which Gemini CLI reads anyway, so "
+            ".gemini/skills/tdd-workflow is the spare: `boost uninstall "
+            "--local tdd-workflow`, then `boost install --local tdd-workflow "
+            "--agent claude-code --agent windsurf --agent cursor --agent "
+            "codex` writes every copy but Gemini CLI's", True,
+            "tdd-workflow")]
+        # And the remedy it names leaves nothing to report.
+        boost("uninstall", "--local", "tdd-workflow")
+        boost("install", "--local", "tdd-workflow", "--agent", "claude-code",
+              "--agent", "windsurf", "--agent", "cursor", "--agent", "codex")
+        assert checkup.issues("project") == []
+
+    def test_boosts_own_gemini_copy_in_agents_skills(self, repo, boost):
+        """The other way round: Codex lists boost's `.agents` copy beside
+        its own `.codex` one."""
+        boost("config", "set", "agents.gemini.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        assert checkup.issues("project") == [Issue(
+            "project-duplicate", "project skill tdd-workflow is in two dirs "
+            "Codex reads, boost's .codex/skills/tdd-workflow and "
+            ".agents/skills/tdd-workflow — Codex lists both copies to the "
+            "model; both are boost's: the project lock records "
+            ".agents/skills/tdd-workflow as its gemini copy, which Codex reads "
+            "anyway, so .codex/skills/tdd-workflow is the spare: `boost "
+            "uninstall --local tdd-workflow`, then `boost install --local "
+            "tdd-workflow --agent claude-code --agent windsurf --agent cursor "
+            "--agent gemini` writes every copy but Codex's", True,
+            "tdd-workflow")]
 
     def test_every_measured_host_has_its_sentence(self):
         assert set(checkup.HOST_DOES) == set(store.AGENTS_DIR_READERS)
