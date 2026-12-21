@@ -3097,6 +3097,11 @@ def cmd_update(argv: list[str]) -> int:
             # a fresh confirmation rather than the truth — the run never left
             # config.json.
             out.ok("nothing to refresh — all taps pinned")
+        elif nothing_answered:
+            # Every network tap sat on a host given up on and nothing else
+            # refreshed: the host's line above is the news, and a check
+            # mark under it read as a run that did its job.
+            out.info("no tap was refreshed")
         else:
             # Don't claim "everything up to date" when some taps were never
             # reached — that is exactly the false all-clear this fix exists
