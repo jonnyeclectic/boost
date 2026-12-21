@@ -358,8 +358,7 @@ class TestLocalWorkBesideADeadRemote:
         """One tap on a dead host is no evidence the network is down: its
         own failure line, `untap` advice, exit 0 and a stamp, as before.
         boost's own tap re-copied from the wheel is work too: on a machine
-        that has it -- most do -- base never exited 1 for a dead network
-        either."""
+        that has it, base never exited 1 for a dead network either."""
         port = _closed_port()
         rows = (local2[0][:1] if beside == "local"
                 else [{"name": builtin.BUILTIN_TAP,
