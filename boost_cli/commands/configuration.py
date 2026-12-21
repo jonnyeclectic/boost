@@ -29,6 +29,7 @@ from ..core import (
     checkup,
     complete,
     config,
+    foreign,
     frontmatter,
     gitutil,
     installedview,
@@ -45,6 +46,7 @@ from ..core import (
     paths,
     policy,
     prereq,
+    projectlock,
     rag,
     registry,
     rules,
@@ -2241,12 +2243,38 @@ def _scope_lines(scope: str, base: Path | None, done: list[dict]) -> list[str]:
         return [*_project_scope_lines(base, done),
                 *("note: %s is also installed for the user; this added a "
                   "project copy beside it" % n
-                  for n in names if lockfile.get_skill(n))]
+                  for n in names if lockfile.get_skill(n)),
+                *_shadow_lines(base, done)]
     pbase, project = integrity.project_skills()
     return ["scope: user — every project on this machine",
             *("note: %s is also installed in this project (%s); this added "
               "a user-scope copy beside it" % (n, _tilde(pbase))
               for n in names if n in project)]
+
+
+def _shadow_lines(base: Path, done: list[dict]) -> list[str]:
+    """Each project skill Claude Code will not run on this machine, because
+    a personal ``~/.claude/skills`` copy of that name wins over it
+    (:func:`foreign.personal_shadow`), in the words `boost install --local`
+    warns with. The commit advice above is still right for teammates, so it
+    stands; this says it is not right for this machine.
+
+    The install has already succeeded, so a lock row that cannot be read
+    says nothing rather than turn the reply into an error.
+    """
+    lines = []
+    for e in done:
+        if (e.get("kind") or "skill") != "skill":
+            continue
+        name = str(e["name"])
+        try:
+            row = projectlock.get_skill(base, name) or {}
+        except (BoostError, OSError):
+            continue
+        personal = foreign.personal_shadow(name, base, row)
+        if personal is not None:
+            lines.append(foreign.shadow_line(name, personal))
+    return lines
 
 
 def _project_scope_lines(base: Path, done: list[dict]) -> list[str]:
@@ -2360,7 +2388,16 @@ def _tool_install(args: dict):
                                 record_mcp=record_mcp)
         except BoostError as err:
             if e is entry:
-                raise
+                if not done:
+                    raise
+                # Refused after its `requires:` installed: what landed, and
+                # each dependency's scan warnings, come first, as `boost
+                # install` prints them, then the refusal in the server's own
+                # words. A bare error hid a flagged dependency that had just
+                # installed. The tap line is left out: what a refusal after
+                # `tap: true` says about the tap is a question of its own.
+                said = lines[1:] if tapped_line else lines
+                return "\n".join([*said, "", mcp.error_text(err)]), True
             # A dependency that cannot be installed is reported and skipped,
             # as `boost install` does for each item of a multi-item request.
             # The item asked for is still installed, so this is a warning on
@@ -2546,6 +2583,11 @@ def _install_lines(res: store.InstallResult, entry: dict) -> list[str]:
                         *store.link_refusal(adir, block)))
     lines.extend("not linked: %s — ask the user to %s, then `boost sync`"
                  % store.symlink_refusal(adir) for adir in res.unlinkable)
+    # What the install left out, in `boost install`'s words: a conversion
+    # loss, a link not copied, an empty submodule, a workflow file not
+    # written, a Claude Code link a plugin made redundant. Without them the
+    # reply called a skill installed and usable over a missing file.
+    lines.extend(store.left_out_lines(res))
     # The same prompt-injection and secret scan `boost install` runs. This path
     # needs it more, not less: nobody is watching a terminal here, and the skill
     # was chosen and installed by an agent acting on its own. The install still
@@ -3117,7 +3159,12 @@ REGISTRY.register(
     "for the user, on this machine; pass scope \"project\" to write real "
     "files into the repository this server runs in instead, for every agent "
     "that works there and for the team to commit — the reply names where it "
-    "landed.",
+    "landed. It also names what the install left out (a link not copied, a "
+    "submodule that arrived empty, a file an agent was not given, what a "
+    "conversion lost), and for a project install a personal Claude Code "
+    "skill of the same name that runs instead; when the item itself is "
+    "refused after its requires: installed, the error reply lists those "
+    "installs first.",
     {"type": "object",
      "properties": {"name": {"type": "string",
                              "description": "the name exactly as boost_search "

@@ -981,6 +981,18 @@ def _rpc_error(rid: object, code: int, message: str) -> dict:
             "error": {"code": code, "message": message}}
 
 
+def error_text(err: BoostError) -> str:
+    """How a refused tool call reads: ``Error:`` and the message, then its
+    hint on a line of its own when it has one.
+
+    The server's own reply to a raised :class:`BoostError`, and the closing
+    lines of a tool that has more to say before the refusal (``boost_install``
+    after a requirement installed), so both read the same.
+    """
+    return "Error: %s" % err.message + ("\nhint: %s" % err.hint
+                                         if err.hint else "")
+
+
 def handle_request(req: object, *, version: str,
                    registry: Registry) -> dict | None:
     """Map one parsed JSON-RPC message to its response dict.
@@ -1069,8 +1081,7 @@ def handle_request(req: object, *, version: str,
         try:
             text, is_err = registry.call(tool, arguments)
         except BoostError as e:
-            text = "Error: %s" % e.message + ("\nhint: %s" % e.hint if e.hint else "")
-            is_err = True
+            text, is_err = error_text(e), True
         except Exception as e:
             text, is_err = "Error: %s" % e, True
         if text is None:
