@@ -39,6 +39,7 @@ def _call(tool, **args):
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
          "params": {"name": tool, "arguments": args}},
         version="test", registry=configuration.REGISTRY)
+    assert resp is not None
     res = resp["result"]
     return res["content"][0]["text"], res.get("isError", False)
 

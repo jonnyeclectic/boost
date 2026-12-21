@@ -151,13 +151,16 @@ class TestErrorText:
         assert mcp.error_text(BoostError("bare")) == "Error: bare"
 
     def test_the_server_reply_is_the_same_text(self):
-        class Reg:
-            def call(self, tool, args):
-                raise BoostError("refused", hint="do this")
+        def refuse(args):
+            raise BoostError("refused", hint="do this")
+        reg = mcp.Registry()
+        reg.register("t", "refuses", {"type": "object", "properties": {}},
+                     refuse)
         resp = mcp.handle_request(
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
              "params": {"name": "t", "arguments": {}}},
-            version="t", registry=Reg())
+            version="t", registry=reg)
+        assert resp is not None
         assert resp["result"]["content"][0]["text"] == mcp.error_text(
             BoostError("refused", hint="do this"))
         assert resp["result"]["isError"] is True
