@@ -9257,10 +9257,10 @@ _TOP_KEY = re.compile(r"^(?!-\s)([^\s#:][^:\n]*):", re.M)
 
 def _codex_refuses_yaml(block: str) -> bool:
     """Whether Codex's strict YAML parser refuses ``block`` where boost's
-    lenient one reads text, in the three ways measured: an alias as a
-    ``name`` or ``description`` ("unknown anchor"), a quote there that never
-    closes ("unexpected end of stream") and a key given twice ("duplicate
-    field").
+    lenient one reads text, in the ways measured: an alias as a ``name`` or
+    ``description`` ("unknown anchor"), a quote there that never closes
+    ("unexpected end of stream") or closes with text after it ("did not
+    find expected key"), and a key given twice ("duplicate field").
 
     Read off the value as written, never as boost's parser leaves it:
     ``"**MANDATORY** …"`` and ``>`` then ``"Build …"`` start with ``*`` and
