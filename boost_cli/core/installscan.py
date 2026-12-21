@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Sequence
 from contextlib import suppress
 from operator import itemgetter
@@ -97,14 +98,36 @@ class Located(NamedTuple):
 def skill_files(sdir: Path) -> list[tuple[str, Path]]:
     """``(relative posix path, path)`` for every file a scan reads under a
     skill directory: SKILL.md first, then each SCAN_SUFFIXES file in sorted
-    order. Empty when ``sdir`` is not a directory."""
+    order. Empty when ``sdir`` is not a directory.
+
+    Only the top-level SKILL.md is special, and only in being listed first:
+    one further down (``docs/SKILL.md``, or each skill of a ``skills/`` dir
+    audited as a path) is Markdown the copy carries like any other, so it is
+    read. When that nested file is also a catalog item of its own, its
+    findings are reported under both: installing the parent lands it, and
+    folding it into one of the two would hide it from an audit of the other.
+
+    Each file is read once, under the first of its names in that order: a
+    link inside the skill (``CLAUDE.md -> AGENTS.md``) is the file it leads
+    to, which every finding in it was counted under twice. A directory
+    link is not walked, its target being read where it is. Two links to
+    one file outside the skill are two files here only after a copy has
+    landed them as two, and then each is read.
+    """
     if not sdir.is_dir():
         return []
-    files = [sdir / SKILL_MD] if (sdir / SKILL_MD).is_file() else []
+    top = sdir / SKILL_MD
+    files = [top] if top.is_file() else []
     files += [p for p in sorted(sdir.rglob("*"))
-              if p.is_file() and p.suffix in SCAN_SUFFIXES
-              and p.name != SKILL_MD]
-    return [(p.relative_to(sdir).as_posix(), p) for p in files]
+              if p.is_file() and p.suffix in SCAN_SUFFIXES and p != top]
+    seen: set[str] = set()
+    listed = []
+    for p in files:
+        real = os.path.realpath(p)
+        if real not in seen:
+            seen.add(real)
+            listed.append((p.relative_to(sdir).as_posix(), p))
+    return listed
 
 
 #: How a TARGET spelled as a relative path starts (``.hidden`` is a name).

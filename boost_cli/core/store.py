@@ -866,6 +866,49 @@ def _copy_view(src: Path, within: Path | None) -> Iterator[Path]:
         yield view
 
 
+@contextlib.contextmanager
+def landed_view(src: Path, within: Path | None) -> Iterator[Path]:
+    """``src`` as installing it lands in the store, for a reader that must
+    see what lands rather than what is there: `boost audit TARGET`.
+
+    Walking the source is not the same: a directory link into the tap is
+    copied in as its target, and a walk does not descend it, so the audit
+    called clean the ``scripts/`` the install then warned about; a link out
+    of ``within`` is read by a walk and never lands. A tree with no link is
+    read in place; one with any is staged through :func:`_copy_tree` in a
+    temp dir removed on exit, so nothing the caller can see is written.
+    In place, the names a copy never takes (:data:`util.IGNORED`, such as
+    ``__pycache__``) are still there to read: a link-free view is the
+    install's files plus those.
+
+    A failed staging copy is a ``BoostError`` naming the first file, not a
+    traceback: nothing read must not pass as clean.
+    """
+    with contextlib.ExitStack() as stack:
+        try:
+            view = stack.enter_context(_copy_view(Path(src), within))
+        except OSError as exc:
+            rows = (exc.args[0] if isinstance(exc, shutil.Error) and exc.args
+                    and isinstance(exc.args[0], list) else [])
+            first = rows[0][0] if rows else exc.filename
+            n = max(len(rows), 1)
+            raise BoostError(
+                "cannot read %s as an install would copy it: %d file%s failed"
+                % (paths.tilde(Path(src)), n, "" if n == 1 else "s"),
+                hint="first: %s" % first) from None
+        yield view
+
+
+def source_bound(entry: dict) -> Path:
+    """What installing catalog skill ``entry`` copies a link's target from:
+    the wheel's skills directory when :func:`source_dir_for` reads boost's
+    own skill from the wheel, else the tap clone."""
+    if builtin.wheel_source(str(entry.get("tap") or ""),
+                            entry["rel_dir"]) is not None:
+        return builtin.skills_source_dir()
+    return registry.get(entry["tap"]).path
+
+
 def skill_source_sha(entry: dict) -> str:
     """:func:`copy_view_sha` of a catalog entry's tap source.
 
@@ -878,10 +921,7 @@ def skill_source_sha(entry: dict) -> str:
     skill, cut off from every later update.
     """
     src = source_dir_for(entry)
-    if builtin.wheel_source(str(entry.get("tap") or ""),
-                            entry["rel_dir"]) is not None:
-        return copy_view_sha(src, builtin.skills_source_dir())
-    return copy_view_sha(src, registry.get(entry["tap"]).path)
+    return copy_view_sha(src, source_bound(entry))
 
 
 def source_exec_changed(entry: dict, lk: dict, copy: Path | None) -> bool:
@@ -2514,7 +2554,8 @@ def _restore_old_copy(old: Path, dest: Path) -> None:
 _COPY_IGNORE = shutil.ignore_patterns(*sorted(util.IGNORED))
 
 
-def _copy_tree(src: Path, dst: Path, within: Path | None) -> list[str]:
+def _copy_tree(src: Path, dst: Path, within: Path | None,
+               _copying: tuple[str, ...] = ()) -> list[str]:
     """Copy ``src`` to ``dst`` without following a link out of ``within``.
 
     ``copytree`` with its default ``symlinks=False`` follows every link, so a
@@ -2531,8 +2572,17 @@ def _copy_tree(src: Path, dst: Path, within: Path | None) -> list[str]:
       returned says which and why. With ``within`` None there is no bound:
       a local import copies what the user's own links lead to, as it always
       did.
+
+    A directory link is also skipped when its target holds a directory this
+    copy is already being made from (``_copying``: the skill, then each
+    linked directory entered to reach ``src``). Testing ``src`` alone missed
+    a loop through another directory, ``s/peer -> ../t`` beside
+    ``t/peer -> ../s``, and the copy recursed until the path was too long
+    for the filesystem. Two links to one directory are not a loop, and each
+    is copied.
     """
     src_real = os.path.realpath(src)
+    copying = (*_copying, src_real)
     root = None if within is None else os.path.realpath(within)
     escaping: list[Path] = []
 
@@ -2569,13 +2619,17 @@ def _copy_tree(src: Path, dst: Path, within: Path | None) -> list[str]:
         elif root is not None and not _inside(target, root):
             skipped.append("%s leads outside the tap" % shown)
         elif Path(target).is_dir():
-            if _inside(src_real, target):
-                # A link to an ancestor of the skill: copying it copies the
-                # skill into itself, without end.
+            if _inside(copying[0], target):
+                # A link to the skill or an ancestor of it: copying it copies
+                # the skill into itself, without end.
                 skipped.append("%s loops back over the skill" % shown)
+            elif any(_inside(d, target) for d in copying):
+                skipped.append("%s loops back over a directory already being "
+                               "copied" % shown)
             else:
                 skipped += ["%s/%s" % (rel, s) for s in
-                            _copy_tree(Path(target), dst / rel, within)]
+                            _copy_tree(Path(target), dst / rel, within,
+                                       copying)]
         else:
             shutil.copy2(target, dst / rel)
     return skipped
