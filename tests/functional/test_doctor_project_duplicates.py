@@ -134,3 +134,45 @@ def test_agents_skills_linked_to_claudes_is_never_the_installers(
     boost("uninstall", "--local", "brainstorming")
     boost(*cmd.strip("`").split()[1:])
     assert "project-duplicate" not in boost("doctor", "--json").out
+
+
+#: Frontmatter shapes from real SKILL.md files, which Codex 0.179.0 loads:
+#: figma-generative-plugins, sf-b2c-scapi and rust-review-playbook. Doctor
+#: read each as YAML Codex refuses, so on a Codex-only machine a second copy
+#: of any of them went unreported and the repo read as healthy.
+CODEX_LOADS = {
+    "figma-generative-plugins": (
+        'description: "**MANDATORY prerequisite** — load this skill before '
+        'calling `create_generative_plugin`."\n'),
+    "sf-b2c-scapi": (
+        'description: >\n  "Build with Salesforce Commerce API (SCAPI) — '
+        'Shopper APIs,\n  SLAS authentication."\n'),
+    "rust-review-playbook": (
+        "description: Audits Rust code for unsafe blocks.\n"
+        "dependencies:\n- imbue:proof-of-work\n- imbue:review-core\n"),
+}
+
+
+def test_codex_alone_flags_a_copy_its_yaml_takes(boost, tapped, repo,
+                                                  tmp_path):
+    tap = tmp_path / "codex-tap"
+    for name, fields in CODEX_LOADS.items():
+        (tap / "skills" / name).mkdir(parents=True)
+        (tap / "skills" / name / "SKILL.md").write_text(
+            "---\nname: %s\n%s---\nbody\n" % (name, fields), encoding="utf-8")
+    for argv in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.name=t", "-c", "user.email=t@t", "commit",
+                  "-qm", "codex"]):
+        subprocess.run(["git", *argv], cwd=tap, check=True,
+                       capture_output=True)
+    boost("tap", tap)
+    boost("config", "set", "agents.gemini.enabled", "false")
+    boost("install", "--local", *CODEX_LOADS)
+    boost("doctor")
+    shutil.copytree(tap / "skills", repo / ".agents" / "skills")
+    flat = " ".join(boost("doctor", expect=1).out.split())
+    for name in CODEX_LOADS:
+        assert ("! project skill %s is in two dirs Codex reads, boost's "
+                ".codex/skills/%s and .agents/skills/%s — Codex lists both "
+                "copies to the model" % (name, name, name)) in flat
+    assert "Gemini CLI reads" not in flat

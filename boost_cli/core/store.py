@@ -9236,15 +9236,41 @@ _GEMINI_KEYS = tuple(re.compile(r"^\s*%s:" % k, re.M)
 #: characters".
 CODEX_NAME_MAX = 64
 
-#: How a value boost's lenient parser keeps as text starts when Codex's
-#: YAML parser refuses the file: an alias ("unknown anchor") or a quote
-#: that never closes ("unexpected end of stream"). A quoted value that
-#: does close has lost its quotes by then.
-_CODEX_YAML_ONLY = ("*", '"', "'")
+#: A ``name`` or ``description`` at the left margin, up to its value as
+#: written, which may start on the next line.
+_CODEX_VALUE = re.compile(r"^(?:name|description):\s*", re.M)
+
+#: A quoted scalar that closes, from its opening quote; on any line.
+_CODEX_QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"', re.S),
+                 "'": re.compile(r"'(?:[^']|'')*'")}
 
 #: A key at the left margin, as Codex's parser sees one: given twice, it
-#: refuses the file ("duplicate field").
-_TOP_KEY = re.compile(r"^([^\s#:][^:\n]*):", re.M)
+#: refuses the file ("duplicate field"). A ``- `` line is a list item,
+#: whatever colon it holds (``- imbue:review-core``).
+_TOP_KEY = re.compile(r"^(?!-\s)([^\s#:][^:\n]*):", re.M)
+
+
+def _codex_refuses_yaml(block: str) -> bool:
+    """Whether Codex's strict YAML parser refuses ``block`` where boost's
+    lenient one reads text, in the three ways measured: an alias as a
+    ``name`` or ``description`` ("unknown anchor"), a quote there that never
+    closes ("unexpected end of stream") and a key given twice ("duplicate
+    field").
+
+    Read off the value as written, never as boost's parser leaves it:
+    ``"**MANDATORY** …"`` and ``>`` then ``"Build …"`` start with ``*`` and
+    ``"`` once parsed, and Codex loads both. 10 of 5,000 real files read
+    that way as refused.
+    """
+    keys = _TOP_KEY.findall(block)
+    if len(keys) != len(set(keys)):
+        return True
+    for m in _CODEX_VALUE.finditer(block):
+        value = block[m.end():]
+        quoted = _CODEX_QUOTED.get(value[:1])
+        if value.startswith("*") or (quoted and not quoted.match(value)):
+            return True
+    return False
 
 
 def _codex_block(text: str) -> str:
@@ -9275,8 +9301,8 @@ def _host_name(agent: str, skill_dir: Path) -> str:
       is a non-blank string ("missing field `description`", "invalid type:
       map") and a ``name`` of at most :data:`CODEX_NAME_MAX` characters,
       in YAML its strict parser takes. Boost's parser is lenient, so the
-      refusals measured past it are named (:data:`_CODEX_YAML_ONLY`, a key
-      given twice); other YAML Codex refuses is not modelled.
+      refusals measured past it are named (:func:`_codex_refuses_yaml`);
+      other YAML Codex refuses is not modelled.
 
     Both key a copy on the ``name`` boost's parser reads. Where a host's
     reading is unmeasured or reaches past that, this answers "" and the
@@ -9293,12 +9319,9 @@ def _host_name(agent: str, skill_dir: Path) -> str:
         meta = frontmatter.parse_block(block)
         desc = meta.get("description")
         name = util.frontmatter_text(meta, "name")
-        keys = _TOP_KEY.findall(block)
         loads = (isinstance(desc, str) and desc.strip() != ""
                  and len(name) <= CODEX_NAME_MAX
-                 and not desc.startswith(_CODEX_YAML_ONLY)
-                 and not name.startswith(_CODEX_YAML_ONLY)
-                 and len(keys) == len(set(keys)))
+                 and not _codex_refuses_yaml(block))
         return name if loads else ""
     fence = _GEMINI_FENCE.match(text)
     block = fence.group(1) if fence else ""

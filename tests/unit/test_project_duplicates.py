@@ -327,6 +327,28 @@ LOADS = {
                           True, False),
     "a key given twice": ("---\nname: x\ndescription: d\ndescription: e\n"
                           "---\nbody\n", True, False),
+    "a single quote left open": ("---\nname: x\ndescription: 'd\n---\n"
+                                 "body\n", True, False),
+    "a quote left open across lines":('---\nname: x\ndescription: "d\n'
+                                       '  e\n---\nbody\n', True, False),
+    "an alias on the line after its key": ("---\nname: x\ndescription:\n"
+                                           "  *d\n---\nbody\n", True, False),
+    # The same tests read off the value as written, not as boost's parser
+    # leaves it: each of these loads in Codex, and 10 of 5,000 real files
+    # have one of their shapes.
+    "a quoted description that opens with **": (
+        '---\nname: x\ndescription: "**d** e"\n---\nbody\n', True, True),
+    "a quoted description that opens with an escaped quote": (
+        '---\nname: x\ndescription: "\\"d\\" e"\n---\nbody\n', True, True),
+    "a single-quoted description that opens with a double quote": (
+        "---\nname: x\ndescription: '\"d\" e'\n---\nbody\n", True, True),
+    "a folded description that opens with a quote": (
+        '---\nname: x\ndescription: >\n  "d" e\n---\nbody\n', True, True),
+    "a quote that closes on a later line": (
+        '---\nname: x\ndescription: "d\n  e"\n---\nbody\n', True, True),
+    "two list items at the margin alike up to a colon": (
+        "---\nname: x\ndescription: d\ntags:\n- a:b\n- a:c\n---\nbody\n",
+        True, True),
     "a rule in the body": ("---\nname: x\ndescription: d\n---\nbody\n---\n"
                            "more\n", True, True),
 }
