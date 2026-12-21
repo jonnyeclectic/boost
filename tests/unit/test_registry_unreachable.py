@@ -684,6 +684,149 @@ class TestAnAnsweredHostIsNeverGivenUp:
         assert not (tmp_path / "fetched").exists()
 
 
+def _cloner(tmp_path, monkeypatch, probe="exit 0"):
+    """Every git call runs a script instead, which logs its subcommand to
+    ``calls``. ``ls-remote`` runs ``probe``; ``clone`` records its pid in
+    ``clone.pid`` and waits for a ``release`` file (30 s at most), leaving
+    ``cloned`` if it was released rather than killed. `_reclone` is one
+    such clone, so what runs under the tap's switch is real git calls."""
+    exe = tmp_path / "git"
+    exe.write_text(
+        '#!/bin/sh\n'
+        'for a in "$@"; do case "$a" in ls-remote|clone) sub=$a; break;; '
+        'esac; done\n'
+        'echo "$sub" >> "%(d)s/calls"\n'
+        'case "$sub" in\n'
+        '  ls-remote) %(probe)s;;\n'
+        '  clone) echo $$ > "%(d)s/clone.pid"; i=0\n'
+        '    while [ ! -e "%(d)s/release" ] && [ $i -lt 1500 ]; do\n'
+        '      sleep 0.02; i=$((i+1)); done\n'
+        '    [ -e "%(d)s/release" ] && touch "%(d)s/cloned"; exit 0;;\n'
+        'esac\n'
+        'exit 2\n' % {"d": tmp_path, "probe": probe}, encoding="utf-8")
+    exe.chmod(0o755)
+    real = gitutil._exec
+    monkeypatch.setattr(gitutil, "_exec", lambda argv, **kw: real(
+        [str(exe), *argv[1:]], **kw))
+    monkeypatch.setattr(registry, "_reclone", lambda tap, pin: gitutil.run(
+        ["clone", "--", tap.url, str(tap.path)], timeout=60))
+
+    def calls():
+        log = tmp_path / "calls"
+        return log.read_text(encoding="utf-8").split() if log.exists() else []
+    return calls
+
+
+def _uncloned(name, url):
+    """Add a tap that has no clone yet, first in the run's order."""
+    config.mutate(lambda cfg: cfg["taps"].insert(
+        0, {"name": name, "url": url, "curated": False}))
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a POSIX shell script stands in for git")
+class TestAnUnclonedTapIsProbedFirst:
+    """A tap with no clone is cloned, and `git clone` has no probe: nothing
+    counted as the remote answering until the clone exited 0. A remote that
+    sent its refs and was slow with the pack had the clone killed once
+    ``min(jobs, n)`` stalled siblings filled the wave -- "not checked", no
+    remote answered, exit 1 and no stamp, where base cloned and exited 0.
+    And on a stalled network the clone waited its 600 s."""
+
+    def test_its_answer_keeps_a_slow_clone_alive(self, sandbox, pulls,
+                                                 monkeypatch, tmp_path):
+        """Three workers, four taps on one host. r00 has no clone. Its
+        siblings -- the whole first wave to finish -- fail to reach the
+        host only once r00's clone is running, and the clone is let go
+        only once all three have been recorded."""
+        _jobs(monkeypatch, 3)
+        calls = _cloner(tmp_path, monkeypatch)
+        names = ["o/r%02d" % i for i in range(4)]
+        _taps(sandbox, [(n, GH % i) for i, n in enumerate(names) if i])
+        _uncloned("o/r00", GH % 0)
+        recorded: list = []
+        real = registry._Reach.saw
+
+        def saw(self, name, cause, *args, **kwargs):
+            real(self, name, cause, *args, **kwargs)
+            if cause:
+                recorded.append(name)
+                if len(recorded) == 3:
+                    (tmp_path / "release").touch()
+        monkeypatch.setattr(registry._Reach, "saw", saw)
+
+        def fails(i):
+            def fail():
+                _wait_for(tmp_path / "clone.pid")
+                return _unreachable(GH % i)
+            return fail
+        pulls.outcome.update({n: fails(i) for i, n in enumerate(names) if i})
+        stopped: list = []
+        results, failures = registry.update(stopped=stopped)
+        assert results == {"o/r00": "cloned"}
+        assert (tmp_path / "cloned").exists()
+        assert sorted(recorded) == names[1:]
+        assert calls() == ["ls-remote", "clone"]
+        assert failures == {n: _unreachable(GH % i).message
+                            for i, n in enumerate(names) if i}
+        assert stopped == []
+        assert paths.tap_refresh_marker().exists()
+
+    def test_an_unreachable_remote_is_not_cloned(self, sandbox, pulls,
+                                                 monkeypatch, tmp_path):
+        """The tap reads as base's clone failing, git's line and all."""
+        _jobs(monkeypatch, 1)
+        calls = _cloner(tmp_path, monkeypatch, probe=(
+            "echo \"fatal: unable to access '$3/': %s\" >&2; exit 128"
+            % RESOLVE))
+        _taps(sandbox, [])
+        _uncloned("o/r00", GH % 0)
+        _uncloned("o/r01", GH % 1)
+        stopped: list = []
+        results, failures = registry.update(stopped=stopped)
+        assert calls() == ["ls-remote"]
+        assert results == {}
+        assert failures["o/r01"] == (
+            "git clone failed: fatal: unable to access '%s/': %s"
+            % (GH % 1, RESOLVE))
+        assert stopped == [registry.Stopped(
+            ("https://github.com",), RESOLVE, ("o/r01",), ("o/r00",),
+            answered=False)]
+
+    def test_a_stalled_remote_costs_the_probe_s_timeout_not_the_clone_s(
+            self, sandbox, pulls, monkeypatch, tmp_path):
+        _jobs(monkeypatch, 1)
+        monkeypatch.setattr(gitutil, "PROBE_TIMEOUT", 1)
+        calls = _cloner(tmp_path, monkeypatch, probe="sleep 60")
+        _taps(sandbox, [])
+        _uncloned("o/r00", GH % 0)
+        _uncloned("o/r01", GH % 1)
+        t0 = time.monotonic()
+        stopped: list = []
+        _, failures = registry.update(stopped=stopped)
+        assert time.monotonic() - t0 < 30
+        assert calls() == ["ls-remote"]
+        assert failures["o/r01"] == "git ls-remote timed out after 1s"
+        assert [(s.failed, s.skipped) for s in stopped] == [
+            (("o/r01",), ("o/r00",))]
+
+    @pytest.mark.parametrize("url", ["path", "file"])
+    def test_a_tap_that_asks_no_remote_is_not_probed(
+            self, sandbox, pulls, monkeypatch, tmp_path, url):
+        """A local path says nothing about any network: it is cloned as
+        before, with nothing in front of it."""
+        _jobs(monkeypatch, 1)
+        calls = _cloner(tmp_path, monkeypatch)
+        (tmp_path / "release").touch()
+        src = tmp_path / "src"
+        src.mkdir()
+        _taps(sandbox, [])
+        _uncloned("local", str(src) if url == "path" else src.as_uri())
+        results, _ = registry.update()
+        assert calls() == ["clone"]
+        assert results == {"local": "cloned"}
+
+
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="a POSIX shell script stands in for git")
 class TestTheOrderOfAnswerAndGiveUp:

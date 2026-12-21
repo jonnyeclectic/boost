@@ -1856,9 +1856,12 @@ class _Reach:
     the host reachable then and there (:meth:`_heard`), not when that tap's
     whole update returns. A tap whose probe answered and whose fetch then
     took a minute used to be killed mid-fetch by a wave of its siblings
-    stalling meanwhile, and the run said no remote answered. A switch is
-    only ever thrown for a host nothing has answered; the give-up and an
-    answer take one lock, so whichever lands first decides.
+    stalling meanwhile, and the run said no remote answered. A tap with no
+    clone is probed the same way before it is cloned
+    (:func:`gitutil.probe_clone`), since a clone that is sent its refs and
+    then waits on its pack hears nothing until it exits. A switch is only
+    ever thrown for a host nothing has answered; the give-up and an answer
+    take one lock, so whichever lands first decides.
 
     Per host, not per run: a refused connection fails in 0 ms where a
     healthy probe takes 0.4 s, so a dead self-hosted remote could fill the
@@ -2014,8 +2017,9 @@ def update(name: str | None = None, force: bool = False,
     saying what was given up on is appended to ``stopped`` when one is
     passed; a run that refreshed nothing -- no remote answered, and no tap
     that asks none did any work -- does not count as a refresh. A host that
-    answered once, even only a probe whose fetch is still running, is never
-    given up on.
+    answered once, even only a probe whose fetch or clone is still running,
+    is never given up on: a tap with no clone is probed before it is
+    cloned, as a cloned one is before it is fetched.
 
     **Ctrl-C returns at once.** It lands in the main thread, which kills
     every network git still running in the pool and cancels the queue
@@ -2072,6 +2076,11 @@ def update(name: str | None = None, force: bool = False,
             # tap can never be recovered: doctor reports it not cloned and
             # points at `update`, and update fails the same way forever.
             pin = tap.pin if not force else None
+            # The probe a pull starts with, before the clone: its answer is
+            # the host's at once (see _Reach), where nothing in a clone is
+            # until it exits 0, and a stalled host costs its 20 s, not 600.
+            if _remote_host(tap, force):
+                gitutil.probe_clone(tap.url)
             _reclone(tap, pin)
             if pin:
                 return "cloned at %s" % pin[:7], False, False

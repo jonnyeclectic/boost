@@ -250,6 +250,80 @@ class TestProbe:
         assert [gitutil._subcommand(a[1:]) for a, _ in calls] == ["ls-remote"]
 
 
+URL = "https://nonexistent-boost-probe.invalid/o/r.git"
+
+
+class TestProbeBeforeAClone:
+    """A tap with no clone is cloned, and `git clone` has no probe of its
+    own: nothing it does counts as the remote answering until it exits 0,
+    and against a stalled remote it waits 600 s. :func:`gitutil.probe_clone`
+    asks the remote first, the way a cloned tap's pull does."""
+
+    def _stub(self, monkeypatch, proc):
+        calls = []
+
+        def fake(argv, **kw):
+            calls.append((argv, kw))
+            return proc
+        monkeypatch.setattr(gitutil, "_exec", fake)
+        return calls
+
+    def test_it_is_one_ls_remote_of_the_url_on_the_probe_s_timeout(
+            self, monkeypatch):
+        calls = self._stub(monkeypatch, FakeProc(0, "a" * 40 + "\tHEAD\n"))
+        assert gitutil.probe_clone(URL) is None
+        (argv, kw), = calls
+        # `--` so a URL starting with `-` is no option, as in the clone.
+        assert argv == ["git", "ls-remote", "--", URL, "HEAD"]
+        assert kw["timeout"] == gitutil.PROBE_TIMEOUT
+
+    def test_the_timeout_is_read_when_the_probe_runs(self, monkeypatch):
+        monkeypatch.setattr(gitutil, "PROBE_TIMEOUT", 3)
+        calls = self._stub(monkeypatch, FakeProc(0))
+        gitutil.probe_clone(URL)
+        assert calls[0][1]["timeout"] == 3
+
+    def test_an_unreachable_remote_reads_as_the_clone_would_have_failed(
+            self, monkeypatch):
+        """Base cloned, and the clone printed this very line: git's text
+        for a remote it never reached is the same from ls-remote."""
+        stderr, cause = CAPTURED["https, unresolvable host"]
+        self._stub(monkeypatch, FakeProc(128, "", stderr))
+        with pytest.raises(gitutil.Unreachable) as ei:
+            gitutil.probe_clone(URL)
+        assert ei.value.message == (
+            "git clone failed: fatal: unable to access 'https://"
+            "nonexistent-boost-probe.invalid/o/r.git/': Could not resolve "
+            "host: nonexistent-boost-probe.invalid")
+        assert ei.value.cause == cause
+
+    @pytest.mark.parametrize("stderr", ANSWERED)
+    def test_a_remote_that_answered_no_is_left_to_the_clone(self, monkeypatch,
+                                                            stderr):
+        """A 404 or a refused key: the clone says so in its own words, as
+        it did before there was a probe."""
+        self._stub(monkeypatch, FakeProc(128, "", stderr))
+        assert gitutil.probe_clone(URL) is None
+
+    def test_a_stalled_remote_times_out_as_a_probe(self, monkeypatch):
+        def fake(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        monkeypatch.setattr(gitutil, "_exec", fake)
+        with pytest.raises(gitutil.GitTimeout) as ei:
+            gitutil.probe_clone(URL)
+        assert ei.value.message == "git ls-remote timed out after 20s"
+        assert gitutil.network_cause(ei.value) == ei.value.message
+
+    @pytest.mark.parametrize("url", ["ext::sh -c touch% /tmp/x",
+                                     "EXT::sh", "  fd::7", "file::/x"])
+    def test_an_unsafe_transport_is_never_run(self, monkeypatch, url):
+        """`clone_shallow` refuses these before git starts; a probe in front
+        of it must not run what it would have refused."""
+        calls = self._stub(monkeypatch, FakeProc(0))
+        assert gitutil.probe_clone(url) is None
+        assert calls == []
+
+
 def _sleeper(tmp_path, name="git"):
     """An executable that sleeps until killed, recording its pid."""
     exe = tmp_path / name

@@ -90,10 +90,15 @@ class Router:
     then left unanswered until its client gives up; :attr:`dropped` counts
     those. :meth:`release_after` lets the fetch go once that many stalled
     clients have given up, plus a grace period.
+
+    With ``hold="pack"`` every connection to ``serve`` is relayed instead,
+    and only what the daemon sends after the client asks for objects (a
+    ``want``) waits for :attr:`release`: refs arrive at once, a pack does
+    not -- a remote that answered and is slow to send.
     """
 
-    def __init__(self, srv: Path, serve: str):
-        self.srv, self.serve = srv, "/" + serve
+    def __init__(self, srv: Path, serve: str, hold: str = "fetch"):
+        self.srv, self.serve, self.hold = srv, "/" + serve, hold
         self.release = threading.Event()
         self.dropped = 0
         self.served = 0
@@ -161,6 +166,9 @@ class Router:
             with self._lock:
                 self.served += 1
                 first = self.served == 1
+            if self.hold == "pack":
+                self._relay(conn)
+                return
             if not first:
                 self._held.append(conn)
                 while not self.release.wait(0.05):
@@ -177,6 +185,44 @@ class Router:
                 self._procs.append(proc)
             proc.wait()
             conn.close()
+
+    def _relay(self, conn: socket.socket) -> None:
+        """``conn`` to a ``git daemon --inetd`` through this process: the
+        client's bytes at once, the daemon's at once until the client has
+        sent a ``want``, then not before :attr:`release`."""
+        ours, theirs = socket.socketpair()
+        proc = subprocess.Popen(
+            ["git", "daemon", "--inetd", "--export-all",
+             "--base-path=%s" % self.srv, "--log-destination=none"],
+            stdin=theirs.fileno(), stdout=theirs.fileno(),
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        theirs.close()
+        with self._lock:
+            self._procs.append(proc)
+            self._conns.append(ours)
+        wanted = threading.Event()
+
+        def upstream() -> None:
+            seen = b""
+            with contextlib.suppress(OSError):
+                while data := conn.recv(65536):
+                    # Before the daemon has it, so no reply to it can pass.
+                    seen = seen[-8:] + data
+                    if b"want " in seen:
+                        wanted.set()
+                    ours.sendall(data)
+                ours.shutdown(socket.SHUT_WR)
+        threading.Thread(target=upstream, daemon=True).start()
+        held = False
+        while data := ours.recv(65536):
+            if wanted.is_set() and not held:
+                held = True
+                self._held.append(conn)
+                while not self.release.wait(0.05):
+                    if self._closing.is_set():
+                        return
+            conn.sendall(data)
+        conn.close()
 
     def _stall(self, conn: socket.socket, size: int) -> None:
         conn.recv(size)
@@ -263,16 +309,31 @@ def _git_locks() -> list[str]:
                   if p.name != "boost-sparse.lock")
 
 
-@pytest.fixture()
-def router(tmp_path, tapped):
-    """s00 answers, one commit ahead of the clones; anything else stalls."""
+@contextlib.contextmanager
+def _router(tmp_path, tapped, hold):
     srv = tmp_path / "srv"
     srv.mkdir()
     head = _upstream(tapped, tmp_path / "work", srv / "s00.git")
-    r = Router(srv, "s00.git")
+    r = Router(srv, "s00.git", hold=hold)
     r.head = head
-    yield r
-    r.close()
+    try:
+        yield r
+    finally:
+        r.close()
+
+
+@pytest.fixture()
+def router(tmp_path, tapped):
+    """s00 answers, one commit ahead of the clones; anything else stalls."""
+    with _router(tmp_path, tapped, "fetch") as r:
+        yield r
+
+
+@pytest.fixture()
+def pack_router(tmp_path, tapped):
+    """As :func:`router`, but s00 sends its refs at once and holds a pack."""
+    with _router(tmp_path, tapped, "pack") as r:
+        yield r
 
 
 class TestAnAnsweredTapIsNeverStopped:
@@ -332,6 +393,55 @@ class TestAnAnsweredTapIsNeverStopped:
         assert proc.returncode == 130
         assert router.held_fetches_closed() == 1
         assert not _git_locks()
+
+
+def _uncloned(name: str, url: str) -> dict:
+    return {"name": name, "url": url, "curated": False}
+
+
+class TestAnUnclonedTapIsProbedFirst:
+    """A tap with no clone is cloned, and before this nothing in a clone
+    counted as its remote answering until it exited 0."""
+
+    def test_its_slow_clone_outlives_a_wave_of_stalled_siblings(
+            self, boost, pack_router, monkeypatch):
+        """Two workers, five taps on one git:// host, s00 with no clone.
+        s00's refs arrive at once and its pack is held until two siblings'
+        probes have timed out -- the host's whole first wave -- and a
+        second more. Before: s00's clone was killed with the wave, "not
+        checked", rc 1 and no stamp, where base cloned it and exited 0."""
+        monkeypatch.setenv("BOOST_TAP_JOBS", "2")
+        monkeypatch.setattr(gitutil, "PROBE_TIMEOUT", 2)
+        pack_router.release_after(dropped=2, grace=1.5)
+        stalled = ["st/%d" % i for i in range(1, 5)]
+        rows = _clones({n: pack_router.url(n.replace("/", "") + ".git")
+                        for n in stalled})
+        config.save({"taps": [_uncloned("s/00", pack_router.url("s00.git")),
+                              *rows]})
+        _unstamp()
+        r = boost("update", "--taps-only", expect=0)
+        assert pack_router.dropped >= 2
+        assert len(pack_router._held) >= 1
+        assert "✓ s/00: cloned" in r.out
+        assert _head("s/00") == pack_router.head
+        assert "could not reach" not in _said(r)
+        for name in stalled:
+            assert "! %s: git ls-remote timed out after 2s" % name in r.out
+        assert paths.tap_refresh_marker().exists()
+
+    def test_a_dead_one_reads_as_base_s_failed_clone(self, boost, tapped,
+                                                     tmp_path):
+        """The probe fails where base's clone did, with git's same line."""
+        url = "git://127.0.0.1:%d/d0.git" % _closed_port()
+        config.save({"taps": [*_clones({"local": str(tapped)}),
+                              _uncloned("d/0", url)]})
+        _unstamp()
+        r = boost("update", "--taps-only", expect=0)
+        assert "! d/0: git clone failed: %s\n" % _fatal(
+            "clone", "--quiet", "--", url, tmp_path / "d0") in r.out
+        assert ("1 of 2 taps could not be refreshed — the rest are up to "
+                "date. Drop a dead one with `boost untap <name>`.") in _said(r)
+        assert paths.tap_refresh_marker().exists()
 
 
 @pytest.fixture()

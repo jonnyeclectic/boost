@@ -1305,6 +1305,26 @@ def _probe(args: list[str], doing: str) -> subprocess.CompletedProcess:
     return proc
 
 
+def probe_clone(url: str) -> None:
+    """Ask ``url`` for its HEAD before cloning it, as :func:`pull` asks a
+    clone's remote before fetching.
+
+    A clone has no probe of its own: its remote can send every ref and then
+    be slow with the pack, and nothing says it answered until the clone
+    exits 0. This ``ls-remote`` exiting 0 does, at once, under a
+    :class:`KillSwitch` that listens (`boost update`). A stalled remote
+    costs :data:`PROBE_TIMEOUT` (:class:`GitTimeout`) where the clone would
+    wait 600 s; one never reached raises :class:`Unreachable`, worded as
+    the clone's failure (:func:`_probe`). Any other answer -- a 404, a
+    refused key -- is left for the clone to report in its own words.
+
+    An unsafe transport is not run: :func:`clone_shallow` refuses it.
+    """
+    if url.lstrip().lower().startswith(_UNSAFE_TRANSPORTS):
+        return
+    _probe(["ls-remote", "--", url, "HEAD"], "git clone")
+
+
 def remote_default_branch(repo: Path) -> tuple[str, str]:
     """The branch the remote's HEAD points at *now*, and the commit it names.
 
