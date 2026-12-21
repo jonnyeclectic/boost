@@ -35,6 +35,7 @@ from . import (
     journal,
     jsonstate,
     lockfile,
+    output,
     paths,
     policy,
     projectlock,
@@ -809,6 +810,70 @@ def submodule_note(path: str) -> str:
     """How every command words one of :func:`unfetched_submodules`."""
     return ("%s is a git submodule, which boost does not fetch, so it is "
             "empty" % path)
+
+
+# What an install left out, worded once. `boost install` printed these and
+# `boost_install` said "installed" over the same result; both now read them
+# from here. Each takes ``getattr`` on the result because the browse TUI's
+# install worker passes a caller's own result through, which need not carry
+# every field of an InstallResult.
+
+def submodule_lines(res) -> list[str]:
+    """One line per :func:`unfetched_submodules` path the install copied
+    empty, named with the item, so "installed" is not read as complete."""
+    return ["%s: %s" % (res.name, submodule_note(sub))
+            for sub in getattr(res, "submodules", None) or ()]
+
+
+def omission_lines(res) -> list[str]:
+    """What the install wrote without, in the order `boost install` warns.
+
+    A conversion that could not carry everything over (``render_notes``), a
+    link the copy left out (``skipped_links``), then a submodule that arrived
+    empty. The first two quote a tap's text -- a subagent's ``tools``
+    entries, a file name -- so they are made plain.
+    """
+    return [*("%s: %s" % (res.name, output.plain(line))
+              for line in getattr(res, "render_notes", None) or ()),
+            *("%s: not copied — the link %s" % (res.name, output.plain(line))
+              for line in getattr(res, "skipped_links", None) or ()),
+            *submodule_lines(res)]
+
+
+def withheld_lines(res) -> list[str]:
+    """The workflow files the install did not write, and why.
+
+    A file of the user's own at the path is never replaced: it is recorded
+    apart (:func:`foreign_rows`), so uninstall never touches it and `boost
+    sync` writes the command once the path is free. A file an agent would
+    reject at load is not written either (``declined``): the source is the
+    fix, and its reason quotes the tap's ``tools`` entries, so it is made
+    plain.
+    """
+    return [*("not written: %s exists and is not managed by boost — left "
+              "alone; move it aside, then `boost sync` writes it"
+              % paths.tilde(path)
+              for path in getattr(res, "foreign", None) or ()),
+            *("not written for %s: %s %s — fix it in the tap, then "
+              "`boost reinstall %s`" % (agent, res.name, output.plain(why),
+                                        res.name)
+              for agent, why in getattr(res, "declined", None) or ())]
+
+
+def covered_lines(res) -> list[str]:
+    """The Claude Code link not made because a plugin already loads the
+    same files (:func:`serving_plugin`): a link would list the skill twice.
+    Said once per plugin, so the missing link is not a mystery."""
+    return ["not linked into Claude Code: plugin %s already loads the same "
+            "files" % plugin_id
+            for plugin_id in dict.fromkeys(getattr(res, "covered", None)
+                                           or ())]
+
+
+def left_out_lines(res) -> list[str]:
+    """Every line above, in the order `boost install` says them: for a
+    caller that reports in one block, as `boost_install` does."""
+    return [*omission_lines(res), *withheld_lines(res), *covered_lines(res)]
 
 
 def _materialize_link_targets(repo: Path, src: Path) -> None:

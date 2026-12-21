@@ -642,9 +642,8 @@ def _report_skill_copy(res) -> None:
 def _warn_submodules(res, stream=None) -> None:
     """A submodule installs as an empty dir: said by name, so the success
     line is not read as a complete skill."""
-    for sub in getattr(res, "submodules", None) or ():
-        out.warn("%s: %s" % (res.name, store.submodule_note(sub)),
-                 stream=stream, wrap=True)
+    for line in store.submodule_lines(res):
+        out.warn(line, stream=stream, wrap=True)
 
 
 def _warn_unwritable(res, stream=None) -> None:
@@ -678,29 +677,20 @@ def _warn_unwritable(res, stream=None) -> None:
         out.info("recorded %s in %s: %s"
                  % (_plural(len(recorded), "MCP server"), mcpdecl.SIDECAR,
                     ", ".join(recorded)), stream=stream, wrap=True)
-    # Written, but not everything in the source survived the conversion.
-    # Plain: a note may quote the file it is about (a subagent's `tools`
-    # entries), and that file is a tap's.
-    for line in getattr(res, "render_notes", None) or ():
-        out.warn("%s: %s" % (res.name, out.plain(line)), stream=stream,
-                 wrap=True)
-    # A link in the skill the copy left out: the rest installed, and this
-    # names the file the skill may still expect.
-    for line in getattr(res, "skipped_links", None) or ():
-        out.warn("%s: not copied — the link %s" % (res.name, out.plain(line)),
-                 stream=stream, wrap=True)
-    _warn_submodules(res, stream=stream)
+    # Written, but not everything in the source survived the conversion; a
+    # link in the skill the copy left out; a submodule that arrived empty.
+    # Worded in core (`store.omission_lines`), which boost_install says too.
+    for line in store.omission_lines(res):
+        out.warn(line, stream=stream, wrap=True)
     conflicts, refused = _skipped_agent_lines(res)
     for line in conflicts:
         out.warn(line, stream=stream)
     for line in refused:
         out.warn(line, stream=stream, wrap=True)
     # Not a skip to repair: the plugin already puts the skill in front of
-    # Claude Code, and a link would list it twice. Said, so the missing link
-    # is not a mystery.
-    for plugin_id in dict.fromkeys(getattr(res, "covered", None) or ()):
-        out.info("not linked into Claude Code: plugin %s already loads the "
-                 "same files" % plugin_id, stream=stream, wrap=True)
+    # Claude Code, and a link would list it twice (`store.covered_lines`).
+    for line in store.covered_lines(res):
+        out.info(line, stream=stream, wrap=True)
 
 
 def _skipped_agent_lines(res) -> tuple[list[str], list[str]]:
@@ -736,21 +726,10 @@ def _skipped_agent_lines(res) -> tuple[list[str], list[str]]:
         refused += ["not written: %s, then `boost sync` writes it"
                     % store.occupied_refusal(path)
                     for path in getattr(res, "conflicts", None) or ()]
-    # A file of the user's own at a workflow's path: never replaced, and
-    # recorded apart (`store.foreign_rows`), so uninstall never touches it and
-    # `boost sync` writes the command once the path is free. `install` again
-    # would only say "already installed".
-    refused += ["not written: %s exists and is not managed by boost — left "
-                "alone; move it aside, then `boost sync` writes it"
-                % _tilde(path)
-                for path in getattr(res, "foreign", None) or ()]
-    # Rendered and withheld: that agent rejects the file at load, so writing
-    # it would report a workflow the agent never runs. The source is the fix.
-    # Plain, as a render note is: the reason quotes the tap's `tools` entries.
-    refused += ["not written for %s: %s %s — fix it in the tap, then "
-                "`boost reinstall %s`" % (agent, res.name, out.plain(why),
-                                          res.name)
-                for agent, why in getattr(res, "declined", None) or ()]
+    # A file of the user's own at a workflow's path, and a file the agent
+    # would reject at load: neither written (`store.withheld_lines`).
+    # `install` again would only say "already installed".
+    refused += store.withheld_lines(res)
     return conflicts, refused
 
 
