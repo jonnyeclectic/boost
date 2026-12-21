@@ -290,6 +290,29 @@ class TestMcpSearch:
         assert text.splitlines()[-1].startswith("(ranked by ")
         assert "nothing is tapped yet" not in text
 
+    def test_a_miss_inside_the_filter_names_it_not_github(self, two_taps):
+        # `jira` matches the fixture tap, which the filter left out: the
+        # reply used to be the whole-catalogue miss and its GitHub pointer.
+        from boost_cli.commands import configuration
+        assert "jira-integration" in self._call(query="jira")[0]
+        text, err = configuration.REGISTRY.call(
+            "boost_search", {"query": "jira", "tap": "extra-tap"})
+        assert err is False
+        assert text == (
+            "no skills, rules or workflows from tap 'extra-tap' match "
+            "'jira' — the filter left 1 of 2 tapped registries unsearched; "
+            "call boost_search again without \"tap\" to search the rest")
+
+    def test_an_unfiltered_miss_is_unchanged(self, two_taps):
+        from boost_cli.commands import configuration
+        text, err = configuration.REGISTRY.call(
+            "boost_search", {"query": "zzqxjvw"})
+        assert err is False
+        assert text == (
+            "no skills, rules or workflows match 'zzqxjvw' — call "
+            "boost_discover_github with the same query to search GitHub for "
+            "skill registries nobody here has tapped")
+
     def test_an_unknown_tap_is_an_error(self, two_taps):
         text, err = self._call(query="commit", tap="nope")
         assert err is True
