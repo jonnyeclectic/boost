@@ -172,7 +172,9 @@ class TestSearchReportsTheRetrievalEngine:
         monkeypatch.setattr(rag, "retrieve_any", lambda *a, **k: (
             [_hit("a"), _hit("b")], rag.DENSE_ONLY_ENGINE))
         seen: dict = {}
-        hits, label = rag.search("q", report=seen)
+        result = rag.search("q", report=seen)
+        assert result is not None
+        hits, label = result
         assert label == rag.LLM_RANKER
         assert [h["entry"]["name"] for h in hits] == ["b", "a"]
         assert seen == {"engine": rag.DENSE_ONLY_ENGINE}
@@ -181,17 +183,18 @@ class TestSearchReportsTheRetrievalEngine:
         monkeypatch.setattr(rag, "retrieve_filtered", lambda *a, **k: (
             [_hit("a")], "hybrid RRF (BM25 + dense)", 60, False))
         seen: dict = {}
-        _hits, label = rag.search("q", entries=[_hit("a")["entry"]],
-                                  report=seen)
-        assert label == rag.LLM_RANKER
+        result = rag.search("q", entries=[_hit("a")["entry"]], report=seen)
+        assert result is not None
+        assert result[1] == rag.LLM_RANKER
         assert seen == {"engine": "hybrid RRF (BM25 + dense)"}
 
     def test_without_smart(self, sandbox, monkeypatch):
         monkeypatch.setattr(rag, "retrieve_any", lambda *a, **k: (
             [_hit("a")], "BM25 full-content"))
         seen: dict = {}
-        assert rag.search("q", smart=False, report=seen)[1] == \
-            "BM25 full-content"
+        result = rag.search("q", smart=False, report=seen)
+        assert result is not None
+        assert result[1] == "BM25 full-content"
         assert seen == {"engine": "BM25 full-content"}
 
     def test_no_index_reports_nothing(self, sandbox, monkeypatch):
@@ -224,6 +227,7 @@ class TestBoostSearchSaysNoKeywordMatched:
         text, err = configuration.REGISTRY.call("boost_search",
                                                 {"query": query})
         assert err is False
+        assert text is not None
         return text
 
     def _reply(self, order, ranking, meaning=""):
