@@ -229,17 +229,23 @@ def test_detected_reads_the_frontmatter_claude_code_reads(text):
 
 
 def _growth(fn, make, n):
-    """How much longer ``fn(make(4 * n))`` takes than ``fn(make(n))``, each
-    the best of three runs: about 4 when the cost is linear, 16 when it is
-    quadratic. A ratio, so a slow runner (or mutmut's ~50x) moves both."""
-    def best(text):
-        runs = []
-        for _ in range(3):
-            began = time.perf_counter()
-            fn(text)
-            runs.append(time.perf_counter() - began)
-        return min(runs)
-    return best(make(4 * n)) / best(make(n))
+    """How much longer ``fn(make(8 * n))`` takes than ``fn(make(n))``: about 8
+    when the cost is linear, 64 when it is quadratic, so the < 24 callers
+    assert sits a factor of about 3 from each. A ratio, so a slow runner (or
+    mutmut's ~50x) moves both; the two sizes alternate over five rounds and
+    each keeps its best, so a burst of contention lands on both."""
+    small, big = make(n), make(8 * n)
+
+    def once(text):
+        began = time.perf_counter()
+        fn(text)
+        return time.perf_counter() - began
+
+    best_small = best_big = float("inf")
+    for _ in range(5):
+        best_small = min(best_small, once(small))
+        best_big = min(best_big, once(big))
+    return best_big / best_small
 
 
 def test_detected_cuts_a_long_run_of_blank_lines_in_linear_time():
@@ -248,7 +254,7 @@ def test_detected_cuts_a_long_run_of_blank_lines_in_linear_time():
     def make(n):
         return "---" + "\n" * n + "x"
     assert caps.detected({}, make(10)) == set()
-    assert _growth(lambda t: caps.detected({}, t), make, 25_000) < 8
+    assert _growth(lambda t: caps.detected({}, t), make, 12_500) < 24
 
 
 
@@ -546,7 +552,7 @@ def test_detect_reads_an_unclosed_command_block_in_linear_time():
     def make(n):
         return "```!" + " " * n
     assert caps.detect(make(10)) == set()
-    assert _growth(caps.detect, make, 50_000) < 8
+    assert _growth(caps.detect, make, 25_000) < 24
 
 
 def test_effective_counts_an_inline_bang_command_as_shell():
