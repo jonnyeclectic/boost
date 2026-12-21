@@ -9229,7 +9229,7 @@ _GEMINI_FENCE = re.compile(r"---\r?\n([\s\S]*?)\r?\n---")
 
 #: Its fallback parser's test for each key the file must declare: a line,
 #: at any indent and with any value, nested ones included.
-_GEMINI_KEYS = tuple(re.compile(r"^\s*%s:" % k, re.M)
+_GEMINI_KEYS = tuple(re.compile(r"^\s*%s:" % k, re.MULTILINE)
                      for k in ("name", "description"))
 
 #: Codex refuses a longer ``name``: "exceeds maximum length of 64
@@ -9238,7 +9238,7 @@ CODEX_NAME_MAX = 64
 
 #: A ``name`` or ``description`` at the left margin, up to its value as
 #: written, which may start on the next line.
-_CODEX_VALUE = re.compile(r"^(?:name|description):\s*", re.M)
+_CODEX_VALUE = re.compile(r"^(?:name|description):\s*", re.MULTILINE)
 
 #: A quoted scalar that closes, from its opening quote, on its line or a
 #: later one, with nothing but a comment after the closing quote. One that
@@ -9246,13 +9246,13 @@ _CODEX_VALUE = re.compile(r"^(?:name|description):\s*", re.M)
 #: refused: "did not find expected key".
 _QUOTE_END = r"(?:[ \t]+#[^\n]*)?[ \t]*$"
 _CODEX_QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"' + _QUOTE_END,
-                                 re.S | re.M),
-                 "'": re.compile(r"'(?:[^']|'')*'" + _QUOTE_END, re.M)}
+                                 re.DOTALL | re.MULTILINE),
+                 "'": re.compile(r"'(?:[^']|'')*'" + _QUOTE_END, re.MULTILINE)}
 
 #: A key at the left margin, as Codex's parser sees one: given twice, it
 #: refuses the file ("duplicate field"). A ``- `` line is a list item,
 #: whatever colon it holds (``- imbue:review-core``).
-_TOP_KEY = re.compile(r"^(?!-\s)([^\s#:][^:\n]*):", re.M)
+_TOP_KEY = re.compile(r"^(?!-\s)([^\s#:][^:\n]*):", re.MULTILINE)
 
 
 def _codex_refuses_yaml(block: str) -> bool:
