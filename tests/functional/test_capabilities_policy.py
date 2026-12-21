@@ -290,7 +290,8 @@ def _tap_with_text(fixture_tap_src, tmp_path, name, text):
     shutil.copytree(fixture_tap_src, dst)
     md = dst / "skills" / name / "SKILL.md"
     md.parent.mkdir(parents=True, exist_ok=True)
-    md.write_text(text, encoding="utf-8")
+    # Bytes, so Windows' newline translation never rewrites a separator.
+    md.write_bytes(text.encode("utf-8"))
     subprocess.run(["git", "-C", str(dst), "add", "-A"], check=True,
                    capture_output=True)
     subprocess.run(["git", "-C", str(dst), "commit", "-qm", "add " + name],
