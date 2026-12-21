@@ -66,11 +66,15 @@ class TestHeld:
 
 class TestReleased:
     def test_a_missing_cache_is_rebuilt_again_afterwards(self, tapped):
+        # Read inside the hold first, as boost_doctor does early in a
+        # session: nothing it saw empty may be remembered past it.
         tap = _tap()
         tap.cache_file.unlink()
         with catalog.no_rescan():
-            pass
+            assert catalog.load_tap(tap) == []
+            assert sum(catalog.kind_counts().values()) == 0
         assert len(catalog.load_tap(tap)) == 5
+        assert sum(catalog.kind_counts().values()) == 5
         assert tap.cache_file.exists()
 
     def test_an_older_format_is_rescanned_again_afterwards(self, tapped):
