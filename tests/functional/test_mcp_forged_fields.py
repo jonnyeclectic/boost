@@ -42,6 +42,19 @@ FORGED_LINES = ("✓ installed evil", "installed: yes", "name: evil.md",
                 "sep", "\x1b[2Jcleared", "cr")
 
 
+def _make_or_skip(make):
+    """Run ``make``; skip where the filesystem refuses the forged name.
+
+    Windows rejects a newline, ESC or CR in a file name, so no tap there can
+    ship one and the forged-path half of these tests has nothing to forge.
+    """
+    try:
+        make()
+    except OSError as exc:  # e.g. WinError 123, Errno 22 on Windows
+        pytest.skip("this filesystem refuses control characters in a "
+                    "file name: %s" % exc)
+
+
 def _call(tool, **args):
     resp = mcp.handle_request(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -73,7 +86,8 @@ def forged_tap(boost, tmp_path):
         "---\nname: forged\ndescription: %s\nversion: %s\n---\n\n"
         "# forged\n\nA cleared procedure.\n" % (DESC_YAML, VERSION_YAML),
         encoding="utf-8")
-    (skill / COMPANION).write_text("x\n", encoding="utf-8")
+    _make_or_skip(lambda: (skill / COMPANION).write_text("x\n",
+                                                         encoding="utf-8"))
     for argv in (["init", "-q"], ["add", "-A"],
                  ["-c", "user.email=t@t", "-c", "user.name=t", "commit",
                   "-qm", "forged"]):
@@ -179,7 +193,7 @@ def _git_tap(root, skills):
     """A git tap at ``root`` shipping ``{rel_dir: frontmatter}``."""
     for rel, front in skills.items():
         d = root / rel
-        d.mkdir(parents=True)
+        _make_or_skip(lambda d=d: d.mkdir(parents=True))
         (d / "SKILL.md").write_text("---\n%s---\n\n# body\n" % front,
                                     encoding="utf-8")
     for argv in (["init", "-q"], ["add", "-A"],

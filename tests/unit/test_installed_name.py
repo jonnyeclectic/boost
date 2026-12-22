@@ -355,18 +355,22 @@ class TestSameVersionIsANoOp:
             % (" --local" if local else ""))
         assert asked == ["acme/kit:x"]
 
-    @pytest.mark.parametrize("rel, shown", [
-        (".", "--path . --force"),                 # a copy at the tap root
-        ("my x", "--path 'my x' --force"),         # pasted into a shell
+    @pytest.mark.parametrize("rel, quoted", [
+        (".", "."),            # a copy at the tap root
+        ("my x", None),        # pasted into a shell: quoted for this one
     ])
     def test_the_path_is_named_as_it_must_be_typed(self, sandbox, monkeypatch,
-                                                   rel, shown):
+                                                   rel, quoted):
         _twice(monkeypatch, "workflow", rel)
         lockfile.set_entry("workflow", "x", _rec("zed/kit", scope="user"))
         with pytest.raises(BoostError) as ei:
             store.check_existing(_same("workflow", rel_dir=rel))
-        assert ei.value.hint == ("`boost install acme/kit:x %s` to replace it"
-                                 % shown)
+        # 'my x' on POSIX, "my x" on Windows (util.shell_arg), asked at run
+        # time so the expectation follows the platform the test runs on.
+        shown = quoted or util.shell_arg(rel)
+        assert shown != rel or rel == "."
+        assert ei.value.hint == ("`boost install acme/kit:x --path %s --force`"
+                                 " to replace it" % shown)
 
     @pytest.mark.parametrize("rows", ["one", "identical", "no-rel-dir"])
     def test_no_path_when_the_name_alone_resolves(self, sandbox, monkeypatch,

@@ -14,7 +14,7 @@ from typing import ClassVar
 
 import pytest
 
-from boost_cli.core import catalog, config, paths, rag, registry, workflows
+from boost_cli.core import catalog, config, paths, rag, registry, util, workflows
 from boost_cli.errors import BoostError
 
 FIXTURE_NAMES = ["brainstorming", "commit-messages", "cowboy-coding",
@@ -2122,7 +2122,10 @@ class TestResolveOne:
                    ("beta", [_entry("dup", "beta", desc="b")]))
         with pytest.raises(BoostError) as ei:
             catalog.resolve_one("dup")
-        assert "`boost install owner/alpha:dup --path 'my agents'`" in ei.value.hint
+        # Quoted the way this platform's shell reads it: 'my agents' on
+        # POSIX, "my agents" on Windows (util.shell_arg).
+        assert ("`boost install owner/alpha:dup --path %s`"
+                % util.shell_arg("my agents")) in ei.value.hint
 
 
 class TestResolveOneVendoredCopies:
