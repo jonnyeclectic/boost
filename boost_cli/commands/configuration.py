@@ -1904,9 +1904,13 @@ def _tool_search(args: dict):
     # project lock out told an agent its active project skill was missing.
     installed_names = integrity.installed_names()
     marks = [e.get("name", "") in installed_names for e in entries]
-    lines = [mcp.hit_line(e, installed=m, path=p)
-             for e, m, p in zip(entries, marks, _hit_paths(entries),
-                                strict=True)]
+    # Over a corrupt lock no mark is set and the overlap note says none is
+    # installed: the CLI's warning goes first. The empty replies above read
+    # no lock and claim nothing installed, so they are left as they are.
+    lines = [*_lock_notes(),
+             *(mcp.hit_line(e, installed=m, path=p)
+               for e, m, p in zip(entries, marks, _hit_paths(entries),
+                                  strict=True))]
     note = mcp.overlap_note(sum(marks), len(entries))
     if note:
         lines.append(note)
@@ -1933,6 +1937,18 @@ def _tool_search(args: dict):
     return "\n".join(lines), False
 
 
+def _lock_notes() -> list[str]:
+    """The CLI's warning for each corrupt lock, one line each, for the top of
+    a reply that says what is installed; empty on a healthy machine.
+
+    The CLI prints it on stderr, and the server's stderr reaches no agent:
+    boost_list said "nothing installed", boost_info "installed: no" and
+    boost_search "(none of these are installed …)" over a populated store.
+    Asked after the reply's own lock reads (:func:`integrity.corrupt_lock_lines`).
+    """
+    return [mcp.one_line(line) for line in integrity.corrupt_lock_lines()]
+
+
 def _tool_list(args: dict):
     # All three lock sections: "no skills installed" while `boost list` shows
     # a rule is the exact disagreement this surface must not have. The same
@@ -1948,9 +1964,10 @@ def _tool_list(args: dict):
     counted = everything | {"skill": [*everything["skill"], *project]}
     footer = mcp.coverage_line(counted, tapped=builtin.configured_tap_count(),
                                config_error=config.check())
+    # A corrupt lock reads as empty: say so first, as `boost list` does.
+    lines = _lock_notes()
     if not any(everything.values()) and not project:
-        return "nothing installed\n" + footer, False
-    lines = []
+        return "\n".join([*lines, "nothing installed", footer]), False
     # `[modified]` hashes each installed skill copy, as `boost list` does --
     # the one cost here beyond the lock reads, 0.2-0.4 ms per fixture skill.
     # `[missing]` is one stat per skill row, and a row it marks skips the
@@ -1962,8 +1979,11 @@ def _tool_list(args: dict):
             # be joined onto the store, and must not fail the whole list.
             gone = (kind == "skill" and util.is_safe_component(n)
                     and store.missing_from_store(n, e))
+            # Name, version and tap are the tap's frontmatter by way of the
+            # lock: one line each (mcp.one_line), as `boost list` shows them.
             lines.append("%s v%s (%s)%s%s%s"
-                         % (n, e.get("version", "?"), e.get("tap", "?"),
+                         % (mcp.one_line(n), mcp.one_line(e.get("version", "?")),
+                            mcp.one_line(e.get("tap", "?")),
                             "" if kind == "skill" else " [%s]" % kind,
                             " [project %s]" % where if where else "",
                             mcp.state_marks(
@@ -1973,7 +1993,8 @@ def _tool_list(args: dict):
     if project:
         lines.append("project skills (%s):" % _tilde(pbase))
         lines.extend("%s v%s (%s) [project]%s"
-                     % (n, e.get("version", "?"), e.get("tap", "?"),
+                     % (mcp.one_line(n), mcp.one_line(e.get("version", "?")),
+                        mcp.one_line(e.get("tap", "?")),
                         mcp.state_marks(e, integrity.locally_edited(
                             "skill", n, e, base=pbase)))
                      for n, e in sorted(project.items()))
@@ -2006,13 +2027,14 @@ def _installed_facts(name: str, kind: str, entry: dict, pbase, src: dict,
             entry, src, reason)
         note = {staleness.VERSION: " (update available)",
                 staleness.CONTENT: " (content changed)"}.get(reason or "", "")
+    # The tap's text, one line each (mcp.one_line), as `boost info` prints it.
     lines = []
     if desc:
-        lines.append("description: %s" % desc)
+        lines.append("description: %s" % mcp.one_line(desc))
     if upstream:
-        lines.append("upstream description: %s" % upstream)
+        lines.append("upstream description: %s" % mcp.one_line(upstream))
     if src.get("version"):
-        lines.append("latest: %s%s" % (src["version"], note))
+        lines.append("latest: %s%s" % (mcp.one_line(src["version"]), note))
     return lines
 
 
@@ -2028,6 +2050,9 @@ def _tool_info(args: dict):
     # name never matched the bare-keyed lock, so `fix2:x` read "installed: no"
     # right after boost_install had installed it.
     found = integrity.find_installed(name)
+    # Over a corrupt lock "installed: no" is what an empty read says, not
+    # what is on disk: the CLI's warning goes first, as `boost info` prints it.
+    notes = _lock_notes()
     if found is not None and path:
         # `path` names one tap copy, as `boost info --path` reads it: the
         # installed record speaks for that copy only when it records
@@ -2047,21 +2072,25 @@ def _tool_info(args: dict):
         matches = catalog.find_installed(name, entry)
         src = catalog.installed_row(matches, kind, entry) or {}
     elif not catalog.find(name):
-        return "no skill named %r (installed or in any tap)" % name, True
+        return "\n".join([*notes, "no skill named %r (installed or in any tap)"
+                          % name]), True
     else:
         # Raises the same "exists in multiple taps" error boost_read and
         # boost_install give, rather than silently describing the first.
         src = catalog.resolve_one(name, path=path)
     kind_label = kind if entry else src.get("kind", "skill")
-    lines = ["name: " + name]
+    lines = [*notes, "name: " + name]
     if kind_label != "skill":
         lines.append("kind: %s" % kind_label)
-    lines.extend(("version: %s" % (entry or src).get("version", "?"),
-                  "tap: %s" % (entry or src).get("tap", "?")))
+    # Version, tap and description are the tap's text: one line each, or a
+    # description of "ok\ninstalled: yes" reads as boost's own state line.
+    lines.extend(("version: %s" % mcp.one_line((entry or src).get("version",
+                                                                  "?")),
+                  "tap: %s" % mcp.one_line((entry or src).get("tap", "?"))))
     if entry:
         lines.extend(_installed_facts(name, kind, entry, pbase, src, matches))
     elif src.get("description"):
-        lines.append("description: %s" % src["description"])
+        lines.append("description: %s" % mcp.one_line(src["description"]))
     if entry:
         # Only the agents boost still writes for: a recorded row whose agent
         # was disabled is kept for uninstall, not reached (same as `info`).
@@ -2352,6 +2381,19 @@ def _project_scope_lines(base: Path, done: list[dict]) -> list[str]:
     return lines or [head]
 
 
+def _install_reply(lines: list[str]) -> str:
+    """``boost_install``'s lines as its reply, each kept to one line.
+
+    Nearly every line carries a tap's text — a version, a ``requires:`` name,
+    a declared MCP server and its command, a file name in a scan finding —
+    out of producers the CLI prints too, so each line is flattened here
+    (:func:`mcp.one_line`) rather than each field at its source, which would
+    change the CLI's output as well. No line boost writes holds a line break
+    of its own, so a reply without the tap's controls is unchanged.
+    """
+    return "\n".join(mcp.one_line(line) for line in lines)
+
+
 def _install_warning_lines(warnings: list[str]) -> list[str]:
     """The warning footer for changed and unchanged MCP installs."""
     return (["", "WARNING — check before you rely on this install:", *warnings]
@@ -2404,6 +2446,16 @@ def _tool_install(args: dict):
     try:
         store.check_existing(entry, scope=scope, base=base)
     except AlreadyInstalled as err:
+        # Unless the state asked for is not there: a skill recorded with no
+        # store copy is loaded by no agent. Refused before its requirements,
+        # so the call changes nothing. A project install has no store copy,
+        # and a rule or workflow no skill dir to be missing.
+        bare = err.name
+        if (scope == scopes.SCOPE_USER
+                and entry.get("kind", "skill") == "skill"
+                and util.is_safe_component(bare)
+                and store.missing_from_store(bare, lockfile.get_skill(bare))):
+            raise mcp.missing_copy_error(bare, err.version) from None
         already = err
     the_plan = installplan.plan([entry], pbase=base)
     entries = the_plan.entries
@@ -2411,10 +2463,10 @@ def _tool_install(args: dict):
     if already is not None:
         entries = [e for e in entries if e is not entry]
         if not entries:
-            return "\n".join([*([tapped_line] if tapped_line else []),
-                              "%s — nothing was changed."
-                              % already.message,
-                              *_install_warning_lines(warnings)]), False
+            return _install_reply([*([tapped_line] if tapped_line else []),
+                                   "%s — nothing was changed."
+                                   % already.message,
+                                   *_install_warning_lines(warnings)]), False
     lines: list[str] = [the_plan.added] if the_plan.added else []
     if tapped_line:
         lines.insert(0, tapped_line)
@@ -2445,8 +2497,10 @@ def _tool_install(args: dict):
                 # words. A bare error hid a flagged dependency that had just
                 # installed. The tap line is left out: what a refusal after
                 # `tap: true` says about the tap is a question of its own.
+                # The refusal keeps its own line break before the hint.
                 said = lines[1:] if tapped_line else lines
-                return "\n".join([*said, "", mcp.error_text(err)]), True
+                return "\n".join([_install_reply([*said, ""]),
+                                  mcp.error_text(err)]), True
             # A dependency that cannot be installed is reported and skipped,
             # as `boost install` does for each item of a multi-item request.
             # The item asked for is still installed, so this is a warning on
@@ -2476,7 +2530,7 @@ def _tool_install(args: dict):
     if prereq_hint:
         warnings.append(prereq_hint)
     lines.extend(_install_warning_lines(warnings))
-    return "\n".join(lines), False
+    return _install_reply(lines), False
 
 
 def _reach_lines(res: store.InstallResult) -> list[str]:
@@ -2905,7 +2959,15 @@ def _doctor_verdict(plan: dict[str, list], total: int, lock_bad: bool,
     to change. ``unrestored`` moves the skills added outside boost into the
     user's share: the lock was just rolled back, and the record of what they
     are is in the ``.corrupt`` backup, which sync cannot read.
+
+    With a skill missing from the store the command named is `boost heal`
+    (:data:`mcp.MISSING_COPY_FIX`), the one boost_info and boost_install
+    name for it: heal applies the same repair plan sync does, so it fixes
+    the same share, and one reply naming two commands for one fix read as
+    two fixes.
     """
+    fix = (mcp.MISSING_COPY_FIX if plan.get("missing_store")
+           else "`boost sync`")
     repos = sum(1 for r in plan.get("foreign_store", ()) if store.is_repo_copy(r))
     user = (lock_bad + len(plan.get("blocked_links", ()))
             + len(plan.get("unreadable_store", ())) + repos
@@ -2918,16 +2980,16 @@ def _doctor_verdict(plan: dict[str, list], total: int, lock_bad: bool,
              + sum(1 for r in plan.get("plugin_duplicates", ())
                    if store.plugin_serves(r[3])))
     if not user and not prune:
-        return "%d issue(s) — run `boost sync` to fix" % total
+        return "%d issue(s) — run %s to fix" % (total, fix)
     parts = []
     if total > user + prune:
-        parts.append("`boost sync` fixes %d" % (total - user - prune))
+        parts.append("%s fixes %d" % (fix, total - user - prune))
     if prune:
         parts.append("%d need%s `boost sync --prune`, which deletes or unlinks, "
                      "so ask the user first" % (prune, "s" if prune == 1 else ""))
     if user:
-        parts.append("%d %s the user's to change, and `boost sync` leaves %s"
-                     % (user, "is" if user == 1 else "are",
+        parts.append("%d %s the user's to change, and %s leaves %s"
+                     % (user, "is" if user == 1 else "are", fix,
                         "it" if user == 1 else "them"))
     return "%d issue(s) — %s" % (total, "; ".join(parts))
 

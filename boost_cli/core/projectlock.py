@@ -176,9 +176,31 @@ def _warn_corrupt(p: Path, err: str) -> None:
                     % (paths.tilde(err.path), err.reason, remedy(p.parent.parent, err)),
                     stream=sys.stderr, wrap=True)
         return
-    output.warn("%s — boost sees no project skills here and will not write "
-                "over it; %s" % (err, recover_hint(p.parent.parent)),
-                stream=sys.stderr, wrap=True)
+    output.warn(corrupt_warning(p.parent.parent, err), stream=sys.stderr,
+                wrap=True)
+
+
+def corrupt_warning(base, err: str) -> str:
+    """The sentence the corrupt project lock of the repo at ``base`` is
+    reported in; ``err`` is :func:`check`'s answer for it."""
+    return ("%s — boost sees no project skills here and will not write over "
+            "it; %s" % (err, recover_hint(base)))
+
+
+def corrupt_notice(base) -> str | None:
+    """:func:`corrupt_warning` while the project lock at ``base`` does not
+    parse, else None — and None for no project (``base`` None).
+
+    The CLI warns once per process (:func:`_warn_corrupt`); an MCP reply
+    carries this on every call instead. An unreadable lock is left out: its
+    bytes may be intact, and it has a warning of its own.
+    """
+    if base is None:
+        return None
+    err = check(base)
+    if err is None or isinstance(err, jsonstate.Unreadable):
+        return None
+    return corrupt_warning(base, err)
 
 
 def check(base) -> str | None:
