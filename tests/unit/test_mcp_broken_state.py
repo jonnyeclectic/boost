@@ -63,9 +63,10 @@ def _user_notice(*, history: bool) -> str:
             % (paths.tilde(p), how, paths.tilde(p)))
 
 
-READ_TOOLS = (("boost_list", {}),
-              ("boost_info", {"name": "jira-integration"}),
-              ("boost_search", {"query": "jira"}))
+READ_TOOLS: tuple[tuple[str, dict], ...] = (
+    ("boost_list", {}),
+    ("boost_info", {"name": "jira-integration"}),
+    ("boost_search", {"query": "jira"}))
 
 
 class TestACorruptUserLock:
@@ -202,9 +203,10 @@ def _project_notice(repo, hint: str) -> str:
 UNTRACKED = ("git does not track it, so there is no committed copy to restore "
              "— repair the JSON by hand")
 
-PROJECT_TOOLS = (("boost_list", {}),
-                 ("boost_info", {"name": "tdd-workflow"}),
-                 ("boost_search", {"query": "tdd"}))
+PROJECT_TOOLS: tuple[tuple[str, dict], ...] = (
+    ("boost_list", {}),
+    ("boost_info", {"name": "tdd-workflow"}),
+    ("boost_search", {"query": "tdd"}))
 
 
 class TestACorruptProjectLock:
@@ -377,3 +379,103 @@ class TestOtherAlreadyInstalledRepliesAreUnchanged:
         text, is_err = _call("boost_install", name="ship-it")
         assert is_err is False
         assert text.endswith("nothing was changed.")
+
+
+class TestTheCoreSentences:
+    """The builders the CLI warnings and the MCP replies share."""
+
+    def test_the_user_warning_with_and_without_a_backup(self, sandbox):
+        p = paths.lockfile_path()
+        assert lockfile.corrupt_warning(p, p.with_name("b.corrupt")) == (
+            "the lock file ~/.agents/skills/.skill-lock.json is corrupt, so "
+            "boost sees nothing installed — `boost sync --rebuild-lock` sets "
+            "it aside and re-records the store; the newest record is only in "
+            "~/.agents/skills/b.corrupt")
+        assert lockfile.corrupt_warning(p, None) == (
+            "the lock file ~/.agents/skills/.skill-lock.json is corrupt, so "
+            "boost sees nothing installed — `boost sync --rebuild-lock` sets "
+            "it aside and re-records the store")
+
+    def test_the_cli_still_warns_in_those_words(self, boost, tapped,
+                                                 monkeypatch):
+        _corrupt_user_lock()
+        monkeypatch.setattr(lockfile, "_WARNED_CORRUPT", False)
+        res = boost("list")
+        flat = " ".join(res.err.split())
+        assert ("! " + _user_notice(history=False)) in flat
+
+    def test_the_notice_names_no_backup_that_does_not_hold_the_bytes(
+            self, sandbox):
+        p = _corrupt_user_lock()
+        # A backup of an earlier corruption, not of these bytes; and the
+        # notice itself writes none.
+        p.with_name(p.name + ".corrupt").write_text("{older", encoding="utf-8")
+        assert lockfile.corrupt_notice() == lockfile.corrupt_warning(p, None)
+        assert lockfile.corrupt_backups() == [p.with_name(p.name + ".corrupt")]
+
+    def test_the_notice_names_the_backup_that_holds_them(self, sandbox):
+        p = _corrupt_user_lock()
+        held = p.with_name(p.name + ".corrupt.2")
+        p.with_name(p.name + ".corrupt").write_text("{older", encoding="utf-8")
+        held.write_text("{bad", encoding="utf-8")
+        assert lockfile.corrupt_notice() == lockfile.corrupt_warning(p, held)
+
+    @pytest.mark.parametrize("text", [
+        None, json.dumps({"skills": {}}),
+        json.dumps({"version": 99, "skills": {}})])
+    def test_no_notice_unless_corrupt(self, sandbox, text):
+        if text is not None:
+            _corrupt_user_lock(text)
+        assert lockfile.corrupt_notice() is None
+
+    def test_the_project_warning(self, sandbox, tmp_path):
+        assert projectlock.corrupt_warning(tmp_path, "X: invalid JSON") == (
+            "X: invalid JSON — boost sees no project skills here and will not "
+            "write over it; " + UNTRACKED)
+
+    def test_the_project_notice(self, sandbox, tmp_path):
+        assert projectlock.corrupt_notice(None) is None
+        assert projectlock.corrupt_notice(tmp_path) is None          # no lock
+        lock = projectlock.lock_path(tmp_path)
+        lock.parent.mkdir()
+        lock.write_text(json.dumps({"version": 1, "skills": {}}),
+                        encoding="utf-8")
+        assert projectlock.corrupt_notice(tmp_path) is None          # sound
+        lock.write_text("[]", encoding="utf-8")
+        assert projectlock.corrupt_notice(tmp_path) == (
+            projectlock.corrupt_warning(
+                tmp_path, "%s: expected a JSON object, found list" % lock))
+
+    def test_a_directory_on_the_project_lock_is_not_corrupt(self, sandbox,
+                                                            tmp_path):
+        projectlock.lock_path(tmp_path).mkdir(parents=True)
+        assert projectlock.corrupt_notice(tmp_path) is None
+
+    def test_the_lines_user_first_and_none_when_healthy(self, sandbox,
+                                                        tmp_path,
+                                                        monkeypatch):
+        from boost_cli.core import integrity
+        repo = _repo(tmp_path, monkeypatch)
+        assert integrity.corrupt_lock_lines() == []
+        lock = projectlock.lock_path(repo)
+        lock.parent.mkdir()
+        lock.write_text("{bad", encoding="utf-8")
+        assert integrity.corrupt_lock_lines() == [
+            _project_notice(repo, UNTRACKED)]
+        _corrupt_user_lock()
+        assert integrity.corrupt_lock_lines() == [
+            lockfile.corrupt_warning(paths.lockfile_path(), None),
+            _project_notice(repo, UNTRACKED)]
+
+    def test_the_missing_copy_refusal(self):
+        err = mcp.missing_copy_error("x", "1.2.0")
+        assert mcp.error_text(err) == (
+            "Error: x is recorded as installed (v1.2.0), but its copy is "
+            "missing from the store, so no agent can load it — nothing was "
+            "changed\nhint: ask the user to run `boost heal`, which restores "
+            "it")
+
+    def test_boost_info_s_store_line_is_unchanged(self):
+        assert mcp.store_line(None, True) == (
+            "store: missing — `boost heal` restores it")
+        assert mcp.store_line(None, False) is None
