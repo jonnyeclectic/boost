@@ -76,6 +76,19 @@ def apply_exit_code(installed: int, present: int, missing: int,
     return 1 if missing and not installed and not present else 0
 
 
+def created_stamp(existing: dict | None, now: str) -> object:
+    """The ``created`` that ``cohort create`` writes for cohort ``existing``.
+
+    A cohort named again is replaced, not started over, so its ``created`` is
+    kept; a new one is stamped ``now``. So is one with no ``created`` at all:
+    :func:`shape_error` requires only ``skills`` and ``percent``, so a
+    hand-written cohort without it lists and applies, and ``create`` over it
+    indexed the missing key and crashed with a KeyError (exit 70). A
+    ``created`` that is present is kept as written, whatever it holds.
+    """
+    return (existing or {}).get("created", now)
+
+
 def shape_error(cohorts: dict) -> str | None:
     """Why a parsed ``cohorts.json`` can't be walked, or ``None`` if it can.
 
