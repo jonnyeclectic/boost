@@ -4407,16 +4407,16 @@ def install(entry: dict, force: bool = False,
                 _remove_backup(b)
     if via in REFRESH_VIAS:
         keep_sideline(name, existing, res)
-    # After the copy and its rollback, never inside them: a report on what
-    # the plugin left out must not be able to undo the install it reports on.
-    if via not in REFRESH_VIAS:
-        res.plugin = plugin_declared(entry)
     # A narrowing links into fewer agents and unlinks none (pruning is `sync
     # --prune`'s decision), so what it left is what sync and doctor report
     # next — asked the way they ask it, of the row just written.
     res.out_of_scope = out_of_scope_agents(
         name, lockfile.get_skill(name) or {}, agents.linking_agents())
     journal.log("install", name, tap=entry["tap"], version=entry.get("version"), via=via)
+    # Last, after every write the install owns: the lookup may fetch, and an
+    # interrupt there must not leave an install without its journal row.
+    if via not in REFRESH_VIAS:
+        res.plugin = plugin_declared(entry)
     return res
 
 
@@ -4652,10 +4652,6 @@ def _install_project_skill(entry: dict, force: bool = False,
     res.scope = scopes.SCOPE_PROJECT
     res.score, _ = util.score_skill(first)
     res.mcp_servers = declared_mcp_servers(first)
-    # Never into mcp_servers: those are recorded in the repo's .mcp.json, and
-    # a plugin's commands run from a plugin root this repository lacks.
-    if via not in REFRESH_VIAS:
-        res.plugin = plugin_declared(entry)
     # Project scope registers into the repo's own .mcp.json rather than leaving
     # it to the command layer's `<host> mcp add` offer, which is user-scoped and
     # would put a machine-wide registration behind a --scope project install.
@@ -4667,6 +4663,11 @@ def _install_project_skill(entry: dict, force: bool = False,
     else:
         res.mcp_recorded, res.mcp_error = record_project_mcp(
             resolved_base, res.mcp_servers, name)
+    # Last, after the .mcp.json write the install owns, and never into
+    # mcp_servers: those are recorded there, and a plugin's commands run
+    # from a plugin root this repository lacks.
+    if via not in REFRESH_VIAS:
+        res.plugin = plugin_declared(entry)
     return res
 
 

@@ -37,12 +37,14 @@ catalog's <code>rel_dir</code> is <code>&lt;root&gt;/skills/&lt;name&gt;</code> 
 <code>boost install</code> and <code>boost_install</code> both print the same two lines. For a
 user install the first is "demo-skill: its Agent Plugins plugin demo-plugin declares 2 MCP
 servers (validator, deploy-api) and 3 hooks; boost installed the skill alone and did not
-register them". The second says to install the whole plugin, from where it lives, in a host that
-loads Agent Plugins.
+register them". The second says wiring them is the user's call, and that a host which loads Agent
+Plugins does it when the whole plugin is installed there, naming where the plugin lives.
 
 The servers never go into the skill's declared servers. That list is offered for machine-wide
 registration at user scope and written to the repository's <code>.mcp.json</code> at project
 scope. Here the commands run from a plugin root that boost's copy does not have, so registering
 them would launch paths that are not there. No host command is printed, because none has been
-verified. Every other skill's install output is byte-identical. The tests pin a plain skill and
+verified. The lookup runs last, after the journal row and a project's <code>.mcp.json</code>
+write, so an interrupt during its fetch cannot leave the install half-recorded, and
+<code>update</code> and <code>reinstall</code> skip it. Every other skill's install output is byte-identical. The tests pin a plain skill and
 a plugin that declares nothing.

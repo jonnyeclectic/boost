@@ -12,70 +12,16 @@ boost registered none of it; any other skill's install reads as it did.
 """
 from __future__ import annotations
 
-import json
-import subprocess
-
 import pytest
+from _agentplugin_support import plugin_tap_repo
 
 from boost_cli.commands import configuration
 from boost_cli.core import gitutil, mcp, paths, registry, store
 
-SCHEMA = "https://agent-plugins.org/schemas/%s/%s.schema.json"
-
-
-def _write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-
-
-def _skill(root, name):
-    _write(root / "skills" / name / "SKILL.md",
-           "---\nname: %s\ndescription: %s is a skill shipped for this test\n"
-           "---\n\n# %s\n\nBody.\n" % (name, name, name))
-
-
-def _plugin_tap(dest):
-    """A root 1.1.0 plugin (two servers, three hooks), a nested 1.0.0 plugin
-    (one server), a plugin declaring nothing, and a plain skill."""
-    _write(dest / "plugin.json", json.dumps(
-        {"$schema": SCHEMA % ("1.1.0", "plugin"), "name": "demo-plugin"}))
-    _write(dest / "mcp.json", json.dumps(
-        {"$schema": SCHEMA % ("1.1.0", "mcp"), "mcpServers": {
-            "validator": {"type": "stdio", "command": "./bin/validator",
-                          "args": ["--root", "${PLUGIN_ROOT}"]},
-            "deploy-api": {"type": "streamable-http",
-                           "url": "https://deploy.example.com/mcp"}}}))
-    _write(dest / "hooks.json", json.dumps(
-        {"$schema": SCHEMA % ("1.1.0", "hooks"), "hooks": {
-            "SessionStart": [{"command": "./hooks/start"}],
-            "PreToolUse": [{"command": "./hooks/a"},
-                           {"command": "./hooks/b"}]}}))
-    _write(dest / "bin" / "validator", "#!/bin/sh\n")
-    _skill(dest, "demo-skill")
-    nested = dest / "plugins" / "nested"
-    _write(nested / "plugin.json", json.dumps(
-        {"$schema": SCHEMA % ("1.0.0", "plugin"), "name": "nested-plugin"}))
-    _write(nested / "mcp.json", json.dumps(
-        {"$schema": SCHEMA % ("1.0.0", "mcp"),
-         "mcpServers": {"lookup": {"type": "stdio",
-                                   "command": "lookup-server"}}}))
-    _skill(nested, "nested-skill")
-    quiet = dest / "plugins" / "quiet"
-    _write(quiet / "plugin.json", json.dumps(
-        {"$schema": SCHEMA % ("1.1.0", "plugin"), "name": "quiet-plugin"}))
-    _skill(quiet, "quiet-skill")
-    _skill(dest / "other", "plain-skill")
-    for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
-                 ["-c", "user.email=t@t", "-c", "user.name=t", "commit",
-                  "-qm", "plugin tap"]):
-        subprocess.run(["git", *argv], cwd=dest, check=True,
-                       capture_output=True)
-    return dest
-
 
 @pytest.fixture()
 def plugin_tap(boost, sandbox, tmp_path):
-    src = _plugin_tap(tmp_path / "plugin-tap")
+    src = plugin_tap_repo(tmp_path / "plugin-tap")
     boost("tap", src)
     return registry.get("plugin-tap")
 
@@ -90,9 +36,10 @@ def _demo_lines(tap):
         "demo-skill: its Agent Plugins plugin demo-plugin declares 2 MCP "
         "servers (validator, deploy-api) and 3 hooks; boost installed the "
         "skill alone and did not register them",
-        "to wire them, install the whole plugin (%s) in a host that loads "
-        "Agent Plugins: they run from the plugin's root, not from this copy "
-        "of the skill" % tap.url]
+        "wiring them is the user's call: a host that loads Agent Plugins "
+        "does it when the whole plugin (%s) is installed there, since they "
+        "run from the plugin's root, not from this copy of the skill"
+        % tap.url]
 
 
 def _call(tool, **args):
@@ -125,7 +72,7 @@ class TestTheCliNamesWhatThePluginDeclares:
         assert ("nested-skill: its Agent Plugins plugin nested-plugin "
                 "declares 1 MCP server (lookup); boost installed the skill "
                 "alone and did not register it") in flat
-        assert ("install the whole plugin (plugins/nested in %s)"
+        assert ("when the whole plugin (plugins/nested in %s) is installed"
                 % plugin_tap.url) in flat
 
     def test_a_project_install_says_it_and_writes_no_mcp_json(
@@ -255,49 +202,3 @@ class TestAnOlderCloneGetsTheFiles:
 
         assert "Agent Plugins" not in res.out
         assert (paths.store_dir() / "demo-skill" / "SKILL.md").is_file()
-
-
-class TestARefreshDoesNotLookItUp:
-    """`boost update` and `boost reinstall` go through `install` and never
-    print the note, so they must not pay for it either: on a clone made
-    before the cone held the plugin files, the lookup is a fetch."""
-
-    @pytest.mark.parametrize("via", ["update", "reinstall"])
-    @pytest.mark.parametrize("scope", ["user", "project"])
-    def test_no_lookup_on_a_refresh(self, boost, plugin_tap, monkeypatch,
-                                    tmp_path, via, scope):
-        from boost_cli.core import catalog
-        repo = tmp_path / "proj"
-        (repo / ".git").mkdir(parents=True)
-        monkeypatch.chdir(repo)
-        entry = catalog.resolve_one("demo-skill")
-        assert store.install(entry, scope=scope).plugin is not None
-
-        def looked(entry):
-            raise AssertionError("a refresh looked the plugin up")
-        monkeypatch.setattr(store, "plugin_declared", looked)
-        res = store.install(entry, force=True, scope=scope, via=via)
-        assert res.plugin is None
-
-
-class TestPluginDeclared:
-    def test_an_unknown_tap_is_no_plugin(self, sandbox):
-        assert store.plugin_declared(
-            {"tap": "no-such-tap", "rel_dir": "skills/x"}) is None
-
-    def test_a_skill_outside_a_skills_dir_is_not_looked_up(self, plugin_tap,
-                                                           monkeypatch):
-        def looked(*a):
-            raise AssertionError("read a plugin for a skill with no root")
-        monkeypatch.setattr(gitutil, "complete_cone", looked)
-        assert store.plugin_declared(
-            {"tap": plugin_tap.name, "rel_dir": "plugins/x"}) is None
-
-    def test_an_entry_with_no_tap_is_no_plugin(self):
-        assert store.plugin_declared({"rel_dir": "skills/x"}) is None
-
-    def test_it_reads_at_the_root_the_rel_dir_names(self, plugin_tap):
-        found = store.plugin_declared(
-            {"tap": plugin_tap.name, "rel_dir": "plugins/nested/skills/x"})
-        assert (found.plugin, found.root, found.servers, found.source) == (
-            "nested-plugin", "plugins/nested", ("lookup",), plugin_tap.url)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -179,12 +180,20 @@ class TestRead:
         assert (found.servers, found.hooks) == ((), 1)
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
-    def test_a_config_that_is_no_regular_file_is_never_opened(self,
-                                                               tmp_path):
+    def test_a_config_that_is_no_regular_file_is_never_opened(
+            self, tmp_path, monkeypatch):
         """Opening a FIFO blocks until something writes to it, so an install
-        whose plugin dir held one would hang rather than fail."""
+        whose plugin dir held one would hang rather than fail. The open is
+        made to fail loudly here, so a regression fails instead of hanging."""
         _plugin(tmp_path, hooks={"hooks": {"Stop": [{}]}})
         os.mkfifo(tmp_path / "mcp.json")
+        real_open = Path.open
+
+        def guarded(self, *a, **k):
+            if self.name == "mcp.json":
+                raise AssertionError("opened a FIFO")
+            return real_open(self, *a, **k)
+        monkeypatch.setattr(Path, "open", guarded)
         found = agentplugin.read(tmp_path, ".", "src")
         assert (found.servers, found.hooks) == ((), 1)
 
@@ -229,10 +238,10 @@ class TestNoteLines:
             "demo-skill: its Agent Plugins plugin demo-plugin declares 2 MCP "
             "servers (validator, deploy-api) and 3 hooks; boost installed "
             "the skill alone and did not register them",
-            "to wire them, install the whole plugin "
-            "(https://github.com/o/r) in a host that loads Agent Plugins: "
-            "they run from the plugin's root, not from this copy of the "
-            "skill"]
+            "wiring them is the user's call: a host that loads Agent Plugins "
+            "does it when the whole plugin (https://github.com/o/r) is "
+            "installed there, since they run from the plugin's root, not "
+            "from this copy of the skill"]
 
     def test_one_server_alone_is_it(self):
         lines = agentplugin.note_lines(
@@ -241,10 +250,10 @@ class TestNoteLines:
             "s: its Agent Plugins plugin demo-plugin declares 1 MCP server "
             "(lookup); boost installed the skill alone and did not "
             "register it",
-            "to wire it, install the whole plugin (plugins/nested in "
-            "https://github.com/o/r) in a host that loads Agent Plugins: "
-            "it runs from the plugin's root, not from this copy of the "
-            "skill"]
+            "wiring it is the user's call: a host that loads Agent Plugins "
+            "does it when the whole plugin (plugins/nested in "
+            "https://github.com/o/r) is installed there, since it runs from "
+            "the plugin's root, not from this copy of the skill"]
 
     def test_hooks_alone(self):
         assert agentplugin.note_lines("s", _found((), 1))[0] == (

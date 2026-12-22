@@ -162,9 +162,11 @@ def note_lines(skill: str, found: Declared | None) -> list[str]:
     none of it, and how it does get wired. Empty when there is nothing to
     say, so an install of any other skill reads exactly as it did.
 
-    No host command is printed: boost has verified no host's way of
-    installing a plugin, and a guessed one is worse than none. Every name
-    is tap text, so it is made plain.
+    Wiring them is worded as the user's call, as a skill's own servers are
+    (``boost_install`` is read by an agent): installing a plugin registers
+    its commands with a host. No host command is printed: boost has verified
+    no host's way of installing a plugin, and a guessed one is worse than
+    none. Every name is tap text, so it is made plain.
     """
     if found is None or not (found.servers or found.hooks):
         return []
@@ -186,6 +188,7 @@ def note_lines(skill: str, found: Declared | None) -> list[str]:
     return ["%s: its Agent Plugins plugin %s declares %s; boost installed the "
             "skill alone and did not register %s"
             % (skill, output.plain(found.plugin), " and ".join(parts), them),
-            "to wire %s, install the whole plugin (%s) in a host that loads "
-            "Agent Plugins: %s from the plugin's root, not from this copy of "
-            "the skill" % (them, where, they)]
+            "wiring %s is the user's call: a host that loads Agent Plugins "
+            "does it when the whole plugin (%s) is installed there, since %s "
+            "from the plugin's root, not from this copy of the skill"
+            % (them, where, they)]
