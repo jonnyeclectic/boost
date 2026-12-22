@@ -4,9 +4,10 @@
 
 The raw PermissionError from ``tf.add`` used to reach the CLI's catch-all:
 exit 70, "boost hit an unexpected error", and a crash report for what is a
-file permission. It is now a BoostError naming the file and the cause, and
-the partial archive is still removed. An OSError on the archive being
-written is a different failure and is left as it was.
+file permission. It is now one BoostError line naming the file and the
+cause, with no hint, and the partial archive is still removed. Any other
+OSError, and a refusal on the archive being written, is a different failure
+and is left as it was.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ def _refused(root, tar, **kw):
     with pytest.raises(BoostError) as ei:
         snapshot.archive(root, tar, **kw)
     assert not tar.exists()
+    assert ei.value.hint is None   # one line: the file and the cause
     return ei.value
 
 
@@ -52,13 +54,11 @@ def test_an_unreadable_file_is_named_with_its_cause(tmp_path):
         bad.chmod(0o644)
     assert err.message == "cannot snapshot %s: Permission denied" % (
         paths.tilde(bad))
-    assert err.hint == ("make it readable with `chmod u+r %s`, then save "
-                        "again" % paths.shell_path(bad))
     assert isinstance(err.__cause__, PermissionError)
 
 
 @_CHMOD
-def test_an_unreadable_directory_needs_search_too(tmp_path):
+def test_an_unreadable_directory_is_named(tmp_path):
     root = _store(tmp_path)
     bad = root / "alpha" / "refs"
     bad.chmod(0)
@@ -68,7 +68,20 @@ def test_an_unreadable_directory_needs_search_too(tmp_path):
         bad.chmod(0o755)
     assert err.message == "cannot snapshot %s: Permission denied" % (
         paths.tilde(bad))
-    assert "`chmod u+rx %s`" % paths.shell_path(bad) in err.hint
+
+
+@_CHMOD
+def test_a_file_in_a_directory_that_cannot_be_entered_is_named(tmp_path):
+    # refs at 0o600 lists, so the failure lands on refs/r.md itself.
+    root = _store(tmp_path)
+    bad = root / "alpha" / "refs"
+    bad.chmod(0o600)
+    try:
+        err = _refused(root, tmp_path / "s.tar.gz")
+    finally:
+        bad.chmod(0o755)
+    assert err.message == "cannot snapshot %s: Permission denied" % (
+        paths.tilde(bad / "r.md"))
 
 
 @_CHMOD
@@ -103,89 +116,54 @@ def test_a_refused_read_is_framed_on_any_platform(tmp_path, monkeypatch):
     err = _refused(root, tmp_path / "p.tar.gz")
     assert err.message == "cannot snapshot %s: Permission denied" % (
         paths.tilde(member))
-    assert err.hint == ("make it readable with `chmod u+r %s`, then save "
-                        "again" % paths.shell_path(member))
     assert err.__cause__.filename == str(member)
 
 
-def test_eperm_gets_the_permission_hint_too(tmp_path, monkeypatch):
+def test_eperm_is_framed_too(tmp_path, monkeypatch):
     root = _store(tmp_path)
+    member = root / ".skill-lock.json"
     _add_raises(monkeypatch, lambda name: PermissionError(
         errno.EPERM, "Operation not permitted", name))
     err = _refused(root, tmp_path / "e.tar.gz")
-    assert err.message.endswith(": Operation not permitted")
-    assert "chmod u+r" in err.hint
+    assert err.message == "cannot snapshot %s: Operation not permitted" % (
+        paths.tilde(member))
 
 
-def test_another_read_failure_names_the_file_without_a_chmod(tmp_path,
-                                                             monkeypatch):
+def test_another_read_failure_is_left_as_it_was(tmp_path, monkeypatch):
+    # Not a refusal: framing it would trade the crash report for a guess.
     root = _store(tmp_path)
-    member = root / ".skill-lock.json"
+    tar = tmp_path / "io.tar.gz"
     _add_raises(monkeypatch, lambda name: OSError(
         errno.EIO, "Input/output error", name))
-    err = _refused(root, tmp_path / "io.tar.gz")
-    assert err.message == "cannot snapshot %s: Input/output error" % (
-        paths.tilde(member))
-    assert err.hint == "fix or remove it, then save again"
-
-
-def test_a_write_failure_with_no_path_is_not_blamed_on_the_store(
-        tmp_path, monkeypatch):
-    root = _store(tmp_path)
-    tar = tmp_path / "full.tar.gz"
-    _add_raises(monkeypatch, lambda name: OSError(
-        errno.ENOSPC, "No space left on device"))
     with pytest.raises(OSError) as ei:
         snapshot.archive(root, tar)
     assert not isinstance(ei.value, BoostError)
-    assert ei.value.errno == errno.ENOSPC
+    assert ei.value.errno == errno.EIO
     assert not tar.exists()
 
 
-def test_a_failure_on_the_archive_itself_is_not_blamed_on_the_store(
-        tmp_path):
+def test_a_refusal_with_no_path_is_not_blamed_on_the_store(tmp_path,
+                                                          monkeypatch):
     root = _store(tmp_path)
-    tar = tmp_path / "missing-dir" / "x.tar.gz"
-    with pytest.raises(FileNotFoundError) as ei:
+    tar = tmp_path / "nopath.tar.gz"
+    _add_raises(monkeypatch, lambda name: PermissionError(
+        errno.EACCES, "Permission denied"))
+    with pytest.raises(PermissionError) as ei:
         snapshot.archive(root, tar)
+    assert not isinstance(ei.value, BoostError)
+    assert ei.value.filename is None
+    assert not tar.exists()
+
+
+def test_a_refusal_on_the_archive_itself_is_not_blamed_on_the_store(
+        tmp_path, monkeypatch):
+    root = _store(tmp_path)
+    tar = tmp_path / "x.tar.gz"
+
+    def refuse(name, *a, **kw):
+        raise PermissionError(errno.EACCES, "Permission denied", name)
+    monkeypatch.setattr(tarfile, "open", refuse)
+    with pytest.raises(PermissionError) as ei:
+        snapshot.archive(root, tar)
+    assert not isinstance(ei.value, BoostError)
     assert ei.value.filename == str(tar)
-
-
-@_CHMOD
-def test_a_directory_that_cannot_be_entered_gets_the_chmod_for_it(tmp_path):
-    # refs at 0o600 lists, so the failure lands on refs/r.md — and
-    # `chmod u+r refs/r.md` cannot run: the missing bit is refs' search.
-    root = _store(tmp_path)
-    bad = root / "alpha" / "refs"
-    bad.chmod(0o600)
-    try:
-        err = _refused(root, tmp_path / "s.tar.gz")
-    finally:
-        bad.chmod(0o755)
-    assert err.message == "cannot snapshot %s: Permission denied" % (
-        paths.tilde(bad / "r.md"))
-    assert err.hint == ("its directory cannot be entered — run `chmod u+rx "
-                        "%s`, then save again" % paths.shell_path(bad))
-
-
-def test_an_unenterable_parent_is_what_the_hint_names(tmp_path, monkeypatch):
-    root = _store(tmp_path)
-    refs = root / "alpha" / "refs"
-    _add_raises(monkeypatch, lambda name: PermissionError(
-        errno.EACCES, "Permission denied", str(refs / "r.md")))
-    monkeypatch.setattr(paths, "not_searchable", lambda d: d == refs)
-    err = _refused(root, tmp_path / "np.tar.gz")
-    assert err.message == "cannot snapshot %s: Permission denied" % (
-        paths.tilde(refs / "r.md"))
-    assert err.hint == ("its directory cannot be entered — run `chmod u+rx "
-                        "%s`, then save again" % paths.shell_path(refs))
-
-
-def test_a_refused_directory_needs_rx_on_any_platform(tmp_path, monkeypatch):
-    root = _store(tmp_path)
-    refs = root / "alpha" / "refs"
-    _add_raises(monkeypatch, lambda name: PermissionError(
-        errno.EACCES, "Permission denied", str(refs)))
-    err = _refused(root, tmp_path / "dx.tar.gz")
-    assert err.hint == ("make it readable with `chmod u+rx %s`, then save "
-                        "again" % paths.shell_path(refs))

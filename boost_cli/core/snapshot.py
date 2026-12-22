@@ -38,7 +38,6 @@ that keep a snapshot honest:
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import os
 import shutil
@@ -154,8 +153,8 @@ def archive(root: Path, tar_path: Path,
     to its held copy, archived under :data:`HELD_ARC`; one not on disk is
     skipped. Raises BoostError, and leaves no archive behind, when a member
     would be refused on restore, when the store's lock would
-    (:func:`check_save`), or when a member cannot be read
-    (:func:`unreadable_member`).
+    (:func:`check_save`), or when reading a member is refused (it names that
+    member).
     """
     check_save(root)
     res = ArchiveResult()
@@ -199,41 +198,17 @@ def archive(root: Path, tar_path: Path,
     except BaseException as e:
         with contextlib.suppress(OSError):
             tar_path.unlink()
-        if isinstance(e, OSError) and e.filename is not None \
+        if isinstance(e, PermissionError) and e.filename is not None \
                 and e.filename != str(tar_path):
-            raise unreadable_member(e) from e
+            # A member it may not read reached the CLI's catch-all raw: exit
+            # 70 and a crash report for a file permission. Any other OSError,
+            # and one on the archive being written, is left as it was.
+            raise BoostError("cannot snapshot %s: %s" % (
+                paths.tilde(e.filename), e.strerror)) from e
         raise
     finally:
         probe.cleanup()
     return res
-
-
-def unreadable_member(e: OSError) -> BoostError:
-    """The error for a store member :func:`archive` could not read.
-
-    ``e`` is the OSError reading it raised, and ``e.filename`` the path —
-    the store's own child, or a linked child's target. It reached the CLI's
-    catch-all as a raw PermissionError: exit 70, "unexpected error" and a
-    crash report for a file permission. A refused permission gets the
-    ``chmod`` that clears it (``u+rx`` for a directory, which must also be
-    entered); any other failure gets no command to paste. A file in a
-    directory that lists but cannot be entered (``0o600``) is refused for
-    the directory's missing search bit, and ``chmod`` on the file itself
-    would be refused too, so the command names the directory. A failure on
-    the archive being written is not this and is not passed here.
-    """
-    p = e.filename
-    parent = Path(p).parent
-    if e.errno in (errno.EACCES, errno.EPERM) and paths.not_searchable(parent):
-        hint = ("its directory cannot be entered — run `chmod u+rx %s`, then "
-                "save again" % paths.shell_path(parent))
-    elif e.errno in (errno.EACCES, errno.EPERM):
-        hint = "make it readable with `chmod u+%s %s`, then save again" % (
-            "rx" if os.path.isdir(p) else "r", paths.shell_path(p))
-    else:
-        hint = "fix or remove it, then save again"
-    return BoostError("cannot snapshot %s: %s" % (paths.tilde(p),
-                                                  e.strerror or e), hint=hint)
 
 
 def _swap_in(staging: Path, root: Path, scratch: Path) -> None:

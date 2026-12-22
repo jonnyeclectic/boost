@@ -32,12 +32,10 @@ def test_save_names_the_unreadable_file_and_exits_1(boost, installed):
         r = boost("snapshot", "save", "t1", expect=1)
     finally:
         bad.chmod(0o644)
-    err = " ".join(r.err.split())
-    assert ("cannot snapshot ~/.agents/skills/brainstorming/SKILL.md: "
-            "Permission denied") in err
-    assert ("make it readable with `chmod u+r "
-            "~/.agents/skills/brainstorming/SKILL.md`, then save again") in err
-    assert "unexpected error" not in err
+    assert r.err.strip().splitlines() == [
+        "Error: cannot snapshot ~/.agents/skills/brainstorming/SKILL.md: "
+        "Permission denied"]
+    assert "unexpected error" not in r.err
     assert "saved" not in r.out
     assert _crash_reports() == before
     assert list(paths.snapshots_dir().glob("snap-*")) == []
