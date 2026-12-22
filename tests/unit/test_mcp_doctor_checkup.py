@@ -442,12 +442,6 @@ NOT_A_LINE = (
     "no doctor section %r (one of %s)",              # a caller's ValueError
     " once %s is %s",                                # the no-cache line's tail
     " as %s, the same dir through a symlink",        # a duplicate's via
-    "%s's",                                          # a host, possessive
-    # The two ends of a both-are-boost's duplicate line.
-    ", so %s is the spare: `boost uninstall --local %s`, then `boost install "
-    "--local %s%s` writes every copy but %s",
-    "; boost will not reinstall it while a symlink inside the repo redirects "
-    "%s, so settle that first",
     "`git -C %s checkout -- %s` restores the committed cop%s, or ",
 )
 
