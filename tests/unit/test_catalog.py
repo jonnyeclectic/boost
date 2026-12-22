@@ -1529,6 +1529,40 @@ class TestDistinctCandidates:
         assert len(rows) == 2
 
 
+class TestSameTapAmbiguityError:
+    """`same_tap_ambiguity` builds install's refusal for a caller that warns
+    instead of raising — `bundle install`, one Boostfile line at a time."""
+
+    def test_it_names_every_row_it_is_handed_and_their_tap(self):
+        sk = _entry("dual", "t", desc="a", rel_dir="skills/dual")
+        wf = dict(_entry("dual", "t", desc="b", rel_dir="commands"),
+                  kind="workflow")
+        err = catalog.same_tap_ambiguity([sk, wf], "dual")
+        assert isinstance(err, catalog.SameTapAmbiguity)
+        assert err.message == ("'dual' matches 2 different items in t: "
+                               "commands (workflow), skills/dual (skill)")
+        assert (err.bare, err.qualified) == ("dual", "t:dual")
+        assert err.paths == ["commands", "skills/dual"]
+
+    def test_one_kind_is_named_once(self):
+        rows = [_entry("dbg", "t", rel_dir="b/dbg"),
+                _entry("dbg", "t", rel_dir="a/dbg")]
+        err = catalog.same_tap_ambiguity(rows, "dbg")
+        assert err.message == "'dbg' matches 2 different skills in t: a/dbg, b/dbg"
+        assert err.hint == (
+            "that registry ships one name twice — read one with `boost cat "
+            "t:dbg --path <one of the above>`, or install one with `boost "
+            "install t:dbg --path <one of the above>` and retry; raise it "
+            "with the tap")
+
+    def test_it_does_not_collapse_what_it_is_handed(self):
+        # Deciding the rows differ is `distinct_candidates`' job: two that
+        # render alike are still counted and listed here.
+        rows = [_entry("a", "t"), _entry("a", "t", rel_dir="x/a")]
+        assert catalog.same_tap_ambiguity(rows, "a").message.startswith(
+            "'a' matches 2 different skills in t: ")
+
+
 class TestResolveOne:
     def test_single_hit(self, sandbox):
         _fake_taps(("t", [_entry("only", "t", desc="d")]))

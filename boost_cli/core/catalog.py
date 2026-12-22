@@ -2403,6 +2403,57 @@ class SameTapAmbiguity(BoostError):
         self.paths = paths
 
 
+def same_tap_ambiguity(matches: list[dict], bare: str) -> SameTapAmbiguity:
+    """The error for one tap shipping ``bare`` as the different ``matches``.
+
+    Builds it and nothing else: whether the rows are different enough to
+    refuse is :func:`distinct_candidates`'s call, made by the caller first.
+    One wording for `boost install` (:func:`resolve_one` raises it) and a
+    Boostfile line (`bundle install` warns with it), so both name the same
+    candidates the same way. ``matches`` all come from one tap.
+    """
+    tap = str(matches[0].get("tap", "?"))
+    # Genuinely different skills sharing a name inside one registry: boost
+    # cannot pick, and telling the user to "qualify by tap" is advice that
+    # reproduces this very error. Name the paths instead.
+    paths = ", ".join(sorted(str(e.get("rel_dir", "?")) for e in matches))
+    # `--path` disambiguates for `install` and the four readers — `cat`,
+    # `info`, `preview`, `deps` — and for nothing else (`recommend`/`infer`
+    # take a `--path` that is a project directory, not this). Other callers of
+    # resolve_one — adapt, run, log, home, explain, … — have no such flag, so
+    # the hint names only commands that take it: `cat --path` to read a copy
+    # before choosing (the step search's next-step line points at), and
+    # `install --path`, which works whichever command hit this error, since
+    # callers resolve an *installed* copy through the lock file before ever
+    # reaching the catalog (see e.g. `_resolve_skill_md`, `_resolve_skill`) —
+    # installing one clears the ambiguity for every command that would
+    # otherwise hit it again.
+    kinds = {str(e.get("kind") or "skill") for e in matches}
+    if len(kinds) == 1:
+        noun = "%ss" % kinds.pop()
+    else:
+        # A skill, a command and a rule are not "3 workflows": name each
+        # match's own kind.
+        noun = "items"
+        paths = ", ".join(sorted(
+            "%s (%s)" % (e.get("rel_dir", "?"), e.get("kind") or "skill")
+            for e in matches))
+    # Qualified, always: the bare name with `--path` resolves across every
+    # tap, so when another registry ships it too the suggested command failed
+    # with the cross-tap error — naming the wrong tap — or, for identical
+    # copies, quietly installed the other registry's.
+    spec = util.shell_arg("%s:%s" % (tap, bare))
+    return SameTapAmbiguity(
+        "%r matches %d different %s in %s: %s"
+        % (bare, len(matches), noun, tap, paths),
+        hint="that registry ships one name twice — read one with "
+             "`boost cat %s --path <one of the above>`, or install "
+             "one with `boost install %s --path <one of the above>` "
+             "and retry; raise it with the tap" % (spec, spec),
+        bare=bare, qualified="%s:%s" % (tap, bare),
+        paths=sorted(str(e.get("rel_dir", "?")) for e in matches))
+
+
 def resolve_one(name: str, path: str | None = None) -> dict:
     """Find exactly one entry or raise with a helpful hint.
 
@@ -2519,47 +2570,7 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             # choose between them, so choose.
             if len({_identity(e) for e in matches}) == 1:
                 return _canonical(matches)
-            # Genuinely different skills sharing a name inside one registry:
-            # boost cannot pick, and telling the user to "qualify by tap" is
-            # advice that reproduces this very error. Name the paths instead.
-            paths = ", ".join(sorted(str(e.get("rel_dir", "?")) for e in matches))
-            # `--path` disambiguates for `install` and the four readers —
-            # `cat`, `info`, `preview`, `deps` — and for nothing else
-            # (`recommend`/`infer` take a `--path` that is a project
-            # directory, not this). Other callers of resolve_one — adapt, run,
-            # log, home, explain, … — have no such flag, so the hint names
-            # only commands that take it: `cat --path` to read a copy before
-            # choosing (the step search's next-step line points at), and
-            # `install --path`, which works whichever command hit this error,
-            # since callers resolve an *installed* copy through the lock file
-            # before ever reaching the catalog (see e.g. `_resolve_skill_md`,
-            # `_resolve_skill`) — installing one clears the ambiguity for
-            # every command that would otherwise hit it again.
-            kinds = {str(e.get("kind") or "skill") for e in matches}
-            if len(kinds) == 1:
-                noun = "%ss" % kinds.pop()
-            else:
-                # A skill, a command and a rule are not "3 workflows": name
-                # each match's own kind.
-                noun = "items"
-                paths = ", ".join(sorted(
-                    "%s (%s)" % (e.get("rel_dir", "?"), e.get("kind") or "skill")
-                    for e in matches))
-            # Qualified, always: the bare name with `--path` resolves across
-            # every tap, so when another registry ships it too the suggested
-            # command failed with the cross-tap error — naming the wrong tap
-            # — or, for identical copies, quietly installed the other
-            # registry's.
-            spec = util.shell_arg("%s:%s" % (taps[0], bare))
-            raise SameTapAmbiguity(
-                "%r matches %d different %s in %s: %s"
-                % (bare, len(matches), noun, taps[0], paths),
-                hint="that registry ships one name twice — read one with "
-                     "`boost cat %s --path <one of the above>`, or install "
-                     "one with `boost install %s --path <one of the above>` "
-                     "and retry; raise it with the tap" % (spec, spec),
-                bare=bare, qualified="%s:%s" % (taps[0], bare),
-                paths=sorted(str(e.get("rel_dir", "?")) for e in matches))
+            raise same_tap_ambiguity(matches, bare)
         # Several taps, one thing. Registries mirror each other constantly, so
         # the common cross-tap collision is N byte-identical copies of one
         # skill — and the within-tap branch above already decided that

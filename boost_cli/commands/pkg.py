@@ -3846,6 +3846,21 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                          % (where, sname, entry["tap"]))
                 failed += 1
                 continue
+            if len(catalog.distinct_candidates(matches)) > 1:
+                # One tap ships the name as genuinely different items — a
+                # skill and a command, or two skills that differ. `matches[0]`
+                # is scan order, and installed the workflow for a line dumped
+                # from the skill. `boost install` refuses the name; so does a
+                # line, which has no token to pick a copy with. Identical
+                # mirrors collapse first, as install's resolver collapses them.
+                amb = catalog.same_tap_ambiguity(matches, sname)
+                out.warn("%s: %s — skipped; a Boostfile line cannot pick one: "
+                         "`boost install %s --path <one of the above>%s` "
+                         "installs it, and this line then counts it as present"
+                         % (where, amb.message, util.shell_arg(amb.qualified),
+                            " --local" if local else ""), wrap=True)
+                failed += 1
+                continue
             if sver and str(entry.get("version")) != sver:
                 # Installed all the same — the line asked for this skill — but
                 # counted as a difference, so the summary does not report a

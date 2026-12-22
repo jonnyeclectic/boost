@@ -4054,6 +4054,140 @@ class TestBundleEdges:
         assert "check the path exists and is writable" in r.err
 
 
+def _skill_md(name, description, body="# Skill\n\nBody text.\n"):
+    return ("---\nname: %s\ndescription: %s\n---\n\n%s"
+            % (name, description, body))
+
+
+class TestBundleSameTapAmbiguity:
+    """One tap shipping one name as genuinely different items.
+
+    A line naming it installed whichever row sorted first — a skill dumped
+    from `install --path skills/deploy` came back as the `commands/deploy.md`
+    workflow, exit 0. `boost install` refuses that name; so does a line now,
+    and only when the copies differ: identical mirrors still install.
+    """
+
+    @pytest.fixture()
+    def amb_tap(self, boost, fixture_tap_src, tmp_path):
+        src = _copy_tap(fixture_tap_src, tmp_path / "amb-tap")
+        for rel, text in (
+                ("skills/deploy/SKILL.md", _skill_md("deploy", "ship a build")),
+                ("commands/deploy.md",
+                 "---\ndescription: run the deploy\n---\n\nRun deploy.\n"),
+                ("skills/lint/SKILL.md", _skill_md("lint", "lint the tree")),
+                ("plugins/p/skills/lint/SKILL.md",
+                 _skill_md("lint", "lint the tree, the plugin's way")),
+                ("skills/mirror/SKILL.md", _skill_md("mirror", "one copy")),
+                ("plugins/p/skills/mirror/SKILL.md",
+                 _skill_md("mirror", "one copy"))):
+            p = src / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(src), "add", "-A"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(src), "commit", "-qm", "dupes"],
+                       check=True, capture_output=True)
+        boost("tap", src)
+        return src
+
+    @staticmethod
+    def _sections():
+        """Every lock section; {} before the first install writes the file."""
+        lock = paths.lockfile_path()
+        return (json.loads(lock.read_text(encoding="utf-8"))
+                if lock.exists() else {})
+
+    def test_a_skill_and_a_workflow_of_one_name_are_refused(
+            self, boost, amb_tap, tmp_path):
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:deploy@0.0.0\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, expect=1)
+        assert ("Boostfile:1: 'deploy' matches 2 different items in amb-tap: "
+                "commands (workflow), skills/deploy (skill) — skipped; a "
+                "Boostfile line cannot pick one: `boost install amb-tap:deploy "
+                "--path <one of the above>` installs it, and this line then "
+                "counts it as present") in _flat(r.out)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 failed")
+        lock = self._sections()
+        assert "deploy" not in lock.get("skills", {})
+        assert "deploy" not in lock.get("workflows", {})
+
+    def test_an_unqualified_line_is_refused_the_same_way(
+            self, boost, amb_tap, tmp_path):
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill deploy\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, expect=1)
+        assert ("Boostfile:1: 'deploy' matches 2 different items in amb-tap"
+                in _flat(r.out))
+        assert "installed deploy" not in r.out
+
+    def test_the_dry_run_refuses_it_as_the_run_does(
+            self, boost, amb_tap, tmp_path):
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:deploy\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, "--dry-run", expect=1)
+        assert ("Boostfile:1: 'deploy' matches 2 different items in amb-tap"
+                in _flat(r.out))
+        assert "would install deploy" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "would install 0 skills, 1 would fail")
+
+    def test_two_different_skills_of_one_name_are_refused(
+            self, boost, amb_tap, tmp_path):
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:lint\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, expect=1)
+        assert ("Boostfile:1: 'lint' matches 2 different skills in amb-tap: "
+                "plugins/p/skills/lint, skills/lint — skipped") in _flat(r.out)
+        assert "lint" not in self._sections().get("skills", {})
+
+    def test_a_local_line_names_the_local_install(self, boost, amb_tap,
+                                                  tmp_path, monkeypatch):
+        proj = tmp_path / "proj"
+        (proj / ".git").mkdir(parents=True)
+        monkeypatch.chdir(proj)
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:deploy --local\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, expect=1)
+        assert ("`boost install amb-tap:deploy --path <one of the above> "
+                "--local` installs it") in _flat(r.out)
+
+    def test_identical_mirrors_still_install_the_first_copy(
+            self, boost, amb_tap, tmp_path):
+        from boost_cli.core import catalog
+        first = catalog.find("mirror", tap="amb-tap")[0]["rel_dir"]
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:mirror\n", encoding="utf-8")
+        r = boost("bundle", "install", bf)
+        assert "installed mirror v0.0.0 (amb-tap)" in r.out
+        assert "matches" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == "Installed 1 skill"
+        assert _lock()["mirror"]["source_dir"] == first
+
+    def test_the_hinted_install_makes_the_line_present(
+            self, boost, amb_tap, tmp_path):
+        boost("install", "amb-tap:deploy", "--path", "skills/deploy")
+        bf = tmp_path / "Boostfile"
+        boost("bundle", "dump", bf)
+        # The dump has no way to say which copy, so it writes what it always
+        # wrote ...
+        assert "skill amb-tap:deploy@0.0.0" in bf.read_text(
+            encoding="utf-8").splitlines()
+        # ... which replays here, where the copy is installed ...
+        r = boost("bundle", "install", bf)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
+        # ... and is refused, not swapped for the workflow, where it is not.
+        boost("uninstall", "deploy", "-y")
+        r = boost("bundle", "install", bf, expect=1)
+        assert "matches 2 different items in amb-tap" in _flat(r.out)
+        lock = self._sections()
+        assert "deploy" not in lock.get("skills", {})
+        assert "deploy" not in lock.get("workflows", {})
+
+
 # ── bundle: the 2026-08 CLI audit (audit-bundle-findings) ───────────────
 
 def _flat(text):
