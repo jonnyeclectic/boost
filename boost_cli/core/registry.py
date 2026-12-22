@@ -13,7 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
@@ -938,6 +938,69 @@ def retap_hint(name: str, url: str = "") -> str:
     if url.startswith(WHEEL_SCHEME) or "/" not in name or " " in name:
         return "re-tap %s from its original source (its URL was not recorded)" % name
     return "boost tap %s" % util.shell_arg(name)
+
+
+def _resolves(tap: str) -> bool:
+    """Whether a lock row's ``tap`` still names a configured tap.
+
+    :func:`get`, the lookup drift and health read the source
+    through, so this says "no longer tapped" of exactly the rows `boost
+    health` counts as ``source-missing`` for that reason.
+    """
+    try:
+        get(tap)
+    except BoostError:
+        return False
+    return True
+
+
+def untapped_sources(rows: Iterable[tuple[str, str, dict]],
+                     tapped: Callable[[str], bool] = _resolves
+                     ) -> list[tuple[str, str, list[str]]]:
+    """``(tap, tap_url, labels)`` for each tap that installed items came from
+    and that is no longer tapped, sorted by tap.
+
+    ``rows`` are ``(kind, name, entry)`` over the user lock (every kind, as
+    `boost health`'s drift row walks them). Such an item keeps working, but
+    nothing updates it: health counts it ``source-missing`` and says "needs
+    attention (run boost doctor)", and doctor had no check for it, so it
+    answered "healthy". A local import (``tap`` local or absent) has no tap
+    to lose, and a quarantined row is quarantine's, as health reads it.
+    ``tap_url`` is the first one a row recorded, for
+    :func:`retap_hint`; ``tapped`` is asked once per tap.
+    """
+    answers: dict[str, bool] = {}
+    found: dict[str, tuple[str, list[str]]] = {}
+    for kind, name, entry in rows:
+        tap = str(entry.get("tap") or "")
+        if tap in ("", "local") or entry.get("quarantined"):
+            continue
+        if tap not in answers:
+            answers[tap] = tapped(tap)
+        if answers[tap]:
+            continue
+        url, labels = found.get(tap, ("", []))
+        labels.append(name if kind == "skill" else "%s (%s)" % (name, kind))
+        found[tap] = (url or str(entry.get("tap_url") or ""), labels)
+    return [(tap, url, sorted(labels))
+            for tap, (url, labels) in sorted(found.items())]
+
+
+def untapped_line(tap: str, url: str, labels: list[str]) -> str:
+    """`boost doctor`'s note for one :func:`untapped_sources` row.
+
+    The remedy is drift's for the same state (:func:`retap_hint`),
+    so the two commands name one fix.
+    """
+    n = len(labels)
+    one = n == 1
+    hint = retap_hint(tap, url)
+    fix = ("`%s` restores %s source" % (hint, "its" if one else "their")
+           if hint.startswith("boost tap ") else hint)
+    return ("%d item%s installed from %s, which is no longer tapped — %s "
+            "working but nothing updates %s; %s: %s"
+            % (n, "" if one else "s", tap, "it keeps" if one else "they keep",
+               "it" if one else "them", fix, ", ".join(labels)))
 
 
 def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:

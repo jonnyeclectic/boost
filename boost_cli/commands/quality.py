@@ -797,6 +797,17 @@ def cmd_doctor(argv):
         # `owner/repo`, and bare `boost` said `quickstart`.
         rep.note("taps", "no registries tapped — nothing is searchable yet; "
                  + config.setup_hint("add the recommended ones with"), wrap=True)
+    # Items whose tap was untapped: `boost health` counts them source-missing
+    # and sends the reader here, where nothing named them. A note, as for an
+    # item loaded by nothing below -- they still work, and untap said so --
+    # but the verdict must not then read "healthy". Not with config.json
+    # unreadable, where every tap reads as gone and the config line above is
+    # the one fault.
+    untapped = ([] if cfg_err
+                else registry.untapped_sources(_iter_installed_all()))
+    for tap, url, labels in untapped:
+        rep.note("untapped-source", registry.untapped_line(tap, url, labels),
+                 wrap=True)
 
     # lockfile.read() collapses missing/corrupt/wrong-schema into an empty
     # skeleton so ordinary reads degrade cleanly — but that is exactly why
@@ -1629,7 +1640,15 @@ def cmd_doctor(argv):
     # MCP `boost_doctor` tool already refused to say "healthy" here; this is
     # the CLI half of the same rule.
     issues = rep.issues
-    if issues == 0 and nowhere:
+    n_untapped = sum(len(labels) for _t, _u, labels in untapped)
+    if issues == 0 and n_untapped and not nowhere:
+        # The `nowhere` rule below, for the state `boost health` keys
+        # "needs attention" on and sends the reader here for; ahead of the
+        # no-taps branch for the same reason -- untapping the last tap is
+        # not a fresh install.
+        rep.verdict(False, "%d item%s from a tap no longer tapped — see above"
+                    % (n_untapped, _s(n_untapped)))
+    elif issues == 0 and nowhere:
         # Same rule as the no-taps case above, for the same reason: "healthy"
         # is the one word this machine is not. An item nothing loads is not
         # an issue -- it is the user's own config, and doctor's convention is
@@ -1641,8 +1660,10 @@ def cmd_doctor(argv):
         # installed item is not "ready to set up", and that wording would
         # bury the more specific fact under a setup prompt.
         rep.verdict(False,
-                    "%d item%s installed but loaded by nothing — see above"
-                    % (len(nowhere), _s(len(nowhere))))
+                    "%d item%s installed but loaded by nothing%s — see above"
+                    % (len(nowhere), _s(len(nowhere)),
+                       ", %d from a tap no longer tapped" % n_untapped
+                       if n_untapped else ""))
     elif issues == 0 and not configured:
         rep.verdict(True, "ready to set up — tap a registry to make boost "
                           "searchable")
