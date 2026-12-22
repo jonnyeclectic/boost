@@ -26,6 +26,7 @@ from ..core import (
     lockfile,
     paths,
     registry,
+    scopes,
     store,
     util,
 )
@@ -1404,6 +1405,10 @@ def cmd_who(argv) -> int:
     args = p.parse_args(argv)
 
     events = journal.events(subject=args.skill) if args.skill else journal.events()
+    # find_installed, not find_any: a skill installed `--local` is in the
+    # repo's own lock, and "not installed" beside `list`/`info` showing it in
+    # the same repo read as data loss.
+    found = integrity.find_installed(args.skill) if args.skill else None
     # #780 made the empty state filter-aware; #804 made it honor --json.
     # Both are wanted: a --json caller falls through to the emitter below
     # rather than getting prose on stdout.
@@ -1415,18 +1420,20 @@ def cmd_who(argv) -> int:
             known = sorted({e.get("subject", "") for e in all_events
                            if e.get("subject")})
             msg = journal.who_empty_state(
-                args.skill, all_events, lockfile.find_any(args.skill) is not None,
-                known)
+                args.skill, all_events, found is not None, known,
+                project=found is not None and found[2] is not None)
         else:
             msg = journal.who_empty_state(None, [], False)
         print(out.empty_state(msg, wrap=True))
         return 0
 
     if args.skill:
-        # find_any: "installed: false" for a rule the journal clearly shows
-        # being installed would contradict `boost list`.
-        found = lockfile.find_any(args.skill)
-        kind, lk = found if found is not None else (None, None)
+        # Every kind, both scopes: "installed: false" for a rule the journal
+        # clearly shows being installed would contradict `boost list`.
+        kind, lk, pbase = found if found is not None else (None, None, None)
+        scope = (None if lk is None else scopes.SCOPE_PROJECT
+                 if pbase is not None
+                 else str(lk.get("scope") or scopes.SCOPE_USER))
         rows = [(util.rel_time(e.get("ts", "")), e.get("user", "?"),
                  e.get("action", "?"))
                 for e in events if journal.is_expertise_event(e)] or \
@@ -1434,13 +1441,16 @@ def cmd_who(argv) -> int:
                  e.get("action", "?")) for e in events]
         if args.json:
             print(json.dumps({"skill": args.skill, "installed": lk is not None,
-                              "kind": kind, "events": events}, indent=2))
+                              "kind": kind, "scope": scope, "events": events},
+                             indent=2))
             return 0
         out.heading(args.skill)
         if lk:
             installed_s = "v%s from %s" % (lk.get("version"), lk.get("tap"))
             if kind != "skill":
                 installed_s += " (%s)" % kind
+            if pbase is not None:
+                installed_s += " (in this project)"
             out.kv("installed", installed_s)
         out.table(rows[:20], headers=("WHEN", "USER", "ACTION"))
         print()

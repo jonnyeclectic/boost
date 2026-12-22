@@ -2315,7 +2315,7 @@ class TestWho:
     def test_empty_journal_per_skill_json(self, boost, sandbox):
         r = json.loads(boost("who", "ghost-skill", "--json").out)
         assert r == {"skill": "ghost-skill", "installed": False,
-                     "kind": None, "events": []}
+                     "kind": None, "scope": None, "events": []}
 
     def test_empty_journal_fits_a_narrow_pane(self, boost, sandbox,
                                               monkeypatch):
