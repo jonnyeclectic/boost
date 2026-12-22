@@ -234,6 +234,20 @@ class TestNarrowingSaysWhatItLeft:
         r = boost("install", "brainstorming", "--force", "--agent", "claude-code")
         assert "outside the declared scope" not in r.out
 
+    def test_a_forced_install_replaying_the_narrowing_says_it_too(
+            self, boost, tapped):
+        # No `--agent` this run, but the install replays the recorded scope,
+        # so the links it leaves are outside it just the same — and sync
+        # would say so next.
+        self._agents()
+        boost("install", "brainstorming")
+        boost("install", "brainstorming", "--force", "--agent", "claude-code")
+        r = boost("install", "brainstorming", "--force")
+        assert self.LINE in _flat(r.out)
+        # reinstall and update replay it too, and keep their own report.
+        assert "outside the declared scope" not in boost(
+            "reinstall", "brainstorming").out
+
     def test_a_widening_or_plain_install_says_nothing(self, boost, tapped):
         self._agents()
         r = boost("install", "brainstorming")
