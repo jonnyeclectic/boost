@@ -38,6 +38,7 @@ that keep a snapshot honest:
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -48,7 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..errors import BoostError
-from . import lockfile, util
+from . import lockfile, paths, util
 
 UNTOUCHED_HINT = ("the store was left untouched — "
                   "see `boost snapshot list` for other snapshots")
@@ -152,8 +153,9 @@ def archive(root: Path, tar_path: Path,
     back as a real copy); a dangling one is skipped. ``held`` maps a skill name
     to its held copy, archived under :data:`HELD_ARC`; one not on disk is
     skipped. Raises BoostError, and leaves no archive behind, when a member
-    would be refused on restore, or when the store's lock would
-    (:func:`check_save`).
+    would be refused on restore, when the store's lock would
+    (:func:`check_save`), or when a member cannot be read
+    (:func:`unreadable_member`).
     """
     check_save(root)
     res = ArchiveResult()
@@ -194,13 +196,37 @@ def archive(root: Path, tar_path: Path,
                     tf.add(str(hdir), arcname="%s/%s" % (HELD_ARC, name),
                            filter=_check)
                     res.held.append(name)
-    except BaseException:
+    except BaseException as e:
         with contextlib.suppress(OSError):
             tar_path.unlink()
+        if isinstance(e, OSError) and e.filename is not None \
+                and e.filename != str(tar_path):
+            raise unreadable_member(e) from e
         raise
     finally:
         probe.cleanup()
     return res
+
+
+def unreadable_member(e: OSError) -> BoostError:
+    """The error for a store member :func:`archive` could not read.
+
+    ``e`` is the OSError reading it raised, and ``e.filename`` the path —
+    the store's own child, or a linked child's target. It reached the CLI's
+    catch-all as a raw PermissionError: exit 70, "unexpected error" and a
+    crash report for a file permission. A refused permission gets the
+    ``chmod`` that clears it (``u+rx`` for a directory, which must also be
+    entered); any other failure gets no command to paste. A failure on the
+    archive being written is not this and is not passed here.
+    """
+    p = e.filename
+    if e.errno in (errno.EACCES, errno.EPERM):
+        hint = "make it readable with `chmod u+%s %s`, then save again" % (
+            "rx" if os.path.isdir(p) else "r", paths.shell_path(p))
+    else:
+        hint = "fix or remove it, then save again"
+    return BoostError("cannot snapshot %s: %s" % (paths.tilde(p),
+                                                  e.strerror or e), hint=hint)
 
 
 def _swap_in(staging: Path, root: Path, scratch: Path) -> None:
