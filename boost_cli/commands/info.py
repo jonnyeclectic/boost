@@ -33,6 +33,7 @@ from ..core import (
     installplan,
     integrity,
     journal,
+    listflags,
     lockfile,
     logs,
     mcpdecl,
@@ -525,32 +526,33 @@ def cmd_list(argv):
     if skills:
         out.heading("installed skills")
         rows: list[tuple] = []   # 5 columns, as for project skills below
-        for name in sorted(skills):
+        flags = [listflags.skill_flags(skills[n], missing=n in gone,
+                                       modified=n in edited)
+                 for n in sorted(skills)]
+        for name, fl in zip(sorted(skills), flags, strict=True):
             e = skills[name]
             # Aurora-tinted flags — now that table() aligns by visible width,
             # colored cells stay in their column: pinned amber, quarantined pink,
             # tags dim.
-            flags = ([out.role("missing", "danger")] if name in gone else []) + \
-                    ([out.role("modified", "warn")] if name in edited else []) + \
-                    ([out.aurora("pinned", "yellow")] if e.get("pinned") else []) + \
-                    ([out.aurora("quarantined", "pink")] if e.get("quarantined")
-                     else []) + \
-                    ([out.role("sidelined:" + e["sidelined_by"], "muted")]
-                     if e.get("sidelined_by") else []) + \
-                    [out.role("#" + t, "muted") for t in e.get("tags") or []]
             rows.append((name, e.get("version", "?"), e.get("tap", "?"),
                          _materialized_agents("skill", e, name, known),
-                         " ".join(flags)))
+                         listflags.full_cell(fl)))
         # NAME is what `uninstall`/`update`/`cat` take, and AGENTS is a list
         # of names: `brainstorm…` is neither, so both are kept whole and the
         # chrome beside them gives way (a narrow pane overflows rather than
-        # clip or drop either).
-        out.table(rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
-                  keep=("NAME", "AGENTS"))
+        # clip or drop either). FLAGS is state: where its words do not fit
+        # it turns to letters rather than vanish, and a line says which.
+        narrowed = out.table(
+            rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
+            keep=("NAME", "AGENTS"),
+            compact={"FLAGS": [listflags.compact_cell(fl) for fl in flags]})
         print("  " + out.aurora("%d skill%s installed%s"
                                 % (len(rows), "" if len(rows) == 1 else "s",
                                    " with tag #%s" % args.tag.lstrip("#")
                                    if args.tag else ""), "cyan"))
+        if narrowed:
+            for line in listflags.legend(flags, out.term_width() - 2):
+                out.dim("  " + line)
         # The `+` half of AGENTS (`_materialized_agents`) says something no
         # other column does, so it is said once, under the table.
         if any(integrity.store_reader_names("skill", e, n, known=known)
@@ -570,18 +572,23 @@ def cmd_list(argv):
         # FLAGS as in the user table: a project pin (`boost pin --local`)
         # holds `update` off this row, and a pinned row that looked like any
         # other was visible only in --json.
+        pflags = [listflags.project_flags(e, modified=name in pedited)
+                  for name, e in sorted(project.items())]
         rows = [(name, e.get("version", "?"), e.get("tap", "?"),
                  _materialized_agents("skill", e, known=known),
-                 " ".join(([out.role("modified", "warn")]
-                           if name in pedited else [])
-                          + ([out.aurora("pinned", "yellow")]
-                             if e.get("pinned") else [])))
-                for name, e in sorted(project.items())]
-        out.table(rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
-                  keep=("NAME", "AGENTS"))
+                 listflags.full_cell(fl))
+                for (name, e), fl in zip(sorted(project.items()), pflags,
+                                         strict=True)]
+        narrowed = out.table(
+            rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
+            keep=("NAME", "AGENTS"),
+            compact={"FLAGS": [listflags.compact_cell(fl) for fl in pflags]})
         print("  " + out.role("committed with the repo — %s/%s"
                               % (projectlock.LOCK_DIRNAME,
                                  projectlock.LOCK_FILENAME), "muted"))
+        if narrowed:
+            for line in listflags.legend(pflags, out.term_width() - 2):
+                out.dim("  " + line)
     if rules:
         _kind_table("installed rules", "rule", rules, known=known)
     if workflows:

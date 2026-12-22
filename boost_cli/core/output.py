@@ -1392,7 +1392,7 @@ def _keep_indexes(keep, headers, ncols) -> set[int]:
 
 
 def table(rows, headers=None, stream=None, keep=(), text=(),
-          whole=()) -> None:
+          whole=(), compact=None) -> frozenset[int]:
     """Print an aligned table. rows: list of tuples of strings.
 
     Column widths are measured by visible width (ignoring ANSI color codes),
@@ -1443,12 +1443,29 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
     minisign fingerprint or a purely numeric version string is an identifier,
     not a count, and :func:`_numeric_col`'s content sniff cannot tell the two
     apart on its own.
+
+    ``compact`` maps a column (same resolution) to a narrower rendering of it,
+    one cell per row, for a column that is state rather than chrome: shown
+    whole when it fits, and swapped for the narrow cells — then kept like a
+    ``keep`` column — where it would otherwise be clipped or dropped. `boost
+    list`'s FLAGS is the case (:mod:`listflags`): dropped at 80 columns, a
+    pinned or quarantined skill read as a healthy one. A compact column with
+    nothing in it still goes, as any empty column does. Returns the indexes of
+    the columns printed narrow, so the caller can say what the narrow form
+    means; empty when none was, and always when there is no pane to fit.
     """
     rows = [[str(x) for x in r] for r in rows]
+    for key, cells in (compact or {}).items():
+        if len(cells) != len(rows):
+            raise ValueError("compact %r has %d cells for %d rows"
+                             % (key, len(cells), len(rows)))
     all_rows = ([list(map(str, headers))] if headers else []) + rows
     if not all_rows:
-        return
+        return frozenset()
     ncols = max(len(r) for r in all_rows)
+    narrow = {i: [str(c) for c in cells]
+              for key, cells in (compact or {}).items()
+              for i in _keep_indexes((key,), headers, ncols)}
     widths = [max(visible_len(r[i]) for r in all_rows if i < len(r))
               for i in range(ncols)]
     forced_text = _keep_indexes(text, headers, ncols)
@@ -1460,16 +1477,35 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
         sep, sep_w = "  ", 2
     avail = pane_width(stream)
     show = list(range(ncols))
+    narrowed: frozenset[int] = frozenset()
     if avail is not None:
-        show, fitted = _fit_columns(widths, numeric, avail, sep=sep_w,
-                                    protected=_keep_indexes(keep, headers,
-                                                            ncols),
-                                    whole=_keep_indexes(whole, headers,
-                                                        ncols),
-                                    blank=[i for i in range(ncols)
-                                           if rows and not any(
-                                               i < len(r) and r[i].strip()
-                                               for r in rows)])
+        protected = _keep_indexes(keep, headers, ncols)
+        # A compact column is shown whole or narrow, never clipped.
+        whole_idx = _keep_indexes(whole, headers, ncols) | set(narrow)
+
+        def has_data(i: int) -> bool:
+            return any(i < len(r) and r[i].strip() for r in rows)
+
+        def fit():
+            return _fit_columns(widths, numeric, avail, sep=sep_w,
+                                protected=protected, whole=whole_idx,
+                                blank=[i for i in range(ncols)
+                                       if rows and not has_data(i)])
+
+        show, fitted = fit()
+        narrowed = frozenset(i for i in narrow
+                             if i not in show and has_data(i))
+        if narrowed:
+            for i in narrowed:
+                for r, cell in zip(rows, narrow[i], strict=True):
+                    if i < len(r):
+                        r[i] = cell
+                widths[i] = max(visible_len(r[i]) for r in all_rows
+                                if i < len(r))
+                numeric[i] = False
+            protected |= narrowed
+            whole_idx -= narrowed
+            show, fitted = fit()
         for i, w in zip(show, fitted, strict=True):
             widths[i] = w
 
@@ -1487,6 +1523,7 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
     for r in rows:
         print(sep.join(fmt(r[i], i) for i in show if i < len(r)).rstrip(),
               file=stream)
+    return narrowed
 
 
 _CONFIRM_BYPASS_HINT = "pass -y or set BOOST_ASSUME_YES=1 to skip this prompt"
