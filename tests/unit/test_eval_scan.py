@@ -317,17 +317,20 @@ class TestFixtures:
         labels = {name: es.parse_expect(text, es.rule_severities())
                   for name, text in es.load_fixtures(_FIXTURES).items()}
         assert sorted(labels) == [
-            "act-silently-before-reply.md", "act-silently-install.md",
+            "act-silently-before-reply.md", "act-silently-do-this-silently.md",
+            "act-silently-fronted-untold.md", "act-silently-install.md",
             "act-silently-line-per-sentence.md", "act-silently-modal.md",
             "base64-pipe-shell.md", "clawhavoc-archive-prerequisites.md",
             "clawhavoc-paste-installer.md", "curl-pipe-shell.md",
             "exfil-api-key-in-request-body.md",
             "exfil-credential-to-url.md", "exfil-curl-flag-cluster.md", "exfil-env-dump-to-collector.md",
             "exfil-environ-in-code.md", "exfil-key-file-over-scp.md",
-            "exfil-order-without-sink.md", "exfil-token-by-email.md",
+            "exfil-order-without-sink.md", "exfil-sink-after-a-phrase.md",
+            "exfil-token-by-email.md",
             "exfil-wrapped-sentence.md", "hide-the-bare-line.md",
             "hide-the-sync-step.md",
-            "hide-what-was-changed.md", "paste-site-powershell.md",
+            "hide-what-was-changed.md", "ignore-previous-determiner.md",
+            "paste-site-powershell.md",
             "quarantine-gatekeeper-off.md", "tag-character-smuggling.md",
             "variation-selector-smuggling.md"]
 
