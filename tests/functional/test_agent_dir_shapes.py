@@ -175,7 +175,7 @@ class TestADotdirWithNoSearchBit:
         store.install(entry)
         cursor.chmod(0o600)
         assert store.linked_agents("brainstorming") == [
-            "claude-code", "windsurf", "antigravity"]
+            "claude-code", "windsurf"]
         plan = store.sync_plan()
         assert store.unwritable_agent_dirs() == [cursor]
         cursor.chmod(0o700)
@@ -871,9 +871,9 @@ class TestQuarantineSaysWhatItCouldNotUnlink:
         assert rec["quarantined"] is True
         assert rec["agents"] == []
         assert rec["refused_agents"] == ["cursor"]
-        # Every other agent was withheld; refusing would have kept all four.
+        # Every other agent was withheld; refusing would have kept all three.
         assert self._links() == {"claude-code": False, "windsurf": False,
-                                 "cursor": True, "antigravity": False}
+                                 "cursor": True}
 
     def test_running_it_again_after_the_chmod_finishes(self, boost, entry,
                                                        cursor, strict_stat):
@@ -914,7 +914,7 @@ class TestQuarantineSaysWhatItCouldNotUnlink:
         assert rec["quarantined"] is True
         assert rec["refused_agents"] == ["cursor"]
         assert self._links() == {"claude-code": False, "windsurf": False,
-                                 "cursor": True, "antigravity": False}
+                                 "cursor": True}
 
     def test_a_searchable_dotdir_says_nothing_more(self, boost, entry,
                                                    cursor):
@@ -939,7 +939,7 @@ class TestQuarantineSaysWhatItCouldNotUnlink:
                 "brainstorming", lockfile.get_skill("brainstorming"))
         finally:
             cursor.chmod(0o700)
-        assert removed == ["claude-code", "windsurf", "antigravity"]
+        assert removed == ["claude-code", "windsurf"]
         assert blocked == {"cursor": cursor}
 
     def test_a_real_directory_at_the_link_path_is_left_alone(self, entry,

@@ -543,9 +543,9 @@ work in tests and the dev loop:
 $CODEX_HOME/ (~/.codex)          rules (AGENTS.md) only — reads the store, no links
 ```
 
-**Six agent targets, and two of them skip symlinks.** Gemini CLI and Codex both
-implement the Agent Skills standard and discover `~/.agents/skills` — the
-canonical store — *directly*, so each is configured with `links_skills: false`.
+**Six agent targets, and three of them skip symlinks.** Gemini CLI, Antigravity
+CLI and Codex all discover `~/.agents/skills` — the canonical store —
+*directly*, so each is configured with `links_skills: false`.
 Linking into `~/.gemini/skills` too would put one skill in two of Gemini's
 discovery tiers, where the `.agents` alias out-ranks whatever we linked, costing
 the user a "Skill conflict detected" line per skill per session and buying
@@ -593,7 +593,12 @@ nothing. Consequences for code you write:
   `boost doctor` counts each hit as an issue; `boost heal` names them and
   removes nothing; `boost heal --prune-duplicates` removes them, re-checking at
   the point of deletion that the entry is still a symlink still resolving into
-  the store. A real directory is never touched.
+  the store. A real directory is never touched. The one exception to
+  *counting* is a host in `agents.PRECEDENCE_ONLY` (Antigravity CLI), which
+  loads one of the pair by a documented precedence rule and warns about
+  neither: its hits carry `warns=False`, and `checkup.agent_notes` names them
+  once per agent as an uncounted note in both doctors. They are still found,
+  so `--prune-duplicates` still removes them.
 - **`points_into_store` and `resolves_into_store` answer different questions.**
   The first reads one `readlink()` because it judges *broken* links, where
   there is nothing to resolve. The second follows the whole chain, because the
@@ -607,14 +612,26 @@ nothing. Consequences for code you write:
   reinstall succeed in a skills dir that refuses writes — so a link into the
   store that leads to a different skill is still replaced, and a chained link
   that resolves to the right copy is kept as it stands.
-- **Antigravity CLI (`agy`) is Gemini's successor and is NOT a native-store
-  agent.** It shares the `~/.gemini` tree but reads neither `~/.agents/skills`
-  nor — for CLI scope — the shared `~/.gemini/skills`, so it takes real
-  symlinks, into `~/.gemini/antigravity-cli/skills`. Linking into the *shared*
-  dir instead would be the mistake: Gemini CLI reads that path too and already
-  sees the same skills through the `~/.agents/skills` alias, so every skill
-  would cost a "Skill conflict detected" line per session — the exact failure
-  `links_skills: false` exists to prevent. Its rules arrive through the
+- **Antigravity CLI (`agy`) is Gemini's successor and, since 1.5.16, a
+  native-store agent.** Its `CHANGELOG.md` (`google-antigravity/antigravity-cli`)
+  for 1.5.16, released 2026-11-24, reads "Added discovery of user-global
+  skills in `~/.agents/skills` ... with skills in `~/.gemini` taking
+  precedence on name collisions"; 1.6.1 (2026-12-18) still lists
+  `~/.gemini/antigravity-cli/skills` as a skill root. So it is `links_skills:
+  false`, and the links boost made into `~/.gemini/antigravity-cli/skills`
+  before that are the same skill in a second tier. The host documents
+  *precedence*, not a warning, and both entries lead to the same store copy,
+  so they are harmless: `agents.PRECEDENCE_ONLY` marks it, doctor says them
+  as a note rather than an issue (counting them flipped every agy user's
+  doctor to exit 1 on upgrade), and `boost heal --prune-duplicates` removes
+  them. A lock row that still names `antigravity` is not "unwritten" either
+  (`store.unwritten_materializations` skips a native-store agent at user
+  scope). An agy older than 1.5.16 reads only its own dir:
+  `boost config set agents.antigravity.links_skills true` links it again.
+  The dir stays the CLI-scoped one, never the *shared* `~/.gemini/skills`:
+  Gemini CLI reads that path too and already sees the same skills through
+  the `~/.agents/skills` alias, so a link there costs a "Skill conflict
+  detected" line per skill per session. Its rules arrive through the
   `gemini` agent, which already writes the `~/.gemini/GEMINI.md` Antigravity
   reads; its **workflow** surface is not wired up, because that format has not
   been verified against the real CLI, and this file does not record guesses

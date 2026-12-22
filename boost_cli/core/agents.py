@@ -399,15 +399,16 @@ def linking_agents(*, known: dict[str, dict] | None = None) -> dict[str, Path]:
     """The enabled agents that need a skill *symlinked* into their own dir.
 
     Most agents do: they only look inside their own config directory, so a
-    skill is invisible until boost links it there. Gemini CLI and Codex are the
-    exceptions — both discover ``~/.agents/skills`` directly, which is exactly
-    :func:`paths.store_dir`. Linking for them would put the same skill in two of
-    their discovery tiers, and since the ``.agents`` alias out-ranks
-    ``.gemini/skills`` within Gemini's user tier, the copy boost linked could
-    never win — it would only make Gemini log a "Skill conflict detected" line
-    per skill, every session. Codex collapses the pair silently instead (see
-    :func:`dedupes_by_path`), so there the cost is redundant work rather than
-    noise; not linking is right either way.
+    skill is invisible until boost links it there. Gemini CLI, Antigravity CLI
+    and Codex are the exceptions — each discovers ``~/.agents/skills``
+    directly, which is exactly :func:`paths.store_dir`. Linking for them would
+    put the same skill in two of their discovery tiers, and since the
+    ``.agents`` alias out-ranks ``.gemini/skills`` within Gemini's user tier,
+    the copy boost linked could never win — it would only make Gemini log a
+    "Skill conflict detected" line per skill, every session. Codex collapses
+    the pair silently instead (see :func:`dedupes_by_path`) and Antigravity
+    loads one by precedence (:data:`PRECEDENCE_ONLY`), so there the cost is
+    redundant work rather than noise; not linking is right either way.
 
     So this is the set to iterate for anything symlink-shaped that *writes*
     (link, coverage checks); unlink and the stale-link sweeps take the wider

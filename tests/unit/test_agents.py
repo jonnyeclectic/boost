@@ -82,20 +82,18 @@ class TestLinkingAgents:
             "claude-code": sandbox / ".claude" / "skills",
             "windsurf": sandbox / ".windsurf" / "skills",
             "cursor": sandbox / ".cursor" / "skills",
-            "antigravity": sandbox / ".gemini" / "antigravity-cli" / "skills",
         }
 
-    def test_antigravity_links_even_though_it_shares_geminis_tree(self,
-                                                                  sandbox):
-        # Antigravity CLI succeeds Gemini CLI and lives under ~/.gemini, but it
-        # does not implement the Agent Skills standard: it reads neither
-        # ~/.agents/skills nor the shared ~/.gemini/skills for CLI scope. So it
-        # is a LINKING agent, unlike its predecessor — and the link goes into
-        # its own tier, not the shared one, or Gemini would see the same skill
-        # twice and log a conflict per skill per session.
-        assert "antigravity" in agents.linking_agents()
-        assert "antigravity" not in agents.native_store_agents()
-        target = agents.linking_agents()["antigravity"]
+    def test_antigravity_reads_the_store_like_its_predecessor(self, sandbox):
+        # Antigravity CLI succeeds Gemini CLI and lives under ~/.gemini, and
+        # since 1.5.16 it reads ~/.agents/skills too. So it is a NATIVE-STORE
+        # agent — and its dir is still its own tier, not the shared one, so
+        # an older agy configured back to linking never puts a skill where
+        # Gemini would see it twice and log a conflict per skill per session.
+        assert "antigravity" not in agents.linking_agents()
+        assert "antigravity" in agents.native_store_agents()
+        target = agents.native_store_agents()["antigravity"]
+        assert target == sandbox / ".gemini" / "antigravity-cli" / "skills"
         assert target != sandbox / ".gemini" / "skills"
 
     def test_project_scope_excludes_antigravity(self, sandbox):
@@ -121,6 +119,7 @@ class TestLinkingAgents:
     def test_native_store_agents_is_the_complement(self, sandbox):
         assert agents.native_store_agents() == {
             "gemini": sandbox / ".gemini" / "skills",
+            "antigravity": sandbox / ".gemini" / "antigravity-cli" / "skills",
             "codex": sandbox / ".codex" / "skills"}
 
     def test_the_two_sets_partition_enabled_agents(self, sandbox):
@@ -129,11 +128,12 @@ class TestLinkingAgents:
         assert {**linking, **native} == agents.enabled_agents()
 
     def test_links_skills_defaults_true_for_an_agent_that_omits_it(self, sandbox):
-        # Only gemini and codex set the key; none of the others may be
-        # treated as native or their skills stop being linked anywhere.
+        # Only gemini, antigravity and codex set the key; none of the others
+        # may be treated as native or their skills stop being linked anywhere.
         known = agents.known_agents()
         assert known["claude-code"]["links_skills"] is True
         assert known["gemini"]["links_skills"] is False
+        assert known["antigravity"]["links_skills"] is False
         assert known["codex"]["links_skills"] is False
 
     def test_a_hand_added_agent_links_by_default(self, sandbox):
@@ -148,9 +148,11 @@ class TestLinkingAgents:
         # narrowed: flipping the flag restores the symlink.
         cfg = config.load()
         cfg["agents"]["gemini"]["links_skills"] = True
+        cfg["agents"]["antigravity"]["links_skills"] = True
         cfg["agents"]["codex"]["links_skills"] = True
         config.save(cfg)
         assert "gemini" in agents.linking_agents()
+        assert "antigravity" in agents.linking_agents()
         assert "codex" in agents.linking_agents()
         assert agents.native_store_agents() == {}
 
@@ -450,7 +452,8 @@ class TestSkillLinkIsWritten:
 
     def test_user_scope_is_the_linking_set(self, sandbox):
         assert agents.materialization_is_written("skill", None, "cursor")
-        assert agents.materialization_is_written("skill", None, "antigravity")
+        assert not agents.materialization_is_written("skill", None,
+                                                     "antigravity")
         assert not agents.materialization_is_written("skill", None, "gemini")
         assert agents.materialization_is_written("skill", None, None)
 

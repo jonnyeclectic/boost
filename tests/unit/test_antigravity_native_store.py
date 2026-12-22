@@ -46,11 +46,9 @@ def _agy_dir() -> Path:
 
 
 def _native_agy() -> None:
-    """Antigravity as this release configures it: no link, reads the store."""
-    def flip(cfg):
-        cfg.setdefault("agents", {}).setdefault(
-            "antigravity", {})["links_skills"] = False
-    config.mutate(flip)
+    """Antigravity as this release configures it: no link, reads the store.
+    The default, so nothing is written (:class:`TestTheDefault`)."""
+    assert "antigravity" in agents.native_store_agents()
 
 
 def _older_boost_link(name: str) -> Path:
@@ -133,6 +131,13 @@ class TestDoctor:
         assert checkup.agent_notes() == [(
             "duplicate-discovery",
             _line("aa, bb, brainstorming, cc and 2 more", count=6))]
+
+    def test_four_names_are_all_shown(self, upgraded):
+        for name in ("aa", "bb", "cc"):
+            _store_skill(name)
+            _older_boost_link(name)
+        assert checkup.agent_notes() == [(
+            "duplicate-discovery", _line("aa, bb, brainstorming, cc", count=4))]
 
     def test_a_gemini_duplicate_is_still_counted_and_not_a_note(
             self, upgraded):
@@ -234,7 +239,8 @@ class TestTheLockRow:
         self._old_row()
 
         def off(cfg):
-            cfg["agents"]["antigravity"]["enabled"] = False
+            cfg.setdefault("agents", {}).setdefault(
+                "antigravity", {})["enabled"] = False
         config.mutate(off)
         assert store.unwritten_materializations() == [
             ("skill", "brainstorming", "antigravity", "is disabled")]
@@ -244,3 +250,73 @@ class TestTheLockRow:
         doc = json.loads(boost("doctor", "--json").out)
         assert [c["name"] for c in doc["checks"]
                 if c["name"] == "unwritten-materializations"] == []
+
+
+class TestTheDefault:
+    """The row itself: agy reads the store, so boost writes it no link."""
+
+    def test_antigravity_reads_the_store_and_takes_no_link(self, sandbox):
+        assert list(agents.linking_agents()) == [
+            "claude-code", "windsurf", "cursor"]
+        assert list(agents.native_store_agents()) == [
+            "gemini", "antigravity", "codex"]
+
+    def test_install_writes_no_link_and_names_it_reached(self, boost, tapped):
+        r = boost("install", "brainstorming")
+        assert not os.path.lexists(_agy_dir() / "brainstorming")
+        assert "linked → claude-code · windsurf · cursor\n" in r.out
+        assert ("available to Gemini CLI · Antigravity CLI · Codex (reads "
+                "the store directly)") in r.out
+        assert lockfile.get_skill("brainstorming")["agents"] == [
+            "claude-code", "windsurf", "cursor"]
+        assert checkup.agent_notes() == []
+
+    def test_sync_wants_no_link_there(self, boost, tapped):
+        boost("install", "brainstorming")
+        assert [a for _n, a in store.sync_plan()["missing_links"]] == []
+
+    def test_a_workflow_copy_is_linked_only_where_nothing_reads_it(
+            self, sandbox):
+        """A workflow's skill copy goes to the linking agents that hold no
+        file of its own. agy is not one any more: it reads the copy in the
+        store, as Codex does, so windsurf is the one left."""
+        assert list(store.copy_link_agents({"claude-code", "cursor"})) == [
+            "windsurf"]
+        assert list(store.copy_link_agents(set())) == [
+            "claude-code", "windsurf", "cursor"]
+
+    def test_no_rule_or_workflow_install_names_it_as_skipped(self, sandbox):
+        """It took a skill link and nothing else, so a rule's and a
+        workflow's install named it as left out. It takes nothing now, as
+        Codex takes no rule file under a skills-only flag it does not have."""
+        for kind in ("rule", "workflow"):
+            assert "antigravity" not in dict(store.skipped_agents(
+                kind, {"kind": kind}))
+
+    def test_an_explicit_true_still_links(self, boost, tapped):
+        """The way back for an agy older than 1.5.16, which reads only its
+        own dir: the row's own value wins over the default."""
+        boost("config", "set", "agents.antigravity.links_skills", "true")
+        boost("install", "brainstorming")
+        link = _agy_dir() / "brainstorming"
+        assert link.resolve() == (paths.store_dir() / "brainstorming").resolve()
+        assert "antigravity" not in agents.native_store_agents()
+        assert store.duplicate_discovery() == []
+        assert "antigravity" in lockfile.get_skill("brainstorming")["agents"]
+
+    def test_a_row_an_older_boost_wrote_in_full_reads_the_new_default(
+            self, sandbox):
+        """Old writers saved the whole DEFAULTS-merged table, so a config.json
+        can hold agy's row as it was. It never carried `links_skills`, so the
+        new default reaches it."""
+        paths.config_path().parent.mkdir(parents=True, exist_ok=True)
+        paths.config_path().write_text(json.dumps({"agents": {
+            "antigravity": {"dir": "~/.gemini/antigravity-cli/skills",
+                            "enabled": True, "project_scope": False,
+                            "skills_only": True}}}), encoding="utf-8")
+        assert "antigravity" in agents.native_store_agents()
+
+    def test_uninstall_removes_the_link_an_older_boost_left(
+            self, boost, upgraded):
+        boost("uninstall", "brainstorming")
+        assert not os.path.lexists(upgraded)

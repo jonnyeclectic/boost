@@ -7091,14 +7091,16 @@ def _install_workflow(entry: dict, force: bool = False,
 # with no second code path for any of them.
 #
 # It is linked into each linking agent that got no file of the workflow's
-# own: a ``skills_only`` agent (antigravity, a Claude Code profile added that
-# way) or one with no slash-command format (windsurf). Those agents got the
-# procedure in no form while the copy sat unlinked in the store. The agents
-# that hold the workflow's own file (claude-code, cursor) get no link, which
-# would show them the procedure twice. Gemini reads the store natively and
-# gets its own agent file too; nothing boost writes can hide a store dir from
-# it. The set is derived from the lock row each time, never recorded
-# (:func:`copy_link_targets`); see "Copy links" below.
+# own: a ``skills_only`` agent (a Claude Code profile added that way) or one
+# with no slash-command format (windsurf). Those agents got the procedure in
+# no form while the copy sat unlinked in the store. The agents that hold the
+# workflow's own file (claude-code, cursor) get no link, which would show
+# them the procedure twice. Gemini reads the store natively and gets its own
+# agent file too; nothing boost writes can hide a store dir from it.
+# Antigravity and Codex read the store natively and take no workflow file,
+# so the copy reaches them with no link. The set is derived from the lock
+# row each time, never recorded (:func:`copy_link_targets`); see "Copy
+# links" below.
 #
 # User scope only. Project scope has no canonical store — a project skill is
 # a real dir per agent (`_install_project_skill`) — so the equivalent would be
