@@ -1,0 +1,286 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""A user-scope Claude Code rule follows an absolute ``CLAUDE_CONFIG_DIR``.
+
+Claude Code 2.1.347 (2026-12-14): "when it's set, ``~/.claude`` instructions
+stop loading" -- the user's ``CLAUDE.md`` is ``$CLAUDE_CONFIG_DIR/CLAUDE.md``
+then. boost kept writing the block beside the row's skills dir, so install
+said "materialized", ``verify`` said ok and ``doctor`` said healthy over a
+block Claude Code never loads.
+
+Measured on 803372d0 with ``CLAUDE_CONFIG_DIR=$HOME/.claude-work``:
+``boost install tdd-first`` wrote ``~/.claude/CLAUDE.md`` and left
+``~/.claude-work`` empty, and verify, doctor and sync all reported nothing.
+
+The move itself is the relocation boost already makes for a repointed agent
+dir (``agents.relocated_to``): doctor counts the row and names
+``boost sync``, and sync takes only boost's block out of the old file.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from boost_cli.core import lockfile, rules, store
+
+RULE = "tdd-first"
+BODY = "Write the failing test before the code."
+MINE = "# my notes\n\nkeep me\n"
+WORK_NOTES = "# work notes\n"
+
+
+@pytest.fixture()
+def ruletap(boost, tmp_path):
+    """A tap with one rule and one skill, tapped, nothing installed."""
+    src = tmp_path / "rule-tap"
+    (src / "rules").mkdir(parents=True)
+    (src / "skills" / "alpha").mkdir(parents=True)
+    (src / "rules" / (RULE + ".mdc")).write_text(
+        "---\ndescription: Write the test first.\nalwaysApply: true\n---\n"
+        + BODY + "\n", encoding="utf-8")
+    (src / "skills" / "alpha" / "SKILL.md").write_text(
+        "---\nname: alpha\ndescription: A skill.\n---\nBody.\n",
+        encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "."], cwd=src, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=src, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "init"], cwd=src, check=True)
+    boost("tap", str(src))
+    return src
+
+
+@pytest.fixture()
+def default_md(sandbox):
+    """``~/.claude/CLAUDE.md``, holding the user's own text."""
+    p = sandbox / ".claude" / "CLAUDE.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(MINE, encoding="utf-8")
+    return p
+
+
+@pytest.fixture()
+def work(sandbox):
+    """An absolute config dir, not yet named by the variable."""
+    d = sandbox / ".claude-work"
+    d.mkdir()
+    return d
+
+
+def _claude_rows(name=RULE):
+    return [m["path"] for m in lockfile.get_rule(name)["materializations"]
+            if m.get("agent") == "claude-code"]
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _block(path):
+    return rules.read_block(path.read_text(encoding="utf-8"), RULE)
+
+
+def _want_block():
+    return "# %s\n\n%s" % (RULE, BODY)
+
+
+class TestInstall:
+    def test_the_block_lands_in_the_config_dir(self, boost, ruletap,
+                                               default_md, work,
+                                               monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        assert default_md.read_text(encoding="utf-8") == MINE
+        assert _block(work / "CLAUDE.md") == _want_block()
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+        assert _flat(boost("verify").out).startswith("%s ok rule" % RULE)
+        assert "fully materialized" in boost("doctor").out
+
+    @pytest.mark.parametrize("value", ["work", "~/.claude-work"])
+    def test_a_value_that_is_not_absolute_is_ignored(self, boost, ruletap,
+                                                     default_md, sandbox,
+                                                     monkeypatch, value):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        boost("install", RULE)
+        assert _block(default_md) == _want_block()
+        assert _claude_rows() == [str(default_md)]
+        # Nothing written against the working directory or an expanded `~`.
+        assert not os.path.lexists(os.path.join(os.getcwd(), value))
+        assert not os.path.lexists(sandbox / ".claude-work")
+        assert "fully materialized" in boost("doctor").out
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="symlinked dirs need privileges on Windows")
+    def test_skills_still_link_into_the_row_dir(self, boost, ruletap, sandbox,
+                                                work, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", "alpha")
+        assert os.path.islink(sandbox / ".claude" / "skills" / "alpha")
+        assert not os.path.lexists(work / "skills")
+
+    def test_project_scope_is_unchanged(self, boost, ruletap, sandbox, work,
+                                        monkeypatch):
+        repo = sandbox / "code" / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE, "--local")
+        assert _block(repo / "CLAUDE.local.md") == _want_block()
+        assert not os.path.lexists(work / "CLAUDE.md")
+        assert not os.path.lexists(sandbox / ".claude" / "CLAUDE.md")
+
+
+class TestLeftInTheDefaultFile:
+    """Installed before the variable was set: the block sits in
+    ``~/.claude/CLAUDE.md``, which Claude Code no longer reads."""
+
+    @pytest.fixture()
+    def left(self, boost, ruletap, default_md, work, monkeypatch):
+        boost("install", RULE)
+        assert _block(default_md) == _want_block()
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        return default_md
+
+    def test_doctor_counts_it_and_names_sync(self, boost, left):
+        out = _flat(boost("doctor", expect=1).out)
+        assert ("rule %s for claude-code is at ~/.claude/CLAUDE.md, but "
+                "Claude Code now reads ~/.claude-work/CLAUDE.md — run "
+                "`boost sync` to move it" % RULE) in out
+        assert "fully materialized" not in out
+
+    def test_verify_fails_it(self, boost, left):
+        assert "%s missing rule" % RULE in _flat(boost("verify", expect=1).out)
+
+    def test_sync_moves_only_the_block(self, boost, left, work):
+        (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+        assert "re-materialized rule %s" % RULE in boost("sync").out
+        # Every byte of the user's own text stays, in both files.
+        assert left.read_text(encoding="utf-8") == MINE
+        moved = (work / "CLAUDE.md").read_text(encoding="utf-8")
+        assert rules.strip_block(moved, RULE) == WORK_NOTES
+        assert rules.read_block(moved, RULE) == _want_block()
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+        assert "fully materialized" in boost("doctor").out
+        boost("verify")
+        assert "re-materialized" not in boost("sync").out
+
+    def test_a_default_file_boost_created_goes_when_emptied(
+            self, boost, ruletap, sandbox, work, monkeypatch):
+        boost("install", RULE)
+        made = sandbox / ".claude" / "CLAUDE.md"
+        assert _block(made) == _want_block()
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("sync")
+        assert not os.path.lexists(made)
+        assert _block(work / "CLAUDE.md") == _want_block()
+
+    def test_naming_the_default_dir_moves_nothing(self, boost, left, sandbox,
+                                                  monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude"))
+        assert "fully materialized" in boost("doctor").out
+        assert "re-materialized" not in boost("sync").out
+        assert _block(left) == _want_block()
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="symlinked dirs need privileges on Windows")
+    def test_the_default_dir_by_another_name_moves_nothing(
+            self, boost, left, sandbox, tmp_path, monkeypatch):
+        alias = tmp_path / "claude-alias"
+        alias.symlink_to(sandbox / ".claude", target_is_directory=True)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(alias))
+        assert "fully materialized" in boost("doctor").out
+        assert "re-materialized" not in boost("sync").out
+
+    def test_an_edited_block_stays_with_its_row(self, boost, left, work):
+        text = left.read_text(encoding="utf-8")
+        left.write_text(text.replace(BODY, "Mine now."), encoding="utf-8")
+        boost("sync")
+        assert "Mine now." in _block(left)
+        assert _block(work / "CLAUDE.md") == _want_block()
+        assert _claude_rows() == [str(work / "CLAUDE.md"), str(left)]
+
+
+class TestUninstall:
+    def test_a_block_recorded_before_the_variable(self, boost, ruletap,
+                                                  default_md, work,
+                                                  monkeypatch):
+        boost("install", RULE)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("uninstall", RULE)
+        assert default_md.read_text(encoding="utf-8") == MINE
+        assert not os.path.lexists(work / "CLAUDE.md")
+
+    def test_a_block_recorded_under_the_variable(self, boost, ruletap,
+                                                 default_md, work,
+                                                 monkeypatch):
+        (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        boost("uninstall", RULE)
+        assert (work / "CLAUDE.md").read_text(encoding="utf-8") == WORK_NOTES
+        assert default_md.read_text(encoding="utf-8") == MINE
+
+    def test_after_a_move(self, boost, ruletap, default_md, work,
+                          monkeypatch):
+        boost("install", RULE)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("sync")
+        boost("uninstall", RULE)
+        assert default_md.read_text(encoding="utf-8") == MINE
+        assert not os.path.lexists(work / "CLAUDE.md")
+
+
+class TestUnsetAgain:
+    """The variable is read from boost's own environment, so a shell without
+    it puts the block back: what a plain terminal and a Claude session that
+    exports it disagree on is where the block goes."""
+
+    def test_unsetting_it_moves_the_block_back(self, boost, ruletap,
+                                               default_md, work, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        out = _flat(boost("doctor", expect=1).out)
+        assert ("rule %s for claude-code is at ~/.claude-work/CLAUDE.md, but "
+                "Claude Code now reads ~/.claude/CLAUDE.md" % RULE) in out
+        boost("sync")
+        assert _block(default_md) == _want_block()
+        assert rules.strip_block(default_md.read_text(encoding="utf-8"),
+                                 RULE) == MINE
+        assert not os.path.lexists(work / "CLAUDE.md")
+
+
+class TestUnrecordedBlocks:
+    """`store.orphaned_rule_blocks` reads the user-scope file boost writes a
+    rule to for boost blocks no lock row records -- with the variable set,
+    the one in that dir.
+
+    Only that file, as after a repointed ``agents.claude-code.dir``: its
+    remedy is ``boost install NAME``, which writes there, so naming a block
+    in ``~/.claude/CLAUDE.md`` with it would send the user to a command that
+    leaves that block where it is and then stops it being reported. A
+    *recorded* block left there is what doctor counts (`TestLeftInTheDefaultFile`).
+    """
+
+    def _ghost(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rules.merge_block(MINE, "ghost", "# ghost\n\nboo"),
+                        encoding="utf-8")
+
+    def test_one_in_the_config_dir_is_found(self, boost, sandbox, work,
+                                            monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        self._ghost(work / "CLAUDE.md")
+        assert store.orphaned_rule_blocks({}) == [
+            ("ghost", str(work / "CLAUDE.md"))]
+
+    def test_only_the_file_boost_writes_is_read(self, boost, sandbox, work,
+                                                monkeypatch):
+        self._ghost(sandbox / ".claude" / "CLAUDE.md")
+        assert store.orphaned_rule_blocks({}) == [
+            ("ghost", str(sandbox / ".claude" / "CLAUDE.md"))]
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert store.orphaned_rule_blocks({}) == []
