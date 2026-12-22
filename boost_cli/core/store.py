@@ -2035,6 +2035,16 @@ def replaced_note(agent: str, where: str) -> str:
             "delete it, then run `boost sync`" % (agent, where))
 
 
+def shadowed_hint(replaced: list[tuple[str, Path]]) -> str:
+    """`drift`'s HINT for a skill :func:`replaced_links` found shadowed.
+
+    The remedy :func:`replaced_note` names, for every entry in the way at
+    once, in the backtick-free form a HINT cell takes.
+    """
+    return "move or delete %s, then boost sync" % ", ".join(
+        paths.tilde(p) for _agent, p in replaced)
+
+
 def out_of_scope_agents(name: str, entry: dict,
                         linking: dict[str, Path]) -> list[str]:
     """The agents in ``linking`` holding a boost link for ``name`` outside
