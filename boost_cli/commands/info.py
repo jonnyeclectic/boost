@@ -1331,6 +1331,15 @@ def cmd_explain(argv):
         # sending it on to the catalog below labelled the item's own text as
         # the tap's "upstream" version.
         desc = catalog.describe(meta, body).strip()
+    if not desc and _lock is None and _cat:
+        # Not installed: this text IS the tap's file, so the catalogue row the
+        # scan wrote from it describes exactly this copy -- what `info` and
+        # `search` show. Gated on skills alone, a rule with a blank
+        # `description:` printed nothing until it was installed. A row whose
+        # frontmatter never parsed carries its first line ("---"), which
+        # describes nothing.
+        cat_desc = str(_cat.get("description") or "").strip()
+        desc = cat_desc if re.search(r"\w", cat_desc) else ""
     upstream = ""
     if not desc and _lock:
         # A claude-mode block carries no frontmatter, so ask the lock row
@@ -1381,6 +1390,11 @@ def cmd_explain(argv):
         out.info(out.c("Key rules:", out.BOLD))
         for rule in rules[:12]:
             out.info("  • " + out.plain(rule))
+    if not (desc or upstream or headings or rules):
+        # A fallback warning on stderr and then an empty stdout at exit 0
+        # reads as a broken command; say there is nothing to summarise.
+        out.info("nothing to summarise — read it with `boost cat %s`"
+                 % util.shell_arg(args.name), wrap=True)
     return 0
 
 
