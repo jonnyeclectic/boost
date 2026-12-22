@@ -40,3 +40,26 @@ def test_save_names_the_unreadable_file_and_exits_1(boost, installed):
     assert _crash_reports() == before
     assert list(paths.snapshots_dir().glob("snap-*")) == []
     boost("snapshot", "save", "ok")
+
+
+def test_a_linked_skill_out_of_reach_names_its_target(boost, installed):
+    # A dev skill linked into the store from a directory that cannot be
+    # entered. The error named the link, and the chmod it suggested for
+    # the link could not run.
+    dev = paths.home() / "dev"
+    (dev / "mydev").mkdir(parents=True)
+    (dev / "mydev" / "SKILL.md").write_text(
+        "---\nname: mydev\ndescription: dev skill\n---\n# mydev\n",
+        encoding="utf-8")
+    (paths.store_dir() / "mydev").symlink_to(dev / "mydev")
+    before = _crash_reports()
+    dev.chmod(0o600)
+    try:
+        r = boost("snapshot", "save", "t2", expect=1)
+    finally:
+        dev.chmod(0o755)
+    assert r.err.strip().splitlines() == [
+        "Error: cannot snapshot ~/dev/mydev: Permission denied"]
+    assert _crash_reports() == before
+    assert list(paths.snapshots_dir().glob("snap-*")) == []
+    boost("snapshot", "save", "ok")

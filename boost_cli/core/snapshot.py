@@ -184,6 +184,7 @@ def archive(root: Path, tar_path: Path,
                         hint="move it out of the store, then save again")
                 src = child
                 if child.is_symlink():
+                    _refuse_unreachable(child)
                     if not child.exists():
                         res.skipped.append(child.name)
                         continue
@@ -209,6 +210,25 @@ def archive(root: Path, tar_path: Path,
     finally:
         probe.cleanup()
     return res
+
+
+def _refuse_unreachable(link: Path) -> None:
+    """Raise, naming ``link``'s target, when following ``link`` is refused.
+
+    A target in a directory that lists but cannot be entered is there but out
+    of reach. ``Path.exists`` raised that refusal naming the link up to 3.13
+    — a path ``chmod`` cannot follow either — and swallows it from 3.14 on,
+    where the live skill was skipped as a dangling link and the save went on
+    without it. Whether any other failure means "dangling" stays
+    ``Path.exists``' call.
+    """
+    try:
+        os.stat(link)
+    except PermissionError as e:
+        raise PermissionError(e.errno, e.strerror,
+                              os.path.realpath(link)) from e
+    except OSError:
+        return
 
 
 def _swap_in(staging: Path, root: Path, scratch: Path) -> None:

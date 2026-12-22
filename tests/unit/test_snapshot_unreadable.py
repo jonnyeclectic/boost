@@ -101,6 +101,37 @@ def test_a_linked_member_names_the_target_it_could_not_read(tmp_path):
         paths.tilde(target.resolve()))
 
 
+@_CHMOD
+def test_a_link_whose_target_cannot_be_reached_names_the_target(tmp_path):
+    # The target sits in a directory that lists but cannot be entered, so
+    # following the link is refused before anything is read. The error named
+    # the link, which chmod cannot follow either; on 3.14+, where
+    # Path.exists swallows the refusal, the live skill was skipped as a
+    # "dangling symlink" and the save went on without it.
+    root = _store(tmp_path)
+    dev = tmp_path / "dev"
+    (dev / "mydev").mkdir(parents=True)
+    (dev / "mydev" / "SKILL.md").write_text("# dev\n", encoding="utf-8")
+    (root / "mydev").symlink_to(dev / "mydev")
+    dev.chmod(0o600)
+    try:
+        err = _refused(root, tmp_path / "t.tar.gz")
+    finally:
+        dev.chmod(0o755)
+    assert err.message == "cannot snapshot %s: Permission denied" % (
+        paths.tilde((dev / "mydev").resolve()))
+    assert isinstance(err.__cause__, PermissionError)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks")
+def test_a_looping_link_is_still_skipped(tmp_path):
+    root = _store(tmp_path)
+    (root / "loop").symlink_to(root / "loop")
+    res = snapshot.archive(root, tmp_path / "loop.tar.gz")
+    assert res.skipped == ["loop"]
+    assert res.dereferenced == []
+
+
 def _add_raises(monkeypatch, exc_for):
     """Make ``TarFile.add`` raise ``exc_for(name)`` on every call."""
     def add(self, name, *a, **kw):
