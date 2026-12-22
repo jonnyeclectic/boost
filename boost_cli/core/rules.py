@@ -105,7 +105,7 @@ def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
     here, and ignoring the value is right either way: a dir that differs per
     project is no single user-scope file boost could write.
     """
-    value = (os.environ if env is None else env).get(CLAUDE_CONFIG_ENV, "")
+    value = (os.environ if env is None else env).get(CLAUDE_CONFIG_ENV)
     return Path(value) if value and os.path.isabs(value) else None
 
 
