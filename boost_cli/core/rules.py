@@ -17,6 +17,7 @@ the filesystem writes and the lock record so uninstall can reverse them.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from ..errors import BoostError
@@ -80,6 +81,34 @@ MODE_CLAUDE = "claude"
 MODE_FILE = "file"
 
 
+#: The variable Claude Code reads its configuration home from.
+CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"
+
+
+def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
+    """The dir an absolute ``CLAUDE_CONFIG_DIR`` names, or None.
+
+    Claude Code 2.1.347 (2026-12-14) stopped loading ``~/.claude``
+    instructions when the variable is set: the user's ``CLAUDE.md`` is then
+    the one in that dir (code.claude.com/docs/en/changelog and
+    /docs/en/memory). So a user-scope claude-code rule written beside the
+    row's skills dir was reported installed and never loaded.
+
+    Only an absolute value counts, read raw with :func:`os.path.isabs` as
+    :func:`mcphost.config_home` reads it -- never through
+    :func:`paths.expand` or ``expanduser``, so ``~/x`` stays relative.
+    Claude Code 2.1.283 refuses a relative value outright ("the
+    configuration home (CLAUDE_CONFIG_DIR) is not an absolute path",
+    measured). The 2.1.352 changelog says a ``~`` value "isn't expanded, so
+    each project gets its own config folder", which reads as a newer build
+    resolving it against the working directory instead; that is unmeasured
+    here, and ignoring the value is right either way: a dir that differs per
+    project is no single user-scope file boost could write.
+    """
+    value = (os.environ if env is None else env).get(CLAUDE_CONFIG_ENV, "")
+    return Path(value) if value and os.path.isabs(value) else None
+
+
 def markers(name: str) -> tuple[str, str]:
     """The (start, end) CLAUDE.md marker comments for rule ``name``."""
     return BLOCK_START % name, BLOCK_END % name
@@ -97,7 +126,9 @@ def rule_target(agent: str, skills_dir: Path, name: str,
       * ``None`` (user scope) — the agent's user config: the parent of its
         configured skills dir (``~/.cursor/skills`` -> ``~/.cursor``), and
         ``~/.claude/CLAUDE.md`` / ``~/.gemini/GEMINI.md`` for the context-file
-        agents.
+        agents — except that claude-code's ``CLAUDE.md`` is in the dir an
+        absolute ``CLAUDE_CONFIG_DIR`` names when one is set
+        (:func:`claude_config_dir`), the one input not passed in.
       * a directory (project scope) — that repo: ``<base>/.cursor/rules/…`` and,
         since those agents read per-repo memory from the root,
         ``<base>/CLAUDE.local.md`` or ``<base>/GEMINI.md`` (see
@@ -122,6 +153,11 @@ def rule_target(agent: str, skills_dir: Path, name: str,
         user_name, project_name = context
         if base is not None:
             return MODE_CLAUDE, Path(base) / project_name
+        # Instructions only: the skills dir, and so every link, stays where
+        # the row says (`foreign.claude_home` says why the row wins there).
+        home = claude_config_dir() if agent == "claude-code" else None
+        if home is not None:
+            return MODE_CLAUDE, home / user_name
         return MODE_CLAUDE, Path(skills_dir).parent / user_name
     root = (Path(base) / dotdir) if base is not None else Path(skills_dir).parent
     ext = RULE_DIR_EXT.get(agent, DEFAULT_RULE_EXT)

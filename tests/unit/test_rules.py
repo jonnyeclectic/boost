@@ -9,6 +9,7 @@ splice can't silently corrupt a user's CLAUDE.md.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -621,3 +622,86 @@ class TestBlockLineOffset:
 
     def test_no_block_is_no_offset(self):
         assert rules.block_line_offset("nothing here\n", "house") == 0
+
+
+#: An absolute dir on this platform: `os.path.isabs` refuses a drive-less
+#: `/h/work` on Windows (3.13 and later), where every case below would read
+#: it as relative.
+WORK = os.path.abspath(os.path.join(os.sep, "h", "work"))
+
+
+class TestClaudeConfigDir:
+    """Claude Code 2.1.347 (2026-12-14) stopped loading ``~/.claude/CLAUDE.md``
+    when ``CLAUDE_CONFIG_DIR`` is set: its user instructions are
+    ``$CLAUDE_CONFIG_DIR/CLAUDE.md`` then. So a user-scope claude-code rule
+    lands there, and nothing else moves -- not project scope, not another
+    agent, not the skills dir the row names."""
+
+    @pytest.mark.parametrize("value", [
+        "",                 # unset in all but name
+        "work",             # relative: Claude Code refuses it
+        "./work",
+        "~/.claude-work",   # `~` is not expanded: still relative
+    ])
+    def test_a_value_that_is_not_absolute_names_no_dir(self, value):
+        assert rules.claude_config_dir({"CLAUDE_CONFIG_DIR": value}) is None
+
+    def test_an_unset_variable_names_no_dir(self):
+        assert rules.claude_config_dir({}) is None
+        assert rules.claude_config_dir({"CODEX_HOME": "/h/codex"}) is None
+
+    def test_an_absolute_value_is_the_dir_itself(self):
+        assert (rules.claude_config_dir({"CLAUDE_CONFIG_DIR": WORK})
+                == Path(WORK))
+
+    def test_the_process_environment_is_the_default(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        assert rules.claude_config_dir() == Path(WORK)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        assert rules.claude_config_dir() is None
+
+    def test_a_user_rule_follows_an_absolute_value(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        mode, path = rules.rule_target("claude-code",
+                                       Path("/h/.claude/skills"), "r")
+        assert mode == rules.MODE_CLAUDE
+        assert path == Path(WORK) / "CLAUDE.md"
+
+    def test_it_follows_the_value_over_a_repointed_row(self, monkeypatch):
+        # The variable is what Claude Code reads, whatever dir the row says.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        _m, path = rules.rule_target("claude-code",
+                                     Path("/opt/claude/skills"), "r")
+        assert path == Path(WORK) / "CLAUDE.md"
+
+    @pytest.mark.parametrize("value", ["", "work", "~/.claude-work"])
+    def test_a_value_that_names_no_dir_keeps_the_row_parent(self, monkeypatch,
+                                                            value):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        _m, path = rules.rule_target("claude-code",
+                                     Path("/h/.claude/skills"), "r")
+        assert path == Path("/h/.claude/CLAUDE.md")
+
+    def test_project_scope_does_not_follow_it(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        mode, path = rules.rule_target("claude-code",
+                                       Path("/h/.claude/skills"), "r",
+                                       base=Path("/repo"))
+        assert mode == rules.MODE_CLAUDE
+        assert path == Path("/repo/CLAUDE.local.md")
+
+    @pytest.mark.parametrize("agent,skills,want", [
+        ("gemini", "/h/.gemini/skills", "/h/.gemini/GEMINI.md"),
+        ("codex", "/h/.codex/skills", "/h/.codex/AGENTS.md"),
+        ("cursor", "/h/.cursor/skills", "/h/.cursor/rules/r.mdc"),
+    ])
+    def test_no_other_agent_follows_it(self, monkeypatch, agent, skills, want):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        _m, path = rules.rule_target(agent, Path(skills), "r")
+        assert path == Path(want)
+
+    def test_the_name_is_still_refused_first(self, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        with pytest.raises(BoostError, match="invalid rule name"):
+            rules.rule_target("claude-code", Path("/h/.claude/skills"),
+                              "../../evil")
