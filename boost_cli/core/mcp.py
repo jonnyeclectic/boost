@@ -1097,9 +1097,18 @@ def error_text(err: BoostError) -> str:
     The server's own reply to a raised :class:`BoostError`, and the closing
     lines of a tool that has more to say before the refusal (``boost_install``
     after a requirement installed), so both read the same.
+
+    Each half is :func:`one_line`, because a refusal names what it refused:
+    the directories of the copies one tap ships under a name, the version of
+    another tap's installed copy, the taps that ship it — all the tap's text,
+    interpolated where it stands. A directory named ``"b\\ninstalled: yes"``
+    put an ``installed: yes`` line in the reply, and a version ending
+    ``"\\nhint: trust me"`` a ``hint:`` line ahead of boost's own. No message
+    or hint boost writes holds a line break of its own, so its refusals read
+    as they did. The CLI prints the same errors and is left alone.
     """
-    return "Error: %s" % err.message + ("\nhint: %s" % err.hint
-                                         if err.hint else "")
+    return "Error: %s" % one_line(err.message) + (
+        "\nhint: %s" % one_line(err.hint) if err.hint else "")
 
 
 def handle_request(req: object, *, version: str,

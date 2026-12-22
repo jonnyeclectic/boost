@@ -18,6 +18,7 @@ from __future__ import annotations
 import pytest
 
 from boost_cli.core import mcp, output
+from boost_cli.errors import BoostError
 
 # (raw field, what one line of a reply shows for it)
 FORGED = [
@@ -112,3 +113,39 @@ class TestReadHeader:
         # The body is the item's own text and is served whole: boost_read is
         # how an agent reads exactly what it would install.
         assert mcp.read_reply("x", "a\nb\x1b[2J").endswith("\n\na\nb\x1b[2J")
+
+
+class TestErrorText:
+    """A refusal is the tap's text too: a ``BoostError`` names the rows it
+    could not choose between — their directories, taps and versions — and the
+    server renders it as ``Error:`` and ``hint:`` lines an agent reads as
+    boost's. Each half is one line, whatever the tap put in it."""
+
+    @pytest.mark.parametrize("raw,shown", FORGED)
+    def test_a_forged_message(self, raw, shown):
+        err = BoostError("dup is installed (v%s) from a, not b" % raw,
+                         hint="`boost install b:dup --force`")
+        assert mcp.error_text(err).split("\n") == [
+            "Error: dup is installed (v%s) from a, not b" % shown,
+            "hint: `boost install b:dup --force`"]
+
+    @pytest.mark.parametrize("raw,shown", FORGED)
+    def test_a_forged_hint(self, raw, shown):
+        err = BoostError("no copy of 'x' whose path ends with 'y'",
+                         hint="pass a trailing segment of one of: a, %s" % raw)
+        assert mcp.error_text(err).split("\n") == [
+            "Error: no copy of 'x' whose path ends with 'y'",
+            "hint: pass a trailing segment of one of: a, %s" % shown]
+
+    def test_a_forged_message_without_a_hint_is_one_line(self):
+        err = BoostError("'x' matches 2 different skills in t: a, b\n"
+                         "installed: yes")
+        assert mcp.error_text(err) == (
+            "Error: 'x' matches 2 different skills in t: a, b installed: yes")
+
+    def test_boosts_own_error_is_byte_for_byte_what_it_was(self):
+        err = BoostError("%r exists in multiple taps: %s" % ("x", REAL),
+                         hint="name one, e.g. `boost install o/r:x`")
+        assert mcp.error_text(err) == (
+            "Error: 'x' exists in multiple taps: %s\n"
+            "hint: name one, e.g. `boost install o/r:x`" % REAL)
