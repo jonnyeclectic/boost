@@ -12,11 +12,23 @@ boost registered none of it; any other skill's install reads as it did.
 """
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
-from _agentplugin_support import plugin_tap_repo
 
 from boost_cli.commands import configuration
 from boost_cli.core import gitutil, mcp, paths, registry, store
+
+
+def plugin_tap_repo(dest):
+    """``tests/make_agent_plugin_fixture.py``'s repo at ``dest``."""
+    subprocess.run([sys.executable,
+                    str(Path(__file__).resolve().parents[1]
+                        / "make_agent_plugin_fixture.py"), str(dest)],
+                   check=True, capture_output=True)
+    return dest
 
 
 @pytest.fixture()

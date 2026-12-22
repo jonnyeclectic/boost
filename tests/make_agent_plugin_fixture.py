@@ -1,14 +1,21 @@
+#!/usr/bin/env python3
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""A git repo laid out as Agent Plugins packages, for the install-note tests.
+"""Build a git repo laid out as Agent Plugins packages, for the install-note tests.
 
-Shared by ``tests/unit/test_store_agentplugin.py`` and
-``tests/functional/test_agent_plugin_install.py``: the one layout both read.
+Usage:  python3 tests/make_agent_plugin_fixture.py dest_dir
+
+A root 1.1.0 plugin (two MCP servers, three hooks), a nested 1.0.0 plugin
+(one server), a plugin declaring nothing, and a plain skill. Run as a script,
+as ``tests/make_fixture.py`` is, by ``tests/unit/test_store_agentplugin.py``
+and ``tests/functional/test_agent_plugin_install.py``.
 """
 from __future__ import annotations
 
 import json
 import subprocess
+import sys
+from pathlib import Path
 
 SCHEMA = "https://agent-plugins.org/schemas/%s/%s.schema.json"
 
@@ -61,3 +68,7 @@ def plugin_tap_repo(dest):
         subprocess.run(["git", *argv], cwd=dest, check=True,
                        capture_output=True)
     return dest
+
+
+if __name__ == "__main__":
+    plugin_tap_repo(Path(sys.argv[1]))
