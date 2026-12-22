@@ -31,7 +31,7 @@ import sys
 import pytest
 
 from boost_cli.commands import configuration
-from boost_cli.core import lockfile, mcp, paths, projectlock, store
+from boost_cli.core import lockfile, mcp, paths, projectlock, store, util
 
 
 def _call(tool, **args):
@@ -194,10 +194,12 @@ def _repo(tmp_path, monkeypatch, *, git=False):
 
 
 def _project_notice(repo, hint: str) -> str:
-    return ("%s: invalid JSON (Expecting property name enclosed in double "
-            "quotes: line 1 column 2 (char 1)) — boost sees no project skills "
-            "here and will not write over it; %s"
-            % (projectlock.lock_path(repo), hint))
+    """The CLI's warning for ``repo``'s lock holding ``{bad``. The parser's
+    own message is asked of the parser, so another Python's wording holds."""
+    err = projectlock.check(repo)
+    assert str(err).startswith("%s: invalid JSON (" % projectlock.lock_path(repo))
+    return ("%s — boost sees no project skills here and will not write over "
+            "it; %s" % (err, hint))
 
 
 UNTRACKED = ("git does not track it, so there is no committed copy to restore "
@@ -255,7 +257,7 @@ class TestACorruptProjectLock:
         assert text.splitlines()[0] == _project_notice(
             repo, "it is tracked by the repo, so `git -C %s checkout -- "
                   ".boost/skill-lock.json` restores the committed copy; or "
-                  "repair the JSON by hand" % repo)
+                  "repair the JSON by hand" % util.shell_arg(str(repo)))
 
     def test_both_locks_corrupt_name_both_user_first(self, repo):
         _corrupt_user_lock()
