@@ -121,6 +121,8 @@ def test_a_link_whose_target_cannot_be_reached_names_the_target(tmp_path):
     assert err.message == "cannot snapshot %s: Permission denied" % (
         paths.tilde((dev / "mydev").resolve()))
     assert isinstance(err.__cause__, PermissionError)
+    assert err.__cause__.errno == errno.EACCES
+    assert err.__cause__.filename == os.path.realpath(dev / "mydev")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks")
