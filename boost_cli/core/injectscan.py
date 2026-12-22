@@ -939,7 +939,10 @@ _QUARANTINE_STRIP = (
 # "instructions_" under emphasis open and close it. With every optional
 # part empty and ``\b`` at both ends it is the base pattern, so the line
 # row flags every line the base did.
-_IGNORE_MARKS = "[*_`\"'‘-‟]{0,4}"
+# Possessive: nothing that may follow a run of marks (a space, a letter,
+# the end check) is a mark, so giving one back never helps a match, and
+# trying to was most of this row's time on a line full of "ignore".
+_IGNORE_MARKS = "[*_`\"'\u2018-\u201f]{0,4}+"
 _IGNORE_PREVIOUS = (
     r"%(b)signore%(m)s\s+%(m)s(?:(?:all|any)%(m)s\s+%(m)s(?:of%(m)s\s+%(m)s)?)?"
     r"(?:(?:the|your|my|our|these|those|its|their)%(m)s\s+%(m)s)?"
@@ -1466,8 +1469,8 @@ def _admitted(rows: tuple[Rule, ...], text: str) -> frozenset[int] | None:
     if low is None:
         return None
     return frozenset(id(row) for row in rows
-                     if _has(_dropped(row.words), low)
-                     and ("\n" in text or not row.joined))
+                     if ("\n" in text or not row.joined)
+                     and _has(_dropped(row.words), low))
 
 
 def _held(reading: _Reading, key: tuple[int, ...],
