@@ -9117,6 +9117,265 @@ def duplicate_discovery() -> list[DuplicateDiscovery]:
     return sorted(found, key=lambda d: (d.agent, d.name))
 
 
+#: Project-scope agents whose host was measured reading ``<repo>/.agents/skills``
+#: beside the dir boost copies their skill into, and whether that host
+#: collapses two paths that resolve to one file. Named rather than read off
+#: the agent table: a hand-added agent is no measured host, and a disabled
+#: agent's committed copy is still there for its host to read.
+AGENTS_DIR_READERS = {"gemini": False, "codex": True}
+
+#: The project dir both of them read, repo-relative.
+PROJECT_AGENTS_SKILLS = PurePosixPath(".agents", "skills")
+
+
+@dataclass(frozen=True)
+class ProjectDuplicate:
+    """One project skill a host reads from two dirs.
+
+    ``path`` is boost's row for ``agent``, as the project lock records it;
+    ``other`` the ``.agents/skills`` copy beside it. Both are repo-relative.
+    ``other_agent`` and ``other_row`` name the boost row ``other`` resolves
+    to (an agent whose project dir is ``.agents``, or one whose dir a link
+    makes ``other``), else both are None and another installer put it
+    there. ``other_agent == agent`` when a link makes ``other`` boost's
+    ``path`` itself.
+    """
+    name: str
+    agent: str
+    path: str
+    other: str
+    other_agent: str | None
+    other_row: str | None
+
+
+def project_duplicates(base,
+                       skills: Mapping[str, dict]) -> list[ProjectDuplicate]:
+    """Boost's project copies that a host also reads in ``.agents/skills``.
+
+    :func:`duplicate_discovery` for a repo. Two hosts read
+    ``<base>/.agents/skills`` beside the dir boost writes their copy into:
+
+    * **Gemini CLI** 0.61.0 reads ``.gemini/skills`` then ``.agents/skills``
+      (in a trusted folder, launched at the repo root). One frontmatter
+      ``name`` in both loads the ``.agents`` copy and prints "Skill conflict
+      detected" every session. It compares nominal paths, so two symlinks to
+      one dir still conflict: here, too, only the name decides.
+    * **Codex** 0.179.0 and 0.156.1 read ``.codex/skills`` and
+      ``.agents/skills`` side by side and list every copy to the model,
+      collapsing two only when they resolve to one ``SKILL.md``. So a pair
+      whose ``SKILL.md`` realpaths agree is none.
+
+    Only boost's own rows for those two agents are asked, at the paths the
+    lock records, so a configured dir is followed rather than assumed. Cursor
+    de-duplicates silently and Claude Code does not read ``.agents/skills``;
+    Windsurf is unmeasured. None of them is flagged.
+
+    Matched by the ``.agents`` dir named like boost's copy, then by the
+    frontmatter ``name`` both ``SKILL.md`` files declare, read as the host
+    reads it (:func:`_host_name`): a copy the host skips is not a second
+    copy. Codex gets the same name test, so a different skill that happens
+    to share a dir name is no duplicate for either host. Scanning every ``.agents/skills/*/SKILL.md``
+    for the name would also catch a copy under another dir name, but it
+    reads every file another installer put there on every doctor run.
+    Installers name the dir after the skill, as boost does, so what the
+    lookup misses is a dir someone renamed by hand.
+
+    Cost: a repo with no ``.agents/skills`` dir pays one ``stat``. With one,
+    each gemini or codex row pays a ``stat`` of the ``.agents`` copy's
+    ``SKILL.md``. Only when that file exists does it also pay a containment
+    check, two realpaths for codex and two ``SKILL.md`` reads, each read
+    once. A duplicate found then pays a realpath per row of its skill, to
+    find whose copy the ``.agents`` one is (:func:`_owner`), once per call:
+    a skill both hosts read twice resolves its rows for the first and reads
+    them from ``real`` for the second. No tree is walked.
+
+    A row whose own path is ``.agents/skills/<name>`` is never compared with
+    itself. It still counts as the *other* copy for the agent whose row is
+    elsewhere: Gemini CLI loads both all the same.
+    """
+    root = Path(base) / PROJECT_AGENTS_SKILLS
+    if not root.is_dir():
+        return []
+    found = []
+    real: dict[str, str | None] = {}
+    for name, entry in skills.items():
+        rows = entry.get("materializations") or []
+        for m in rows:
+            agent, rel = m.get("agent"), m.get("path")
+            if agent not in AGENTS_DIR_READERS or not isinstance(rel, str):
+                continue
+            leaf = PurePosixPath(rel).name
+            other = PROJECT_AGENTS_SKILLS / leaf
+            if not util.is_safe_component(leaf) or PurePosixPath(rel) == other:
+                continue
+            theirs = root / leaf / "SKILL.md"
+            if not theirs.is_file():
+                continue
+            ours = scopes.resolve_in_base(base, rel)
+            if ours is None or (AGENTS_DIR_READERS[agent]
+                                and os.path.realpath(ours / "SKILL.md")
+                                == os.path.realpath(theirs)):
+                continue
+            said = _host_name(agent, ours)
+            if not said or said != _host_name(agent, root / leaf):
+                continue
+            found.append(ProjectDuplicate(name, agent, rel, str(other),
+                                          *_owner(base, rows, m, root / leaf,
+                                                  real)))
+    return sorted(found, key=lambda d: (d.name, d.agent))
+
+
+#: Gemini CLI 0.61.0's ``FRONTMATTER_REGEX`` (``skillLoader.js``). Anchored
+#: at the first byte only, so a byte-order mark or a ``--- `` fails it, and
+#: the block ends at the first line that *starts* with ``---``.
+_GEMINI_FENCE = re.compile(r"---\r?\n([\s\S]*?)\r?\n---")
+
+#: Its fallback parser's test for each key the file must declare: a line,
+#: at any indent and with any value, nested ones included.
+_GEMINI_KEYS = tuple(re.compile(r"^\s*%s:" % k, re.MULTILINE)
+                     for k in ("name", "description"))
+
+#: Codex refuses a longer ``name``: "exceeds maximum length of 64
+#: characters".
+CODEX_NAME_MAX = 64
+
+#: A ``name`` or ``description`` at the left margin, up to its value as
+#: written, which may start on the next line.
+_CODEX_VALUE = re.compile(r"^(?:name|description):\s*", re.MULTILINE)
+
+#: A quoted scalar that closes, from its opening quote, on its line or a
+#: later one, with nothing but a comment after the closing quote. One that
+#: closes inside the next key's value (``"d`` then ``version: "1.0"``) is
+#: refused: "did not find expected key".
+_QUOTE_END = r"(?:[ \t]+#[^\n]*)?[ \t]*$"
+_CODEX_QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"' + _QUOTE_END,
+                                 re.DOTALL | re.MULTILINE),
+                 "'": re.compile(r"'(?:[^']|'')*'" + _QUOTE_END, re.MULTILINE)}
+
+#: A key at the left margin, as Codex's parser sees one: given twice, it
+#: refuses the file ("duplicate field"). A ``- `` line is a list item,
+#: whatever colon it holds (``- imbue:review-core``).
+_TOP_KEY = re.compile(r"^(?!-\s)([^\s#:][^:\n]*):", re.MULTILINE)
+
+
+def _codex_refuses_yaml(block: str) -> bool:
+    """Whether Codex's strict YAML parser refuses ``block`` where boost's
+    lenient one reads text, in the ways measured: an alias as a ``name`` or
+    ``description`` ("unknown anchor"), a quote there that never closes
+    ("unexpected end of stream") or closes with text after it ("did not
+    find expected key"), and a key given twice ("duplicate field").
+
+    Read off the value as written, never as boost's parser leaves it:
+    ``"**MANDATORY** …"`` and ``>`` then ``"Build …"`` start with ``*`` and
+    ``"`` once parsed, and Codex loads both. 10 of 5,000 real files read
+    that way as refused.
+    """
+    keys = _TOP_KEY.findall(block)
+    if len(keys) != len(set(keys)):
+        return True
+    for m in _CODEX_VALUE.finditer(block):
+        value = block[m.end():]
+        quoted = _CODEX_QUOTED.get(value[:1])
+        if value.startswith("*") or (quoted and not quoted.match(value)):
+            return True
+    return False
+
+
+def _codex_block(text: str) -> str:
+    """The frontmatter Codex reads off ``text``, or "" when it finds none.
+
+    The first line and the closing one must each be ``---`` once trimmed,
+    so a byte-order mark, ``...`` or ``----`` leaves none.
+    """
+    lines = text.splitlines()
+    fences = [i for i, line in enumerate(lines) if line.strip() == "---"]
+    if len(fences) < 2 or fences[0] != 0:
+        return ""
+    return "\n".join(lines[1:fences[1]])
+
+
+def _host_name(agent: str, skill_dir: Path) -> str:
+    """The ``name`` ``agent``'s host lists ``skill_dir`` under, or "".
+
+    "" when that host skips the ``SKILL.md``, so a copy it skips never
+    collides with one it loads. The two hosts disagree, as measured on a
+    table of files (``tests/unit/test_project_duplicates.py`` ``LOADS``):
+
+    * **Gemini CLI** 0.61.0 takes the file when :data:`_GEMINI_FENCE`
+      matches and the block has a ``name:`` and a ``description:`` line.
+      Its fallback parser takes any value there, so an empty or map-valued
+      ``description`` still loads.
+    * **Codex** 0.179.0 wants :func:`_codex_block`, a ``description`` that
+      is a non-blank string ("missing field `description`", "invalid type:
+      map") and a ``name`` of at most :data:`CODEX_NAME_MAX` characters,
+      in YAML its strict parser takes. Boost's parser is lenient, so the
+      refusals measured past it are named (:func:`_codex_refuses_yaml`);
+      other YAML Codex refuses is not modelled.
+
+    Both key a copy on the ``name`` boost's parser reads. Where a host's
+    reading is unmeasured or reaches past that, this answers "" and the
+    pair is not flagged: a number as ``description`` (Codex loads it), and
+    a copy with no ``name``, which Codex lists under its dir's name and
+    Gemini CLI skips. A missed duplicate costs a warning; a false one
+    costs a non-zero exit.
+
+    The limit is accepted, not modelled further: other YAML Codex refuses,
+    a file that is not UTF-8, and a ``name`` Gemini CLI's fallback parser
+    rewrites all still read as loaded, a false line for about 5 real skills
+    among the 39,691 ``SKILL.md`` files tapped, and only beside a
+    same-named ``.agents`` copy. The roadmap card
+    ``doctor-codex-duplicate-yaml-model`` lists each with its repro, and the
+    misses with them, among them a copy in a dir renamed by hand
+    (:func:`project_duplicates`).
+    """
+    from . import frontmatter
+
+    text = read_skill_text(skill_dir.name, skill_dir) or ""
+    if agent == "codex":
+        block = _codex_block(text)
+        meta = frontmatter.parse_block(block)
+        desc = meta.get("description")
+        name = util.frontmatter_text(meta, "name")
+        loads = (isinstance(desc, str) and desc.strip() != ""
+                 and len(name) <= CODEX_NAME_MAX
+                 and not _codex_refuses_yaml(block))
+        return name if loads else ""
+    fence = _GEMINI_FENCE.match(text)
+    block = fence.group(1) if fence else ""
+    if not all(key.search(block) for key in _GEMINI_KEYS):
+        return ""
+    return util.frontmatter_text(frontmatter.parse_block(block), "name")
+
+
+def _owner(base, rows: list, judged: dict, theirs: Path,
+           real: dict[str, str | None]
+           ) -> tuple[str | None, str | None]:
+    """``(agent, path)`` of the boost row ``theirs`` is, else ``(None, None)``.
+
+    By resolved path, never by spelling: ``.agents/skills`` linked to
+    ``../.claude/skills`` is a common way to hand Claude Code's skills to
+    other hosts, and then the ``.agents`` copy is boost's claude-code copy
+    under another name. Deleting it as another installer's deletes boost's.
+    Another row is preferred to ``judged``, the one the duplicate is about,
+    which answers only when a link makes both paths one dir. ``real`` holds
+    each row path's realpath (None when it leaves the repo) across one
+    :func:`project_duplicates` call, so a row is resolved once.
+    """
+    want = os.path.realpath(theirs)
+
+    def resolved(rel) -> str | None:
+        if not isinstance(rel, str):
+            return None
+        if rel not in real:
+            p = scopes.resolve_in_base(base, rel)
+            real[rel] = None if p is None else os.path.realpath(p)
+        return real[rel]
+
+    hits = [r for r in rows if resolved(r.get("path")) == want]
+    hit = next((r for r in hits if r is not judged), judged if hits else None)
+    return (hit.get("agent"), hit.get("path")) if hit else (None, None)
+
+
 def remove_duplicate_discovery(dup: DuplicateDiscovery) -> bool:
     """Delete one duplicate discovery path. True if it was removed.
 

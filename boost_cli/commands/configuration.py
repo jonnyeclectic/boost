@@ -2686,8 +2686,13 @@ def _doctor_reply():
     # Less a dir row whose block a link line below already names with its
     # fix: one file in the way, stated and counted once.
     named = {path for _n, _a, path in plan.get("blocked_links", ())}
+    # The project lock read, and its duplicates asked, once, for the
+    # counted lines and the notes.
+    project = integrity.project_skills()
+    dups = checkup.project_duplicates(project)
     shared = [row for row in checkup.issues(agents_ok=not agent_errs,
-                                            skills=everything["skill"])
+                                            skills=everything["skill"],
+                                            project=project, dups=dups)
               if not (row.check == "agent-dir" and row.subject in named)]
     lines = ["installed skills: %d" % len(everything["skill"]),
              "installed rules: %d · workflows: %d"
@@ -2843,6 +2848,11 @@ def _doctor_reply():
         lines.append("no registries tapped — nothing is searchable yet; ask "
                      "the user to run `boost tap --defaults` to add the "
                      "recommended ones")
+    # `boost doctor`'s project notes (core/checkup), uncounted as there and
+    # ahead of the listing notes, as on the CLI. They read only the project
+    # lock and the disk, so they are asked without the agents too.
+    lines.extend("note: " + message
+                 for _, message in checkup.notes(dups))
     # `boost doctor`'s listing notes, from the same function and uncounted
     # as there: this reply was two notes short of the CLI's. Ahead of the
     # prerequisite note, as on the CLI. Not without the agents, whose dirs
@@ -3252,9 +3262,13 @@ REGISTRY.register(
     "(.boost/skill-lock.json) boost cannot read, which hides every project "
     "skill and blocks installing or uninstalling one until it is repaired; "
     "a project "
-    "skill that is missing, edited, never written for an enabled agent, or "
-    "reached through a symlink inside the repo; a skill an agent such as "
-    "Gemini CLI discovers twice; and an agent dir boost cannot write. A clean reply says "
+    "skill that is missing, edited, never written for an enabled agent, "
+    "reached through a symlink inside the repo, or one Gemini CLI or Codex "
+    "also reads from another copy in .agents/skills; a skill an agent such as "
+    "Gemini CLI discovers twice; and an agent dir boost cannot write. It "
+    "notes, uncounted and with no fix because none is needed, a project "
+    "skill the repo's layout makes Gemini CLI or Codex read from two dirs "
+    "boost writes. A clean reply says "
     "what it checked; `boost doctor` runs the full check. Worth a call when a "
     "skill does not seem to be loading, or before "
     "you rely on one for something that matters.",

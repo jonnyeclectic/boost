@@ -352,12 +352,13 @@ def project_dotdir(agent: str, skills_dir) -> str:
     Codex's is not — its default is ``${CODEX_HOME:-~/.codex}/skills``. Under a
     relocated ``CODEX_HOME=/opt/codexhome`` the derivation yields ``codexhome``,
     so `boost install --local` would write ``<repo>/codexhome/skills/<name>``
-    and report success. Codex's project skill root is the literal
-    ``<project>/.codex/skills`` whatever ``CODEX_HOME`` says, so that copy is
-    somewhere it never reads; and the *project* lock is a committed file, so
-    the row records a repo-relative path that one machine's environment
-    invented. The spec therefore declares the name, and this returns the
-    declared one whenever there is one.
+    and report success. Codex's project skill roots are the literal
+    ``<project>/.codex/skills`` whatever ``CODEX_HOME`` says, and
+    ``<project>/.agents/skills`` (measured on 0.179.0 and 0.156.1), so that
+    copy is somewhere it never reads; and the *project* lock is a committed
+    file, so the row records a repo-relative path that one machine's
+    environment invented. The spec therefore declares the name, and this
+    returns the declared one whenever there is one.
 
     A declared value is a path segment boost joins under the project base, and
     ``config.json`` is user-editable, so it is checked rather than trusted: one

@@ -10,6 +10,7 @@ remedy. A row that loses any of them is a different report.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -131,11 +132,13 @@ class TestTheSelector:
         refused = [Path("/x")]
         skills = {"a": {}}
         found = (Path("/repo"), {"b": {}})
+        dups = [object()]
         checkup.issues(agents_ok=False, refused=refused, skills=skills,
-                       project=found)
+                       project=found, dups=dups)
         assert stubs["_store"] == (refused,)
         assert stubs["_skills"] == (skills, False)
-        assert stubs["_project"] == (Path("/repo"), {"b": {}}, False)
+        assert stubs["_project"] == (Path("/repo"), {"b": {}}, False, dups)
+        assert stubs["_project"][3] is dups
         assert stubs["_agent_dirs"] == (False,)
         assert stubs["_policy"] == () and stubs["_taps"] == ()
 
@@ -156,8 +159,12 @@ class TestTheSelector:
         from boost_cli.core import integrity
         monkeypatch.setattr(integrity, "project_skills",
                             lambda: (Path("/cwd"), {"c": {}}))
+        asked = []
+        monkeypatch.setattr(store, "project_duplicates",
+                            lambda *a: asked.append(a) or ["dup"])
         checkup.issues("project")
-        assert stubs["_project"] == (Path("/cwd"), {"c": {}}, True)
+        assert stubs["_project"] == (Path("/cwd"), {"c": {}}, True, ["dup"])
+        assert asked == [(Path("/cwd"), {"c": {}})]
 
 
 class TestPolicy:
@@ -558,6 +565,220 @@ class TestProjectSkills:
 
     def test_outside_a_project_there_is_nothing_to_ask(self, sandbox):
         assert checkup.issues("project", project=(None, {})) == []
+
+
+#: What `project-duplicate` says when another installer put a copy of
+#: tdd-workflow in `.agents/skills`, per host.
+FOREIGN_DUP = {
+    "codex": "project skill tdd-workflow is in two dirs Codex reads, boost's "
+             ".codex/skills/tdd-workflow and .agents/skills/tdd-workflow — "
+             "Codex lists both copies to the model; no boost command removes "
+             "only its Codex copy, so keep boost's and remove "
+             ".agents/skills/tdd-workflow with the installer that wrote it: "
+             "that copy is the installer's, not boost's",
+    "gemini": "project skill tdd-workflow is in two dirs Gemini CLI reads, "
+              "boost's .gemini/skills/tdd-workflow and "
+              ".agents/skills/tdd-workflow — Gemini CLI loads the .agents "
+              "copy and warns \"Skill conflict detected\" each session; no "
+              "boost command removes only its Gemini CLI copy, so keep "
+              "boost's and remove .agents/skills/tdd-workflow with the "
+              "installer that wrote it: that copy is the installer's, not "
+              "boost's"}
+
+
+#: What `project-duplicate` notes when the repo's layout makes Gemini CLI
+#: or Codex read boost's copy for another agent beside its own. A note, not
+#: an issue, and it names no command: nothing boost runs clears it. A copy
+#: deleted by hand comes back with `boost heal` or `boost sync`, and
+#: `boost uninstall --local` then `boost install --local` deleted every copy
+#: on a clone whose HOME had no tap.
+LAYOUT_NOTE = {
+    "codex": "project skill tdd-workflow: the repo's layout makes Codex read "
+             "it from two dirs boost writes, .codex/skills/tdd-workflow and "
+             ".agents/skills/tdd-workflow (boost's %s copy%s), so Codex lists "
+             "both copies to the model; both are boost's copies of the same "
+             "skill, so it is harmless to leave",
+    "gemini": "project skill tdd-workflow: the repo's layout makes Gemini CLI "
+              "read it from two dirs boost writes, .gemini/skills/tdd-workflow "
+              "and .agents/skills/tdd-workflow (boost's %s copy%s), so Gemini "
+              "CLI loads the .agents copy and warns \"Skill conflict "
+              "detected\" each session; both are boost's copies of the same "
+              "skill, so it is harmless to leave"}
+
+
+class TestProjectDuplicates:
+    """A project skill Gemini CLI or Codex also reads in `.agents/skills`."""
+
+    @pytest.fixture()
+    def repo(self, tapped, tmp_path, monkeypatch):
+        repo = tmp_path / "proj"
+        repo.mkdir()
+        _git(repo, "init", "-q")
+        monkeypatch.chdir(repo)
+        return repo
+
+    @staticmethod
+    def _theirs(repo: Path, name: str = "tdd-workflow") -> None:
+        """What another installer leaves: a copy of its own, by name."""
+        d = repo / ".agents" / "skills" / "tdd-workflow"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: %s\ndescription: theirs\n---\nbody\n" % name,
+            encoding="utf-8")
+
+    def test_another_installers_copy_is_one_row_per_host(self, repo, boost):
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo)
+        assert checkup.issues("project") == [
+            Issue("project-duplicate", FOREIGN_DUP["codex"], True,
+                  "tdd-workflow"),
+            Issue("project-duplicate", FOREIGN_DUP["gemini"], True,
+                  "tdd-workflow")]
+        assert checkup.notes() == []
+
+    def test_the_agent_table_is_not_asked(self, repo, boost):
+        """Only the lock's rows and the disk are read, so an agent dir that
+        cannot resolve leaves this check standing."""
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo)
+        assert [r.line for r in checkup.issues("project", agents_ok=False)] \
+            == [FOREIGN_DUP["codex"], FOREIGN_DUP["gemini"]]
+
+    def test_another_skills_name_says_nothing(self, repo, boost):
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo, name="something-else")
+        assert checkup.issues("project") == []
+        assert checkup.notes() == []
+
+    def test_a_narrowed_install_asks_only_its_hosts(self, repo, boost):
+        boost("install", "--local", "tdd-workflow", "--agent", "gemini",
+              "--agent", "claude-code")
+        self._theirs(repo)
+        assert checkup.issues("project") == [
+            Issue("project-duplicate", FOREIGN_DUP["gemini"], True,
+                  "tdd-workflow")]
+
+    def test_it_follows_the_skills_other_lines(self, repo, boost):
+        boost("install", "--local", "tdd-workflow")
+        self._theirs(repo)
+        md = repo / ".claude" / "skills" / "tdd-workflow" / "SKILL.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nedit\n",
+                      encoding="utf-8")
+        assert [(r.check, r.line) for r in checkup.issues("project")] == [
+            ("project-skill", "project skill tdd-workflow modified since "
+             "install — run `boost reinstall tdd-workflow --local` to discard "
+             "local edits"),
+            ("project-duplicate", FOREIGN_DUP["codex"]),
+            ("project-duplicate", FOREIGN_DUP["gemini"])]
+
+    def test_boosts_own_codex_copy_in_agents_skills(self, repo, boost):
+        """`agents.codex.project_dir = .agents`: no other installer, and
+        Gemini CLI still loads two copies. Both are boost's, and a copy
+        deleted by hand comes back with `boost heal` or `boost sync`, so
+        nothing boost runs clears it: a note, uncounted, naming no
+        command."""
+        boost("config", "set", "agents.codex.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        assert checkup.issues("project") == []
+        assert checkup.notes() == [
+            ("project-duplicate", LAYOUT_NOTE["gemini"] % ("codex", ""))]
+
+    def test_boosts_own_gemini_copy_in_agents_skills(self, repo, boost):
+        """The other way round: Codex lists boost's `.agents` copy beside
+        its own `.codex` one."""
+        boost("config", "set", "agents.gemini.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        assert checkup.issues("project") == []
+        assert checkup.notes() == [
+            ("project-duplicate", LAYOUT_NOTE["codex"] % ("gemini", ""))]
+
+    def test_one_duplicate_check_feeds_the_lines_and_the_notes(self, repo,
+                                                               boost):
+        """A caller asks :func:`checkup.project_duplicates` once and hands
+        the answer to both, which then ask nothing of the disk; a
+        repo-less project has none."""
+        from boost_cli.core import integrity
+        boost("config", "set", "agents.codex.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        base, skills = integrity.project_skills()
+        dups = checkup.project_duplicates((base, skills))
+        assert dups == checkup.project_duplicates() == [
+            store.ProjectDuplicate("tdd-workflow", "gemini",
+                                   ".gemini/skills/tdd-workflow",
+                                   ".agents/skills/tdd-workflow", "codex",
+                                   ".agents/skills/tdd-workflow")]
+        assert checkup.notes(dups) == checkup.notes()
+        assert checkup.project_duplicates((base, {})) == []
+        assert checkup.project_duplicates((None, skills)) == []
+        assert checkup.notes([]) == []
+        # Handed a foreign duplicate, the project section counts it: the
+        # list is read, not the disk.
+        foreign = dataclasses.replace(dups[0], other_agent=None,
+                                      other_row=None)
+        assert checkup.issues("project", dups=[foreign]) == [Issue(
+            "project-duplicate", FOREIGN_DUP["gemini"], True,
+            "tdd-workflow")]
+        assert checkup.notes([foreign]) == []
+
+    def test_every_measured_host_has_its_sentence(self):
+        assert set(checkup.HOST_DOES) == set(store.AGENTS_DIR_READERS)
+
+    def test_a_copy_the_host_skips_says_nothing(self, repo, boost):
+        """`gh skill install` of a skill with no description: neither host
+        loads that copy, so neither reads the skill twice."""
+        boost("install", "--local", "tdd-workflow")
+        d = repo / ".agents" / "skills" / "tdd-workflow"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: tdd-workflow\nversion: 1.0.0\n---\nbody\n",
+            encoding="utf-8")
+        assert checkup.issues("project") == []
+        assert checkup.notes() == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege")
+    def test_agents_skills_linked_to_claudes_is_boosts_copy(self, repo,
+                                                            boost):
+        """`.agents/skills -> ../.claude/skills` shares Claude Code's skills
+        with the other hosts. The `.agents` copy is boost's claude-code
+        copy, so it is never another installer's to delete: deleting it
+        deleted boost's, and `boost heal` put it back. Both hosts' lines
+        are notes."""
+        (repo / ".claude" / "skills").mkdir(parents=True)
+        (repo / ".agents").mkdir()
+        os.symlink("../.claude/skills", repo / ".agents" / "skills")
+        boost("install", "--local", "tdd-workflow")
+        via = " .claude/skills/tdd-workflow, through a symlink"
+        assert checkup.issues("project") == []
+        assert checkup.notes() == [
+            ("project-duplicate", LAYOUT_NOTE[host] % ("claude-code", via))
+            for host in ("codex", "gemini")]
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege")
+    def test_boosts_dir_linked_into_agents_skills_is_boosts(self, repo,
+                                                            boost):
+        """`.gemini/skills -> ../.agents/skills`, made after the install:
+        the `.agents` copy is boost's gemini copy, so neither line calls it
+        another installer's. Codex reads boost's gemini copy beside its
+        own, a note. Gemini CLI reads its own copy twice through the link,
+        which is the fault: still an issue, naming the link."""
+        boost("install", "--local", "tdd-workflow")
+        (repo / ".agents").mkdir()
+        shutil.move(str(repo / ".gemini" / "skills"),
+                    str(repo / ".agents" / "skills"))
+        os.symlink("../.agents/skills", repo / ".gemini" / "skills")
+        rows = checkup.issues("project")
+        assert [r for r in rows if r.check == "project-duplicate"] == [Issue(
+            "project-duplicate", "project skill tdd-workflow is in two dirs "
+            "Gemini CLI reads, boost's .gemini/skills/tdd-workflow and "
+            ".agents/skills/tdd-workflow — Gemini CLI loads the .agents copy "
+            "and warns \"Skill conflict detected\" each session; both paths "
+            "are one dir through a symlink, boost's Gemini CLI copy, so "
+            "neither is spare and no boost command removes one: Gemini CLI "
+            "reads it twice until that symlink goes, and deleting either "
+            "path through it deletes boost's copy", True, "tdd-workflow")]
+        assert checkup.notes() == [(
+            "project-duplicate", LAYOUT_NOTE["codex"] % (
+                "gemini", " .gemini/skills/tdd-workflow, through a symlink"))]
 
 
 class TestAgentDirs:

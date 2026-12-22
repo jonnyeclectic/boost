@@ -576,8 +576,9 @@ def test_dry_run_local_copy_list_matches_the_real_install(boost, tapped, repo):
 def test_dry_run_local_copy_list_matches_the_real_install_under_a_moved_codex(
         boost, tapped, repo, tmp_path, monkeypatch):
     """`CODEX_HOME` moves Codex's user dir; the preview and the install must
-    both still name `<repo>/.codex/skills`, which is the only repo-scope root
-    Codex reads.
+    both still name `<repo>/.codex/skills`, the repo-scope root boost writes
+    Codex's copy into. Codex also reads `<repo>/.agents/skills` (measured on
+    0.179.0 and 0.156.1), but boost does not write there.
 
     Preview and install derive their targets in two different modules
     (`commands/pkg.py` and `core/store.py`), so "they agree" is a property that
