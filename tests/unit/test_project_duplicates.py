@@ -490,3 +490,40 @@ class TestTheOwnerIsFoundByResolvedPath:
         assert store.project_duplicates(repo, skills) == [
             ProjectDuplicate("x", "gemini", ".gemini/skills/x",
                              ".agents/skills/x", None, None)]
+
+    def test_a_row_whose_path_is_no_string_owns_nothing(self, repo):
+        """A doctored lock can hold any JSON as a path: it owns nothing, and
+        a list, which no dict can key, must not end the check."""
+        _skill(repo / ".gemini" / "skills" / "x")
+        _skill(repo / ".agents" / "skills" / "x")
+        skills = {"x": {"materializations": [
+            {"agent": "gemini", "path": ".gemini/skills/x"},
+            {"agent": "cursor", "path": [".agents/skills/x"]}]}}
+        assert store.project_duplicates(repo, skills) == [
+            ProjectDuplicate("x", "gemini", ".gemini/skills/x",
+                             ".agents/skills/x", None, None)]
+
+    def test_each_row_is_resolved_once_per_call(self, repo, monkeypatch):
+        """Both hosts read x twice, and the owner search resolves each of
+        its three rows once, not once per duplicate. The main loop resolves
+        each gemini and codex row for its own copy, so those are two."""
+        from collections import Counter
+
+        from boost_cli.core import scopes
+        for d in (".claude", ".gemini", ".codex"):
+            _skill(repo / d / "skills" / "x")
+        self._link(repo, ".agents/skills", "../.claude/skills")
+        asked: Counter = Counter()
+        real = scopes.resolve_in_base
+
+        def counting(base, rel):
+            asked[rel] += 1
+            return real(base, rel)
+
+        monkeypatch.setattr(scopes, "resolve_in_base", counting)
+        skills = {"x": _entry(("claude-code", ".claude/skills/x"),
+                              ("gemini", ".gemini/skills/x"),
+                              ("codex", ".codex/skills/x"))}
+        assert len(store.project_duplicates(repo, skills)) == 2
+        assert asked == {".claude/skills/x": 1, ".gemini/skills/x": 2,
+                         ".codex/skills/x": 2}

@@ -9185,8 +9185,9 @@ def project_duplicates(base,
     ``SKILL.md``. Only when that file exists does it also pay a containment
     check, two realpaths for codex and two ``SKILL.md`` reads, each read
     once. A duplicate found then pays a realpath per row of its skill, to
-    find whose copy the ``.agents`` one is (:func:`_owner`). No tree is
-    walked.
+    find whose copy the ``.agents`` one is (:func:`_owner`), once per call:
+    a skill both hosts read twice resolves its rows for the first and reads
+    them from ``real`` for the second. No tree is walked.
 
     A row whose own path is ``.agents/skills/<name>`` is never compared with
     itself. It still counts as the *other* copy for the agent whose row is
@@ -9196,6 +9197,7 @@ def project_duplicates(base,
     if not root.is_dir():
         return []
     found = []
+    real: dict[str, str | None] = {}
     for name, entry in skills.items():
         rows = entry.get("materializations") or []
         for m in rows:
@@ -9218,7 +9220,8 @@ def project_duplicates(base,
             if not said or said != _host_name(agent, root / leaf):
                 continue
             found.append(ProjectDuplicate(name, agent, rel, str(other),
-                                          *_owner(base, rows, m, root / leaf)))
+                                          *_owner(base, rows, m, root / leaf,
+                                                  real)))
     return sorted(found, key=lambda d: (d.name, d.agent))
 
 
@@ -9344,8 +9347,9 @@ def _host_name(agent: str, skill_dir: Path) -> str:
     return util.frontmatter_text(frontmatter.parse_block(block), "name")
 
 
-def _owner(base, rows: list, judged: dict,
-           theirs: Path) -> tuple[str | None, str | None]:
+def _owner(base, rows: list, judged: dict, theirs: Path,
+           real: dict[str, str | None]
+           ) -> tuple[str | None, str | None]:
     """``(agent, path)`` of the boost row ``theirs`` is, else ``(None, None)``.
 
     By resolved path, never by spelling: ``.agents/skills`` linked to
@@ -9353,12 +9357,21 @@ def _owner(base, rows: list, judged: dict,
     other hosts, and then the ``.agents`` copy is boost's claude-code copy
     under another name. Deleting it as another installer's deletes boost's.
     Another row is preferred to ``judged``, the one the duplicate is about,
-    which answers only when a link makes both paths one dir.
+    which answers only when a link makes both paths one dir. ``real`` holds
+    each row path's realpath (None when it leaves the repo) across one
+    :func:`project_duplicates` call, so a row is resolved once.
     """
-    real = os.path.realpath(theirs)
-    hits = [r for r in rows
-            if (p := scopes.resolve_in_base(base, r.get("path"))) is not None
-            and os.path.realpath(p) == real]
+    want = os.path.realpath(theirs)
+
+    def resolved(rel) -> str | None:
+        if not isinstance(rel, str):
+            return None
+        if rel not in real:
+            p = scopes.resolve_in_base(base, rel)
+            real[rel] = None if p is None else os.path.realpath(p)
+        return real[rel]
+
+    hits = [r for r in rows if resolved(r.get("path")) == want]
     hit = next((r for r in hits if r is not judged), judged if hits else None)
     return (hit.get("agent"), hit.get("path")) if hit else (None, None)
 
