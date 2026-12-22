@@ -24,7 +24,7 @@ import subprocess
 import pytest
 
 from boost_cli.commands import configuration
-from boost_cli.core import lockfile, mcp, paths, store
+from boost_cli.core import lockfile, mcp, paths, projectlock, store
 
 
 def _git_tap(root, files: dict[str, str]):
@@ -137,6 +137,76 @@ class TestARuleOrWorkflowFromAnotherTap:
         assert "`boost reinstall tabs` to force" in _flat(r.err + r.out)
 
 
+@pytest.fixture()
+def twice_taps(boost, sandbox, tmp_path):
+    """Taps `rt` and `tb`, where `tb` ships `tabs` and `deploy` twice each —
+    a top copy and a deeper one, different text — so `tb:tabs` alone is
+    "matches 2 different rules in tb"."""
+    _git_tap(tmp_path / "rt", {
+        "rules/tabs.mdc": _rule("Indent with tabs (team A)"),
+        "commands/deploy.md": _cmd("Deploy the app (team A)")})
+    _git_tap(tmp_path / "tb", {
+        "rules/tabs.mdc": _rule("Indent with tabs (team B top)"),
+        "pack/team/rules/tabs.mdc": _rule("Indent with tabs (team B ops)"),
+        "commands/deploy.md": _cmd("Deploy the app (team B top)"),
+        "pack/ops/commands/deploy.md": _cmd("Deploy the app (team B ops)")})
+    for name in ("rt", "tb"):
+        boost("tap", tmp_path / name)
+    return boost
+
+
+class TestTheSwitchNamesTheCopyAskedFor:
+    """When the tap asked for ships the name more than once, the switch hint
+    carries the ``--path`` that picks the copy: without it the command it
+    names answers "matches 2 different …", and that error's own retry (add
+    ``--path``, no ``--force``) comes straight back to this refusal."""
+
+    # The directory the hint names, and the suffix of it the user typed:
+    # the hint spells the copy out whole rather than echoing the request.
+    @pytest.mark.parametrize("name, kind, rel, typed", [
+        ("tabs", "rule", "pack/team/rules", "team/rules"),
+        ("deploy", "workflow", "pack/ops/commands", "ops/commands")])
+    @pytest.mark.parametrize("local", [False, True])
+    def test_the_hint_keeps_the_path_and_runs(self, twice_taps, tmp_path,
+                                              monkeypatch, name, kind, rel,
+                                              typed, local):
+        boost = twice_taps
+        repo = tmp_path / "proj"
+        scope = ("--local",) if local else ()
+        if local:
+            (repo / ".git").mkdir(parents=True)
+            monkeypatch.chdir(repo)
+        boost("install", "rt:" + name, *scope)
+        for extra in ((), ("--dry-run",)):
+            r = boost("install", "tb:" + name, "--path", typed, *scope, *extra,
+                      expect=1)
+            assert _flat(r.err) == (
+                "Error: %s is already installed from rt, not tb "
+                "hint: `boost install tb:%s --path %s%s --force` to replace it"
+                % (name, name, rel, " --local" if local else "")), extra
+        # Without the path, the command it used to name fails.
+        boost("install", "tb:" + name, *scope, "--force", expect=1)
+        _run_hint(boost, r.err)
+        row = (lockfile.get_rule if kind == "rule" else lockfile.get_workflow)(name)
+        assert row["tap"] == "tb"
+        if kind == "rule":
+            written = (repo / "CLAUDE.local.md" if local
+                       else paths.home() / ".claude" / "CLAUDE.md")
+        else:
+            written = ((repo if local else paths.home())
+                       / ".claude" / "commands" / "deploy.md")
+        text = written.read_text(encoding="utf-8")
+        assert "team B ops" in text, text
+        assert "team A" not in text and "team B top" not in text, text
+
+    def test_a_tap_shipping_it_once_names_no_path(self, two_taps):
+        # The single-copy hint is unchanged, `--path` passed or not.
+        boost = two_taps
+        boost("install", "rt:deploy")
+        r = boost("install", "tb:deploy", "--path", "commands", expect=1)
+        assert "`boost install tb:deploy --force` to replace it" in _flat(r.err)
+
+
 class TestASkillFromAnotherTap:
     """Skills already said this; pinned so the three kinds stay in step."""
 
@@ -187,6 +257,46 @@ class TestTheCrossTapExampleResolves:
     def test_running_it_installs_the_named_copy(self, twin_tap):
         boost = twin_tap
         r = boost("install", "brainstorming", expect=1)
+        _run_hint(boost, r.err)
+        row = lockfile.get_skill("brainstorming")
+        assert (row["tap"], row["source_dir"]) == ("twin-tap",
+                                                   "skills/brainstorming")
+
+    @pytest.mark.parametrize("local", [False, True])
+    def test_a_skill_switch_keeps_the_path_and_runs(self, twin_tap, tmp_path,
+                                                    monkeypatch, local):
+        # Skills had the switch hint already, and the same gap: twin-tap
+        # ships the name twice, so `twin-tap:brainstorming --force` fails.
+        boost = twin_tap
+        scope = ("--local",) if local else ()
+        if local:
+            repo = tmp_path / "proj"
+            (repo / ".git").mkdir(parents=True)
+            monkeypatch.chdir(repo)
+        boost("install", "fixture-tap:brainstorming", *scope)
+        for extra in ((), ("--dry-run",)):
+            r = boost("install", "twin-tap:brainstorming", "--path",
+                      "p/skills/brainstorming", *scope, *extra, expect=1)
+            assert ("hint: `boost install twin-tap:brainstorming --path "
+                    "plugins/p/skills/brainstorming%s --force` to replace it"
+                    % (" --local" if local else "")) in _flat(r.err), extra
+        _run_hint(boost, r.err)
+        if local:
+            row = projectlock.get_skill(repo, "brainstorming")
+        else:
+            row = lockfile.get_skill("brainstorming")
+        assert (row["tap"], row["source_dir"]) == (
+            "twin-tap", "plugins/p/skills/brainstorming")
+
+    def test_the_chain_from_a_bare_name_ends_installed(self, twin_tap):
+        # Each hint's command, run as printed, until one installs: the
+        # cross-tap example, then the switch it runs into.
+        boost = twin_tap
+        boost("install", "fixture-tap:brainstorming")
+        r = boost("install", "brainstorming", expect=1)
+        assert "exists in multiple taps" in r.err
+        r = _run_hint(boost, r.err, expect=1)
+        assert "from fixture-tap, not twin-tap" in _flat(r.err)
         _run_hint(boost, r.err)
         row = lockfile.get_skill("brainstorming")
         assert (row["tap"], row["source_dir"]) == ("twin-tap",

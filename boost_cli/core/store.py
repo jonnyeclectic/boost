@@ -3655,10 +3655,7 @@ def _check_scope_conflict(name: str, existing: dict | None, scope: str,
                 raise BoostError(
                     "%s is already installed from %s, not %s"
                     % (name, other, (entry or {}).get("tap")),
-                    hint="`boost install %s%s --force` to replace it"
-                         % (util.shell_arg("%s:%s" % ((entry or {}).get("tap"),
-                                                      name)),
-                            " --local" if scope == scopes.SCOPE_PROJECT else ""),
+                    hint=_switch_tap_hint(entry or {}, name, scope),
                     wrap=True)
             raise _refuse_installed(entry or {}, existing,
                                     "%s is already installed" % name,
@@ -3866,8 +3863,7 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
                     "%s is already installed in this project (v%s) from %s, "
                     "not %s" % (name, existing.get("version"), other,
                                 entry.get("tap")),
-                    hint="`boost install %s --local --force` to replace it"
-                         % util.shell_arg("%s:%s" % (entry.get("tap"), name)),
+                    hint=_switch_tap_hint(entry, name, scopes.SCOPE_PROJECT),
                     wrap=True)
             # `reinstall --local` reads this repo's lock, so it reaches the
             # recorded tap even where a bare `install x` would stop at "exists
@@ -3896,8 +3892,7 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
             raise BoostError(
                 "%s is already installed (v%s) from %s, not %s"
                 % (name, existing.get("version"), other, entry.get("tap")),
-                hint="`boost install %s --force` to replace it"
-                     % util.shell_arg("%s:%s" % (entry.get("tap"), name)),
+                hint=_switch_tap_hint(entry, name, "user"),
                 wrap=True)
         raise _refuse_installed(
             entry, existing,
@@ -3905,6 +3900,28 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
             "`boost reinstall %s` to force, `boost update` to upgrade" % name,
             only_agents=only_agents)
     return existing
+
+
+def _switch_tap_hint(entry: dict, name: str, scope: str) -> str:
+    """The install that replaces another tap's copy of ``name`` with
+    ``entry``'s — every kind's, at either scope.
+
+    ``--path`` when ``entry``'s tap ships the name as more than one item
+    (:func:`catalog.distinct_candidates`, the count :func:`catalog.resolve_one`
+    refuses on): the qualified name alone then answers "matches N different
+    …", whose own retry — ``--path``, no ``--force`` — comes back to this
+    refusal. ``rel_dir`` whole, ``.`` included, as the suffix the user typed
+    may not be all of it. ``--agent`` and ``--as-skill`` are not carried.
+    """
+    spec = "%s:%s" % (entry.get("tap"), name)
+    argv = ["boost", "install", spec]
+    rel = str(entry.get("rel_dir") or "")
+    if rel and len(catalog.distinct_candidates(catalog.find(spec))) > 1:
+        argv += ["--path", rel]
+    if scope == scopes.SCOPE_PROJECT:
+        argv.append("--local")
+    argv.append("--force")
+    return "`%s` to replace it" % util.shell_join(argv)
 
 
 def _other_tap(entry: dict, existing: dict) -> str:
