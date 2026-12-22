@@ -369,6 +369,24 @@ class TestCheckCapabilities:
             "declares the 'network' capability, denied by policy"]
         assert policy.check_file_capabilities("Body.\n") == []
 
+    # boost renders a workflow to a Gemini command, whose !{cmd} Gemini runs
+    # at every invocation; a skill's or a rule's never reaches Gemini.
+    def test_a_workflow_is_read_for_geminis_command(self, sandbox):
+        set_policy(denied_capabilities=["shell"],
+                   enforce_detected_capabilities=True)
+        text = "---\nname: x\n---\nBranch: !{git branch}\n"
+        shell = ["looks like it uses 'shell' (detected), denied by policy"]
+        assert policy.check_file_capabilities(text, kind="workflow") == shell
+        assert policy.check_capabilities({}, text, kind="workflow") == shell
+        assert policy.check_file_capabilities(text) == []
+        assert policy.check_file_capabilities(text, kind="rule") == []
+        assert policy.check_capabilities({}, text) == []
+
+    def test_a_workflows_gemini_command_needs_the_strict_flag(self, sandbox):
+        set_policy(denied_capabilities=["shell"])
+        assert policy.check_file_capabilities(
+            "Branch: !{git branch}\n", kind="workflow") == []
+
 
 class TestCheckTapSigning:
     def test_off_by_default(self, sandbox, tmp_path):

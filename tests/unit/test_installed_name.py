@@ -13,7 +13,7 @@ import re
 
 import pytest
 
-from boost_cli.core import lockfile, output, projectlock, scopes, store, util
+from boost_cli.core import catalog, lockfile, output, projectlock, scopes, store, util
 from boost_cli.errors import AlreadyInstalled, BoostError
 
 
@@ -232,6 +232,22 @@ def _same(kind="skill", name="x", **over):
     return {**_entry(kind, name), "version": "1.2.3", **over}
 
 
+def _twice(monkeypatch, kind: str, rel: str) -> list[str]:
+    """``acme/kit`` ships ``x`` as two different items, ``rel`` one of them.
+
+    Returns the specs :func:`catalog.find` was asked for.
+    """
+    asked: list[str] = []
+    rows = [{**_same(kind, rel_dir="x"), "description": "the top one"},
+            {**_same(kind, rel_dir=rel), "description": "the other one"}]
+
+    def find(spec):
+        asked.append(spec)
+        return rows
+    monkeypatch.setattr(catalog, "find", find)
+    return asked
+
+
 class TestSameVersionIsANoOp:
     """Installing what is already installed, at the same version from the same
     tap, raises :class:`AlreadyInstalled` — the refusal's own words, in
@@ -288,6 +304,100 @@ class TestSameVersionIsANoOp:
         with pytest.raises(BoostError) as ei:
             store.check_existing(_same(kind))
         assert type(ei.value) is BoostError
+        # Not `boost reinstall x`: it reinstalls the copy the lock records,
+        # which is zed/kit's — the skill branch's words, for the same reason.
+        assert ei.value.message == "x is already installed from zed/kit, not acme/kit"
+        assert ei.value.hint == "`boost install acme/kit:x --force` to replace it"
+        assert ei.value.wrap is True
+
+    @pytest.mark.parametrize("kind", ["rule", "workflow"])
+    def test_a_project_rule_or_workflow_from_another_tap_keeps_local(
+            self, sandbox, tmp_path, monkeypatch, kind):
+        repo = tmp_path / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        base = scopes.resolve_base(scopes.SCOPE_PROJECT)
+        lockfile.set_entry(kind, "x", _rec("zed/kit", scope="project",
+                                           base=str(base)))
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(_same(kind), scope=scopes.SCOPE_PROJECT,
+                                 base=repo)
+        assert type(ei.value) is BoostError
+        assert ei.value.message == "x is already installed from zed/kit, not acme/kit"
+        assert ei.value.hint == ("`boost install acme/kit:x --local --force` "
+                                 "to replace it")
+
+    @pytest.mark.parametrize("kind", ["skill", "rule", "workflow"])
+    @pytest.mark.parametrize("local", [False, True])
+    def test_a_tap_shipping_it_twice_gets_the_path(self, sandbox, tmp_path,
+                                                   monkeypatch, kind, local):
+        # Without `--path` the hint's command answers "'x' matches 2
+        # different … in acme/kit", whose own retry leads back here.
+        asked = _twice(monkeypatch, kind, "deep/x")
+        repo = tmp_path / "proj"
+        kw: dict = {}
+        if local:
+            (repo / ".git").mkdir(parents=True)
+            monkeypatch.chdir(repo)
+            kw = {"scope": scopes.SCOPE_PROJECT, "base": repo}
+            rec = _rec("zed/kit", scope="project",
+                       base=str(scopes.resolve_base(scopes.SCOPE_PROJECT)))
+            if kind == "skill":
+                projectlock.set_skill(repo, "x", rec)
+            else:
+                lockfile.set_entry(kind, "x", rec)
+        else:
+            lockfile.set_entry(kind, "x", _rec("zed/kit", scope="user"))
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(_same(kind, rel_dir="deep/x"), **kw)
+        assert ei.value.hint == (
+            "`boost install acme/kit:x --path deep/x%s --force` to replace it"
+            % (" --local" if local else ""))
+        assert asked == ["acme/kit:x"]
+
+    @pytest.mark.parametrize("rel, quoted", [
+        (".", "."),            # a copy at the tap root
+        ("my x", None),        # pasted into a shell: quoted for this one
+    ])
+    def test_the_path_is_named_as_it_must_be_typed(self, sandbox, monkeypatch,
+                                                   rel, quoted):
+        _twice(monkeypatch, "workflow", rel)
+        lockfile.set_entry("workflow", "x", _rec("zed/kit", scope="user"))
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(_same("workflow", rel_dir=rel))
+        # 'my x' on POSIX, "my x" on Windows (util.shell_arg), asked at run
+        # time so the expectation follows the platform the test runs on.
+        shown = quoted or util.shell_arg(rel)
+        assert shown != rel or rel == "."
+        assert ei.value.hint == ("`boost install acme/kit:x --path %s --force`"
+                                 " to replace it" % shown)
+
+    @pytest.mark.parametrize("rows", ["one", "identical", "no-rel-dir"])
+    def test_no_path_when_the_name_alone_resolves(self, sandbox, monkeypatch,
+                                                  rows):
+        # A vendored copy that renders identically collapses to one
+        # (`catalog.distinct_candidates`), so the name alone resolves; and
+        # an entry with no directory has none to name.
+        a = {**_same("skill", rel_dir="skills/x"), "description": "a"}
+        found = {"one": [a],
+                 "identical": [a, {**a, "rel_dir": "deep/skills/x"}],
+                 "no-rel-dir": [a, {**a, "description": "b"}]}[rows]
+        monkeypatch.setattr(catalog, "find", lambda spec: found)
+        lockfile.set_entry("skill", "x", _rec("zed/kit"))
+        entry = ({**a, "rel_dir": ""} if rows == "no-rel-dir" else a)
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(entry)
+        assert ei.value.hint == "`boost install acme/kit:x --force` to replace it"
+
+    @pytest.mark.parametrize("kind", ["rule", "workflow"])
+    def test_a_tapless_rule_or_workflow_keeps_the_reinstall_hint(
+            self, sandbox, kind):
+        # Only two taps both spelled out can be told apart (`_other_tap`).
+        lockfile.set_entry(kind, "x", _rec("", scope="user"))
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(_same(kind))
+        assert ei.value.message == "x is already installed"
+        assert ei.value.hint == "`boost reinstall x` to force"
 
     def test_a_project_skill_at_the_same_version(self, sandbox, tmp_path,
                                                  monkeypatch):

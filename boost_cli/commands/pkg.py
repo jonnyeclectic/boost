@@ -1376,6 +1376,12 @@ def cmd_install(argv: list[str]) -> int:
             failed += 1
             continue
         _report_result(res, no_mcp=args.no_mcp, defer_mcp=pending)
+        # Here, not in `_report_result`: import says it in its own words
+        # (`_warn_import`), and reinstall and update replay a scope this run
+        # did not declare. `sync`'s line, so the remedy reads the same in both.
+        if res.out_of_scope:
+            out.warn(store.out_of_scope_line(
+                [(res.name, a) for a in res.out_of_scope]))
         results.append(res)
     _offer_mcp_batch(pending or [], no_mcp=args.no_mcp)
     if results:
@@ -2066,11 +2072,7 @@ def cmd_sync(argv: list[str]) -> int:
                      % (_plural(len(oos), "link"),
                         ", ".join("%s → %s" % (n, a) for n, a in oos)))
         else:
-            out.warn("%s outside the declared scope: %s — remove with "
-                     "`boost sync --prune`, or widen the scope with "
-                     "`boost install <skill> --force` naming every `--agent`"
-                     % (_plural(len(oos), "link"),
-                        ", ".join("%s → %s" % (n, a) for n, a in oos)))
+            out.warn(store.out_of_scope_line(oos))
     # Before this, a blocked link produced no action and no warning, so the
     # branch below reported "everything in sync" for a repair that had just
     # been refused — and `boost doctor` went on prescribing this command.
@@ -3844,6 +3846,24 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                 out.warn("%s: %s skipped — it resolves to tap %s, which is not "
                          "the repository the Boostfile names"
                          % (where, sname, entry["tap"]))
+                failed += 1
+                continue
+            if catalog.must_choose(matches):
+                # One tap ships the name as genuinely different items — a
+                # skill and a command, or two skills that differ. `matches[0]`
+                # is scan order, and installed the workflow for a line dumped
+                # from the skill. A line has no token to pick a copy with, so
+                # it refuses — even a skill and an agent whose frontmatter
+                # matches, which `boost install` collapses as one. Mirrors
+                # still install `matches[0]` as before: rows of one kind that
+                # render alike (install's own collapse), and rows of one
+                # content digest whose frontmatter alone differs.
+                amb = catalog.same_tap_ambiguity(matches, sname)
+                out.warn("%s: %s — skipped; a Boostfile line cannot pick one: "
+                         "`boost install %s --path <one of the above>%s` "
+                         "installs it, and this line then counts it as present"
+                         % (where, amb.message, util.shell_arg(amb.qualified),
+                            " --local" if local else ""), wrap=True)
                 failed += 1
                 continue
             if sver and str(entry.get("version")) != sver:

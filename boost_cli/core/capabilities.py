@@ -72,11 +72,20 @@ _TELLS = {
     FILESYSTEM: [
         r"\brm\s+-", r"\bmkdir\b", r"\bchmod\b", r"\bunlink\b",
         r"\bos\.remove\b", r"\bshutil\.(?:rmtree|copy|move)\b",
-        r"\bwrite_text\b", r"\bopen\([^)]*['\"][wa]", r"\brmdir\b",
+        r"\bwrite_text\b", r"\brmdir\b",
     ],
 }
 _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
              for cap, pats in _TELLS.items()}
+
+# One more FILESYSTEM tell, a file opened to write: what the regex
+# \bopen\([^)]*['"][wa] matches, case-insensitive. Run as that one regex it
+# scanned to the next `)` from every `open(` and backtracked, which is
+# quadratic in a run of them: 17 s on a 200 KB SKILL.md
+# (:func:`_opens_for_writing` reads it in one pass). The mode's case is
+# spelled out: no other character folds to w or a.
+_OPEN = re.compile(r"\bopen\(", re.IGNORECASE)
+_WRITE_MODE = re.compile(r"['\"][wWaA]")
 
 # Claude Code's inline command, !`cmd`: it runs when the skill loads and its
 # output is spliced into the prompt. The `!` must start a token, at a line
@@ -105,6 +114,22 @@ _JS_SPACE = (r"[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f"
 # skips after it, and what closes the block (:func:`_runs_command_block`).
 _BLOCK_OPEN = re.compile("```!%s*" % _JS_SPACE)
 _BLOCK_CLOSE = "```"
+
+# Gemini CLI's shell injection, !{cmd} (`SHELL_INJECTION_TRIGGER`), which
+# boost writes into a workflow's Gemini command (:mod:`workflows`). Read off
+# Gemini CLI 0.61.0's bundle, chunk-55E6VPR2.js: `extractInjections` finds
+# each "!{" with a plain indexOf, so with no token start and no notion of a
+# fence, and closes it on the "}" that balances its "{", with no escape;
+# `ShellProcessor` runs every one whose text JS's ``trim`` does not leave
+# blank, at each invocation. See :func:`_runs_gemini_command`.
+_GEMINI_TRIGGER = "!{"
+_BRACE = re.compile("[{}]")
+# A character JS's ``trim`` keeps: anything but what JS's `\s` matches.
+_JS_NOT_SPACE = re.compile("[^" + _JS_SPACE[1:])
+
+#: The item kind boost renders to a Gemini command, whose prompt Gemini
+#: reads for :data:`_GEMINI_TRIGGER` (``catalog.KIND_WORKFLOW``).
+WORKFLOW = "workflow"
 
 
 def declared(meta: dict) -> set[str]:
@@ -146,19 +171,76 @@ def _normalize(items) -> set[str]:
     return {name for name in map(fold, items) if name}
 
 
-def detect(text: str) -> set[str]:
+def detect(text: str, *, kind: str | None = None) -> set[str]:
     """Capabilities a heuristic scan finds evidence of in ``text``.
 
     Advisory: a match means "this looks like it uses X", not "it is allowed to".
     Used for audit/info and, only under the opt-in strict flag, for enforcement.
+    ``kind`` is the item's kind: a :data:`WORKFLOW` is also read for the
+    command Gemini runs (:func:`_runs_gemini_command`), since boost writes
+    it into a Gemini command, and a skill or a rule never reaches Gemini as
+    one.
     """
     found: set[str] = set()
     for cap, patterns in _COMPILED.items():
         if any(p.search(text) for p in patterns):
             found.add(cap)
-    if _runs_commands(text):
+    if _opens_for_writing(text):
+        found.add(FILESYSTEM)
+    if _runs_commands(text) or (kind == WORKFLOW
+                                and _runs_gemini_command(text)):
         found.add(SHELL)
     return found
+
+
+def _opens_for_writing(text: str) -> bool:
+    r"""Whether ``text`` holds what \bopen\([^)]*['"][wa] matches.
+
+    That regex's match runs from an `open(` to before the next `)`, so only
+    the first `open(` of each run between two `)` needs reading: any later
+    one sees less of the same run. Each run is read once, which keeps this
+    linear where the regex retried from every `open(` in it. Both searches
+    run over ``text`` itself, by position, so `\b` still sees the character
+    before an `open(` and case folds as it did.
+    """
+    at = 0
+    while (opened := _OPEN.search(text, at)) is not None:
+        close = text.find(")", opened.end())
+        if close == -1:
+            close = len(text)
+        if _WRITE_MODE.search(text, opened.end(), close):
+            return True
+        at = close
+    return False
+
+
+def _runs_gemini_command(text: str) -> bool:
+    """Whether ``text`` holds a Gemini !{cmd} that runs a command.
+
+    That is a "!{" whose "{" a "}" after it balances, with something
+    between the two that JS's ``trim`` keeps (:data:`_GEMINI_TRIGGER`).
+    Every brace is paired in one pass, the way Gemini's count pairs them,
+    so a run of unclosed openers costs no more than its length.
+
+    Gemini reads more narrowly, and boost does not follow it there: an
+    unclosed "!{" makes it refuse the whole command, so it runs none of
+    them, and it reads only the body, where ``text`` is the whole file, so
+    an unclosed "!{" in the frontmatter would hide a command below it.
+    Each "!{" is judged on its own, which only reads more.
+    """
+    if _GEMINI_TRIGGER not in text:
+        return False
+    opened: list[int] = []
+    for brace in _BRACE.finditer(text):
+        at = brace.start()
+        if brace.group() == "{":
+            opened.append(at)
+        elif opened:
+            start = opened.pop()
+            if (text[start - 1:start] == "!"
+                    and _JS_NOT_SPACE.search(text, start + 1, at)):
+                return True
+    return False
 
 
 def _runs_commands(text: str) -> bool:
@@ -293,7 +375,8 @@ def _flow_root(block: str) -> bool:
     return head.startswith("{") and not _EMPTY_TEXT.fullmatch(head)
 
 
-def detected(meta: dict, text: str) -> set[str]:
+def detected(meta: dict, text: str, *,
+             kind: str | None = None) -> set[str]:
     """What a skill shows evidence of, in its text or its frontmatter.
 
     ``meta`` is boost's reading of the frontmatter, and ``text`` the file
@@ -304,9 +387,10 @@ def detected(meta: dict, text: str) -> set[str]:
     reads is read too, and so is the body it keeps. That body can start
     mid-line, right after a ``---`` in a value, and a ``!`` opening it
     opens the text Claude Code scans for commands. With no cut there, the
-    whole file is the body, which :func:`detect` already reads.
+    whole file is the body, which :func:`detect` already reads. ``kind``
+    is the item's kind, as :func:`detect` takes it.
     """
-    found = detect(text) | detect_meta(meta)
+    found = detect(text, kind=kind) | detect_meta(meta)
     cut = hostview.host_cut(text)
     if cut is None:
         return found

@@ -143,7 +143,8 @@ class InstallResult:
     # thing `boost update` refreshes it from; the caller says so.
     replaced_tap: str | None = None
     # Agents still linked outside a declared `--agent` scope after the run
-    # (`install_from_path` only). Narrowing links into fewer agents but never
+    # (a user-scope skill's `install` and `install_from_path`). Narrowing
+    # links into fewer agents but never
     # removes a link — pruning stays `boost sync --prune`'s decision — so these
     # are exactly what the next `sync --diff` reports as out of scope.
     out_of_scope: list[str] = field(default_factory=list)
@@ -2052,6 +2053,21 @@ def out_of_scope_agents(name: str, entry: dict,
             if agent not in in_scope and is_boost_link(adir / name)]
 
 
+def out_of_scope_line(pairs: list[tuple[str, str]]) -> str:
+    """`boost sync`'s warning for ``(skill, agent)`` links outside a declared
+    ``--agent`` scope — and `boost install`'s, when its narrowing leaves some.
+
+    One wording, so the install that left the links and the sync that finds
+    them name the same remedy. heal's shorter line is its own.
+    """
+    n = len(pairs)
+    return ("%d link%s outside the declared scope: %s — remove with "
+            "`boost sync --prune`, or widen the scope with "
+            "`boost install <skill> --force` naming every `--agent`"
+            % (n, "" if n == 1 else "s",
+               ", ".join("%s → %s" % (s, a) for s, a in pairs)))
+
+
 def refusing_dir(path: Path) -> Path:
     """The directory to make writable so a write under ``path`` can succeed.
 
@@ -3232,7 +3248,8 @@ def unregister_project_mcp(base, skill: str) -> list[str]:
     return forget_project_mcp(base, skill)[0]
 
 
-def _enforce_capability_policy(name: str, source_md: Path) -> None:
+def _enforce_capability_policy(name: str, source_md: Path, *,
+                                kind: str | None = None) -> None:
     """Raise if the item's declared/detected capabilities are denied by policy.
 
     Runs on the item's own source Markdown (a skill's ``SKILL.md``, or a rule's
@@ -3241,23 +3258,26 @@ def _enforce_capability_policy(name: str, source_md: Path) -> None:
     rule is merged into a context file read every session; a workflow becomes
     a slash command or subagent run verbatim), and least-privilege means the
     user's policy can refuse any of them for a capability they don't grant. A
-    no-op unless the policy names a denied capability.
+    no-op unless the policy names a denied capability. ``kind`` is the
+    item's: a workflow is read for the command Gemini runs from it too
+    (:func:`capabilities.detect`).
     """
-    why = _capability_violation(name, source_md)
+    why = _capability_violation(name, source_md, kind=kind)
     if why:
         raise BoostError(
             why, hint="relax it with `boost policy` (denied_capabilities), or "
                       "install a skill that needs less")
 
 
-def _capability_violation(name: str, source_md: Path) -> str | None:
+def _capability_violation(name: str, source_md: Path, *,
+                          kind: str | None = None) -> str | None:
     """Why ``denied_capabilities`` refuses the item ``source_md`` holds, or
     None — also None when the file cannot be read, as the run has it."""
     try:
         raw = source_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    caps = policy.check_file_capabilities(raw)
+    caps = policy.check_file_capabilities(raw, kind=kind)
     if not caps:
         return None
     return "policy blocks installing %s: %s" % (name, "; ".join(caps))
@@ -3294,7 +3314,8 @@ def capability_refusal(entry: dict) -> str | None:
     item with nothing to read yet is None here, and the run decides.
     """
     path = _own_markdown(entry)
-    return None if path is None else _capability_violation(entry["name"], path)
+    return None if path is None else _capability_violation(
+        entry["name"], path, kind=entry.get("kind"))
 
 
 def _resolve_base(scope: str, base) -> Path | None:
@@ -3631,6 +3652,16 @@ def _check_scope_conflict(name: str, existing: dict | None, scope: str,
     requested_base = str(resolved_base) if resolved_base is not None else None
     if existing.get("scope", "user") == scope and existing.get("base") == requested_base:
         if not force:
+            other = _other_tap(entry or {}, existing)
+            if other:
+                # Not `boost reinstall`: it reinstalls the copy the lock
+                # records, which is the other tap's — the skill branch of
+                # `check_existing` says the same, for the same reason.
+                raise BoostError(
+                    "%s is already installed from %s, not %s"
+                    % (name, other, (entry or {}).get("tap")),
+                    hint=_switch_tap_hint(entry or {}, name, scope),
+                    wrap=True)
             raise _refuse_installed(entry or {}, existing,
                                     "%s is already installed" % name,
                                     "`boost reinstall %s` to force" % name,
@@ -3837,8 +3868,7 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
                     "%s is already installed in this project (v%s) from %s, "
                     "not %s" % (name, existing.get("version"), other,
                                 entry.get("tap")),
-                    hint="`boost install %s --local --force` to replace it"
-                         % util.shell_arg("%s:%s" % (entry.get("tap"), name)),
+                    hint=_switch_tap_hint(entry, name, scopes.SCOPE_PROJECT),
                     wrap=True)
             # `reinstall --local` reads this repo's lock, so it reaches the
             # recorded tap even where a bare `install x` would stop at "exists
@@ -3867,8 +3897,7 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
             raise BoostError(
                 "%s is already installed (v%s) from %s, not %s"
                 % (name, existing.get("version"), other, entry.get("tap")),
-                hint="`boost install %s --force` to replace it"
-                     % util.shell_arg("%s:%s" % (entry.get("tap"), name)),
+                hint=_switch_tap_hint(entry, name, "user"),
                 wrap=True)
         raise _refuse_installed(
             entry, existing,
@@ -3876,6 +3905,28 @@ def check_existing(entry: dict, *, force: bool = False, scope: str = "user",
             "`boost reinstall %s` to force, `boost update` to upgrade" % name,
             only_agents=only_agents)
     return existing
+
+
+def _switch_tap_hint(entry: dict, name: str, scope: str) -> str:
+    """The install that replaces another tap's copy of ``name`` with
+    ``entry``'s — every kind's, at either scope.
+
+    ``--path`` when ``entry``'s tap ships the name as more than one item
+    (:func:`catalog.distinct_candidates`, the count :func:`catalog.resolve_one`
+    refuses on): the qualified name alone then answers "matches N different
+    …", whose own retry — ``--path``, no ``--force`` — comes back to this
+    refusal. ``rel_dir`` whole, ``.`` included, as the suffix the user typed
+    may not be all of it. ``--agent`` and ``--as-skill`` are not carried.
+    """
+    spec = "%s:%s" % (entry.get("tap"), name)
+    argv = ["boost", "install", spec]
+    rel = str(entry.get("rel_dir") or "")
+    if rel and len(catalog.distinct_candidates(catalog.find(spec))) > 1:
+        argv += ["--path", rel]
+    if scope == scopes.SCOPE_PROJECT:
+        argv.append("--local")
+    argv.append("--force")
+    return "`%s` to replace it" % util.shell_join(argv)
 
 
 def _other_tap(entry: dict, existing: dict) -> str:
@@ -4321,6 +4372,11 @@ def install(entry: dict, force: bool = False,
                 _remove_backup(b)
     if via in REFRESH_VIAS:
         keep_sideline(name, existing, res)
+    # A narrowing links into fewer agents and unlinks none (pruning is `sync
+    # --prune`'s decision), so what it left is what sync and doctor report
+    # next — asked the way they ask it, of the row just written.
+    res.out_of_scope = out_of_scope_agents(
+        name, lockfile.get_skill(name) or {}, agents.linking_agents())
     journal.log("install", name, tap=entry["tap"], version=entry.get("version"), via=via)
     return res
 
@@ -6213,7 +6269,8 @@ def _recorded_capability_violations(kind: str, name: str,
         content = m.get("content")
         if not isinstance(content, str):
             continue
-        found += [v for v in policy.check_file_capabilities(content)
+        found += [v for v in policy.check_file_capabilities(content,
+                                                            kind=kind)
                   if v not in found]
     return found
 
@@ -6796,7 +6853,7 @@ def _install_workflow(entry: dict, force: bool = False,
         raise BoostError("source for workflow %s vanished from tap %s" % (name, tap.name),
                         hint="run `boost update %s`" % util.shell_arg(tap.name))
     refuse_escape(tap, src, name)
-    _enforce_capability_policy(name, src)
+    _enforce_capability_policy(name, src, kind="workflow")
     raw = src.read_text(encoding="utf-8", errors="replace")
     slot = workflows.slot_of(source_rel, raw)
 

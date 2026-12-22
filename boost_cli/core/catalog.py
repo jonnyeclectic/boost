@@ -2198,8 +2198,13 @@ def _canonical(matches: list[dict]) -> dict:
     makes the pick deterministic: resolving on dict order would install a
     different directory from one run to the next.
     """
-    return min(matches, key=lambda e: (str(e.get("rel_dir", "")).count("/"),
-                                       str(e.get("rel_dir", ""))))
+    return min(matches, key=_shallow_first)
+
+
+def _shallow_first(entry: dict) -> tuple[int, str]:
+    """:func:`_canonical`'s order: fewest path segments, then by name."""
+    rel = str(entry.get("rel_dir", ""))
+    return rel.count("/"), rel
 
 
 def _by_path(matches: list[dict], path: str) -> list[dict]:
@@ -2403,6 +2408,121 @@ class SameTapAmbiguity(BoostError):
         self.paths = paths
 
 
+class CrossTapAmbiguity(BoostError):
+    """Several taps ship a name as different items.
+
+    A subclass for the same reason as :class:`SameTapAmbiguity`: when the
+    example needs ``path`` its hint is a CLI command, and the MCP tools take
+    a ``path`` argument instead. ``qualified`` is the example's ``tap:name``,
+    ``path`` the ``--path`` it needs, or None when the name alone resolves.
+    """
+
+    def __init__(self, message: str, hint: str, *, qualified: str,
+                 path: str | None = None):
+        super().__init__(message, hint=hint)
+        self.qualified = qualified
+        self.path = path
+
+
+def _settles(spec: str, path: str | None) -> bool:
+    """Whether ``resolve_one(spec, path)`` would return one item.
+
+    The same collapses :func:`resolve_one` makes, through
+    :func:`distinct_candidates`, without raising: a hint asks it of the
+    example it is about to print.
+    """
+    rows = find(spec)
+    if path:
+        rows = _by_path(rows, path)
+    return len(distinct_candidates(rows)) == 1
+
+
+def _cross_tap_example(matches: list[dict], bare: str,
+                       path: str | None) -> tuple[str, str | None]:
+    """The tap (and the ``--path`` it needs) a cross-tap hint's example names.
+
+    The example is something the user runs, so it must resolve. Taps are
+    tried in :func:`rag.source_rank` order — the user's own ★ first, which is
+    the tap the example named before — and a tap that ships the name as more
+    than one item keeps its place with the ``--path`` that picks one: its
+    copies in :func:`_canonical` order, the first that settles it. Its
+    qualified name alone answered "matches N different …", the second dead
+    end in a row, for 47 of 105 such names over the 20-tap eval corpus. Only a
+    tap no path can settle (two different items under one ``rel_dir``) gives
+    way to the next. ``path`` is the one the user already passed: the plain
+    example is tried under it, since they will keep it.
+
+    Nothing settles: the most trusted tap, as before, rather than no example.
+    """
+    from . import rag
+    # `sorted` is stable, so a tie keeps the first tap listed — the tap
+    # `min(matches, key=rag.source_rank)` named.
+    ranked = sorted(dict.fromkeys(e["tap"] for e in matches),
+                    key=lambda t: min(rag.source_rank(e) for e in matches
+                                      if e["tap"] == t))
+    for tap in ranked:
+        spec = "%s:%s" % (tap, bare)
+        if _settles(spec, path):
+            return tap, None
+        rows = sorted((e for e in matches if e["tap"] == tap),
+                      key=_shallow_first)
+        for rel in dict.fromkeys(str(e.get("rel_dir") or "") for e in rows):
+            if rel and _settles(spec, rel):
+                return tap, rel
+    return ranked[0], None
+
+
+def same_tap_ambiguity(matches: list[dict], bare: str) -> SameTapAmbiguity:
+    """The error for one tap shipping ``bare`` as the different ``matches``.
+
+    Builds it and nothing else: whether the rows are different enough to
+    refuse is :func:`distinct_candidates`'s call, made by the caller first.
+    One wording for `boost install` (:func:`resolve_one` raises it) and a
+    Boostfile line (`bundle install` warns with it), so both name the same
+    candidates the same way. ``matches`` all come from one tap.
+    """
+    tap = str(matches[0].get("tap", "?"))
+    # Genuinely different skills sharing a name inside one registry: boost
+    # cannot pick, and telling the user to "qualify by tap" is advice that
+    # reproduces this very error. Name the paths instead.
+    paths = ", ".join(sorted(str(e.get("rel_dir", "?")) for e in matches))
+    # `--path` disambiguates for `install` and the four readers — `cat`,
+    # `info`, `preview`, `deps` — and for nothing else (`recommend`/`infer`
+    # take a `--path` that is a project directory, not this). Other callers of
+    # resolve_one — adapt, run, log, home, explain, … — have no such flag, so
+    # the hint names only commands that take it: `cat --path` to read a copy
+    # before choosing (the step search's next-step line points at), and
+    # `install --path`, which works whichever command hit this error, since
+    # callers resolve an *installed* copy through the lock file before ever
+    # reaching the catalog (see e.g. `_resolve_skill_md`, `_resolve_skill`) —
+    # installing one clears the ambiguity for every command that would
+    # otherwise hit it again.
+    kinds = {str(e.get("kind") or "skill") for e in matches}
+    if len(kinds) == 1:
+        noun = "%ss" % kinds.pop()
+    else:
+        # A skill, a command and a rule are not "3 workflows": name each
+        # match's own kind.
+        noun = "items"
+        paths = ", ".join(sorted(
+            "%s (%s)" % (e.get("rel_dir", "?"), e.get("kind") or "skill")
+            for e in matches))
+    # Qualified, always: the bare name with `--path` resolves across every
+    # tap, so when another registry ships it too the suggested command failed
+    # with the cross-tap error — naming the wrong tap — or, for identical
+    # copies, quietly installed the other registry's.
+    spec = util.shell_arg("%s:%s" % (tap, bare))
+    return SameTapAmbiguity(
+        "%r matches %d different %s in %s: %s"
+        % (bare, len(matches), noun, tap, paths),
+        hint="that registry ships one name twice — read one with "
+             "`boost cat %s --path <one of the above>`, or install "
+             "one with `boost install %s --path <one of the above>` "
+             "and retry; raise it with the tap" % (spec, spec),
+        bare=bare, qualified="%s:%s" % (tap, bare),
+        paths=sorted(str(e.get("rel_dir", "?")) for e in matches))
+
+
 def resolve_one(name: str, path: str | None = None) -> dict:
     """Find exactly one entry or raise with a helpful hint.
 
@@ -2519,47 +2639,7 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             # choose between them, so choose.
             if len({_identity(e) for e in matches}) == 1:
                 return _canonical(matches)
-            # Genuinely different skills sharing a name inside one registry:
-            # boost cannot pick, and telling the user to "qualify by tap" is
-            # advice that reproduces this very error. Name the paths instead.
-            paths = ", ".join(sorted(str(e.get("rel_dir", "?")) for e in matches))
-            # `--path` disambiguates for `install` and the four readers —
-            # `cat`, `info`, `preview`, `deps` — and for nothing else
-            # (`recommend`/`infer` take a `--path` that is a project
-            # directory, not this). Other callers of resolve_one — adapt, run,
-            # log, home, explain, … — have no such flag, so the hint names
-            # only commands that take it: `cat --path` to read a copy before
-            # choosing (the step search's next-step line points at), and
-            # `install --path`, which works whichever command hit this error,
-            # since callers resolve an *installed* copy through the lock file
-            # before ever reaching the catalog (see e.g. `_resolve_skill_md`,
-            # `_resolve_skill`) — installing one clears the ambiguity for
-            # every command that would otherwise hit it again.
-            kinds = {str(e.get("kind") or "skill") for e in matches}
-            if len(kinds) == 1:
-                noun = "%ss" % kinds.pop()
-            else:
-                # A skill, a command and a rule are not "3 workflows": name
-                # each match's own kind.
-                noun = "items"
-                paths = ", ".join(sorted(
-                    "%s (%s)" % (e.get("rel_dir", "?"), e.get("kind") or "skill")
-                    for e in matches))
-            # Qualified, always: the bare name with `--path` resolves across
-            # every tap, so when another registry ships it too the suggested
-            # command failed with the cross-tap error — naming the wrong tap
-            # — or, for identical copies, quietly installed the other
-            # registry's.
-            spec = util.shell_arg("%s:%s" % (taps[0], bare))
-            raise SameTapAmbiguity(
-                "%r matches %d different %s in %s: %s"
-                % (bare, len(matches), noun, taps[0], paths),
-                hint="that registry ships one name twice — read one with "
-                     "`boost cat %s --path <one of the above>`, or install "
-                     "one with `boost install %s --path <one of the above>` "
-                     "and retry; raise it with the tap" % (spec, spec),
-                bare=bare, qualified="%s:%s" % (taps[0], bare),
-                paths=sorted(str(e.get("rel_dir", "?")) for e in matches))
+            raise same_tap_ambiguity(matches, bare)
         # Several taps, one thing. Registries mirror each other constantly, so
         # the common cross-tap collision is N byte-identical copies of one
         # skill — and the within-tap branch above already decided that
@@ -2573,13 +2653,24 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             return best
         # The example is the copy the user will type, so make it the one
         # boost would pick between identical bodies: `rag.source_rank`, the
-        # user's own ★ first. `min` is stable, so a tie keeps the first tap
-        # listed. The list keeps its order; only the example moves.
-        from . import rag
-        trusted = min(matches, key=rag.source_rank)["tap"]
-        raise BoostError(
+        # user's own ★ first, and one that resolves when typed. The list
+        # keeps its order; only the example moves.
+        tap, rel = _cross_tap_example(matches, bare, path)
+        spec = "%s:%s" % (tap, bare)
+        if rel is None:
+            hint = "qualify it, e.g. `%s`" % spec
+        else:
+            # A command, not a name: `--path` is a flag of `install` and the
+            # four readers only, so naming a bare `tap:name --path …` would
+            # be an argparse error after any other command. Installing it
+            # settles the name for every command, as the same-tap hint says.
+            hint = ("qualify it and name the copy, e.g. `boost install %s "
+                    "--path %s` — %s ships the name more than once, and "
+                    "`boost cat` reads it with the same arguments"
+                    % (util.shell_arg(spec), util.shell_arg(rel), tap))
+        raise CrossTapAmbiguity(
             "%r exists in multiple taps: %s" % (name, ", ".join(taps)),
-            hint="qualify it, e.g. `%s:%s`" % (trusted, bare))
+            hint=hint, qualified=spec, path=rel)
     return matches[0]
 
 
@@ -2672,6 +2763,35 @@ def _same_thing(matches: list[dict]) -> dict | None:
     return min(matches, key=lambda e: (rag.source_rank(e),
                                        str(e.get("tap", "")),
                                        str(e.get("rel_dir", ""))))
+
+
+def one_content(matches: list[dict]) -> bool:
+    """Whether ``matches`` are one item by content identity.
+
+    One kind, and one non-empty ``content`` digest on every row — name,
+    description and body alike, so a mirror whose copies differ only in
+    frontmatter (a ``color:`` one bundle adds) counts as one. A missing
+    digest is an unknown and never a match (:func:`_same_thing`); a skill
+    and a workflow saying the same thing still install as two kinds.
+    """
+    kinds = {e.get("kind") or KIND_SKILL for e in matches}
+    return len(kinds) == 1 and _same_thing(matches) is not None
+
+
+def must_choose(matches: list[dict]) -> bool:
+    """Whether one tap's ``matches`` for a name are different items.
+
+    A caller with no way to name a copy — a Boostfile line — refuses these
+    rather than install ``matches[0]``. Copies of one item are rows that render
+    alike (:func:`distinct_candidates`, install's own collapse) or rows of one
+    content digest (:func:`one_content`), and either way rows of one kind: a
+    skill and an agent whose frontmatter matches render alike, but install as
+    two kinds into two places, so rendered metadata alone took the agent for a
+    mirror of the skill and a line dumped from the skill installed the agent.
+    """
+    kinds = {e.get("kind") or KIND_SKILL for e in matches}
+    return ((len(kinds) > 1 or len(distinct_candidates(matches)) > 1)
+            and not one_content(matches))
 
 
 def _meta_text(meta) -> str:

@@ -269,6 +269,61 @@ def test_a_workflow_with_an_inline_command_over_two_lines_is_refused(
     assert "wfmulti" not in lockfile.installed_workflows()
 
 
+# boost renders a workflow to a Gemini TOML command, and Gemini CLI runs a
+# !{cmd} in it at every invocation, as Claude Code runs !`cmd`. The !{
+# spelling installed under a strict deny on shell while its twin was refused.
+GEMINI_BANG = "Current branch: !{git rev-parse --abbrev-ref HEAD}\n"
+CLAUDE_BANG = "Current branch: !`git rev-parse --abbrev-ref HEAD`\n"
+
+
+@pytest.mark.parametrize("name,body", [("gemstatus", GEMINI_BANG),
+                                       ("claudestatus", CLAUDE_BANG)])
+def test_a_workflow_command_in_either_spelling_is_refused_under_strict(
+        boost, fixture_tap_src, tmp_path, deny, name, body):
+    boost("tap", _tap_with_workflow(fixture_tap_src, tmp_path, name,
+                                    body=body))
+    deny(["shell"], strict=True)
+    refusal = "policy blocks installing %s: %s" % (name, SHELL_DETECTED)
+    dry = boost("install", name, "--dry-run", expect=1)
+    assert refusal in _flat(dry.err)
+    assert "would install" not in dry.out
+    run = boost("install", name, expect=1)
+    assert refusal in _flat(run.err)
+    assert name not in lockfile.installed_workflows()
+
+
+def test_a_gemini_command_workflow_installs_without_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_workflow(fixture_tap_src, tmp_path, "gemlax",
+                                    body=GEMINI_BANG))
+    deny(["shell"], strict=False)
+    boost("install", "gemlax")
+    assert "gemlax" in lockfile.installed_workflows()
+
+
+def test_a_skill_holding_a_gemini_command_installs_under_strict(
+        boost, fixture_tap_src, tmp_path, deny):
+    # Gemini never reads a skill as a command prompt, so it runs nothing.
+    boost("tap", _tap_with(fixture_tap_src, tmp_path, "gemskill",
+                           body=GEMINI_BANG))
+    deny(["shell"], strict=True)
+    boost("install", "gemskill")
+    assert "gemskill" in lockfile.installed()
+
+
+def test_a_release_reads_a_workflows_gemini_command(
+        boost, fixture_tap_src, tmp_path, deny):
+    boost("tap", _tap_with_workflow(fixture_tap_src, tmp_path, "gemrelease",
+                                    body=GEMINI_BANG))
+    boost("install", "gemrelease")
+    boost("quarantine", "gemrelease")
+    deny(["shell"], strict=True)
+    res = boost("quarantine", "--release", "gemrelease", expect=1)
+    assert ("policy blocks releasing gemrelease: " + SHELL_DETECTED
+            + " — it stays quarantined") in _flat(res.err)
+    assert lockfile.installed_workflows()["gemrelease"]["quarantined"] is True
+
+
 def test_a_fence_line_in_the_frontmatter_does_not_hide_a_command(
         boost, fixture_tap_src, tmp_path, deny):
     # The ``` inside the block scalar is YAML text. Read as Markdown, it
