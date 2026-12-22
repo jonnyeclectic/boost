@@ -2685,6 +2685,19 @@ def _same_thing(matches: list[dict]) -> dict | None:
                                        str(e.get("rel_dir", ""))))
 
 
+def one_content(matches: list[dict]) -> bool:
+    """Whether ``matches`` are one item by content identity.
+
+    One kind, and one non-empty ``content`` digest on every row — name,
+    description and body alike, so a mirror whose copies differ only in
+    frontmatter (a ``color:`` one bundle adds) counts as one. A missing
+    digest is an unknown and never a match (:func:`_same_thing`); a skill
+    and a workflow saying the same thing still install as two kinds.
+    """
+    kinds = {e.get("kind") or KIND_SKILL for e in matches}
+    return len(kinds) == 1 and _same_thing(matches) is not None
+
+
 def _meta_text(meta) -> str:
     """Lowercased, space-joined flatten of a frontmatter dict for substring
     search. Cheaper than ``json.dumps(meta).lower()`` — which built and threw

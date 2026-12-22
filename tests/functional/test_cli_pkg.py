@@ -4080,7 +4080,14 @@ class TestBundleSameTapAmbiguity:
                  _skill_md("lint", "lint the tree, the plugin's way")),
                 ("skills/mirror/SKILL.md", _skill_md("mirror", "one copy")),
                 ("plugins/p/skills/mirror/SKILL.md",
-                 _skill_md("mirror", "one copy"))):
+                 _skill_md("mirror", "one copy")),
+                # One body under two frontmatters: `boost install` asks, as
+                # the rows render differently, but the content is one item.
+                ("agents/twin.md",
+                 "---\nname: twin\ndescription: review it\n---\n\nReview.\n"),
+                ("plugins/p/agents/twin.md",
+                 "---\nname: twin\ndescription: review it\ncolor: yellow\n"
+                 "---\n\nReview.\n")):
             p = src / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, encoding="utf-8")
@@ -4153,6 +4160,11 @@ class TestBundleSameTapAmbiguity:
         r = boost("bundle", "install", bf, expect=1)
         assert ("`boost install amb-tap:deploy --path <one of the above> "
                 "--local` installs it") in _flat(r.out)
+        # Following it makes the line present, at the scope the line names.
+        boost("install", "amb-tap:deploy", "--path", "skills/deploy", "--local")
+        r = boost("bundle", "install", bf)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
 
     def test_identical_mirrors_still_install_the_first_copy(
             self, boost, amb_tap, tmp_path):
@@ -4165,6 +4177,19 @@ class TestBundleSameTapAmbiguity:
         assert "matches" not in r.out
         assert r.out.strip().splitlines()[-1].strip() == "Installed 1 skill"
         assert _lock()["mirror"]["source_dir"] == first
+
+    def test_one_content_under_two_frontmatters_still_installs(
+            self, boost, amb_tap, tmp_path):
+        # Same name, description and body — one content digest — so a
+        # mirror, though `color:` makes the rows render differently.
+        from boost_cli.core import catalog
+        first = catalog.find("twin", tap="amb-tap")[0]["skill_md"]
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:twin\n", encoding="utf-8")
+        r = boost("bundle", "install", bf)
+        assert "installed twin v0.0.0 (amb-tap)" in r.out
+        assert r.out.strip().splitlines()[-1].strip() == "Installed 1 workflow"
+        assert self._sections()["workflows"]["twin"]["source_file"] == first
 
     def test_the_hinted_install_makes_the_line_present(
             self, boost, amb_tap, tmp_path):

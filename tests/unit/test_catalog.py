@@ -1529,6 +1529,41 @@ class TestDistinctCandidates:
         assert len(rows) == 2
 
 
+class TestOneContent:
+    """`one_content`: every row is one item by content identity."""
+
+    def test_one_digest_and_one_kind_is_one_item(self):
+        rows = [dict(_entry("a", "t", meta={"color": "red"}), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d1")]
+        assert catalog.one_content(rows) is True
+
+    def test_two_digests_are_two_items(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d2")]
+        assert catalog.one_content(rows) is False
+
+    def test_a_missing_digest_never_matches(self):
+        rows = [_entry("a", "t"), _entry("a", "t", rel_dir="x/a")]
+        assert catalog.one_content(rows) is False
+        rows = [dict(_entry("a", "t"), content=""),
+                dict(_entry("a", "t", rel_dir="x/a"), content="")]
+        assert catalog.one_content(rows) is False
+
+    def test_one_digest_across_two_kinds_is_two_items(self):
+        # A skill and a command that say the same thing still install as
+        # different kinds into different places.
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="commands"), content="d1",
+                     kind="workflow")]
+        assert catalog.one_content(rows) is False
+
+    def test_a_missing_kind_reads_as_skill(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d1",
+                     kind="skill")]
+        assert catalog.one_content(rows) is True
+
+
 class TestSameTapAmbiguityError:
     """`same_tap_ambiguity` builds install's refusal for a caller that warns
     instead of raising — `bundle install`, one Boostfile line at a time."""
