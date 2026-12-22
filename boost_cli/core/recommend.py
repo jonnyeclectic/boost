@@ -33,22 +33,23 @@ CURATED_BONUS = 10
 
 
 def _row_key(entry: dict) -> tuple:
-    """Which file in which tap: a row's identity (``rag.entry_key``'s fields,
-    read with ``.get`` so a synthesised row cannot raise out of a ranking)."""
-    return (entry.get("tap"), entry.get("skill_md"), entry.get("rel_dir"),
-            entry.get("name"))
+    """Which file in which tap: a row's identity, ``rag.entry_key``'s
+    ``(tap, skill_md)``, read with ``.get`` so a synthesised row cannot raise
+    out of a ranking."""
+    return (entry.get("tap"), entry.get("skill_md"))
 
 
 def _unit_key(entry: dict) -> tuple:
     """What counts as one skill: its kind and content digest, else the row.
 
     Kind too, because a skill and a workflow saying the same thing install as
-    two items in two places (:func:`catalog.one_content`).
+    two items in two places (:func:`catalog.one_content`). The two shapes
+    cannot meet: a digest is hex, a ``skill_md`` a path to a Markdown file.
     """
     digest = entry.get("content")
     if digest:
-        return ("content", entry.get("kind") or catalog.KIND_SKILL, digest)
-    return ("row", *_row_key(entry))
+        return (entry.get("kind") or catalog.KIND_SKILL, digest)
+    return _row_key(entry)
 
 
 def _source_order(entry: dict) -> tuple:
@@ -59,7 +60,7 @@ def _source_order(entry: dict) -> tuple:
     original and `plugins/pack/skills/x` the vendored copy)."""
     # Deferred, as catalog defers it: `rag` imports catalog at module level.
     from . import rag
-    return (rag.source_rank(entry), str(entry.get("tap", "")),
+    return (rag.source_rank(entry), str(entry.get("tap") or ""),
             catalog._shallow_first(entry))
 
 
@@ -86,22 +87,20 @@ def rank(keywords: Iterable[str], entries: list[dict],
                 continue
             unit = units.setdefault(_unit_key(e), {"rows": {}, "kw": {}})
             unit["rows"].setdefault(_row_key(e), e)
-            unit["kw"][kw] = max(unit["kw"].get(kw, 0), s)
-    best: dict[str, dict] = {}
+            unit["kw"][kw] = max(s, unit["kw"].get(kw, s))
+    by_name: dict[str, list[dict]] = {}
     for unit in units.values():
         shown = min(unit["rows"].values(), key=_source_order)
-        name = shown["name"]
-        if name in exclude:
+        if shown["name"] in exclude:
             continue
-        rec = {"entry": shown,
-               "score": sum(unit["kw"].values())
-               + (CURATED_BONUS if shown.get("curated") else 0),
-               "because": set(unit["kw"])}
-        held = best.get(name)
-        if held is None or (-rec["score"], _source_order(shown)) < (
-                -held["score"], _source_order(held["entry"])):
-            best[name] = rec
-    return sorted(best.values(), key=lambda r: (-r["score"], r["entry"]["name"]))
+        by_name.setdefault(shown["name"], []).append({
+            "entry": shown,
+            "score": sum(unit["kw"].values())
+            + (CURATED_BONUS if shown.get("curated") else 0),
+            "because": set(unit["kw"])})
+    best = [min(recs, key=lambda r: (-r["score"], _source_order(r["entry"])))
+            for recs in by_name.values()]
+    return sorted(best, key=lambda r: (-r["score"], r["entry"]["name"]))
 
 
 def _picks(rows: list[dict], entry: dict) -> bool:
@@ -130,11 +129,10 @@ def install_args(entry: dict, pool: Iterable[dict]) -> str:
     install resolves the name against everything. Of the eight rows a FastAPI
     project got on the 20-repo eval corpus, install refused seven by name.
     """
-    name = str(entry.get("name") or "")
+    name, tap = str(entry["name"]), str(entry["tap"])
     named = [e for e in pool if e.get("name") == name]
     if _picks(named, entry):
         return shell_arg(name)
-    tap = str(entry.get("tap") or "")
     ref = shell_arg("%s:%s" % (tap, name))
     if _picks([e for e in named if e.get("tap") == tap], entry):
         return ref

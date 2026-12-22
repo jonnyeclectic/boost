@@ -1496,15 +1496,14 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
         narrowed = frozenset(i for i in narrow
                              if i not in show and has_data(i))
         if narrowed:
+            # Alignment stays the full column's: the letters stand for it.
             for i in narrowed:
-                for r, cell in zip(rows, narrow[i], strict=True):
+                for j, r in enumerate(rows):
                     if i < len(r):
-                        r[i] = cell
+                        r[i] = narrow[i][j]
                 widths[i] = max(visible_len(r[i]) for r in all_rows
                                 if i < len(r))
-                numeric[i] = False
             protected |= narrowed
-            whole_idx -= narrowed
             show, fitted = fit()
         for i, w in zip(show, fitted, strict=True):
             widths[i] = w

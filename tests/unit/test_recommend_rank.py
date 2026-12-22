@@ -263,3 +263,49 @@ class TestInstallArgs:
         b = _e("gen", "two", tap="t/b", content="d2")
         assert recommend.install_args(a, [a]) == "gen"
         assert recommend.install_args(a, [a, b]) == "t/a:gen"
+
+
+class TestWhatOneSkillIs:
+    """Pins that copies are collapsed by digest (and kind), not merely
+    out-voted by the name: one skill's copies pool their keyword matches."""
+
+    def test_copies_of_one_digest_pool_what_their_frontmatter_matched(self):
+        # Same name, description and body (one digest); frontmatter differs,
+        # so each copy's searchable text matches a different keyword.
+        a = _e("tool", "general advice", rel="a/tool", content="d1",
+               meta={"tags": ["fastapi"]})
+        b = _e("tool", "general advice", rel="b/tool", content="d1",
+               meta={"tags": ["pytest"]})
+        each = [recommend.rank([kw], [a, b])[0]["score"]
+                for kw in ("fastapi", "pytest")]
+        ranked = recommend.rank(["fastapi", "pytest"], [a, b])
+        assert ranked[0]["score"] == sum(each)
+        assert ranked[0]["because"] == {"fastapi", "pytest"}
+
+    def test_a_skill_and_a_workflow_of_one_digest_stay_two_items(self):
+        s = _e("tool", "general advice", content="d1",
+               meta={"tags": ["fastapi"]})
+        w = _e("tool", "general advice", kind="workflow", rel="agents",
+               content="d1", meta={"tags": ["pytest"]})
+        best = max(recommend.rank(["fastapi"], [s])[0]["score"],
+                   recommend.rank(["pytest"], [w])[0]["score"])
+        ranked = recommend.rank(["fastapi", "pytest"], [s, w])
+        assert [r["score"] for r in ranked] == [best]
+        assert len(ranked[0]["because"]) == 1
+
+    def test_a_row_that_does_not_mention_the_keyword_does_not_end_the_scan(
+            self):
+        # catalog.search ranks `pasta` (two substring hits for `ci`) first;
+        # the honest match after it must still count.
+        noise = _e("pasta", "recipes for decisions", content="d1")
+        real = _e("zeta", "ci pipelines", content="d2")
+        assert [r["entry"]["name"] for r in recommend.rank(["ci"],
+                                                           [noise, real])] \
+            == ["zeta"]
+
+    def test_a_row_with_no_tap_sorts_first_and_does_not_raise(self):
+        bare = _e("gen", "python", content="d1")
+        del bare["tap"]
+        tapped = _e("gen", "python", tap="0/x", content="d1")
+        ranked = recommend.rank(["python"], [tapped, bare])
+        assert "tap" not in ranked[0]["entry"]

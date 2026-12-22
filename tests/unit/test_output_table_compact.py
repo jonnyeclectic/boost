@@ -48,9 +48,10 @@ class TestCompactColumn:
                            compact=COMPACT)
         lines = _lines(capsys)
         assert got == frozenset({3})
-        assert lines[0].split() == ["NAME", "AGENTS", "FLAGS"]
-        assert lines[1].split()[-1] == "Q#"
-        assert lines[2].split()[-1] == AGENTS
+        # Left-aligned like the words were, under a header kept whole.
+        assert lines == ["NAME   %-40s  FLAGS" % "AGENTS",
+                         "alpha  %s  Q#" % AGENTS,
+                         "beta   %s" % AGENTS]
         # The narrow form fits where the words did not: 5 + 2 + 40 + 2 + 5.
         assert max(len(ln) for ln in lines) <= 60
 
@@ -103,9 +104,36 @@ class TestCompactColumn:
     def test_a_cell_count_that_does_not_match_the_rows_is_refused(
             self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "60")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError,
+                           match="compact 'FLAGS' has 1 cells for 2 rows"):
             output.table(ROWS, headers=HEADERS, keep=("NAME", "AGENTS"),
                          compact={"FLAGS": ["Q#"]})
+
+    def test_a_cell_count_is_checked_even_where_nothing_is_narrowed(
+            self, monkeypatch):
+        monkeypatch.delenv("COLUMNS", raising=False)
+        with pytest.raises(ValueError):
+            output.table(ROWS, headers=HEADERS, compact={"FLAGS": []})
+
+    def test_a_row_short_of_the_compact_column_is_left_short(
+            self, capsys, monkeypatch):
+        # Rows may be ragged; a row with no FLAGS cell gets none.
+        monkeypatch.setenv("COLUMNS", "60")
+        rows = [ROWS[0], ("gamma", "3.0", AGENTS)]
+        got = output.table(rows, headers=HEADERS, keep=("NAME", "AGENTS"),
+                           compact={"FLAGS": ["Q#", "X"]})
+        assert got == frozenset({3})
+        assert _lines(capsys)[1:] == ["alpha  %s  Q#" % AGENTS,
+                                      "gamma  %s" % AGENTS]
+
+    def test_a_column_with_data_only_in_a_long_row_still_narrows(
+            self, capsys, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "60")
+        rows = [("gamma", "3.0", AGENTS), ROWS[0]]
+        got = output.table(rows, headers=HEADERS, keep=("NAME", "AGENTS"),
+                           compact={"FLAGS": ["", "Q#"]})
+        assert got == frozenset({3})
+        assert _lines(capsys)[2] == "alpha  %s  Q#" % AGENTS
 
 
 class TestListFlags:
