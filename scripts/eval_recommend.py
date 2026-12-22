@@ -44,7 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from boost_cli.commands.discovery import _ai_picks
-from boost_cli.core import ai, catalog, rag
+from boost_cli.core import ai, catalog, rag, recommend
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_GOLDEN = ROOT / "tests" / "eval" / "recommend.jsonl"
@@ -68,22 +68,13 @@ def load_golden(path: Path) -> list[dict]:
 
 
 def candidates(stack: dict, entries, n: int = SHORTLIST) -> list[dict]:
-    """Rebuild cmd_recommend's heuristic shortlist for a stack (top-n entries).
+    """cmd_recommend's heuristic shortlist for a stack (top-n entries).
 
-    Mirrors boost_cli/commands/discovery.cmd_recommend: search the catalog for
-    each stack keyword, sum scores per skill, +10 for curated, rank.
+    The ranking itself, not a copy of it: :func:`recommend.rank` scores each
+    distinct skill once and shows one row per name. A copy of the old loop
+    here summed per catalogue row, which is the defect recommend shipped.
     """
-    agg: dict[str, dict] = {}
-    for kw in stack["keywords"]:
-        for e, s in catalog.search(kw, entries):
-            rec = agg.setdefault(e["name"], {"entry": e, "score": 0})
-            rec["score"] += s
-    for rec in agg.values():
-        if rec["entry"].get("curated"):
-            rec["score"] += 10
-    ranked = sorted(agg.values(),
-                    key=lambda r: (-r["score"], r["entry"]["name"]))
-    return [r["entry"] for r in ranked[:n]]
+    return [r["entry"] for r in recommend.rank(stack["keywords"], entries)[:n]]
 
 
 # --------------------------------------------------------------- metrics

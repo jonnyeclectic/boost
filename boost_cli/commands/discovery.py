@@ -41,6 +41,7 @@ from ..core import (
     paths,
     prereq,
     rag,
+    recommend,
     registry,
     rules,
     scopes,
@@ -1701,23 +1702,6 @@ def cmd_recommend(argv):
         raise BoostError("no skills in any tap to recommend from",
                         hint=registry.empty_state_hint())
     stack = detect_stack(target)
-    agg: dict[str, dict[str, Any]] = {}
-    for kw in stack["keywords"]:
-        for e, s in catalog.search(kw, entries):
-            # `search` ranks substrings, which is right for a search box and
-            # wrong for the `because:` column below — that column is a causal
-            # claim, and `ci` matching re*ci*pes made it a false one. Filtering
-            # here rather than inside `search` leaves the shared (and
-            # eval-gated) ranker exactly as it is; see catalog.mentions_keyword.
-            if not catalog.mentions_keyword(catalog.entry_text(e), kw):
-                continue
-            rec = agg.setdefault(e["name"], {"entry": e, "score": 0,
-                                             "because": set()})
-            rec["score"] += s
-            rec["because"].add(kw)
-    for rec in agg.values():
-        if rec["entry"].get("curated"):
-            rec["score"] += 10
     # What is already installed is not a suggestion, and leaving it in spent
     # --limit slots on it: excluded by name across every kind and both scopes
     # (the project being the one --path names), the match search's installed
@@ -1726,8 +1710,9 @@ def cmd_recommend(argv):
     with contextlib.suppress(Exception):
         have = prereq.installed_names(
             scopes.resolve_base(scopes.SCOPE_PROJECT, start=target))
-    ranked = sorted((r for r in agg.values() if r["entry"]["name"] not in have),
-                    key=lambda r: (-r["score"], r["entry"]["name"]))
+    # Each distinct skill scored once, one row per name: summed per catalogue
+    # row, a skill a registry vendors five times scored five times.
+    ranked = recommend.rank(stack["keywords"], entries, exclude=have)
     # The shown set (curated fallback included) is computed once, before the
     # --json/text split, so both modes report the same recommendations — the
     # bug this replaced returned `[]` from --json whenever the fallback below
