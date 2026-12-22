@@ -1216,6 +1216,16 @@ class TestBrowseInstallTargetLines:
         assert "~/.claude/CLAUDE.md" in line
         assert "skills/CLAUDE.md" not in line
 
+    def test_the_rule_line_follows_claude_config_dir(self, sandbox,
+                                                     monkeypatch):
+        # The install writes where Claude Code 2.1.347+ reads with the
+        # variable set (`rules.claude_config_dir`); the pane names that file.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude-work"))
+        line = self._targets(sandbox)["rule"]
+        assert "~/.claude-work/CLAUDE.md" in line
+        assert "~/.claude/CLAUDE.md" not in line
+        assert "~/.gemini/GEMINI.md" in line
+
 
 # ------------------------------------------------------------------ reskin
 

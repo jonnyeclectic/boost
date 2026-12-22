@@ -2103,8 +2103,9 @@ def _install_targets() -> dict[str, str]:
     * skills — `agents.linking_agents()`. A native-store agent reads
       `~/.agents/skills` itself and is deliberately not linked to.
     * rules — `agents.materializing_agents()`, the set `store._install_rule`
-      narrows to, and ``d.parent`` because ``d`` is the agent's *skills* dir
-      and a context file sits beside it. The pane used to advertise
+      narrows to, and the file `rules.rule_target` names, which the install
+      writes: beside the agent's *skills* dir, or for Claude Code in an
+      absolute ``CLAUDE_CONFIG_DIR``. The pane used to advertise
       ``~/.claude/skills/CLAUDE.md``, a path nothing reads.
     * workflows — `agents.workflow_agents()`, narrower again. Codex is enabled
       and takes rules but has no user-installable slash-command format at all,
@@ -2116,7 +2117,7 @@ def _install_targets() -> dict[str, str]:
     link_names = ", ".join(agents.display_name(a)
                            for a in agents.linking_agents()) or "no agents"
     context_files = " · ".join(sorted(
-        _tilde(d.parent / rules.CONTEXT_FILES[a][0])
+        _tilde(rules.rule_target(a, d, "x")[1])
         for a, d in agents.materializing_agents().items()
         if a in rules.CONTEXT_FILES))
     wf_names = ", ".join(agents.display_name(a)
