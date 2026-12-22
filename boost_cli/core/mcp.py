@@ -507,6 +507,14 @@ def state_marks(entry: dict | None, modified: bool = False, *,
                     else " [sidelined]" if e.get("sidelined_by") else ""))
 
 
+#: The one command a reply names for a skill recorded with no store copy:
+#: boost_info's store line, boost_install's refusal and boost_doctor's
+#: verdict, as CLI `boost list`, `info` and `doctor` name it. `boost sync`
+#: and `boost reinstall <name>` restore the copy too, and boost_doctor's
+#: verdict used to name the first while boost_info named this.
+MISSING_COPY_FIX = "`boost heal`"
+
+
 def store_line(held: tuple[str, str] | None, missing: bool) -> str | None:
     """``boost_info``'s ``store:`` line for a user-scope skill, or None.
 
@@ -518,8 +526,24 @@ def store_line(held: tuple[str, str] | None, missing: bool) -> str | None:
     if held is not None:
         return "store: held aside — %s" % held[1]
     if missing:
-        return "store: missing — `boost heal` restores it"
+        return "store: missing — %s restores it" % MISSING_COPY_FIX
     return None
+
+
+def missing_copy_error(name: str, version: object) -> BoostError:
+    """``boost_install``'s refusal for a skill recorded as installed (at
+    ``version``) whose store copy is gone and not held aside
+    (:func:`store.missing_from_store`).
+
+    The reply was "already installed — nothing was changed", with no error,
+    for a skill no agent can load: an agent that installs to be sure read it
+    as in place. No tool restores the copy, so the hint is the user's.
+    """
+    return BoostError(
+        "%s is recorded as installed (v%s), but its copy is missing from the "
+        "store, so no agent can load it — nothing was changed"
+        % (name, version),
+        hint="ask the user to run %s, which restores it" % MISSING_COPY_FIX)
 
 
 def held_line(name: str, entry: dict | None) -> str | None:

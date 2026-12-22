@@ -281,15 +281,40 @@ def _preserve_corrupt(p) -> None:
             "empty lock", p, backup or "(backup failed)")
     if not _WARNED_CORRUPT:
         _WARNED_CORRUPT = True
-        how = ("`boost replay rollback <id>` restores it as it was before "
-               "its last change" if has_history()
-               else "`boost sync --rebuild-lock` sets it aside and re-records "
-                    "the store")
-        output.warn("the lock file %s is corrupt, so boost sees nothing "
-                    "installed — %s%s"
-                    % (paths.tilde(p), how, "; the newest record is only in %s"
-                       % paths.tilde(backup) if backup else ""),
-                    stream=sys.stderr, wrap=True)
+        output.warn(corrupt_warning(p, backup), stream=sys.stderr, wrap=True)
+
+
+def corrupt_warning(p, backup) -> str:
+    """The sentence a corrupt lock at ``p`` is reported in, ``backup`` being
+    the copy that holds its bytes (None when none could be made).
+
+    The CLI warns with it once per process (:func:`_preserve_corrupt`); an
+    MCP reply carries it on every call (:func:`corrupt_notice`), because the
+    server is one long process and its stderr reaches no agent.
+    """
+    how = ("`boost replay rollback <id>` restores it as it was before "
+           "its last change" if has_history()
+           else "`boost sync --rebuild-lock` sets it aside and re-records "
+                "the store")
+    return ("the lock file %s is corrupt, so boost sees nothing installed — %s%s"
+            % (paths.tilde(p), how, "; the newest record is only in %s"
+               % paths.tilde(backup) if backup else ""))
+
+
+def corrupt_notice() -> str | None:
+    """:func:`corrupt_warning` while :func:`check` finds the lock corrupt,
+    else None.
+
+    Only ``corrupt`` reads as empty without being empty: a missing lock is a
+    fresh machine, an older or newer schema still reads, and an unreadable
+    one is reported by its own warning. Read-only — it names the backup
+    already holding the lock's bytes and never makes one, so ask it after the
+    caller's own :func:`read`, which does.
+    """
+    p = paths.lockfile_path()
+    if check(p).problem != "corrupt":
+        return None
+    return corrupt_warning(p, _holding(p, corrupt_backups(p)))
 
 
 def _warn_unreadable(err: jsonstate.Unreadable) -> None:

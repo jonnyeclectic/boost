@@ -665,6 +665,21 @@ def project_skills():
     return base, projectlock.installed(base)
 
 
+def corrupt_lock_lines() -> list[str]:
+    """The CLI's warning for each lock that reads as empty because it is
+    corrupt: the user's first, then the current project's (:func:`project_skills`).
+
+    Empty on a healthy machine. A reply that says what is installed — MCP
+    boost_list, boost_info, boost_search — opens with these: the CLI prints
+    them on stderr, once per process, and over MCP that is the server's
+    stderr, which no agent reads, so an agent was told "nothing installed".
+    Ask it after the reply's own lock reads (:func:`lockfile.corrupt_notice`).
+    """
+    lines = (lockfile.corrupt_notice(), projectlock.corrupt_notice(
+        scopes.resolve_base(scopes.SCOPE_PROJECT)))
+    return [line for line in lines if line]
+
+
 def installed_skill_rows() -> list[tuple[str, dict, str, Path | None]]:
     """Every installed skill as ``(name, entry, scope, base)``, both scopes.
 
