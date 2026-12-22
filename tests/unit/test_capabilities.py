@@ -641,6 +641,8 @@ _OPEN_FOR_WRITING = re.compile(r"\bopen\([^)]*['\"][wa]", re.IGNORECASE)
     ("open(open(open('w", True),
     ("open(x open(y, 'a')", True),
     ("open(x) open(y, 'a')", True),
+    ("open(x)open('w')", True),
+    ("open(x)'w' open(y)", False),
     ("open(f) 'w'", False),                # closed before the mode
     ("open(p, 'rb')", False),
     ("open(p, \"r+\")", False),

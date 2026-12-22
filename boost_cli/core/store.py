@@ -3233,7 +3233,7 @@ def unregister_project_mcp(base, skill: str) -> list[str]:
 
 
 def _enforce_capability_policy(name: str, source_md: Path, *,
-                                kind: str = "skill") -> None:
+                                kind: str | None = None) -> None:
     """Raise if the item's declared/detected capabilities are denied by policy.
 
     Runs on the item's own source Markdown (a skill's ``SKILL.md``, or a rule's
@@ -3254,7 +3254,7 @@ def _enforce_capability_policy(name: str, source_md: Path, *,
 
 
 def _capability_violation(name: str, source_md: Path, *,
-                          kind: str = "skill") -> str | None:
+                          kind: str | None = None) -> str | None:
     """Why ``denied_capabilities`` refuses the item ``source_md`` holds, or
     None — also None when the file cannot be read, as the run has it."""
     try:
@@ -3299,7 +3299,7 @@ def capability_refusal(entry: dict) -> str | None:
     """
     path = _own_markdown(entry)
     return None if path is None else _capability_violation(
-        entry["name"], path, kind=str(entry.get("kind") or "skill"))
+        entry["name"], path, kind=entry.get("kind"))
 
 
 def _resolve_base(scope: str, base) -> Path | None:
@@ -5643,7 +5643,7 @@ def _install_rule(entry: dict, force: bool = False,
         raise BoostError("source for rule %s vanished from tap %s" % (name, tap.name),
                         hint="run `boost update %s`" % util.shell_arg(tap.name))
     refuse_escape(tap, src, name)
-    _enforce_capability_policy(name, src, kind="rule")
+    _enforce_capability_policy(name, src)
     raw = src.read_text(encoding="utf-8", errors="replace")
     meta, body = frontmatter.parse(raw)
     claude_body = rules.render_claude_body(str(meta.get("name") or name), body)

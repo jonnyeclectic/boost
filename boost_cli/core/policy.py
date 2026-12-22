@@ -501,7 +501,8 @@ def max_skills_violation(skill_count: int) -> str | None:
     return None
 
 
-def check_file_capabilities(text: str, *, kind: str = "skill") -> list[str]:
+def check_file_capabilities(text: str, *,
+                            kind: str | None = None) -> list[str]:
     """:func:`check_capabilities` for a file as written, frontmatter and all.
 
     What install, a release, a restore and `boost policy check` all read,
@@ -513,7 +514,7 @@ def check_file_capabilities(text: str, *, kind: str = "skill") -> list[str]:
 
 
 def check_capabilities(meta: dict, text: str, *,
-                       kind: str = "skill") -> list[str]:
+                       kind: str | None = None) -> list[str]:
     """Return capability-policy violations for a skill (empty = allowed).
 
     Separate from :func:`check_install` because it needs the skill's CONTENT,

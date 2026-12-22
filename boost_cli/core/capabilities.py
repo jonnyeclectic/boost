@@ -82,9 +82,10 @@ _COMPILED = {cap: [re.compile(p, re.IGNORECASE) for p in pats]
 # \bopen\([^)]*['"][wa] matches, case-insensitive. Run as that one regex it
 # scanned to the next `)` from every `open(` and backtracked, which is
 # quadratic in a run of them: 17 s on a 200 KB SKILL.md
-# (:func:`_opens_for_writing` reads it in one pass).
+# (:func:`_opens_for_writing` reads it in one pass). The mode's case is
+# spelled out: no other character folds to w or a.
 _OPEN = re.compile(r"\bopen\(", re.IGNORECASE)
-_WRITE_MODE = re.compile(r"['\"][wa]", re.IGNORECASE)
+_WRITE_MODE = re.compile(r"['\"][wWaA]")
 
 # Claude Code's inline command, !`cmd`: it runs when the skill loads and its
 # output is spliced into the prompt. The `!` must start a token, at a line
@@ -170,7 +171,7 @@ def _normalize(items) -> set[str]:
     return {name for name in map(fold, items) if name}
 
 
-def detect(text: str, *, kind: str = "skill") -> set[str]:
+def detect(text: str, *, kind: str | None = None) -> set[str]:
     """Capabilities a heuristic scan finds evidence of in ``text``.
 
     Advisory: a match means "this looks like it uses X", not "it is allowed to".
@@ -203,17 +204,14 @@ def _opens_for_writing(text: str) -> bool:
     before an `open(` and case folds as it did.
     """
     at = 0
-    while True:
-        opened = _OPEN.search(text, at)
-        if opened is None:
-            return False
+    while (opened := _OPEN.search(text, at)) is not None:
         close = text.find(")", opened.end())
-        end = len(text) if close < 0 else close
-        if _WRITE_MODE.search(text, opened.end(), end):
+        if close == -1:
+            close = len(text)
+        if _WRITE_MODE.search(text, opened.end(), close):
             return True
-        if close < 0:
-            return False
-        at = close + 1
+        at = close
+    return False
 
 
 def _runs_gemini_command(text: str) -> bool:
@@ -224,11 +222,11 @@ def _runs_gemini_command(text: str) -> bool:
     Every brace is paired in one pass, the way Gemini's count pairs them,
     so a run of unclosed openers costs no more than its length.
 
-    Gemini reads more narrowly in one way, and boost does not follow it:
-    an unclosed "!{" makes it refuse the whole command, so it runs none of
-    them. Gemini also reads only the body, where ``text`` is the whole
-    file, and an unclosed "!{" in the frontmatter would then hide a command
-    below it. Each "!{" is judged on its own, which only reads more.
+    Gemini reads more narrowly, and boost does not follow it there: an
+    unclosed "!{" makes it refuse the whole command, so it runs none of
+    them, and it reads only the body, where ``text`` is the whole file, so
+    an unclosed "!{" in the frontmatter would hide a command below it.
+    Each "!{" is judged on its own, which only reads more.
     """
     if _GEMINI_TRIGGER not in text:
         return False
@@ -377,7 +375,8 @@ def _flow_root(block: str) -> bool:
     return head.startswith("{") and not _EMPTY_TEXT.fullmatch(head)
 
 
-def detected(meta: dict, text: str, *, kind: str = "skill") -> set[str]:
+def detected(meta: dict, text: str, *,
+             kind: str | None = None) -> set[str]:
     """What a skill shows evidence of, in its text or its frontmatter.
 
     ``meta`` is boost's reading of the frontmatter, and ``text`` the file
