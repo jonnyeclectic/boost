@@ -1201,7 +1201,9 @@ def handle_request(req: object, *, version: str,
         except BoostError as e:
             text, is_err = error_text(e), True
         except Exception as e:
-            text, is_err = "Error: %s" % e, True
+            # One line too, as error_text keeps a refusal: nothing vouches
+            # for what an unexpected error quotes from the row it failed on.
+            text, is_err = "Error: %s" % one_line(e), True
         if text is None:
             resp["error"] = {"code": -32602, "message": "unknown tool %r" % tool}
         else:

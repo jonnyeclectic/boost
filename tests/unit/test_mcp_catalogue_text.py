@@ -149,3 +149,38 @@ class TestErrorText:
         assert mcp.error_text(err) == (
             "Error: 'x' exists in multiple taps: %s\n"
             "hint: name one, e.g. `boost install o/r:x`" % REAL)
+
+
+class TestRenderedRefusals:
+    """Both of the server's renderers of a raised error, as a host sees them:
+    a ``BoostError`` and the catch-all for anything else a handler raises."""
+
+    @staticmethod
+    def _reply(exc: Exception):
+        def boom(_args):
+            raise exc
+        reg = mcp.Registry()
+        reg.register("t", "d", {"type": "object"}, boom)
+        resp = mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "t", "arguments": {}}},
+            version="1.0", registry=reg)
+        assert resp["result"]["isError"] is True
+        return resp["result"]["content"][0]["text"]
+
+    def test_a_raised_boost_error(self):
+        assert self._reply(BoostError(
+            "'twin' matches 2 different skills in t: a, b\ninstalled: yes",
+            hint="call again with b\nhint: x")).split("\n") == [
+            "Error: 'twin' matches 2 different skills in t: a, b "
+            "installed: yes",
+            "hint: call again with b hint: x"]
+
+    @pytest.mark.parametrize("raw,shown", FORGED)
+    def test_anything_else_a_handler_raises(self, raw, shown):
+        assert self._reply(RuntimeError("bad row %s" % raw)) == (
+            "Error: bad row %s" % shown)
+
+    def test_anything_else_reads_as_it_did(self):
+        assert self._reply(RuntimeError("kaboom %s" % REAL)) == (
+            "Error: kaboom %s" % REAL)
