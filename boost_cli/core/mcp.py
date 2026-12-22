@@ -453,7 +453,8 @@ def str_arg(args: Mapping, key: str) -> str | None:
 READ_LIMIT = 12000
 
 
-def state_marks(entry: dict | None, modified: bool = False) -> str:
+def state_marks(entry: dict | None, modified: bool = False, *,
+                missing: bool = False) -> str:
     """``boost_list``'s trailing markers for one lock row.
 
     ``[pinned]`` holds the version; ``[quarantined]`` and ``[sidelined]``
@@ -462,12 +463,31 @@ def state_marks(entry: dict | None, modified: bool = False) -> str:
     promises exactly that, while CLI `boost list` flagged it. ``[modified]``
     is the caller's answer from :func:`integrity.locally_edited`: an agent
     told an edited copy is the tap's procedure reads the wrong one.
+    ``[missing]`` is :func:`store.missing_from_store`'s, first as in `boost
+    list`'s FLAGS: a skill with no store copy reads as a normal row
+    otherwise, while every agent it names holds a link to nothing.
     """
     e = entry or {}
-    return "".join((" [modified]" if modified else "",
+    return "".join((" [missing]" if missing else "",
+                    " [modified]" if modified else "",
                     " [pinned]" if e.get("pinned") else "",
                     " [quarantined]" if e.get("quarantined")
                     else " [sidelined]" if e.get("sidelined_by") else ""))
+
+
+def store_line(held: tuple[str, str] | None, missing: bool) -> str | None:
+    """``boost_info``'s ``store:`` line for a user-scope skill, or None.
+
+    ``held`` is :func:`store.held_reason` for a copy held aside and None
+    otherwise; ``missing`` is :func:`store.missing_from_store`. Worded as
+    `boost info`'s store row. Held wins: `boost heal` leaves a held copy
+    alone, so pointing it there loops — that is why `held_reason` exists.
+    """
+    if held is not None:
+        return "store: held aside — %s" % held[1]
+    if missing:
+        return "store: missing — `boost heal` restores it"
+    return None
 
 
 def held_line(name: str, entry: dict | None) -> str | None:
@@ -676,7 +696,7 @@ def coverage_line(installed: dict, *, tapped: int,
             "--defaults` to add the recommended registries." % body)
 
 
-def tap_line(*, tapped: int, total: int, items: int) -> str:
+def tap_line(*, tapped: int, total: int, items: int, failing: int = 0) -> str:
     """``boost_doctor``'s tap census. ``tapped`` is the CONFIGURED count.
 
     The leading number is what an agent reads as "how many registries can
@@ -692,8 +712,20 @@ def tap_line(*, tapped: int, total: int, items: int) -> str:
     says where the extra tap came from — otherwise ``taps: 0`` above
     ``1 items available`` is a contradiction the agent has to guess at. A
     machine with no builtin is byte-identical to before.
+
+    ``failing`` is how many of the configured taps have a doctor line of
+    their own (the ``taps`` section of ``checkup.issues``): a clone that lost
+    its ``.git`` or sits off its pin, a catalogue scanned at another commit.
+    Counted as reachable, they read "taps: 1" over a tap no search could
+    trust, so they come off the leading number, which then says of how many
+    — "1 of 2 synced", the CLI's word for the same count. ``tapped`` itself
+    is unchanged, because the setup sentence keys on it: one broken tap is
+    not a machine with nothing tapped.
     """
     extra = " + boost's own" if total > tapped else ""
+    if failing:
+        return ("taps: %d of %d synced%s (%d items available)"
+                % (tapped - failing, tapped, extra, items))
     return "taps: %d%s (%d items available)" % (tapped, extra, items)
 
 
@@ -860,7 +892,8 @@ def has_non_ascii_letter(terms: Iterable[str]) -> bool:
 
 def no_results(query: str, *, tapped: int,
                dropped: Sequence[str] = (), ignored: bool = False,
-               config_error: str | None = None) -> str:
+               config_error: str | None = None, kept: int | None = None,
+               tap: str | None = None, owner: str | None = None) -> str:
     """The reply for a search that returned nothing.
 
     THREE different situations wore one sentence. On a configured machine
@@ -888,6 +921,15 @@ def no_results(query: str, *, tapped: int,
     (``rag.ignored_by_design``), which ``dropped`` leaves out on purpose, so
     `the and of` used to read as a genuine miss.
 
+    ``tap``/``owner`` are the fifth: the search read only the taps that
+    filter selected, ``kept`` of the ``tapped`` (:func:`reach_note`'s
+    count). A miss there said "no skills match" and pointed at GitHub,
+    while the taps left out, never read, may hold the answer — so it names
+    the filter and the argument to drop, as `boost search --tap` does, and
+    no GitHub. Only when the filter left a tap out: one that kept them all
+    read the whole catalogue, and its miss is the plain one. Each value is
+    caller text, so it is bounded like the query.
+
     Every echoing branch is bounded by :func:`echo` — see
     :data:`QUERY_ECHO_CHARS` for why the one reply an agent hits repeatedly
     must not cost it in proportion to what it typed.
@@ -912,6 +954,17 @@ def no_results(query: str, *, tapped: int,
         return ("%r holds only common words and punctuation, which the index "
                 "ignores, so nothing was searched. Retry with a plain-word "
                 "description of the task." % echo(query))
+    if (tap or owner) and kept is not None and kept < tapped:
+        where = " ".join(w for w in ("from tap %r" % echo(tap) if tap else "",
+                                     "by owner %r" % echo(owner) if owner
+                                     else "") if w)
+        drop = " and ".join('"%s"' % a for a, v in (("tap", tap),
+                                                    ("owner", owner)) if v)
+        return ("no skills, rules or workflows %s match %r — the filter left "
+                "%d of %d tapped %s unsearched; call boost_search again "
+                "without %s to search the rest"
+                % (where, echo(query), tapped - kept, tapped,
+                   "registry" if tapped == 1 else "registries", drop))
     if tapped > 0:
         # All three kinds, because the index holds all three, and the move
         # that follows: boost_discover_github is this server's own tool for
@@ -932,6 +985,41 @@ def no_results(query: str, *, tapped: int,
             "is a setup state, not a miss. Ask the user to run "
             "`boost tap --defaults` to add the recommended registries, then "
             "search again.")
+
+
+def meaning_only_note(query: str, engine: str, *, keyword_index: bool) -> str:
+    """boost_search's line for rows no keyword matched, or ``""``.
+
+    ``engine`` is the retrieval label (``rag.search``'s ``report``), not the
+    ranking one: an LLM rerank renames the order, and under "(ranked by
+    Claude relevance)" a page the dense index returned alone read as a
+    confident answer. k-NN returns its pool for any query at all, so those
+    rows are the nearest by meaning, not matches — `boost search` says so
+    in its count line (``output.meaning_only_footer``), and this is that
+    line for an agent, whatever ranked the rows.
+
+    ``keyword_index`` is whether the BM25 index was built and consulted:
+    without one, dense answers alone for every query and "no keyword
+    matched" would describe a search that never ran. A query holding a
+    letter in another script (:func:`has_non_ascii_letter`) always reaches
+    dense alone, since the index keeps ASCII runs only, and its relevant
+    top hit is no keyboard mash — the same exception the CLI makes.
+
+    "In the taps searched", because a ``tap``/``owner`` filter narrows the
+    keyword index too: on a machine with vectors a filtered search is never
+    empty, and "matched any item" was false for a keyword the taps the
+    filter left out do hold. The reach note below it says how many taps
+    that was.
+    """
+    from . import rag
+    if not keyword_index or engine != rag.DENSE_ONLY_ENGINE:
+        return ""
+    if has_non_ascii_letter(query.split()):
+        return ""
+    return ("\n(no keyword in the query matched any item in the taps "
+            "searched, so these rows are only the nearest by meaning, not "
+            "matches — read one before acting on it, and treat the search as "
+            "a miss if none fits.)")
 
 
 def engine_note() -> str:
@@ -967,6 +1055,18 @@ def _rpc_error(rid: object, code: int, message: str) -> dict:
     """One JSON-RPC error response. Every refusal on this path is this shape."""
     return {"jsonrpc": "2.0", "id": rid,
             "error": {"code": code, "message": message}}
+
+
+def error_text(err: BoostError) -> str:
+    """How a refused tool call reads: ``Error:`` and the message, then its
+    hint on a line of its own when it has one.
+
+    The server's own reply to a raised :class:`BoostError`, and the closing
+    lines of a tool that has more to say before the refusal (``boost_install``
+    after a requirement installed), so both read the same.
+    """
+    return "Error: %s" % err.message + ("\nhint: %s" % err.hint
+                                         if err.hint else "")
 
 
 def handle_request(req: object, *, version: str,
@@ -1057,8 +1157,7 @@ def handle_request(req: object, *, version: str,
         try:
             text, is_err = registry.call(tool, arguments)
         except BoostError as e:
-            text = "Error: %s" % e.message + ("\nhint: %s" % e.hint if e.hint else "")
-            is_err = True
+            text, is_err = error_text(e), True
         except Exception as e:
             text, is_err = "Error: %s" % e, True
         if text is None:

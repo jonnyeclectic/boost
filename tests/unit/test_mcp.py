@@ -1300,6 +1300,25 @@ class TestListDescriptionCarriesItsOwnTrigger:
         assert len(desc["boost_list"]) < len(desc["boost_search"]) / 2
 
 
+class TestStoreStateIsDeclared:
+    """A marker or line a reply can carry is named where the agent reads it.
+
+    boost_list marks a skill whose store copy is gone `[missing]`, and
+    boost_info adds a `store:` line for it and for a copy held aside, and a
+    `sidelined:` line. An agent never told a marker exists reads it as noise.
+    """
+
+    def test_boost_list_names_the_missing_marker(self):
+        low = _descriptions()["boost_list"].lower()
+        assert "[missing] where its store copy is gone" in low
+        assert "boost heal" in low
+
+    def test_boost_info_names_the_store_line(self):
+        low = _descriptions()["boost_info"].lower()
+        assert "a store line when its copy is missing or held aside" in low
+        assert "a sidelined line when it was unlinked on purpose" in low
+
+
 class TestCoverageLine:
     """`boost_list`'s footer: the exact half of the answer, and no more.
 
@@ -1931,6 +1950,24 @@ class TestDoctorTapLine:
         assert mcp.tap_line(tapped=0, total=0, items=0) == \
             "taps: 0 (0 items available)"
 
+    def test_a_failing_tap_is_not_counted_as_reachable(self):
+        # The CLI calls the same count "synced": a clone that lost its .git,
+        # sits off its pin, or holds a catalog from another commit.
+        assert mcp.tap_line(tapped=3, total=3, items=120, failing=1) == \
+            "taps: 2 of 3 synced (120 items available)"
+
+    def test_every_tap_failing_still_says_how_many_there_are(self):
+        assert mcp.tap_line(tapped=1, total=1, items=5, failing=1) == \
+            "taps: 0 of 1 synced (5 items available)"
+
+    def test_a_failing_tap_beside_the_builtin(self):
+        assert mcp.tap_line(tapped=5, total=6, items=900, failing=2) == \
+            "taps: 3 of 5 synced + boost's own (900 items available)"
+
+    def test_none_failing_is_the_line_it_always_was(self):
+        assert mcp.tap_line(tapped=3, total=3, items=120, failing=0) == \
+            mcp.tap_line(tapped=3, total=3, items=120)
+
 
 class TestDoctorToolOnACorruptConfig:
     """The MCP twin of CLI doctor's `config` issue: with config.json
@@ -2039,7 +2076,7 @@ class TestDoctorToolOnStoreDirsBoostDidNotInstall:
         text, is_error = configuration._tool_doctor({})
         assert ("~/.agents/skills/synced holds no SKILL.md, so it is not a skill "
                 "— left alone") in text
-        assert "healthy — no issues found" in text
+        assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
         assert is_error is False
 
     def test_a_copy_is_worded_and_its_prune_left_to_the_user(self, installed):

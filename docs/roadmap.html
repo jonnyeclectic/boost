@@ -142,8 +142,8 @@
       <!-- ROADMAP:stats -->
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
-      <div class="stat"><b>86</b><span>Planned</span></div>
-      <div class="stat"><b>590</b><span>Loop finds</span></div>
+      <div class="stat"><b>87</b><span>Planned</span></div>
+      <div class="stat"><b>591</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -1823,8 +1823,8 @@ Fixtures and repros are in the train 19 verifier notes (<code>~/.claude/debug/bo
 
       <article class="cap rcard" id="update-unreachable-network-residuals">
         <div class="head"><span class="pill planned">Planned</span><span class="cat">UX · Update</span></div>
-        <h3>boost update on a dead network: the success line, partial hosts and the first wave</h3>
-        <p>Train 20 gives up an unreachable host after one 20-second probe, with one line for the host. Before, every tap waited git's own timeout and printed its own line: 300 s per fetch and 600 s per clone. These cases are left: (1) <b>Green success line when nothing was reached.</b> On a fully stalled network <code>boost update</code> prints the host's "could not reach …" line and then "✓ everything up to date, except the taps above", and exits 1. When no tap was refreshed it should say that, not show a check mark. Main never got this far: it waited out the clone timeout first. &middot; (2) <b>Partly answering host.</b> Once one tap on a host answers, the host is never given up, so each stalled sibling still costs its own 20 s probe and prints its own line. In the U60 scenario that is 11 lines and 60.6 s, against 300 s per tap on main. One line per host here would need a second give-up rule. &middot; (3) <b>First wave.</b> If a host's first <code>min(jobs, n)</code> taps all stall before a later tap's probe could answer, that later tap is reported "not checked", where main would have refreshed it. To reproduce, put the answering repo ninth in <code>config.json</code>, with the router set to <code>s00=pack:5 default=stall</code>. &middot; (4) <b>An answer just after the give-up.</b> A probe that exits 0 in the instant after the wave fills changes nothing, so its tap is still reported "not checked". It is a race and rare. &middot; (5) <b>Single-tap update.</b> <code>boost update &lt;name&gt;</code> on one uncloned tap now probes first too. On a stalled network it fails after 20 s with "git ls-remote timed out after 20s", where main waited 600 s and printed git's clone timeout.
+        <h3>boost update on a dead network: partial hosts, the first wave and single-tap updates</h3>
+        <p>Train 20 gives up an unreachable host after one 20-second probe, with one line for the host. Before, every tap waited git's own timeout and printed its own line: 300 s per fetch and 600 s per clone. These cases are left: (1) <b>Partly answering host.</b> Once one tap on a host answers, the host is never given up, so each stalled sibling still costs its own 20 s probe and prints its own line. In the U60 scenario that is 11 lines and 60.6 s, against 300 s per tap on main. One line per host here would need a second give-up rule. &middot; (2) <b>First wave.</b> If a host's first <code>min(jobs, n)</code> taps all stall before a later tap's probe could answer, that later tap is reported "not checked", where main would have refreshed it. To reproduce, put the answering repo ninth in <code>config.json</code>, with the router set to <code>s00=pack:5 default=stall</code>. &middot; (3) <b>An answer just after the give-up.</b> A probe that exits 0 in the instant after the wave fills changes nothing, so its tap is still reported "not checked". It is a race and rare. &middot; (4) <b>Single-tap update.</b> <code>boost update &lt;name&gt;</code> on one uncloned tap now probes first too. On a stalled network it fails after 20 s with "git ls-remote timed out after 20s", where main waited 600 s and printed git's clone timeout.
 
 The harness that reproduces each case is a git daemon, a per-repo stall/forward/pack router and a tarpit. It is kept in <code>~/.claude/debug/boost-cli-enhance-2026-12-06/train20-net-harness/</code>.</p>
         <div class="meta">
@@ -1832,6 +1832,26 @@ The harness that reproduces each case is a git daemon, a per-repo stall/forward/
           <span class="m">Impact <b>Medium</b></span>
           <span class="m">Wow <b class="wow">★</b></span>
           <span class="m">a dead network now costs 20 s and one line; four smaller cases are left</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="mcp-parity-residuals">
+        <div class="head"><span class="pill planned">Planned</span><span class="cat">MCP · Parity</span></div>
+        <h3>MCP parity: what train 21's verifiers found outside its scope</h3>
+        <p>Train 21 made <code>boost_doctor</code>, <code>boost_install</code>, <code>boost_search</code>, <code>boost_list</code> and <code>boost_info</code> report what the CLI reports. Their verifiers found these cases, each with a repro in the train 21 notes (<code>~/.claude/debug/boost-cli-enhance-2026-12-06/train21/roadmap-items.txt</code>):
+(1) <b>Every remote refused.</b> When every remote answers with a refusal, such as a repo that is gone, and nothing refreshes, <code>boost update</code> still ends on "✓ everything up to date, except the taps above" at exit 1. Train 21 changed that line only for unreachable hosts &middot;
+(2) <b>Held copy gone.</b> The CLI's "quarantined, but its held copy is gone" check has no <code>boost_doctor</code> counterpart &middot;
+(3) <b>Corrupt catalog cache.</b> A tap whose catalog cache is corrupt JSON shows as 0 items with no line in <code>boost_doctor</code>. It should say "catalog cache unreadable — run <code>boost update &lt;tap&gt;</code>" &middot;
+(4) <b>First run.</b> On a first-run machine whose builtin tap has no catalog yet, <code>boost_doctor</code> and <code>boost doctor</code> count it as an issue. Decide whether boost's own tap should count &middot;
+(5) <b>Read-only tools that write.</b> <code>boost_info</code> rebuilds a missing tap cache, <code>boost_search</code> builds the BM25 index on a cold install and creates <code>~/.agents/skills</code>, and <code>boost_doctor</code> writes <code>.skill-lock.json.corrupt</code> for a corrupt lock. These are read-only tools by contract. Every server start also appends to <code>boost.log</code> and touches onnxruntime's telemetry database &middot;
+(6) <b>Install replies.</b> The <code>boost_install</code> refusal reply omits the listing gauge, the "tapped owner/repo" line after <code>tap: true</code>, and a "required skill was not installed" warning. Its declined-workflow line also names <code>boost reinstall</code>, which no MCP tool offers &middot;
+(7) <b>Search.</b> A filtered miss on a home with one tap still points at GitHub, and a dense home never returns the filtered-miss reply &middot;
+(8) <b>Mutation weights.</b> The weights for <code>checkup.py</code>, <code>mcp.store_line</code> and <code>mcp.meaning_only_note</code> are estimates until the next measured mutation run.</p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Medium</b></span>
+          <span class="m">Wow <b class="wow">★</b></span>
+          <span class="m">train 21 made the MCP tools report what the CLI reports; the verifiers found these outside its scope</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

@@ -322,7 +322,8 @@ def test_mcp_doctor_notes_the_total_without_counting_it(boost, sandbox,
             "4 skills in ~/.claude/skills. Claude Code keeps the listing "
             "within 1% of the model's context window and drops the "
             "least-used skills' descriptions past it") in text.splitlines()
-    assert text.splitlines()[-1] == "healthy — no issues found"
+    from boost_cli.commands import configuration
+    assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
 
 
 def test_mcp_doctor_is_silent_with_no_skills(boost, sandbox, gauge_tap):

@@ -26,8 +26,10 @@ from ..core import (
     bootstrap,
     builtin,
     catalog,
+    checkup,
     complete,
     config,
+    foreign,
     frontmatter,
     gitutil,
     installedview,
@@ -44,6 +46,7 @@ from ..core import (
     paths,
     policy,
     prereq,
+    projectlock,
     rag,
     registry,
     rules,
@@ -1823,7 +1826,10 @@ def _tool_search(args: dict):
     # narrows through the same function, so the two answer alike.
     keep = catalog.source_filter(tap, owner)
     scope = catalog.source_scope(tap, owner)
-    rag.ensure()  # build the full-content index on first use (BM25 by default)
+    # Build the full-content index on first use (BM25 by default). Its answer
+    # is whether a keyword index was consulted, which mcp.meaning_only_note
+    # needs before it may say that no keyword matched.
+    keyword_index = rag.ensure()
     # smart=True is stated, not inherited. It is `rag.search`'s default, so this
     # path was spending an LLM call per search by accident of a signature —
     # while the CLI makes the user ask for it with `--smart`. Measured on the
@@ -1836,7 +1842,9 @@ def _tool_search(args: dict):
     # worth it. Written down here so
     # the asymmetry with the CLI is a decision someone can revisit, not a
     # default nobody chose. It degrades on its own when no AI is configured.
-    rag_result = rag.search(query, limit=10, smart=True, entries=scope)
+    retrieval: dict = {}
+    rag_result = rag.search(query, limit=10, smart=True, entries=scope,
+                            report=retrieval)
     # Both empty branches route through mcp.no_results, which tells a real
     # miss apart from a machine that has never been tapped — the two used to
     # share one sentence, and the fresh-install case is the one an agent reads
@@ -1865,8 +1873,12 @@ def _tool_search(args: dict):
                           and rag.tokenizer_is_the_only_reader())
         dropped = rag.dropped_terms(query) if tokenized_only else []
         ignored = tokenized_only and rag.ignored_by_design(query)
-        empty = mcp.no_results(query, tapped=tapped, dropped=dropped,
-                               ignored=ignored, config_error=config.check())
+        # A filter read only the taps it kept, so its miss names the filter
+        # rather than sending the agent to GitHub past taps never read.
+        empty = mcp.no_results(
+            query, tapped=tapped, dropped=dropped, ignored=ignored,
+            config_error=config.check(), tap=tap, owner=owner,
+            kept=None if keep is None else builtin.configured_tap_count(keep))
         return "\n".join([empty, *skillssh.section(
             query, owner=owner, tap=tap)]), False
     # Name-keyed, the same test `lockfile.find_any` and `store.install` apply —
@@ -1889,6 +1901,12 @@ def _tool_search(args: dict):
     if note:
         lines.append(note)
     lines.append(_ranking_note(ranker))
+    # Under the ranking note whatever it names: a rerank orders the rows, it
+    # does not make them matches. The frontmatter fallback reports no engine.
+    meaning = mcp.meaning_only_note(query, retrieval.get("engine", ""),
+                                    keyword_index=keyword_index)
+    if meaning:
+        lines.append(meaning)
     lines.extend(skillssh.section(query, owner=owner, tap=tap))
     # Last, after skills.sh: how far the local search reached and what reaches
     # further (mcp.reach_note). Hit replies only — every empty branch above
@@ -1925,15 +1943,23 @@ def _tool_list(args: dict):
     lines = []
     # `[modified]` hashes each installed skill copy, as `boost list` does --
     # the one cost here beyond the lock reads, 0.2-0.4 ms per fixture skill.
+    # `[missing]` is one stat per skill row, and a row it marks skips the
+    # hash: there is no copy to hash, as `boost list` skips it for `gone`.
     for kind, section in everything.items():
         for n, e in sorted(section.items()):
             where = scopes.project_label(e) if kind != "skill" else None
+            # A key that is no path component (a hand-edited `a:b`) cannot
+            # be joined onto the store, and must not fail the whole list.
+            gone = (kind == "skill" and util.is_safe_component(n)
+                    and store.missing_from_store(n, e))
             lines.append("%s v%s (%s)%s%s%s"
                          % (n, e.get("version", "?"), e.get("tap", "?"),
                             "" if kind == "skill" else " [%s]" % kind,
                             " [project %s]" % where if where else "",
-                            mcp.state_marks(e, kind == "skill" and integrity
-                                            .locally_edited(kind, n, e))))
+                            mcp.state_marks(
+                                e, kind == "skill" and not gone
+                                and integrity.locally_edited(kind, n, e),
+                                missing=gone)))
     if project:
         lines.append("project skills (%s):" % _tilde(pbase))
         lines.extend("%s v%s (%s) [project]%s"
@@ -2042,6 +2068,17 @@ def _tool_info(args: dict):
                                             catalog.split_name(name)[1])
         lines.extend(("installed: yes (%s)" % entry.get("installed_at", "?"),
                       "agents: %s" % agents_s))
+        if kind == "skill" and pbase is None:
+            # `boost info`'s store row, right under the agents it qualifies:
+            # without it a skill whose copy is gone read as installed and
+            # reaching every agent named above. A repo has no store.
+            bare = catalog.split_name(name)[1]
+            held = (store.held_reason(bare, entry) if store.is_held(entry)
+                    else None)
+            sline = mcp.store_line(held, util.is_safe_component(bare)
+                                   and store.missing_from_store(bare, entry))
+            if sline:
+                lines.append(sline)
         where = (_tilde(pbase) if pbase is not None
                  else scopes.project_label(entry))
         if where:
@@ -2056,6 +2093,11 @@ def _tool_info(args: dict):
             lines.append("pinned: yes")
         if entry.get("quarantined"):
             lines.append("quarantined: yes")
+        if entry.get("sidelined_by"):
+            # `boost info`'s "sidelined by" row: no agent loads it, on
+            # purpose. Without it a sidelined skill read like any other.
+            lines.append("sidelined: yes (by `boost %s`)"
+                         % entry["sidelined_by"])
     else:
         lines.append("installed: no")
     return "\n".join(lines), False
@@ -2240,12 +2282,38 @@ def _scope_lines(scope: str, base: Path | None, done: list[dict]) -> list[str]:
         return [*_project_scope_lines(base, done),
                 *("note: %s is also installed for the user; this added a "
                   "project copy beside it" % n
-                  for n in names if lockfile.get_skill(n))]
+                  for n in names if lockfile.get_skill(n)),
+                *_shadow_lines(base, done)]
     pbase, project = integrity.project_skills()
     return ["scope: user — every project on this machine",
             *("note: %s is also installed in this project (%s); this added "
               "a user-scope copy beside it" % (n, _tilde(pbase))
               for n in names if n in project)]
+
+
+def _shadow_lines(base: Path, done: list[dict]) -> list[str]:
+    """Each project skill Claude Code will not run on this machine, because
+    a personal ``~/.claude/skills`` copy of that name wins over it
+    (:func:`foreign.personal_shadow`), in the words `boost install --local`
+    warns with. The commit advice above is still right for teammates, so it
+    stands; this says it is not right for this machine.
+
+    The install has already succeeded, so a lock row that cannot be read
+    says nothing rather than turn the reply into an error.
+    """
+    lines = []
+    for e in done:
+        if (e.get("kind") or "skill") != "skill":
+            continue
+        name = str(e["name"])
+        try:
+            row = projectlock.get_skill(base, name) or {}
+        except (BoostError, OSError):
+            continue
+        personal = foreign.personal_shadow(name, base, row)
+        if personal is not None:
+            lines.append(foreign.shadow_line(name, personal))
+    return lines
 
 
 def _project_scope_lines(base: Path, done: list[dict]) -> list[str]:
@@ -2359,7 +2427,16 @@ def _tool_install(args: dict):
                                 record_mcp=record_mcp)
         except BoostError as err:
             if e is entry:
-                raise
+                if not done:
+                    raise
+                # Refused after its `requires:` installed: what landed, and
+                # each dependency's scan warnings, come first, as `boost
+                # install` prints them, then the refusal in the server's own
+                # words. A bare error hid a flagged dependency that had just
+                # installed. The tap line is left out: what a refusal after
+                # `tap: true` says about the tap is a question of its own.
+                said = lines[1:] if tapped_line else lines
+                return "\n".join([*said, "", mcp.error_text(err)]), True
             # A dependency that cannot be installed is reported and skipped,
             # as `boost install` does for each item of a multi-item request.
             # The item asked for is still installed, so this is a warning on
@@ -2545,6 +2622,11 @@ def _install_lines(res: store.InstallResult, entry: dict) -> list[str]:
                         *store.link_refusal(adir, block)))
     lines.extend("not linked: %s — ask the user to %s, then `boost sync`"
                  % store.symlink_refusal(adir) for adir in res.unlinkable)
+    # What the install left out, in `boost install`'s words: a conversion
+    # loss, a link not copied, an empty submodule, a workflow file not
+    # written, a Claude Code link a plugin made redundant. Without them the
+    # reply called a skill installed and usable over a missing file.
+    lines.extend(store.left_out_lines(res))
     # The same prompt-injection and secret scan `boost install` runs. This path
     # needs it more, not less: nobody is watching a terminal here, and the skill
     # was chosen and installed by an agent acting on its own. The install still
@@ -2561,6 +2643,22 @@ def _install_lines(res: store.InstallResult, entry: dict) -> list[str]:
 
 
 def _tool_doctor(args: dict):
+    # A read-only tool writes nothing: its item census and a project skill's
+    # source lookup both reach `catalog.load_tap`, which rebuilds a missing
+    # cache — the one a "has no catalog cache" line below would name.
+    with catalog.no_rescan():
+        return _doctor_reply()
+
+
+#: The clean reply. Not "healthy": git, the config's shape, the cache and
+#: log dirs, the journal and a crashed boost's leftovers are still checked
+#: by `boost doctor` alone, so this says what it covered and where the rest is.
+DOCTOR_CLEAN = ("no issues found — checked installs, store, lock file, links, "
+                "taps, policy, project skills and agent dirs; `boost doctor` "
+                "runs the full check")
+
+
+def _doctor_reply():
     # Same rule as CLI `boost doctor`: one agent whose `dir` cannot resolve
     # makes `known_agents` raise, and both `sync_plan` and the materialization
     # digest below reach it. Name the key and skip those two, rather than let
@@ -2583,6 +2681,14 @@ def _tool_doctor(args: dict):
     taps = registry.list_taps()
     tapped = builtin.configured_tap_count()
     everything = lockfile.all_installed()
+    # The checks CLI `boost doctor` runs on top of the store/lock plan, in its
+    # words (core/checkup): this reply called a machine "healthy" over each.
+    # Less a dir row whose block a link line below already names with its
+    # fix: one file in the way, stated and counted once.
+    named = {path for _n, _a, path in plan.get("blocked_links", ())}
+    shared = [row for row in checkup.issues(agents_ok=not agent_errs,
+                                            skills=everything["skill"])
+              if not (row.check == "agent-dir" and row.subject in named)]
     lines = ["installed skills: %d" % len(everything["skill"]),
              "installed rules: %d · workflows: %d"
              % (len(everything["rule"]), len(everything["workflow"])),
@@ -2595,7 +2701,10 @@ def _tool_doctor(args: dict):
              # install — to produce this one integer; `kind_counts` does the
              # same reads without the accumulation.
              mcp.tap_line(tapped=tapped, total=len(taps),
-                          items=sum(catalog.kind_counts().values()))]
+                          items=sum(catalog.kind_counts().values()),
+                          failing=sum(1 for row in shared
+                                      if row.check == "tap"
+                                      and not builtin.is_builtin(row.subject)))]
     # The buckets of tuples, and the ones whose remedy depends on the lock, get
     # sentences in `boost sync`'s words, so this surface names whose a thing
     # is and what to do about it rather than printing a repr.
@@ -2707,8 +2816,9 @@ def _tool_doctor(args: dict):
                    "checks were skipped" % (n, e.message, n)
                    for n, e in agent_errs]
     lines.extend(agent_lines)
+    lines.extend(row.line for row in shared)
     total = (issues + len(mat_issues) + len(skill_drift) + len(agent_lines)
-             + lock_bad)
+             + len(shared) + lock_bad)
     # A machine with no taps has nothing to disagree about, so every check
     # above passes and the old reply called it "healthy" — directly under the
     # line saying `taps: 0 (0 items available)`. That is the one state where
@@ -2753,8 +2863,8 @@ def _tool_doctor(args: dict):
         lines.append("note: " + unmet)
     if total == 0:
         if tapped:
-            lines.append("healthy — no issues found")
-    elif mat_issues or skill_drift or cfg_err or agent_lines:
+            lines.append(DOCTOR_CLEAN)
+    elif mat_issues or skill_drift or cfg_err or agent_lines or shared:
         # Not `boost sync`: an unresolvable agent dir makes sync refuse too.
         lines.append("%d issue(s) — run `boost doctor` for details" % total)
     else:
@@ -2924,6 +3034,14 @@ _SEARCH_MISS = (
     "wasted turn: it means build it yourself, now knowing nothing already "
     "covers it — and on a machine with nothing tapped yet it says so and names "
     "the one command that fixes it, rather than reporting a miss. "
+    # Both replies below said something else until they were named here: a
+    # filtered miss read as a whole-catalogue one and pointed at GitHub, and
+    # rows no keyword matched came back under the rerank's label as answers.
+    "Narrowed by \"tap\" or \"owner\", an empty reply says only those taps "
+    "were read and which argument to drop to search the rest. When no "
+    "keyword in the query matched anything in the taps searched, the rows "
+    "that come back carry a line saying they are only the nearest by "
+    "meaning, not matches. "
     # The bound, verbatim from the server instructions: six of their seven
     # load-bearing elements were already duplicated into this description and
     # the seventh — the one that says when not to call — was in none of the
@@ -2991,8 +3109,9 @@ REGISTRY.register(
     "The skills, rules and workflows already installed on this machine — "
     "capability you own and may not know you own. "
     "Returns one line each: name, version, tap, a [rule] or [workflow] marker "
-    "where it is not a skill, [pinned] where the version is held, and "
-    "[quarantined] or [sidelined] where no agent loads it, then a "
+    "where it is not a skill, [pinned] where the version is held, "
+    "[quarantined] or [sidelined] where no agent loads it, and [missing] "
+    "where its store copy is gone (`boost heal` restores it), then a "
     "closing count per kind. That count is the other half of the answer: it is "
     "what this machine holds, not what exists, and a kind sitting at zero is a "
     "kind nothing here could have loaded. boost_search is what reads the "
@@ -3025,7 +3144,9 @@ REGISTRY.register(
     # that returns the body.
     "Where one skill, rule or workflow came from, by name, and whether it is "
     "already here — its kind, tap, version, install state, and which agents "
-    "it reached. It is the STATUS of an item, not its contents: the description "
+    "it reached, with a store line when its copy is missing or held aside "
+    "and a sidelined line when it was unlinked on purpose. "
+    "It is the STATUS of an item, not its contents: the description "
     "it echoes is the same one-liner boost_search returned, so to read what "
     "the item actually says, call boost_read. Reach for boost_info when a "
     "name arrives from somewhere else — a teammate, a README, a repo you are "
@@ -3088,7 +3209,12 @@ REGISTRY.register(
     "for the user, on this machine; pass scope \"project\" to write real "
     "files into the repository this server runs in instead, for every agent "
     "that works there and for the team to commit — the reply names where it "
-    "landed.",
+    "landed. It also names what the install left out (a link not copied, a "
+    "submodule that arrived empty, a file an agent was not given, what a "
+    "conversion lost), and for a project install a personal Claude Code "
+    "skill of the same name that runs instead; when the item itself is "
+    "refused after its requires: installed, the error reply lists those "
+    "installs first.",
     {"type": "object",
      "properties": {"name": {"type": "string",
                              "description": "the name exactly as boost_search "
@@ -3112,11 +3238,25 @@ REGISTRY.register(
     "Prove the skills you think are installed are actually usable. Reports how "
     "many skills, rules and workflows are installed, how many taps and items "
     "are reachable (including the case where nothing is tapped at all, which "
-    "is a setup step rather than a fault), and "
+    "is a setup step rather than a fault; a tap whose clone or catalog is "
+    "broken, stale or off its pin is not counted, so the line reads `N of M "
+    "synced`), and "
     "anything the store and the lock file disagree about — and when they do "
     "disagree it points at the next action, `boost sync` — though some classes "
     "need `boost sync --prune` — rather than leaving you a "
-    "symptom. Worth a call when a skill does not seem to be loading, or before "
+    "symptom. It also names, each with its fix: a policy.json or canonical "
+    "store that refuses every install; a quarantined or sidelined skill an "
+    "agent may still load; each failing tap on a line of its own — not "
+    "cloned, a broken clone, a clone off its pin, a git lock file in its "
+    "clone, no catalog cache, or a stale catalog; a project lock file "
+    "(.boost/skill-lock.json) boost cannot read, which hides every project "
+    "skill and blocks installing or uninstalling one until it is repaired; "
+    "a project "
+    "skill that is missing, edited, never written for an enabled agent, or "
+    "reached through a symlink inside the repo; a skill an agent such as "
+    "Gemini CLI discovers twice; and an agent dir boost cannot write. A clean reply says "
+    "what it checked; `boost doctor` runs the full check. Worth a call when a "
+    "skill does not seem to be loading, or before "
     "you rely on one for something that matters.",
     {"type": "object", "properties": {}},
     _tool_doctor)

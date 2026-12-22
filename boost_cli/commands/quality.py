@@ -26,6 +26,7 @@ from ..core import (
     ai,
     builtin,
     catalog,
+    checkup,
     claude_settings,
     complete,
     config,
@@ -39,9 +40,7 @@ from ..core import (
     lockfile,
     logs,
     paths,
-    policy,
     prereq,
-    projectlock,
     provenance,
     registry,
     report,
@@ -603,27 +602,6 @@ def _drifted(kind: str, name: str, entry: dict, bad) -> int:
     return 1
 
 
-def _project_moved_line(name: str, gone: list[str], base,
-                        edited: bool = False) -> str:
-    """Doctor's line for a missing project skill whose tap has moved.
-
-    ``edited`` says another copy holds a local edit, which the reinstall it
-    names would discard.
-    """
-    tracked = bool(gone) and all(gitutil.tracks(Path(base), g) for g in gone)
-    restore = ("`git -C %s checkout -- %s` restores the committed cop%s, or "
-               % (util.shell_arg(str(base)),
-                  " ".join(util.shell_arg(g) for g in gone),
-                  "y" if len(gone) == 1 else "ies")) if tracked else ""
-    return ("project skill %s is missing %s, and its tap has moved since the "
-            "project lock was written, so `boost heal` restores it only if "
-            "this skill's files did not change — `boost heal --dry-run` says "
-            "which; otherwise %s`boost install --local %s --force` moves every "
-            "copy and the lock to the tap's new version%s"
-            % (name, ", ".join(gone), restore, name,
-               " and discards the local edit" if edited else ""))
-
-
 def cmd_doctor(argv):
     ap = cliparse.parser(
         prog="boost doctor", description="Check installation health & report issues")
@@ -638,6 +616,11 @@ def cmd_doctor(argv):
 
     def bad(name, msg, wrap=False):
         rep.issue(name, msg, wrap=wrap)
+
+    def emit(rows: list[checkup.Issue]) -> int:
+        for row in rows:
+            bad(row.check, row.line, wrap=row.wrap)
+        return len(rows)
 
     if gitutil.has_git():
         rep.ok("git", "git on PATH")
@@ -663,20 +646,11 @@ def cmd_doctor(argv):
         bad("config", issue, wrap=True)
 
     # Same for policy.json: unreadable, it reads as defaults, and the
-    # verdict was "healthy" while every rule in it went unenforced.
-    pol_err = policy.check()
-    if pol_err:
-        bad("policy", "%s — every install is refused until it is repaired; "
-            "the next `boost policy set` moves it aside to policy.json.corrupt"
-            % pol_err, wrap=True)
-    else:
-        # Parsed, but a value unreadable at its type reads as its (permissive)
-        # default for display while every install is refused.
-        for key, value, expected in policy.invalid_values():
-            bad("policy", "policy.json holds %s = %s, which expects %s — "
-                "every install is refused until it is fixed with `boost "
-                "policy set %s <%s>`" % (key, json.dumps(value), expected, key,
-                                         policy.spec_for(key)), wrap=True)
+    # verdict was "healthy" while every rule in it went unenforced. This and
+    # the checks below that MCP `boost_doctor` runs too come from
+    # core/checkup, a section at a time where each always ran: the prose
+    # prints as it goes, so running one early moves what prints between.
+    emit(checkup.issues("policy"))
 
     # One agent whose `dir` names an unset `${VAR}` makes `known_agents` raise,
     # and a dozen checks below reach it — the link loop, the materialization
@@ -743,60 +717,8 @@ def cmd_doctor(argv):
     # tapped. Same helper as the MCP tools now.
     taps = registry.list_taps()
     configured = builtin.configured_tap_count()
-    tap_ok = 0
-    for tap in taps:
-        # A pinned clone's HEAD is read once, for both the off-pin and the
-        # stale-catalog check below. Each read it for itself: 755 reads over
-        # 471 taps, 284 of them a pinned tap's second. It is read exactly
-        # where off_pin used to; `None` (unpinned) leaves stale_commit to
-        # read it only when its cache records a commit.
-        head = (gitutil.head_commit(tap.path) if tap.pin and tap.is_cloned
-                and not tap.is_broken_clone else None)
-        if not tap.is_cloned and tap.pin:
-            # Doctor reads no network, so it cannot know the pin is gone
-            # upstream -- but `boost update` alone failed forever when it
-            # was, and this line used to send the user straight back to it.
-            bad("tap", "tap %s not cloned — run `boost update %s` to clone it "
-                "at its pin %s; if that commit is gone upstream, %s"
-                % (tap.name, util.shell_arg(tap.name), tap.pin[:7],
-                   registry.pin_missing_remedy(tap.name)), wrap=True)
-        elif not tap.is_cloned:
-            bad("tap", "tap %s not cloned — run `boost update`" % tap.name)
-        elif tap.is_broken_clone:
-            bad("tap", registry.broken_clone_line(tap.name), wrap=True)
-        elif (moved_to := registry.off_pin(tap, head=head)) is not None:
-            # Before the stale-catalog check: its remedy, `heal`, rescans the
-            # cache to match the off-pin tree and turns this line green with
-            # the clone still on the wrong commit. `update <name>` checks the
-            # pin back out (and rescans); `--force` is the other honest exit.
-            bad("tap", "tap %s is pinned at %s but its clone is at %s — run "
-                "`boost update %s` to return it, or `boost update --force %s` "
-                "to follow its default branch"
-                % (tap.name, tap.pin[:7], moved_to[:7],
-                   util.shell_arg(tap.name), util.shell_arg(tap.name)),
-                wrap=True)
-        elif locks := gitutil.stale_locks(tap.path):
-            # A killed git's lock fails every update and install in this
-            # clone, and nothing else here reads `.git` closely enough to see.
-            bad("tap", "tap %s has %s in its clone — %s"
-                % (tap.name, "git lock files" if len(locks) > 1
-                   else "a git lock file",
-                   gitutil.lock_hint(", ".join(_tilde(p) for p in locks),
-                                     gitutil.TAP_CLONE)),
-                wrap=True)
-        elif not tap.cache_file.exists():
-            bad("tap", "tap %s has no catalog cache — run `boost update %s`%s"
-                % (tap.name, util.shell_arg(tap.name), " once %s is %s"
-                   % (_tilde(cache_block), "moved aside" if cache_moved
-                      else "writable") if cache_block else ""), wrap=True)
-        elif (moved := catalog.stale_commit(tap, head=head)) is not None:
-            # load_tap serves a cache from another commit as-is, so every
-            # lookup answers from the old tree until something rescans it.
-            bad("tap", "tap %s catalog is stale (scanned at %s, clone at %s) "
-                "— run `boost heal`" % (tap.name, moved[0][:7], moved[1][:7]),
-                wrap=True)
-        else:
-            tap_ok += 1
+    # One line per tap that is not cloned, clean and cached at its commit.
+    tap_ok = len(taps) - emit(checkup.issues("taps"))
     # With config.json unreadable no tap is listed, so every clone would read
     # as unlisted; the config row above already names them.
     for half in [] if cfg_err else registry.unfinished_clones():
@@ -823,11 +745,7 @@ def cmd_doctor(argv):
     # `refused` never holds it, and doctor said healthy while every install
     # exited 1 naming it (`store._require_writable`).
     store_dir = paths.store_dir()
-    store_block = paths.refuses_writes(store_dir)
-    if store_block is not None and store_dir not in refused:
-        bad("store", "%s — every install is refused until it is fixed; %s"
-            % (paths.not_writable(store_dir, store_block),
-               paths.write_remedy(store_block)), wrap=True)
+    emit(checkup.issues("store", refused=refused))
     # A swap's moved-aside copy that could not be deleted: nothing else ever
     # names one, and each failed reinstall added another.
     leftovers = store.leftover_copies()
@@ -948,14 +866,13 @@ def cmd_doctor(argv):
     quarantined_skills = 0
     # Withheld by an older boost, which left the copy in the store: no agent
     # link, so nothing below sees it, but Gemini CLI and Codex read the store.
-    unheld = set(store.unheld_withheld()) if lock_ok else set()
+    # And a quarantine that could not remove a link. Keyed by skill, because
+    # the loop below says each where it says the rest of that skill's.
+    withheld = {(row.check, row.subject): row for row in checkup.issues(
+        "skills", agents_ok=agents_ok, skills=skills)}
     for name, entry in sorted(skills.items()):
-        if name in unheld:
-            bad("skill-held", "%s skill %s is still in %s, where Gemini CLI "
-                "and Codex load it — run `boost heal`"
-                % ("quarantined" if entry.get("quarantined") else "sidelined",
-                   name, _tilde(paths.store_dir())), wrap=True)
-            skill_issues += 1
+        if ("skill-held", name) in withheld:
+            skill_issues += emit([withheld["skill-held", name]])
         sdir = store.copy_dir(name, entry)
         if not sdir.is_dir() and store.is_held(entry):
             # Held aside on purpose, and the held copy is gone too. `heal`
@@ -991,15 +908,8 @@ def cmd_doctor(argv):
             # same failure seen after the `chmod`, or one written by a
             # quarantine from before it recorded anything. Either way an
             # agent may still load the skill, which "none active" denied.
-            unsure = entry.get("refused_agents") or []
-            still = [*unsure, *(a for a, d in enabled.items()
-                                if a not in unsure
-                                and os.path.islink(d / name))]
-            if still:
-                bad("skill-quarantine", "quarantined skill %s may still be "
-                    "linked for %s — run `boost quarantine %s` again"
-                    % (name, ", ".join(still), name))
-                skill_issues += 1
+            if ("skill-quarantine", name) in withheld:
+                skill_issues += emit([withheld["skill-quarantine", name]])
             # Its held copy is checked as `boost verify` checks it: an edit
             # there failed verify while this called the machine healthy.
             if integrity.skill_modified(name, entry):
@@ -1122,77 +1032,10 @@ def cmd_doctor(argv):
     # saw them; a vendored third-party skill that has drifted from its committed
     # digest is exactly what a health check should surface.
     pbase, pskills = integrity.project_skills()
-    proj_issues = 0
-    plock_err = projectlock.check(pbase) if pbase is not None else None
-    if plock_err:
-        # It reads as no project skills, so the loop below finds nothing
-        # wrong with copies nothing records any more.
-        bad("project-lock", "%s — boost sees no project skills here and "
-            "refuses to install or uninstall any until it is repaired; %s"
-            % (plock_err, projectlock.remedy(pbase, plock_err)),
-            wrap=True)
-        proj_issues += 1
-    for name, entry in sorted(pskills.items()):
-        st = integrity.project_status(entry, pbase)
-        if st == integrity.STATUS_MISSING:
-            gone = integrity.project_missing_rows(entry, pbase)
-            if (store.project_intact_copy(entry, pbase) is None
-                    and store.project_source_moved(name, entry)):
-                # heal/sync restore from an intact copy, or from a tap still
-                # at the locked content; past a moved tap they may decline,
-                # and naming them sent the user round doctor -> heal ->
-                # doctor. Whether the skill's files moved too is a hash of
-                # the source (a clone widen, maybe a fetch), so doctor names
-                # the preview that answers, and the two ways out.
-                bad("project-skill", _project_moved_line(name, gone, pbase),
-                    wrap=True)
-            elif integrity.project_skill_dirs(entry, pbase):
-                # Some copies stand: name the agents' copies that do not, or
-                # "its files are gone" reads false over an intact .claude/.
-                bad("project-skill", "project skill %s is missing %s — run "
-                    "`boost heal`" % (name, ", ".join(gone)), wrap=True)
-            else:
-                bad("project-skill", "project skill %s is in .boost but its "
-                    "files are gone — run `boost sync`" % name)
-            proj_issues += 1
-        elif st == integrity.STATUS_MODIFIED:
-            bad("project-skill", "project skill %s modified since install — "
-                "run `%s` %s" % (name, *integrity.modified_remedy(
-                    name, scope=scopes.SCOPE_PROJECT)), wrap=True)
-            proj_issues += 1
-            # An edit outranks a missing copy in `project_status`, so a
-            # deleted sibling never reached the branch above. Named apart,
-            # because its remedy is not the one that discards the edit:
-            # `boost heal` restores the copy and leaves the edit alone.
-            gone = integrity.project_missing_rows(entry, pbase)
-            if gone and (store.project_intact_copy(entry, pbase) is None
-                         and store.project_source_moved(name, entry)):
-                # The edited copy is no source to restore from, so heal goes
-                # to the tap, and past a moved tap it may decline — the
-                # doctor -> heal -> doctor loop the missing branch avoids.
-                bad("project-skill", _project_moved_line(
-                    name, gone, pbase, edited=True), wrap=True)
-                proj_issues += 1
-            elif gone:
-                bad("project-skill", "project skill %s is missing %s — run "
-                    "`boost heal`" % (name, ", ".join(gone)), wrap=True)
-                proj_issues += 1
-        # An agent enabled after the install has no row, so the status above
-        # cannot see it; `boost sync` copies into it, as it does for a rule.
-        for agent in store.unmaterialized_project_agents(pbase, name, entry):
-            bad("project-skill", "project skill %s was never written for %s "
-                "— run `boost sync`" % (name, agent))
-            proj_issues += 1
-        # Independent of the status above: a redirected row reads intact,
-        # because the hash follows the symlink, and is still one uninstall
-        # will leave on disk.
-        for row in integrity.project_redirected(entry, pbase):
-            bad("project-skill", "project skill %s: %s is reached through a "
-                "symlink inside the repo, so `boost uninstall --local` will "
-                "not remove that copy — it names the row and prints the "
-                "`rm -rf` that does"
-                % (name, row), wrap=True)
-            proj_issues += 1
+    # `agents_ok` is not passed: this section asks which agents a project
+    # skill was never written for whatever the agents' state, as it always
+    # has, so an unresolvable agent dir still ends the run here.
+    proj_issues = emit(checkup.issues("project", project=(pbase, pskills)))
     if pskills and not proj_issues:
         rep.ok("project-skills", "%d project skill%s intact in %s"
                % (len(pskills), _s(len(pskills)), paths.tilde(pbase)))
@@ -1680,35 +1523,10 @@ def cmd_doctor(argv):
                ", …" if len(stars) > 3 else "",
                "it" if len(stars) == 1 else "them"), wrap=True)
 
-    for dup in (store.duplicate_discovery() if agents_ok else ()):
-        # An agent that reads the canonical store natively, holding its own
-        # entry for a skill that store already carries. Boost did not put it
-        # there — it never links into a native-store agent — but the agent
-        # loads the same skill from two discovery tiers and says so on every
-        # session, so a health check that stayed quiet about it would be
-        # describing a machine the user is not looking at.
-        bad("duplicate-discovery", "skill %s is discoverable twice by %s — %s leads to %s, which it "
-            "already reads natively; remove the duplicate with "
-            "`boost heal --prune-duplicates`"
-            % (dup.name, agents.display_name(dup.agent), _tilde(dup.path),
-               _tilde(dup.target)), wrap=True)
-
-    # Every dir boost writes into: the linking agents' skills dirs, and the
-    # rules/ and commands/ dirs rules and workflows materialize into. Not a
-    # native-store agent's skills dir (Gemini's): boost never writes it, and
-    # `boost sync` could not act on it.
-    skills_dirs = set(agents.linking_agents().values()) if agents_ok else set()
-    for adir, block in (store.blocked_agent_dirs() if agents_ok else ()):
-        # A file or a dangling link where the dir belongs. Heal names it,
-        # install skips the agent, and doctor said nothing and exited 0.
-        bad("agent-dir", "%s — %s, then `boost sync` %s what it missed"
-            % (paths.not_writable(adir, block), paths.write_remedy(block),
-               "relinks" if adir in skills_dirs else "writes"), wrap=True)
-    for adir in (store.unwritable_agent_dirs() if agents_ok else ()):
-        # A next action, like the log line below it: without one this was
-        # the only issue doctor names that nothing can act on.
-        bad("agent-dir", "agent dir %s — %s, then `boost sync` writes what "
-            "it missed" % store.unwritable_refusal(str(adir)), wrap=True)
+    # An agent that reads the canonical store natively, holding its own
+    # entry for a skill that store already carries; then every dir boost
+    # writes into that something blocks or that refuses the write.
+    emit(checkup.issues("agents", agents_ok=agents_ok))
 
     feed_err = journal.read_error()
     if feed_err:

@@ -176,7 +176,14 @@ class TestInstallPullsInRequires:
         monkeypatch.setattr(store, "install", install)
         text, is_err = _call("boost_install", name="jira-integration")
         assert is_err is True
-        assert text.startswith("Error: disk full")
+        # Its requirement installed first, so the reply says so before the
+        # refusal, as `boost install` prints them (held-parity #19).
+        lines = text.splitlines()
+        assert lines[0] == ("pulling in 1 dependency required by your "
+                            "selection: commit-messages")
+        assert lines[1].startswith("installed commit-messages v1.0.2 from ")
+        assert text.endswith("\n\nError: disk full")
+        assert set(lockfile.all_installed()["skill"]) == {"commit-messages"}
 
     def test_doctor_carries_the_cli_prerequisite_note(self, boost, tapped):
         boost("install", "jira-integration", "--no-deps")
@@ -187,7 +194,7 @@ class TestInstallPullsInRequires:
         notes = [ln for ln in text.splitlines() if ln.startswith("note:")]
         assert [n.split(":")[1].split()[0] for n in notes] == ["Claude", "1"]
         # A note, as on the CLI, not an issue.
-        assert text.endswith("healthy — no issues found")
+        assert text.endswith(configuration.DOCTOR_CLEAN)
         assert is_err is False
 
     def test_doctor_says_nothing_when_requirements_are_met(self, boost, tapped):
