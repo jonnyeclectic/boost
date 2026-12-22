@@ -3,6 +3,8 @@
 """Unit tests: core/capabilities.py — declared/detected capability classifying."""
 from __future__ import annotations
 
+import random
+import re
 import time
 
 import pytest
@@ -555,6 +557,132 @@ def test_detect_reads_an_unclosed_command_block_in_linear_time():
     assert _growth(caps.detect, make, 25_000) < 24
 
 
+# ── Gemini's !{cmd}, for a workflow ──────────────────────────────────────
+# boost renders a workflow to a Gemini TOML command, and Gemini CLI runs the
+# !{cmd} in its prompt at every invocation (`extractInjections` in its
+# bundle: a plain indexOf of "!{", closed on the brace that balances it, no
+# fence and no token start). A skill or a rule never reaches Gemini as a
+# prompt, so for them the text is what it was.
+
+@pytest.mark.parametrize("text", [
+    "Current branch: !{git rev-parse --abbrev-ref HEAD}",
+    "x!{id}",                                  # no token start
+    "!{id}",
+    "```\n!{git diff --staged}\n```\n",         # a fence does not stop it
+    "!{echo {a,b}}",                           # nested braces balance
+    "!{ {a} }",
+    "!{\x1c}",                                 # JS's trim keeps \x1c
+    "!{ a !{b}",                               # Gemini refuses it; read more
+    "---\ndescription: use !{ well\n---\n\n!{id}\n",
+])
+def test_detect_reads_a_gemini_command_in_a_workflow_as_shell(text):
+    assert caps.detect(text, kind="workflow") == {"shell"}
+    assert caps.detect(text) == set()
+    assert caps.detect(text, kind="skill") == set()
+    assert caps.detect(text, kind="rule") == set()
+
+
+@pytest.mark.parametrize("text", [
+    "!{git status",          # unclosed: Gemini refuses the whole command
+    "!{ {a}",
+    "!{}",                    # blank: Gemini runs nothing for it
+    "!{  \n\t}",
+    "!{\xa0 ﻿}",
+    "{git status}",
+    "! {git status}",
+    "!x{git status}",
+    "}!{",
+])
+def test_detect_ignores_a_gemini_command_that_runs_nothing(text):
+    assert caps.detect(text, kind="workflow") == set()
+
+
+def test_detected_reads_a_gemini_command_for_a_workflow_only():
+    text = "---\nname: x\n---\n\nBranch: !{git branch}\n"
+    meta = frontmatter.parse(text)[0]
+    assert caps.detected(meta, text, kind="workflow") == {"shell"}
+    assert caps.detected(meta, text) == set()
+
+
+def test_a_gemini_command_and_claudes_twin_detect_alike():
+    assert caps.detect("Status: !{git status}", kind="workflow") == \
+        caps.detect("Status: !`git status`", kind="workflow") == {"shell"}
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "!{" * n,                       # every opener unclosed
+    lambda n: "!{" * n + "}" * n,             # nested, all closed
+    lambda n: "!{" + " " * n,
+])
+def test_detect_reads_gemini_commands_in_linear_time(make):
+    assert _growth(lambda t: caps.detect(t, kind="workflow"), make,
+                   10_000) < 24
+
+
+# ── open( ... 'w' ────────────────────────────────────────────────────────
+# The FILESYSTEM tell for a file opened to write. As one regex it rescanned
+# to the next `)` from every `open(` and backtracked: 17 s on a 200 KB
+# SKILL.md. It is read in one pass now, and must answer exactly as the
+# regex did, which is kept here as the oracle.
+_OPEN_FOR_WRITING = re.compile(r"\bopen\([^)]*['\"][wa]", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("open(path, 'w')", True),
+    ("open(path, \"a\")", True),
+    ("OPEN(p, 'W')", True),
+    ("Open(p, \"A\")", True),
+    ("open(p, 'wb')", True),
+    ("x.open('w')", True),
+    (")open('w", True),
+    ("open(p,\n  'w')", True),             # the mode on the next line
+    ("open( 'a", True),
+    ("—open('w')", True),             # a non-word neighbour
+    ("open(open(open('w", True),
+    ("open(x open(y, 'a')", True),
+    ("open(x) open(y, 'a')", True),
+    ("open(x)open('w')", True),
+    ("open(x)'w' open(y)", False),
+    ("open(f) 'w'", False),                # closed before the mode
+    ("open(p, 'rb')", False),
+    ("open(p, \"r+\")", False),
+    ("reopen('w')", False),                # no word boundary
+    ("_open(\"a\")", False),
+    ("éopen('w')", False),            # é is a word character
+    ("open(p, '", False),                  # the quote is the last character
+    ("open(open(')'w", False),
+    ("open ('w')", False),
+    ("open(", False),
+    ("", False),
+])
+def test_detect_reads_a_file_opened_for_writing(text, want):
+    assert bool(_OPEN_FOR_WRITING.search(text)) is want
+    assert ("filesystem" in caps.detect(text)) is want
+
+
+def test_detect_reads_open_for_writing_as_the_regex_did():
+    # Tokens that can spell no other FILESYSTEM tell, so the bucket is the
+    # open( tell's answer alone.
+    rng = random.Random(20261221)  # noqa: S311  seeded test data, not a secret
+    tokens = ["open(", ")", "'", '"', "w", "a", "W", "r", "+", "b", " ",
+              "\n", "x", "_", "re", "é", "OPEN("]
+    for _ in range(3000):
+        text = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 24)))
+        assert ("filesystem" in caps.detect(text)) \
+            is bool(_OPEN_FOR_WRITING.search(text)), text
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "open(" * n,
+    lambda n: "open(x'" * n,
+    lambda n: "open(\n" * n,
+])
+def test_detect_reads_open_parens_in_linear_time(make):
+    # The regex took 1.1 s on 10,000 `open(` and 4.2 s on 20,000.
+    assert caps.detect(make(10)) == set()
+    assert _growth(caps.detect, make, 2_500) < 24
+
+
 def test_effective_counts_an_inline_bang_command_as_shell():
     assert caps.effective({}, "Status: !`git status`") == {"shell"}
     assert caps.effective({}, "Status: `git status`") == set()
@@ -601,3 +729,8 @@ def test_allowed_capabilities_pass():
 ])
 def test_fold_names_the_bucket_an_alias_means(raw, want):
     assert caps.fold(raw) == want
+
+
+def test_the_workflow_kind_is_the_catalogs():
+    from boost_cli.core import catalog
+    assert caps.WORKFLOW == catalog.KIND_WORKFLOW

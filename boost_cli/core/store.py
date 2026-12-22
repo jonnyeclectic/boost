@@ -3232,7 +3232,8 @@ def unregister_project_mcp(base, skill: str) -> list[str]:
     return forget_project_mcp(base, skill)[0]
 
 
-def _enforce_capability_policy(name: str, source_md: Path) -> None:
+def _enforce_capability_policy(name: str, source_md: Path, *,
+                                kind: str | None = None) -> None:
     """Raise if the item's declared/detected capabilities are denied by policy.
 
     Runs on the item's own source Markdown (a skill's ``SKILL.md``, or a rule's
@@ -3241,23 +3242,26 @@ def _enforce_capability_policy(name: str, source_md: Path) -> None:
     rule is merged into a context file read every session; a workflow becomes
     a slash command or subagent run verbatim), and least-privilege means the
     user's policy can refuse any of them for a capability they don't grant. A
-    no-op unless the policy names a denied capability.
+    no-op unless the policy names a denied capability. ``kind`` is the
+    item's: a workflow is read for the command Gemini runs from it too
+    (:func:`capabilities.detect`).
     """
-    why = _capability_violation(name, source_md)
+    why = _capability_violation(name, source_md, kind=kind)
     if why:
         raise BoostError(
             why, hint="relax it with `boost policy` (denied_capabilities), or "
                       "install a skill that needs less")
 
 
-def _capability_violation(name: str, source_md: Path) -> str | None:
+def _capability_violation(name: str, source_md: Path, *,
+                          kind: str | None = None) -> str | None:
     """Why ``denied_capabilities`` refuses the item ``source_md`` holds, or
     None — also None when the file cannot be read, as the run has it."""
     try:
         raw = source_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    caps = policy.check_file_capabilities(raw)
+    caps = policy.check_file_capabilities(raw, kind=kind)
     if not caps:
         return None
     return "policy blocks installing %s: %s" % (name, "; ".join(caps))
@@ -3294,7 +3298,8 @@ def capability_refusal(entry: dict) -> str | None:
     item with nothing to read yet is None here, and the run decides.
     """
     path = _own_markdown(entry)
-    return None if path is None else _capability_violation(entry["name"], path)
+    return None if path is None else _capability_violation(
+        entry["name"], path, kind=entry.get("kind"))
 
 
 def _resolve_base(scope: str, base) -> Path | None:
@@ -6213,7 +6218,8 @@ def _recorded_capability_violations(kind: str, name: str,
         content = m.get("content")
         if not isinstance(content, str):
             continue
-        found += [v for v in policy.check_file_capabilities(content)
+        found += [v for v in policy.check_file_capabilities(content,
+                                                            kind=kind)
                   if v not in found]
     return found
 
@@ -6796,7 +6802,7 @@ def _install_workflow(entry: dict, force: bool = False,
         raise BoostError("source for workflow %s vanished from tap %s" % (name, tap.name),
                         hint="run `boost update %s`" % util.shell_arg(tap.name))
     refuse_escape(tap, src, name)
-    _enforce_capability_policy(name, src)
+    _enforce_capability_policy(name, src, kind="workflow")
     raw = src.read_text(encoding="utf-8", errors="replace")
     slot = workflows.slot_of(source_rel, raw)
 
