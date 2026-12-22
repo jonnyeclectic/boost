@@ -88,3 +88,22 @@ def test_an_ssh_url_with_no_page_points_at_the_retap():
         "x comes from tap acme/widgets, which is no longer tapped, and %s "
         "has no web page boost can name" % url)
     assert e.value.hint == "re-tap it with `boost tap %s`" % url
+
+
+def test_a_wheel_url_is_not_a_place_to_point_at():
+    # boost's own tap records a `builtin:` URL: no page and no directory, so
+    # it is answered like a row that recorded nothing.
+    with pytest.raises(BoostError) as e:
+        registry.untapped_home("r", {"tap": "boost/builtin",
+                                     "tap_url": registry.WHEEL_SCHEME + "boost"},
+                               "rule", "r.mdc")
+    assert e.value.message == ("r comes from tap boost/builtin, which is no "
+                               "longer tapped (it was r.mdc there)")
+    assert e.value.hint == ("re-tap boost/builtin from its original source "
+                            "(its URL was not recorded)")
+
+
+def test_a_skill_at_the_tap_root_names_no_path():
+    with pytest.raises(BoostError) as e:
+        registry.untapped_home("solo", {"tap": "o/r"}, "skill", ".")
+    assert e.value.message == "solo comes from tap o/r, which is no longer tapped"
