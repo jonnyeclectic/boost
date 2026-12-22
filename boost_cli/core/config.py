@@ -98,10 +98,12 @@ DEFAULTS = {
         # derives a repo-local dotdir from `basename(dirname(dir))`, which is
         # `.codex` only while CODEX_HOME is unset. Relocate it and two things
         # go wrong, both measured: the project copy lands in a dotless
-        # `<repo>/<basename>/skills`, which is not the repo-scope root Codex
-        # reads — that is the literal `<project>/.codex/skills` whatever
-        # CODEX_HOME says — so the install reports success over a skill the CLI
-        # never sees; and the *committed* project lock records that
+        # `<repo>/<basename>/skills`, which is not a repo-scope root Codex
+        # reads — those are the literal `<project>/.codex/skills` whatever
+        # CODEX_HOME says, and `<project>/.agents/skills`, which Codex walks
+        # the same way and lists beside it (measured on Codex 0.179.0 and
+        # 0.156.1) — so the install reports success over a skill the CLI never
+        # sees; and the *committed* project lock records that
         # repo-relative name, so one developer's environment variable is
         # checked in for everyone who clones. The name is known, so it is
         # declared rather than derived. Antigravity answers the same derivation

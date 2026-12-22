@@ -201,6 +201,49 @@ class TestProjectSkills:
             "reinstall tdd-workflow --local` to discard local edits\n" + ONE,
             True)
 
+    def test_a_copy_gemini_cli_and_codex_also_read(self, local):
+        """Another installer's `.agents/skills` copy beside boost's: both
+        hosts read the skill twice, and the CLI exits 1 naming each."""
+        d = local / ".agents" / "skills" / "tdd-workflow"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: tdd-workflow\ndescription: theirs\n---\nbody\n",
+            encoding="utf-8")
+        assert _doctor() == (
+            "installed skills: 0\ninstalled rules: 0 · workflows: 0\n" + CENSUS
+            + "project skill tdd-workflow is in two dirs Codex reads, boost's "
+            ".codex/skills/tdd-workflow and .agents/skills/tdd-workflow — "
+            "Codex lists both copies to the model; no boost command removes "
+            "only its Codex copy, so keep boost's and remove "
+            ".agents/skills/tdd-workflow with the installer that wrote it: "
+            "that copy is the installer's, not boost's\n"
+            "project skill tdd-workflow is in two dirs Gemini CLI reads, "
+            "boost's .gemini/skills/tdd-workflow and "
+            ".agents/skills/tdd-workflow — Gemini CLI loads the .agents copy "
+            "and warns \"Skill conflict detected\" each session; no boost "
+            "command removes only its Gemini CLI copy, so keep boost's and "
+            "remove .agents/skills/tdd-workflow with the installer that wrote "
+            "it: that copy is the installer's, not boost's\n"
+            "2 issue(s) — run `boost doctor` for details", True)
+
+    def test_boosts_own_copy_for_another_agent_is_a_note(self, tapped, boost,
+                                                          project):
+        """`agents.codex.project_dir = .agents`: Gemini CLI reads boost's
+        codex copy beside its own. Nothing boost runs clears that (a copy
+        deleted by hand comes back with `boost heal` or `boost sync`), so
+        the reply notes it, uncounted, as the CLI does."""
+        boost("config", "set", "agents.codex.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        assert _doctor() == (
+            "installed skills: 0\ninstalled rules: 0 · workflows: 0\n" + CENSUS
+            + "note: project skill tdd-workflow: the repo's layout makes "
+            "Gemini CLI read it from two dirs boost writes, "
+            ".gemini/skills/tdd-workflow and .agents/skills/tdd-workflow "
+            "(boost's codex copy), so Gemini CLI loads the .agents copy and "
+            "warns \"Skill conflict detected\" each session; both are "
+            "boost's copies of the same skill, so it is harmless to leave\n"
+            + configuration.DOCTOR_CLEAN, False)
+
     def test_a_project_lock_that_does_not_parse(self, local):
         lock = local / ".boost" / "skill-lock.json"
         lock.write_text("{broken", encoding="utf-8")
@@ -397,6 +440,15 @@ CHECKUP_LINES = (
      "never written for an enabled agent"),
     ("is reached through a symlink inside the repo",
      "reached through a symlink inside the repo"),
+    ("project skill %s is in two dirs %s reads",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
+    ("no boost command removes only its %s copy",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
+    ("the repo's layout makes %s read it from two dirs boost writes",
+     "a project skill the repo's layout makes Gemini CLI or Codex read from "
+     "two dirs boost writes"),
+    ("both paths are one dir through a symlink, boost's %s copy",
+     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("skill %s is discoverable twice by %s",
      "a skill an agent such as Gemini CLI discovers twice"),
     ("%s — %s, then `boost sync` %s what it missed",
@@ -409,6 +461,7 @@ CHECKUP_LINES = (
 NOT_A_LINE = (
     "no doctor section %r (one of %s)",              # a caller's ValueError
     " once %s is %s",                                # the no-cache line's tail
+    " %s, through a symlink",                        # a layout note's via
     "`git -C %s checkout -- %s` restores the committed cop%s, or ",
 )
 

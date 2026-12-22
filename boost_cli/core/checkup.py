@@ -9,7 +9,8 @@ policy.json that refuses every install, a project skill whose files are gone,
 a tap whose clone lost its ``.git``, and a skill Gemini discovers twice, while
 ``boost doctor`` exited 1 naming each one. Five patches into the MCP handler
 would have been five more copies of the CLI's sentences to drift apart, so the
-checks live here once and both doctors call :func:`issues`.
+checks live here once and both doctors call :func:`issues`, and
+:func:`notes` for the lines neither counts.
 
 The CLI calls it a section at a time, at the position each check always held:
 its prose prints as the checks run, and a check run early would move every
@@ -64,7 +65,8 @@ SECTIONS = ("policy", "taps", "store", "skills", "project", "agents")
 
 def issues(*sections: str, agents_ok: bool = True,
            refused: Collection[Path] = (), skills: dict | None = None,
-           project: tuple[Path | None, dict] | None = None) -> list[Issue]:
+           project: tuple[Path | None, dict] | None = None,
+           dups: list[store.ProjectDuplicate] | None = None) -> list[Issue]:
     """The counted lines of ``sections``, or of every one when none is named.
 
     ``agents_ok`` is False when an agent's ``dir`` cannot resolve
@@ -75,7 +77,9 @@ def issues(*sections: str, agents_ok: bool = True,
     caller's own mkdir was refused, which it names itself. ``skills`` is the
     user lock's skills and ``project`` the ``(base, skills)`` pair
     :func:`integrity.project_skills` answers; a caller that has read either
-    passes it, so neither file is read — or warned about — twice.
+    passes it, so neither file is read — or warned about — twice. ``dups``
+    is :func:`project_duplicates` of that project, which a caller that also
+    asks :func:`notes` passes to both, so the check runs once.
     """
     unknown = [s for s in sections if s not in SECTIONS]
     if unknown:
@@ -95,7 +99,9 @@ def issues(*sections: str, agents_ok: bool = True,
         elif section == "project":
             base, found = (integrity.project_skills() if project is None
                            else project)
-            rows.extend(_project(base, found, agents_ok))
+            rows.extend(_project(base, found, agents_ok,
+                                 project_duplicates((base, found))
+                                 if dups is None else dups))
         else:
             rows.extend(_agent_dirs(agents_ok))
     return rows
@@ -273,14 +279,120 @@ def _moved_past(name: str, entry: dict, base) -> bool:
             and store.project_source_moved(name, entry))
 
 
-def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
+#: What each host does with one project skill in two of the dirs it reads,
+#: as measured for :func:`store.project_duplicates`.
+HOST_DOES = {
+    "gemini": 'loads the .agents copy and warns "Skill conflict detected" '
+              "each session",
+    "codex": "lists both copies to the model",
+}
+
+
+def _layout_only(dup: store.ProjectDuplicate) -> bool:
+    """Whether both of ``dup``'s copies are boost's, for two agents.
+
+    Then the repo's layout is the cause (``.agents/skills`` linked to
+    ``../.claude/skills``, or an agent whose ``project_dir`` is ``.agents``)
+    and nothing boost runs clears it: a copy deleted by hand comes back with
+    `boost heal` or `boost sync`, which an issue sent the user round. So it
+    is a note (:func:`notes`), never a counted line.
+    """
+    return dup.other_agent not in (None, dup.agent)
+
+
+def _duplicate_line(dup: store.ProjectDuplicate) -> str:
+    """Doctor's line for a project skill a host reads from two dirs, when
+    one of them is not boost's copy for another agent (:func:`_layout_only`
+    takes those).
+
+    No command removes one agent's copy, so the line names none: it says
+    which copy to keep, and why. `boost uninstall` takes no ``--agent``, and
+    uninstalling then reinstalling narrowed deletes every copy first. On a
+    clone whose HOME has no tap that left the repo with no copy at all, the
+    install having nothing to read. ``boost config set
+    agents.<a>.project_scope false`` changes no file in the repo, and a copy
+    deleted by hand comes back: `boost heal` and `boost sync` both write it
+    again, and doctor reports it as missing until one does. Another
+    installer's copy is that installer's to remove, never boost's. When a
+    link makes the ``.agents`` path boost's copy for the host itself,
+    nothing is spare and the link is the fault.
+    """
+    host = agents.display_name(dup.agent)
+    head = ("project skill %s is in two dirs %s reads, boost's %s and %s — "
+            "%s %s; " % (dup.name, host, dup.path, dup.other, host,
+                         HOST_DOES[dup.agent]))
+    if dup.other_agent is None:
+        return head + ("no boost command removes only its %s copy, so keep "
+                       "boost's and remove %s with the installer that wrote "
+                       "it: that copy is the installer's, not boost's"
+                       % (host, dup.other))
+    return head + ("both paths are one dir through a symlink, boost's %s "
+                   "copy, so neither is spare and no boost command removes "
+                   "one: %s reads it twice until that symlink goes, and "
+                   "deleting either path through it deletes boost's copy"
+                   % (host, host))
+
+
+def _layout_line(dup: store.ProjectDuplicate) -> str:
+    """The note for a :func:`_layout_only` duplicate: the cause, what the
+    host does, and that it is harmless to leave. Both copies are boost's
+    copies of one skill, so the host reads the same skill twice; nothing
+    is spare, and the line names no command."""
+    host = agents.display_name(dup.agent)
+    via = ("" if dup.other_row == dup.other else
+           " %s, through a symlink" % dup.other_row)
+    return ("project skill %s: the repo's layout makes %s read it from two "
+            "dirs boost writes, %s and %s (boost's %s copy%s), so %s %s; "
+            "both are boost's copies of the same skill, so it is harmless "
+            "to leave" % (dup.name, host, dup.path, dup.other,
+                          dup.other_agent, via, host, HOST_DOES[dup.agent]))
+
+
+def project_duplicates(project: tuple[Path | None, dict] | None = None
+                       ) -> list[store.ProjectDuplicate]:
+    """:func:`store.project_duplicates` of ``project``, the ``(base,
+    skills)`` pair :func:`issues` takes (read here when None); none
+    outside a repo. A doctor asks it once and hands the answer to both
+    :func:`issues` and :func:`notes`.
+    """
+    base, found = integrity.project_skills() if project is None else project
+    return store.project_duplicates(base, found) if base is not None else []
+
+
+def notes(dups: list[store.ProjectDuplicate] | None = None
+          ) -> list[tuple[str, str]]:
+    """``(check, message)`` for each line both doctors say and never count.
+
+    One kind so far: a project skill the repo's layout makes Gemini CLI or
+    Codex read from two of boost's copies (:func:`_layout_only`). The CLI
+    prints each as a note and the MCP tool as a ``note:`` line, as both
+    print the ones :func:`usage.listing_notes` answers. ``dups`` is the
+    :func:`project_duplicates` answer the caller handed :func:`issues`,
+    asked here when None.
+    """
+    return [("project-duplicate", _layout_line(dup))
+            for dup in (project_duplicates() if dups is None else dups)
+            if _layout_only(dup)]
+
+
+def _project(base: Path | None, skills: dict, agents_ok: bool,
+             dups: list[store.ProjectDuplicate]) -> list[Issue]:
     """Project-scoped skills committed into this repo, and its lock.
 
     They do not touch the user store, so nothing else here sees them; a
     vendored skill that drifted from its committed digest is exactly what a
-    health check should surface.
+    health check should surface. So is one Gemini CLI or Codex reads twice,
+    because another copy sits in ``.agents/skills``: it follows the skill's
+    other lines, and reads only the lock and the disk, so it is asked
+    whatever ``agents_ok`` says. One whose two copies are both boost's is
+    a note (:func:`notes`), not counted here. ``dups`` is
+    :func:`project_duplicates` of ``base``.
     """
     rows = []
+    counted: dict[str, list[store.ProjectDuplicate]] = {}
+    for dup in dups:
+        if not _layout_only(dup):
+            counted.setdefault(dup.name, []).append(dup)
     err = projectlock.check(base) if base is not None else None
     if err:
         # It reads as no project skills, so the loop below finds nothing
@@ -293,6 +405,9 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
         rows.extend(Issue("project-skill", line, wrap, name)
                     for line, wrap in _project_lines(name, entry, base,
                                                      agents_ok))
+        rows.extend(Issue("project-duplicate", _duplicate_line(dup),
+                          subject=name)
+                    for dup in counted.get(name, ()))
     return rows
 
 

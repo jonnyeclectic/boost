@@ -9,6 +9,12 @@ never looked at the project lock `boost list` reads.
 """
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
+import pytest
+
 from boost_cli.commands import configuration
 from boost_cli.core import mcp, paths
 
@@ -52,6 +58,93 @@ class TestDoctorSeesSkillDrift:
         assert ("skill commit-messages: modified since install (run `boost "
                 "quarantine --list` to review it") in text
         assert is_err is True
+
+
+class TestDoctorSeesAProjectSkillReadTwice:
+    def test_both_doctors_name_the_same_lines(self, boost, tapped):
+        """Another installer's `.agents/skills` copy beside a `--local`
+        install: one line per host that reads both, in both doctors."""
+        from boost_cli.core import integrity
+        boost("install", "commit-messages", "--local")
+        text, is_err = _tool("boost_doctor")
+        assert is_err is False
+        base, _ = integrity.project_skills()
+        theirs = base / ".agents" / "skills" / "commit-messages"
+        theirs.mkdir(parents=True)
+        (theirs / "SKILL.md").write_text(
+            "---\nname: commit-messages\ndescription: theirs\n---\nbody\n",
+            encoding="utf-8")
+        checks = json.loads(boost("doctor", "--json", expect=1).out)["checks"]
+        want = [c["message"] for c in checks
+                if c["name"] == "project-duplicate"]
+        assert [m.split(" reads,")[0] for m in want] == [
+            "project skill commit-messages is in two dirs Codex",
+            "project skill commit-messages is in two dirs Gemini CLI"]
+        text, is_err = _tool("boost_doctor")
+        assert [ln for ln in text.splitlines() if ln in want] == want
+        assert "2 issue(s) — run `boost doctor` for details" in text
+        assert is_err is True
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege")
+    @pytest.mark.parametrize("layout", ["codex-project-dir-agents",
+                                        "agents-linked-to-claude"])
+    def test_both_doctors_note_a_layout_and_neither_counts_it(self, boost,
+                                                              tapped, layout):
+        """Both copies boost's: nothing boost runs clears it, so both
+        doctors note it in the same words and order, and neither counts
+        it."""
+        if layout == "codex-project-dir-agents":
+            boost("config", "set", "agents.codex.project_dir", ".agents")
+            hosts = {"Gemini CLI": "codex copy"}
+        else:
+            base = Path.cwd()
+            (base / ".claude" / "skills").mkdir(parents=True)
+            (base / ".agents").mkdir()
+            os.symlink("../.claude/skills", base / ".agents" / "skills")
+            via = ("claude-code copy .claude/skills/commit-messages, through "
+                   "a symlink")
+            hosts = {"Codex": via, "Gemini CLI": via}
+        boost("install", "commit-messages", "--local")
+        does = {"Codex": "lists both copies to the model",
+                "Gemini CLI": "loads the .agents copy and warns \"Skill "
+                              "conflict detected\" each session"}
+        doc = json.loads(boost("doctor", "--json").out)
+        assert doc["issues"] == 0
+        noted = [(c["status"], c["message"]) for c in doc["checks"]
+                 if c["name"] == "project-duplicate"]
+        assert noted == [
+            ("info", "project skill commit-messages: the repo's layout makes "
+             "%s read it from two dirs boost writes, .%s/skills/"
+             "commit-messages and .agents/skills/commit-messages (boost's "
+             "%s), so %s %s; both are boost's copies of the same skill, so "
+             "it is harmless to leave"
+             % (host, "codex" if host == "Codex" else "gemini", owner, host,
+                does[host]))
+            for host, owner in sorted(hosts.items())]
+        text, is_err = _tool("boost_doctor")
+        assert [ln for ln in text.splitlines()
+                if ln.startswith("note: project skill")] == [
+            "note: " + message for _, message in noted]
+        assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
+        assert is_err is False
+
+    def test_each_doctor_asks_the_duplicate_check_once(self, boost, tapped,
+                                                       monkeypatch):
+        """The counted lines and the notes come from one
+        `store.project_duplicates` call per doctor run, not one each."""
+        from boost_cli.core import store
+        boost("install", "commit-messages", "--local")
+        calls = []
+        real = store.project_duplicates
+
+        def counted(*args, **kwargs):
+            calls.append(args)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(store, "project_duplicates", counted)
+        boost("doctor")
+        assert len(calls) == 1
+        _tool("boost_doctor")
+        assert len(calls) == 2
 
 
 class TestInfoResolvesTheQualifiedName:
