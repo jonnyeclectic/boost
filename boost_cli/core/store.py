@@ -9118,12 +9118,15 @@ class DuplicateDiscovery:
 
     ``path`` is the entry inside the agent's own skills dir; ``target`` is
     where it really leads, inside the canonical store the agent already reads
-    natively.
+    natively. ``warns`` is whether the host complains about the pair; False
+    for one that settles it by precedence (:data:`agents.PRECEDENCE_ONLY`),
+    which `boost doctor` names as a note and never counts.
     """
     agent: str
     name: str
     path: Path
     target: Path
+    warns: bool = True
 
 
 def duplicate_discovery() -> list[DuplicateDiscovery]:
@@ -9136,7 +9139,10 @@ def duplicate_discovery() -> list[DuplicateDiscovery]:
 
     Not every such agent pays that cost: one that de-duplicates by resolved
     path collapses the two entries silently, so there is nothing to warn about
-    and it is skipped (:func:`agents.dedupes_by_path`).
+    and it is skipped (:func:`agents.dedupes_by_path`). One that loads one of
+    the pair by precedence and says nothing (:data:`agents.PRECEDENCE_ONLY`)
+    is still found, so `boost heal --prune-duplicates` can remove the spare,
+    and marked ``warns=False``.
 
     Boost does not create these: it stopped linking into a native-store agent,
     and `sync_plan` never asks for such a link. Another installer's copy is far
@@ -9170,7 +9176,8 @@ def duplicate_discovery() -> list[DuplicateDiscovery]:
             if target == store_root.resolve():
                 continue
             found.append(DuplicateDiscovery(
-                agent=agent, name=entry.name, path=entry, target=target))
+                agent=agent, name=entry.name, path=entry, target=target,
+                warns=agent not in agents.PRECEDENCE_ONLY))
     return sorted(found, key=lambda d: (d.agent, d.name))
 
 

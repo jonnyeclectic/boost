@@ -2935,6 +2935,10 @@ def _doctor_reply():
         unmet = ""
     if unmet:
         lines.append("note: " + unmet)
+    # `boost doctor`'s agents-section notes, last as there: links a host that
+    # settles the pair by precedence reads twice. Not without the agents.
+    lines.extend("note: " + message for _, message
+                 in checkup.agent_notes(agents_ok=not agent_errs))
     if total == 0:
         if tapped:
             lines.append(DOCTOR_CLEAN)
@@ -3338,9 +3342,11 @@ REGISTRY.register(
     "reached through a symlink inside the repo, or one Gemini CLI or Codex "
     "also reads from another copy in .agents/skills; a skill an agent such as "
     "Gemini CLI discovers twice; and an agent dir boost cannot write. It "
-    "notes, uncounted and with no fix because none is needed, a project "
-    "skill the repo's layout makes Gemini CLI or Codex read from two dirs "
-    "boost writes. A clean reply says "
+    "notes, uncounted, a project skill the repo's layout makes Gemini CLI "
+    "or Codex read from two dirs boost writes, which needs no fix, and links "
+    "into the store a host such as Antigravity CLI reads twice and settles "
+    "by precedence, which are harmless and which `boost heal "
+    "--prune-duplicates` removes. A clean reply says "
     "what it checked; `boost doctor` runs the full check. Worth a call when a "
     "skill does not seem to be loading, or before "
     "you rely on one for something that matters.",

@@ -945,6 +945,22 @@ def dedupes_by_path() -> set[str]:
             if s["enabled"] and s["dedupes_by_path"]}
 
 
+#: Native-store agents whose host, shown one skill through two of its
+#: discovery tiers, loads one of them by a documented precedence rule and
+#: warns about neither. The pair is redundant, not noisy, so
+#: :func:`store.duplicate_discovery` still finds it (`boost heal
+#: --prune-duplicates` removes it) but `boost doctor` says it as a note rather
+#: than counting it. Between Gemini CLI, which warns every session, and Codex
+#: (:func:`dedupes_by_path`), which collapses the pair into one entry.
+#:
+#: Antigravity CLI 1.5.16 (2026-11-24, google-antigravity/antigravity-cli
+#: CHANGELOG.md): "Added discovery of user-global skills in `~/.agents/skills`
+#: ... with skills in `~/.gemini` taking precedence on name collisions."
+#: Named rather than read off the agent table, as
+#: :data:`store.AGENTS_DIR_READERS` is: a hand-added row is no measured host.
+PRECEDENCE_ONLY = frozenset({"antigravity"})
+
+
 def native_store_agents(*, known: dict[str, dict] | None = None,
                         ) -> dict[str, Path]:
     """Enabled agents that read the canonical store without a symlink.

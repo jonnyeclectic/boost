@@ -1535,6 +1535,10 @@ def cmd_doctor(argv):
     # entry for a skill that store already carries; then every dir boost
     # writes into that something blocks or that refuses the write.
     emit(checkup.issues("agents", agents_ok=agents_ok))
+    # The same entries for a host that settles the pair by precedence and
+    # warns about neither (Antigravity CLI): said once, never counted.
+    for check, message in checkup.agent_notes(agents_ok):
+        rep.note(check, message, wrap=True)
 
     feed_err = journal.read_error()
     if feed_err:
