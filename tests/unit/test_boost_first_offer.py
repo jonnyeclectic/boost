@@ -25,7 +25,7 @@ import sys
 import pytest
 
 from boost_cli.commands import configuration
-from boost_cli.core import builtin, lockfile, paths, store
+from boost_cli.core import builtin, lockfile, paths, rules, store
 from boost_cli.errors import BoostError
 
 RULE = builtin.BUILTIN_RULES[0]
@@ -470,3 +470,20 @@ class TestRuleOfferAgents:
                                  "only_agents": ["gemini"],
                                  "materializations": []})
         assert builtin.rule_offer_agents(["agy", "codex"]) == ["codex"]
+
+
+class TestTheOfferFollowsClaudeConfigDir:
+    """Claude Code 2.1.347 reads ``$CLAUDE_CONFIG_DIR/CLAUDE.md`` when the
+    variable is set, and the install writes there (`rules.rule_target`), so
+    the offer names that file rather than ``~/.claude/CLAUDE.md``."""
+
+    def test_claude_is_offered_the_file_claude_code_reads(self, offering,
+                                                          monkeypatch):
+        work = offering / ".claude-work"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert configuration._boost_first_targets(["claude"]) == [
+            str(work / "CLAUDE.md")]
+        configuration._offer_boost_first(["claude"], yes=True)
+        assert RULE in rules.block_names(
+            (work / "CLAUDE.md").read_text(encoding="utf-8"))
+        assert not (offering / ".claude" / "CLAUDE.md").exists()
