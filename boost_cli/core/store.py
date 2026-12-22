@@ -2254,13 +2254,20 @@ def unwritten_materializations() -> list[tuple[str, str, str, str]]:
     # One agent-table read for every row (agents._table): asked per skill per
     # agent, it re-resolved every agent dir 80 times for 16 skills.
     known = agents.known_agents() if skills else None
+    # A user-scope skill reaches an agent that reads the store natively
+    # through the store itself. A row naming one was recorded while boost
+    # still linked it -- gemini's `links_skills` went false, then
+    # antigravity's -- and nothing rewrites it, but the skill is not
+    # unwritten for that agent, and "`boost uninstall` the item" is no remedy.
+    native = agents.native_store_agents(known=known) if skills else {}
     unlinked = [("skill", name, agent,
                  agents.materialization_skip_reason("skill", base, agent)
                  or agents.REASON_UNKNOWN)
                 for name, entry, base in skills
                 for agent in lockfile.agent_names("skill", entry)
-                if not agents.materialization_is_written("skill", base, agent,
-                                                         known=known)]
+                if not (base is None and agent in native)
+                and not agents.materialization_is_written("skill", base, agent,
+                                                          known=known)]
     return unlinked + [(kind, name, m["agent"],
              agents.materialization_skip_reason(kind, entry.get("base"),
                                                 m["agent"])

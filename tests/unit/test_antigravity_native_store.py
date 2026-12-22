@@ -27,7 +27,15 @@ from pathlib import Path
 import pytest
 
 from boost_cli.commands import configuration
-from boost_cli.core import agents, checkup, config, paths, report, store
+from boost_cli.core import (
+    agents,
+    checkup,
+    config,
+    lockfile,
+    paths,
+    report,
+    store,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="symlinks need privilege on Windows")
@@ -196,3 +204,43 @@ class TestPrune:
         assert store.remove_duplicate_discovery(dup) is False
         assert upgraded.is_dir()
 
+
+class TestTheLockRow:
+    """A skill installed while boost linked agy records ``antigravity`` in its
+    lock row's ``agents``, and nothing rewrites that row on upgrade: `boost
+    sync` leaves it. The skill still reaches agy, through the store, so the
+    row is not one boost "no longer writes" and doctor must not say so."""
+
+    @staticmethod
+    def _old_row() -> None:
+        entry = lockfile.get_skill("brainstorming")
+        entry["agents"] = [*entry["agents"], "antigravity"]
+        lockfile.set_skill("brainstorming", entry)
+
+    def test_a_row_naming_a_native_store_agent_is_not_unwritten(
+            self, upgraded):
+        self._old_row()
+        assert store.unwritten_materializations() == []
+
+    def test_so_is_a_gemini_row_from_before_its_flip(self, upgraded):
+        """The same fact for the first native-store agent: gemini's
+        `links_skills` went false long ago and its old rows stayed."""
+        entry = lockfile.get_skill("brainstorming")
+        entry["agents"] = [*entry["agents"], "gemini"]
+        lockfile.set_skill("brainstorming", entry)
+        assert store.unwritten_materializations() == []
+
+    def test_a_disabled_one_still_is(self, upgraded):
+        self._old_row()
+
+        def off(cfg):
+            cfg["agents"]["antigravity"]["enabled"] = False
+        config.mutate(off)
+        assert store.unwritten_materializations() == [
+            ("skill", "brainstorming", "antigravity", "is disabled")]
+
+    def test_doctor_names_no_unwritten_row(self, boost, upgraded):
+        self._old_row()
+        doc = json.loads(boost("doctor", "--json").out)
+        assert [c["name"] for c in doc["checks"]
+                if c["name"] == "unwritten-materializations"] == []
