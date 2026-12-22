@@ -105,9 +105,22 @@ class TestCompactColumn:
             self, monkeypatch):
         monkeypatch.setenv("COLUMNS", "60")
         with pytest.raises(ValueError,
-                           match="compact 'FLAGS' has 1 cells for 2 rows"):
+                           match=r"^compact 'FLAGS' has 1 cells for 2 rows$"):
             output.table(ROWS, headers=HEADERS, keep=("NAME", "AGENTS"),
                          compact={"FLAGS": ["Q#"]})
+
+    @pytest.mark.parametrize("whole", [("DESC",), (1,)],
+                             ids=["by-header", "by-index"])
+    def test_the_callers_whole_columns_stay_whole_beside_it(
+            self, capsys, monkeypatch, whole):
+        # DESC may not shrink, so FLAGS cannot fit as words and narrows;
+        # were DESC shrinkable it would be clipped to make room instead.
+        monkeypatch.setenv("COLUMNS", "45")
+        got = output.table([("alpha", "d" * 30, "quarantined")],
+                           headers=("NAME", "DESC", "FLAGS"), whole=whole,
+                           compact={"FLAGS": ["Q"]})
+        assert got == frozenset({2})
+        assert _lines(capsys)[1] == "alpha  %s  Q" % ("d" * 30)
 
     def test_a_cell_count_is_checked_even_where_nothing_is_narrowed(
             self, monkeypatch):
