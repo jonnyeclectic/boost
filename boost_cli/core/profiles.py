@@ -9,6 +9,8 @@ setting aside every skill the user had.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 
 def _n(count: int, noun: str = "skill") -> str:
     return "%d %s%s" % (count, noun, "" if count == 1 else "s")
@@ -53,3 +55,18 @@ def use_summary(name: str, not_found: int, failed: int,
         return None
     return ("applied profile %s, but %s — compare with `boost profile diff %s`"
             % (name, ", ".join(bits), name))
+
+
+def sidelined_members(want: Iterable[str], current: dict) -> list[str]:
+    """The profile members ``want`` that are installed but sidelined, sorted.
+
+    `profile save` records the active set only (``lockfile.split_sidelined``),
+    so a member set aside since -- by another profile's `use`, by `focus` or
+    by `context` -- is not part of the setup the profile describes. `diff`
+    counted it as present and printed "current setup matches" for two
+    different profiles at once. A quarantined member is left out: quarantine
+    owns it, and `use` does not relink it.
+    """
+    return sorted(n for n in want
+                  if (e := current.get(n)) is not None
+                  and e.get("sidelined_by") and not e.get("quarantined"))

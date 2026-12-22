@@ -417,7 +417,7 @@ def _at(row: dict) -> str:
 
 
 def _profile_diff(profile: dict):
-    """-> (missing, extras, changed, other_kind): profile vs installed.
+    """-> (missing, extras, changed, other_kind, sidelined): profile vs installed.
 
     ``other_kind`` maps a profile name to the kind it is installed as when
     that kind is not "skill" — reporting those as missing would tell the user
@@ -427,6 +427,10 @@ def _profile_diff(profile: dict):
     skills out (``split_sidelined``) and `profile use` sidelines extras, so
     counting a sidelined one as an extra made `diff` report a mismatch right
     after either — and made every repeat `use` sideline it again.
+
+    ``sidelined`` is the other side of the same definition: a member that is
+    installed but set aside is not in the setup (:func:`profiles.
+    sidelined_members`), and counting it as present read "matches".
     """
     current = lockfile.installed()
     active, _ = lockfile.split_sidelined(current)
@@ -443,7 +447,8 @@ def _profile_diff(profile: dict):
     extras = sorted(n for n in active if n not in want)
     changed = sorted(n for n in want
                      if n in current and _row_differs(want[n], current[n]))
-    return missing, extras, changed, other_kind
+    return (missing, extras, changed, other_kind,
+            profile_rules.sidelined_members(want, current))
 
 
 def cmd_profile(argv) -> int:
@@ -567,13 +572,15 @@ def cmd_profile(argv) -> int:
 
     if args.action == "diff":
         profile = _load_profile(args.name)
-        missing, extras, changed, other_kind = _profile_diff(profile)
+        missing, extras, changed, other_kind, set_aside = _profile_diff(
+            profile)
         if args.json:
             print(json.dumps({"missing": missing, "extras": extras,
-                              "changed": changed, "other_kind": other_kind},
+                              "changed": changed, "other_kind": other_kind,
+                              "sidelined": set_aside},
                              indent=2))
             return 0
-        if not (missing or extras or changed or other_kind):
+        if not (missing or extras or changed or other_kind or set_aside):
             out.ok("current setup matches profile %s" % args.name)
             return 0
         for n in missing:
@@ -589,6 +596,11 @@ def cmd_profile(argv) -> int:
             out.info(out.role("~ %s" % n, "warn")
                      + out.role("  (in profile, installed as a %s — profiles "
                                 "carry skills only)" % kind, "muted"))
+        for n in set_aside:
+            out.info(out.role("~ %s" % n, "warn")
+                     + out.role("  (in profile, installed but sidelined by "
+                                "%s — unlinked)"
+                                % current[n].get("sidelined_by"), "muted"))
         return 0
 
     if args.action == "delete":
@@ -615,7 +627,7 @@ def cmd_profile(argv) -> int:
 
     # use
     profile = _load_profile(args.name)
-    missing, extras, changed, other_kind = _profile_diff(profile)
+    missing, extras, changed, other_kind, relinked = _profile_diff(profile)
     want = profile.get("skills", {})
     for n, kind in sorted(other_kind.items()):
         # Installing it as a skill would shadow the rule/workflow of the same
@@ -685,6 +697,12 @@ def cmd_profile(argv) -> int:
             # `list`/`doctor` still calling it set aside.
             _warn_unwritable(store.unsideline(n),
                              stream=sys.stderr if args.json else None)
+    # The loop above relinks every member; only the ones it brought back from
+    # a sideline are a change, and `use` reported none of them -- the one
+    # restore `focus --clear` and `context disable` already count.
+    if relinked and not args.json:
+        out.info("relinked %d sidelined skill%s the profile names: %s"
+                 % (len(relinked), _s(len(relinked)), ", ".join(relinked)))
     uninstalled: list[str] = []
     sidelined: list[str] = []
     kept_extras = False
@@ -755,6 +773,7 @@ def cmd_profile(argv) -> int:
                           **({"reason": out.decline_reason()} if kept_extras
                              else {}),
                           "other_kind": other_kind, "differs": sorted(changed),
+                          "relinked": relinked,
                           **({"only_copies": only} if only else {}),
                           **({"left_linked": left_linked} if left_linked
                              else {})}, indent=2))
