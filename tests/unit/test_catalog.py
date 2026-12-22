@@ -1529,6 +1529,128 @@ class TestDistinctCandidates:
         assert len(rows) == 2
 
 
+class TestOneContent:
+    """`one_content`: every row is one item by content identity."""
+
+    def test_one_digest_and_one_kind_is_one_item(self):
+        rows = [dict(_entry("a", "t", meta={"color": "red"}), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d1")]
+        assert catalog.one_content(rows) is True
+
+    def test_two_digests_are_two_items(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d2")]
+        assert catalog.one_content(rows) is False
+
+    def test_a_missing_digest_never_matches(self):
+        rows = [_entry("a", "t"), _entry("a", "t", rel_dir="x/a")]
+        assert catalog.one_content(rows) is False
+        rows = [dict(_entry("a", "t"), content=""),
+                dict(_entry("a", "t", rel_dir="x/a"), content="")]
+        assert catalog.one_content(rows) is False
+
+    def test_one_digest_across_two_kinds_is_two_items(self):
+        # A skill and a command that say the same thing still install as
+        # different kinds into different places.
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="commands"), content="d1",
+                     kind="workflow")]
+        assert catalog.one_content(rows) is False
+
+    def test_a_missing_kind_reads_as_skill(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d1",
+                     kind="skill")]
+        assert catalog.one_content(rows) is True
+
+
+class TestMustChoose:
+    """`must_choose`: one tap's rows for a name are different items, so a
+    caller with no way to pick a copy must refuse rather than take one."""
+
+    @staticmethod
+    def _wf(row, **kw):
+        return dict(row, kind="workflow", **kw)
+
+    def test_one_row_is_nothing_to_choose(self):
+        assert catalog.must_choose([dict(_entry("a", "t"), content="d1")]) \
+            is False
+
+    def test_rows_that_render_alike_are_one_item(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d2")]
+        assert catalog.must_choose(rows) is False
+
+    def test_rows_that_render_differently_are_two_items(self):
+        rows = [dict(_entry("a", "t", desc="one"), content="d1"),
+                dict(_entry("a", "t", desc="two", rel_dir="x/a"),
+                     content="d2")]
+        assert catalog.must_choose(rows) is True
+
+    def test_one_digest_under_two_frontmatters_is_one_item(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", meta={"color": "red"}, rel_dir="x/a"),
+                     content="d1")]
+        assert catalog.must_choose(rows) is False
+
+    def test_two_kinds_that_render_alike_are_two_items(self):
+        # A skill and an agent sharing frontmatter: `_identity` cannot tell
+        # them apart, and they still install as two kinds in two places.
+        rows = [dict(_entry("a", "t"), content="d1"),
+                self._wf(_entry("a", "t", rel_dir="agents"), content="d2")]
+        assert len(catalog.distinct_candidates(rows)) == 1
+        assert catalog.must_choose(rows) is True
+
+    def test_two_kinds_of_one_digest_are_two_items(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                self._wf(_entry("a", "t", rel_dir="agents"), content="d1")]
+        assert catalog.must_choose(rows) is True
+
+    def test_two_workflows_that_render_alike_are_one_item(self):
+        rows = [self._wf(_entry("a", "t", rel_dir="agents"), content="d1"),
+                self._wf(_entry("a", "t", rel_dir="x/agents"), content="d2")]
+        assert catalog.must_choose(rows) is False
+
+    def test_a_missing_kind_reads_as_skill(self):
+        rows = [_entry("a", "t"),
+                dict(_entry("a", "t", rel_dir="x/a"), kind="skill")]
+        assert catalog.must_choose(rows) is False
+
+
+class TestSameTapAmbiguityError:
+    """`same_tap_ambiguity` builds install's refusal for a caller that warns
+    instead of raising — `bundle install`, one Boostfile line at a time."""
+
+    def test_it_names_every_row_it_is_handed_and_their_tap(self):
+        sk = _entry("dual", "t", desc="a", rel_dir="skills/dual")
+        wf = dict(_entry("dual", "t", desc="b", rel_dir="commands"),
+                  kind="workflow")
+        err = catalog.same_tap_ambiguity([sk, wf], "dual")
+        assert isinstance(err, catalog.SameTapAmbiguity)
+        assert err.message == ("'dual' matches 2 different items in t: "
+                               "commands (workflow), skills/dual (skill)")
+        assert (err.bare, err.qualified) == ("dual", "t:dual")
+        assert err.paths == ["commands", "skills/dual"]
+
+    def test_one_kind_is_named_once(self):
+        rows = [_entry("dbg", "t", rel_dir="b/dbg"),
+                _entry("dbg", "t", rel_dir="a/dbg")]
+        err = catalog.same_tap_ambiguity(rows, "dbg")
+        assert err.message == "'dbg' matches 2 different skills in t: a/dbg, b/dbg"
+        assert err.hint == (
+            "that registry ships one name twice — read one with `boost cat "
+            "t:dbg --path <one of the above>`, or install one with `boost "
+            "install t:dbg --path <one of the above>` and retry; raise it "
+            "with the tap")
+
+    def test_it_does_not_collapse_what_it_is_handed(self):
+        # Deciding the rows differ is `distinct_candidates`' job: two that
+        # render alike are still counted and listed here.
+        rows = [_entry("a", "t"), _entry("a", "t", rel_dir="x/a")]
+        assert catalog.same_tap_ambiguity(rows, "a").message.startswith(
+            "'a' matches 2 different skills in t: ")
+
+
 class TestResolveOne:
     def test_single_hit(self, sandbox):
         _fake_taps(("t", [_entry("only", "t", desc="d")]))
