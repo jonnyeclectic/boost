@@ -216,11 +216,18 @@ def unreadable_member(e: OSError) -> BoostError:
     catch-all as a raw PermissionError: exit 70, "unexpected error" and a
     crash report for a file permission. A refused permission gets the
     ``chmod`` that clears it (``u+rx`` for a directory, which must also be
-    entered); any other failure gets no command to paste. A failure on the
-    archive being written is not this and is not passed here.
+    entered); any other failure gets no command to paste. A file in a
+    directory that lists but cannot be entered (``0o600``) is refused for
+    the directory's missing search bit, and ``chmod`` on the file itself
+    would be refused too, so the command names the directory. A failure on
+    the archive being written is not this and is not passed here.
     """
     p = e.filename
-    if e.errno in (errno.EACCES, errno.EPERM):
+    parent = Path(p).parent
+    if e.errno in (errno.EACCES, errno.EPERM) and paths.not_searchable(parent):
+        hint = ("its directory cannot be entered — run `chmod u+rx %s`, then "
+                "save again" % paths.shell_path(parent))
+    elif e.errno in (errno.EACCES, errno.EPERM):
         hint = "make it readable with `chmod u+%s %s`, then save again" % (
             "rx" if os.path.isdir(p) else "r", paths.shell_path(p))
     else:

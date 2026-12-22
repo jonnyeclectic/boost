@@ -149,3 +149,43 @@ def test_a_failure_on_the_archive_itself_is_not_blamed_on_the_store(
     with pytest.raises(FileNotFoundError) as ei:
         snapshot.archive(root, tar)
     assert ei.value.filename == str(tar)
+
+
+@_CHMOD
+def test_a_directory_that_cannot_be_entered_gets_the_chmod_for_it(tmp_path):
+    # refs at 0o600 lists, so the failure lands on refs/r.md — and
+    # `chmod u+r refs/r.md` cannot run: the missing bit is refs' search.
+    root = _store(tmp_path)
+    bad = root / "alpha" / "refs"
+    bad.chmod(0o600)
+    try:
+        err = _refused(root, tmp_path / "s.tar.gz")
+    finally:
+        bad.chmod(0o755)
+    assert err.message == "cannot snapshot %s: Permission denied" % (
+        paths.tilde(bad / "r.md"))
+    assert err.hint == ("its directory cannot be entered — run `chmod u+rx "
+                        "%s`, then save again" % paths.shell_path(bad))
+
+
+def test_an_unenterable_parent_is_what_the_hint_names(tmp_path, monkeypatch):
+    root = _store(tmp_path)
+    refs = root / "alpha" / "refs"
+    _add_raises(monkeypatch, lambda name: PermissionError(
+        errno.EACCES, "Permission denied", str(refs / "r.md")))
+    monkeypatch.setattr(paths, "not_searchable", lambda d: d == refs)
+    err = _refused(root, tmp_path / "np.tar.gz")
+    assert err.message == "cannot snapshot %s: Permission denied" % (
+        paths.tilde(refs / "r.md"))
+    assert err.hint == ("its directory cannot be entered — run `chmod u+rx "
+                        "%s`, then save again" % paths.shell_path(refs))
+
+
+def test_a_refused_directory_needs_rx_on_any_platform(tmp_path, monkeypatch):
+    root = _store(tmp_path)
+    refs = root / "alpha" / "refs"
+    _add_raises(monkeypatch, lambda name: PermissionError(
+        errno.EACCES, "Permission denied", str(refs)))
+    err = _refused(root, tmp_path / "dx.tar.gz")
+    assert err.hint == ("make it readable with `chmod u+rx %s`, then save "
+                        "again" % paths.shell_path(refs))
