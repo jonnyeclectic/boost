@@ -601,6 +601,7 @@ def _report_result(res: store.InstallResult, no_mcp: bool = False,
         _warn_submodules(res)
         _warn_injection(res)
         _warn_secrets(res)
+        _warn_plugin(res)
         _offer_mcp(res, no_mcp=no_mcp)
         return
     out.ok("copied to %s" % _tilde(res.dest))
@@ -617,6 +618,7 @@ def _report_result(res: store.InstallResult, no_mcp: bool = False,
     out.ok("lock updated (.skill-lock.json)")
     _warn_injection(res)
     _warn_secrets(res)
+    _warn_plugin(res)
     if defer_mcp is not None:
         defer_mcp.append(res)
     else:
@@ -637,6 +639,17 @@ def _report_skill_copy(res) -> None:
                                       % " · ".join(linked) if linked else ""))
     for agent in getattr(res, "copy_unlinked", None) or ():
         out.dim("  %s: unlinked its skill copy" % agent, wrap=True)
+
+
+def _warn_plugin(res) -> None:
+    """What the skill's Agent Plugins plugin declares and boost did not
+    register (`store.plugin_lines`), as `boost_install` says it. Nothing
+    for any other skill."""
+    lines = store.plugin_lines(res)
+    if lines:
+        out.warn(lines[0], wrap=True)
+    for line in lines[1:]:
+        out.dim("  %s" % line, wrap=True)
 
 
 def _warn_submodules(res, stream=None) -> None:

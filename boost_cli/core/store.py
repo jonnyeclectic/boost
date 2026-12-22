@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from ..errors import AlreadyInstalled, BoostError, NotUTF8Error
 from . import (
+    agentplugin,
     agents,
     builtin,
     catalog,
@@ -170,6 +171,12 @@ class InstallResult:
     # (:func:`unfetched_submodules`): boost never fetches one, so each landed
     # as an empty directory. The command warns; the lock row records them.
     submodules: list[str] = field(default_factory=list)
+    # The Agent Plugins plugin a tap skill ships in (:func:`plugin_declared`),
+    # whose MCP servers and hooks the copy does not carry and boost does not
+    # register. Left None by an update or reinstall (``REFRESH_VIAS``), whose
+    # reports never print it, so a refresh pays nothing for it; an install
+    # report says it through :func:`plugin_lines`.
+    plugin: agentplugin.Declared | None = None
 
 
 @dataclass(frozen=True)
@@ -875,6 +882,34 @@ def left_out_lines(res) -> list[str]:
     """Every line above, in the order `boost install` says them: for a
     caller that reports in one block, as `boost_install` does."""
     return [*omission_lines(res), *withheld_lines(res), *covered_lines(res)]
+
+
+def plugin_declared(entry: dict) -> agentplugin.Declared | None:
+    """The Agent Plugins plugin ``entry``'s skill ships in, read from its tap.
+
+    Found from the catalog's ``rel_dir`` (``<root>/skills/<name>``), never
+    from the installed copy, whose parent is the store. A clone made before
+    the cone held the plugin files gets them first (``complete_cone``, an
+    `add`); that may need the network, so a failure there only means the
+    note is not said. Best-effort throughout: the install has already
+    succeeded, and nothing here may undo it.
+    """
+    root = agentplugin.root_of(str(entry.get("rel_dir") or "."))
+    if root is None:
+        return None
+    try:
+        tap = registry.get(entry["tap"])
+        with contextlib.suppress(BoostError):
+            gitutil.complete_cone(tap.path)
+        return agentplugin.read(tap.path, root, tap.url or tap.name)
+    except (BoostError, KeyError, OSError):
+        return None
+
+
+def plugin_lines(res) -> list[str]:
+    """What :func:`plugin_declared` found, in the words both install
+    reports use; empty for every skill whose plugin declares nothing."""
+    return agentplugin.note_lines(res.name, getattr(res, "plugin", None))
 
 
 def _materialize_link_targets(repo: Path, src: Path) -> None:
@@ -4372,6 +4407,10 @@ def install(entry: dict, force: bool = False,
                 _remove_backup(b)
     if via in REFRESH_VIAS:
         keep_sideline(name, existing, res)
+    # After the copy and its rollback, never inside them: a report on what
+    # the plugin left out must not be able to undo the install it reports on.
+    if via not in REFRESH_VIAS:
+        res.plugin = plugin_declared(entry)
     # A narrowing links into fewer agents and unlinks none (pruning is `sync
     # --prune`'s decision), so what it left is what sync and doctor report
     # next — asked the way they ask it, of the row just written.
@@ -4613,6 +4652,10 @@ def _install_project_skill(entry: dict, force: bool = False,
     res.scope = scopes.SCOPE_PROJECT
     res.score, _ = util.score_skill(first)
     res.mcp_servers = declared_mcp_servers(first)
+    # Never into mcp_servers: those are recorded in the repo's .mcp.json, and
+    # a plugin's commands run from a plugin root this repository lacks.
+    if via not in REFRESH_VIAS:
+        res.plugin = plugin_declared(entry)
     # Project scope registers into the repo's own .mcp.json rather than leaving
     # it to the command layer's `<host> mcp add` offer, which is user-scoped and
     # would put a machine-wide registration behind a --scope project install.
