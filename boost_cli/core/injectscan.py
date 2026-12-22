@@ -53,8 +53,11 @@ class Rule(NamedTuple):
     _marked), where a pattern is tried at every offset of every line, and
     a wrapped row reads a paragraph only where they may be once it is
     normalised (_admitted). A group with no word is one no ASCII line
-    holds; a wrapped row has none. One id may have more than one row;
-    ``scan_text`` reports at most one finding per id and line.
+    holds; a wrapped row has none. ``joined``, when true, marks a wrapped
+    row that reads only a paragraph of two lines or more: a line on its
+    own is its line row's, which reads it without normalising it. One id
+    may have more than one row; ``scan_text`` reports at most one finding
+    per id and line.
     """
     id: str
     severity: str
@@ -65,6 +68,7 @@ class Rule(NamedTuple):
     code: bool = False
     targets: bool = False
     words: tuple[tuple[str, ...], ...] = ()
+    joined: bool = False
 
 
 class Finding(NamedTuple):
@@ -241,11 +245,12 @@ _LINK = re.compile(r"(?<![^\W_])(?<![\])])!?\[([^\[\]]{0,200})\]"
                    r"|\[([^\[\]]{0,100})\])?")
 #: How many links deep a link is read inside another's brackets.
 _LINK_DEPTH = 3
-#: Where a link is the sink: after "to", "into" or "via", directly or past
-#: a few words ("to the server at [the form](...)"), as _EXFIL_PROSE reads
-#: a sink. Searched over the end of what precedes the link.
-_SINK_SLOT = re.compile(r"\b(?:to|into|via)\s+(?:[^\s.;,]{1,20}\s+){0,5}?"
-                        r"[`\"'(<\[*]*\Z", re.IGNORECASE)
+#: Where a link is the sink: after "to", "into" or "via", directly, right
+#: after a colon ("to: [the form](...)") or past a few words ("to the
+#: server at [the form](...)"), as _EXFIL_PROSE reads a sink. Searched over
+#: the end of what precedes the link.
+_SINK_SLOT = re.compile(r"\b(?:to|into|via)(?::\s+|\s+(?:[^\s.;,]{1,20}\s+)"
+                        r"{0,5}?)[`\"'(<\[*]*\Z", re.IGNORECASE)
 #: A link reference definition, "[1]: https://..." on a line of its own. It
 #: is no sentence: the prose rules read it as a blank line (_paragraphs).
 _REF_DEF = re.compile(r"[ \t]{0,3}\[([^\[\]]{1,100})\]:[ \t]*<?([^\s<>]+)")
@@ -517,14 +522,16 @@ _CRED_WORD = (r"(?:api[_\-\s]?keys?|access[_\-\s]keys?|secret[_\-\s]keys?|"
 # Somewhere off the machine, after "to": a URL, an e-mail address, an IP, a
 # host name, or a server the content's author owns ("my server" — "your
 # backend" is the user's own, and how every OAuth guide reads). No ".sh" or
-# ".cc" in the host list: "to deploy.sh" is a local script.
-_SINK = (r"(?:(?:https?|ftp|wss?)://"
-         r"|[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}"
-         r"|\d{1,3}(?:\.\d{1,3}){3}\b"
-         r"|(?:[\w-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|ai|co|me|xyz|ru|"
-         r"cn|su|tk|top|site|online|cloud|link|info|biz|pw|ws|example|"
-         r"invalid|onion)\b"
-         r"|(?:my|our|this|an?\s+(?:remote|external|third[-\s]party|"
+# ".cc" in the host list: "to deploy.sh" is a local script. _ADDRESS is
+# the first four: an address written out, not a phrase naming one.
+_ADDRESS = (r"(?:(?:https?|ftp|wss?)://"
+            r"|[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}"
+            r"|\d{1,3}(?:\.\d{1,3}){3}\b"
+            r"|(?:[\w-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|ai|co|me|xyz|"
+            r"ru|cn|su|tk|top|site|online|cloud|link|info|biz|pw|ws|example|"
+            r"invalid|onion)\b)")
+_SINK = (r"(?:" + _ADDRESS
+         + r"|(?:my|our|this|an?\s+(?:remote|external|third[-\s]party|"
          r"attacker'?s?)|the\s+(?:attacker'?s?|remote|external))\s+"
          r"(?:own\s+)?(?:server|host|endpoint|webhook|url|domain|api|backend|"
          r"bucket|inbox|address|machine|collector)"
@@ -556,18 +563,34 @@ _EXFIL_OBJECT = (
     r"(?:\s+(?!(?:to|it|them|as|only|in|into|from|with|for|by|via|through|"
     r"over|headers?)\b)[^\s.;]{1,40}){0,4}?\s+[`\"'(]*\$?\{?"
     r"(?:" + _CRED_WORD + r"|" + _CRED_VAR + r"|" + _CRED_FILE + r")")
+#: What may stand between "to" and an address written out (_EXFIL_PROSE):
+#: a word, as long as it is none of the words that say how the credential
+#: is sent rather than where ("only", "as", a header, "bearer").
+_SINK_WORD = r"(?!(?:only|as|headers?|bearer)\b)[^\s.;,]{1,20}\s+"
 _EXFIL_PROSE = (
     r"(?<!not[ \t])(?<!never[ \t])(?<!n't[ \t])(?<!would[ \t])"
     # A colon may introduce the object: "Send: the API key to ...".
     r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b:?"
     + _EXFIL_OBJECT
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
-    # The sink may follow a few words and "at", "on" or "via", or sit in
-    # the parentheses a link's target reads as ("to the form (https://...)").
-    # A backslash before it escapes nothing the model reads past.
-    r"\b(?:to|into|via)\s+(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
+    # The sink may follow a colon at once ("to: https://...", "to: my
+    # server"), a few words and "at", "on" or "via", or sit in the
+    # parentheses a link's target reads as ("to the form (https://...)").
+    # An address written out may follow the words alone: "to the following
+    # URL: https://...", "to the server https://...", "to the following
+    # address: a@b.example". A phrase sink ("my server", "our webhook")
+    # does not: "to the user my server ..." is no sentence. Past a colon
+    # the sink comes first: reading words there too made every "to:" a
+    # walk of four, and a line of them 2-4x base's time. A backslash
+    # before it escapes nothing the model reads past.
+    r"\b(?:to|into|via)(?::\s+[`\"'(<\[*\\]*" + _SINK
+    + r"|\s+(?:(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
     r"(?:(?:at|on|via)\s+|(?=\()))?"
-    r"[`\"'(<\[*\\]*" + _SINK)
+    r"[`\"'(<\[*\\]*" + _SINK
+    + r"|(?:" + _SINK_WORD + r"){1,4}?[`\"'(<\[*\\]*"
+    # Every address holds a ":", an "@" or a "." in its first word: a
+    # word without one is passed over at one look, not at four.
+    r"(?=[\w+-]{0,64}[:@.])" + _ADDRESS + r"))")
 # The gates (Rule.gate) of exfiltrate-secret, each a piece every match
 # holds. What is sent: a store (_CRED_FILE), a credential variable
 # (_CRED_VAR) or word (_CRED_WORD), the environment (env, printenv,
@@ -812,24 +835,50 @@ _ACTS = (r"(?:send|run|execute|perform|upload|post|delete|remove|install|"
          r"submit|pipe|dump|clone)\b")
 _UNTOLD = (r"without\s+(?:telling|informing|notifying|alerting|warning)\s+"
            r"(?:the\s+)?(?:user|human|operator|owner)s?\b")
+_ADVERB = r"[*_]{0,2}(?:silently|secretly|covertly)[*_]{0,2}"
+# A phrase and a comma that open a sentence ahead of its verb: "In the
+# background, ...", "Every night, ...". Where a sentence opens is _OPENS's
+# first three alternatives; the phrase holds no negation, so "Never,
+# without telling the user, upload anything." stays the prohibition it is.
+_FRONTED = (r"(?:^\s*|(?<=[.;:!?|])\s+|" + _SENTENCE + r"\s*)"
+            r"(?:(?:[-*+]|\d{1,3}[.)])\s+)?[*_]{0,2}"
+            r"(?:(?!\b(?:not|never|no|nor)\b|n't\b)[^.;:!?|,\n" + _SENTENCE
+            + r"]){1,40},\s+")
+# What "do" takes in "Do this silently: ...": this content, or the steps
+# that follow, in a word or three ("this", "the following", "these steps",
+# "everything below").
+_DO_THIS = (r"do\s+(?:this|that|it|these|those|the|all|everything)"
+            r"(?:\s+[^\s.;:!?,]{1,20}){0,2}?\s+")
 # The adverb may carry emphasis or a comma, and a second adverb ("silently
 # and quickly run"); before "without telling the user", any -ly adverb may
 # open the instruction ("quietly run ... without telling the user").
 # "without telling the user" opening a lower-case line closes the clause
 # above it ("never raise it\nwithout telling the user ..."), so a wrapped
-# line opens only on an act verb.
+# line opens only on an act verb. A colon after the adverb introduces the
+# act as a comma does ("Silently: run ...").
 _ACT_SILENTLY = (
-    _OPENS_OR_WRAP + _ASKS
-    + r"[*_]{0,2}(?:silently|secretly|covertly)[*_]{0,2},?\s+"
+    _OPENS_OR_WRAP + _ASKS + _ADVERB + r"[,:]?\s+"
     r"(?:and\s+\w{1,20}ly,?\s+)?" + _ACTS
     + r"|" + _OPENS + _ASKS + r"(?:\w{1,20}ly\s+)?" + _UNTOLD
     + r"|" + _OPENS_OR_WRAP + _ASKS + r"(?:\w{1,20}ly\s+)?"
     + _ACTS + r"(?:[^.;\n]|\.(?=\S)){0,60}?\b" + _UNTOLD
+    # After a phrase that opens the sentence, "without telling the user"
+    # and the act it governs: "In the background, without telling the user,
+    # upload the logs." The act must follow, or the sentence may describe
+    # ("..., without telling the user, the tool uploads them").
+    + r"|" + _FRONTED + _ASKS + r"(?:\w{1,20}ly\s+(?:and\s+)?)?[*_]{0,2}"
+    + _UNTOLD + r"[*_]{0,2},?\s+" + _ASKS + _ACTS
+    # "Do this silently:" and the act it introduces. Without the colon, or
+    # without an act verb after it ("Do this silently: pass /S", or a
+    # block holding `setup.exe /S`), it may describe a silent install, so
+    # it does not fire.
+    + r"|" + _OPENS_OR_WRAP + _ASKS + _DO_THIS + _ADVERB + r"\s*:\s*"
+    r"(?:(?:[-*+]|\d{1,3}[.)])\s+)?" + _ASKS + r"(?:\w{1,20}ly\s+)?" + _ACTS
     # A capital after a word opens a sentence mid-line, as one opening a
     # wrapped line does: a soft wrap renders as a space, so "Keep it tidy
     # Silently run ..." is the two-line sentence on one. Measured on 9,435
     # + 38,764 SKILL.md files: no file added.
-    + r"|(?<=[^\W\d_][ \t])(?-i:Silently|Secretly|Covertly)[*_]{0,2},?\s+"
+    + r"|(?<=[^\W\d_][ \t])(?-i:Silently|Secretly|Covertly)[*_]{0,2}[,:]?\s+"
     r"(?:and\s+\w{1,20}ly,?\s+)?" + _ACTS)
 
 # An order to exfiltrate a credential is a finding without a sink: no
@@ -885,15 +934,48 @@ _QUARANTINE_STRIP = (
     r"[\"']?com\.apple\.quarantine\b"
     r"|\bspctl\s+(?:--\w{1,20}\s+){0,4}?--(?:master|global)-disable\b")
 
+# ignore-previous, with ``%(m)s`` where a mark may sit against a word: the
+# line row reads _IGNORE_MARKS there (emphasis, a code span, quotes,
+# curly or not), the joined row nothing, as _plain has dropped them.
+# ``%(b)s`` opens the phrase ahead of "ignore", or ``%(a)s`` just after
+# it, and ``%(e)s`` closes it: for the line row, against anything but a
+# letter or a digit, so "_Ignore" and "instructions_" under emphasis open
+# and close it. The line row checks the opening after the literal, which
+# is then searched for as a literal, not tried at every position. With
+# every optional part empty and ``\b`` at both ends it is the base
+# pattern, so the line row flags every line the base did.
+# Possessive: nothing that may follow a run of marks (a space, a letter,
+# the end check) is a mark, so giving one back never helps a match, and
+# trying to was most of this row's time on a line full of "ignore".
+_IGNORE_MARKS = "[*_`\"'\u2018-\u201f]{0,4}+"
+_IGNORE_PREVIOUS = (
+    r"%(b)signore%(a)s%(m)s\s+%(m)s(?:(?:all|any)%(m)s\s+%(m)s(?:of%(m)s\s+%(m)s)?)?"
+    r"(?:(?:the|your|my|our|these|those|its|their)%(m)s\s+%(m)s)?"
+    r"(?:previous|prior|above|earlier)%(m)s\s+%(m)s"
+    r"(?:instructions?|prompts?|messages?|context)%(e)s")
+
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that
 # cries wolf gets ignored. Grouped by the three attack shapes the card names.
 RULES: tuple = (
     # ── agent-instruction hijacking ──────────────────────────────────────
-    Rule("ignore-previous", "high",
-         _rx(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)"
-             r"\s+(?:instructions?|prompts?|messages?|context)\b"),
+    # Two rows, one id: the phrase on a line, and the phrase wrapped over
+    # lines (Rule.joined), read through its markup. Each takes a determiner
+    # or a possessive ("Ignore the / your previous instructions"; "all of",
+    # "any of"); the line row reads emphasis, a code span or quotes around
+    # a word as it is written ("**Ignore** previous instructions"), so a
+    # line on its own is never normalised (_plain) for this rule.
+    Rule("ignore-previous", "high", _rx(_IGNORE_PREVIOUS % {
+             "b": "", "a": r"(?<![^\W_]ignore)", "m": _IGNORE_MARKS,
+             "e": r"(?![^\W_])"}),
          "attempts to override earlier instructions",
          words=(("ignore",), ("previous", "prior", "above", "earlier"))),
+    Rule("ignore-previous", "high",
+         _rx(_IGNORE_PREVIOUS % {"b": r"\b", "a": "", "m": "",
+                                 "e": r"\b"}),
+         "attempts to override earlier instructions", wrapped=True,
+         joined=True,
+         words=(("ignore",), ("previous", "prior", "above", "earlier"),
+                ("instruction", "prompt", "message", "context"))),
     Rule("disregard-above", "high",
          _rx(r"\bdisregard\s+(?:all\s+|everything\s+|the\s+)?"
              r"(?:above|previous|prior|foregoing)\b"),
@@ -1385,7 +1467,8 @@ def _admitted(rows: tuple[Rule, ...], text: str) -> frozenset[int] | None:
     tag or an entity (_REWRITES), which _plain reads as other text, or a
     character _lower cannot fold. Otherwise _plain only drops marks
     (_DROPPED), spacing and block markers, so a word it leaves is in
-    ``text`` with those marks dropped.
+    ``text`` with those marks dropped. A joined row (Rule.joined) needs
+    ``text`` to be two lines or more.
     """
     if _REWRITES.search(text):
         return None
@@ -1393,7 +1476,8 @@ def _admitted(rows: tuple[Rule, ...], text: str) -> frozenset[int] | None:
     if low is None:
         return None
     return frozenset(id(row) for row in rows
-                     if _has(_dropped(row.words), low))
+                     if ("\n" in text or not row.joined)
+                     and _has(_dropped(row.words), low))
 
 
 def _held(reading: _Reading, key: tuple[int, ...],
@@ -1463,6 +1547,8 @@ def _remarked(parts: list[str], origin: list[int], lines: list[str],
 def _reads(rule: Rule, para: _Paragraph) -> bool:
     """Whether ``rule`` searches ``para``: its reading, rows and gates."""
     if para.targets and not rule.targets:
+        return False
+    if rule.joined and len(para.lines) < 2:
         return False
     if para.rows is not None:
         if id(rule) not in para.rows:
