@@ -590,7 +590,7 @@ def test_detect_reads_a_gemini_command_in_a_workflow_as_shell(text):
     "!{\xa0 ﻿}",
     "{git status}",
     "! {git status}",
-    "!`{`",
+    "!x{git status}",
     "}!{",
 ])
 def test_detect_ignores_a_gemini_command_that_runs_nothing(text):
@@ -727,3 +727,8 @@ def test_allowed_capabilities_pass():
 ])
 def test_fold_names_the_bucket_an_alias_means(raw, want):
     assert caps.fold(raw) == want
+
+
+def test_the_workflow_kind_is_the_catalogs():
+    from boost_cli.core import catalog
+    assert caps.WORKFLOW == catalog.KIND_WORKFLOW

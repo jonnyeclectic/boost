@@ -501,7 +501,7 @@ def max_skills_violation(skill_count: int) -> str | None:
     return None
 
 
-def check_file_capabilities(text: str) -> list[str]:
+def check_file_capabilities(text: str, *, kind: str = "skill") -> list[str]:
     """:func:`check_capabilities` for a file as written, frontmatter and all.
 
     What install, a release, a restore and `boost policy check` all read,
@@ -509,16 +509,19 @@ def check_file_capabilities(text: str) -> list[str]:
     Code cuts, and on the body Claude Code keeps.
     """
     from . import frontmatter
-    return check_capabilities(frontmatter.parse(text)[0], text)
+    return check_capabilities(frontmatter.parse(text)[0], text, kind=kind)
 
 
-def check_capabilities(meta: dict, text: str) -> list[str]:
+def check_capabilities(meta: dict, text: str, *,
+                       kind: str = "skill") -> list[str]:
     """Return capability-policy violations for a skill (empty = allowed).
 
     Separate from :func:`check_install` because it needs the skill's CONTENT,
     which the caller only has after resolving the source — check_install runs on
     the catalog entry alone. Honors the same ``policy_enforce`` master switch.
-    ``text`` is the file as written (:func:`capabilities.detected`).
+    ``text`` is the file as written (:func:`capabilities.detected`), and
+    ``kind`` the item's kind: a workflow's is also read for the command
+    Gemini runs from it.
     """
     if not config.get("policy_enforce", True):
         return []
@@ -529,7 +532,7 @@ def check_capabilities(meta: dict, text: str) -> list[str]:
         return []
     return capabilities.violations(
         capabilities.declared(meta),
-        capabilities.detected(meta, text),
+        capabilities.detected(meta, text, kind=kind),
         denied, bool(pol["enforce_detected_capabilities"]))
 
 
