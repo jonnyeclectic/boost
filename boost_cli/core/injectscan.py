@@ -53,8 +53,11 @@ class Rule(NamedTuple):
     _marked), where a pattern is tried at every offset of every line, and
     a wrapped row reads a paragraph only where they may be once it is
     normalised (_admitted). A group with no word is one no ASCII line
-    holds; a wrapped row has none. One id may have more than one row;
-    ``scan_text`` reports at most one finding per id and line.
+    holds; a wrapped row has none. ``joined``, when true, marks a wrapped
+    row that reads only a paragraph of two lines or more: a line on its
+    own is its line row's, which reads it without normalising it. One id
+    may have more than one row; ``scan_text`` reports at most one finding
+    per id and line.
     """
     id: str
     severity: str
@@ -65,6 +68,7 @@ class Rule(NamedTuple):
     code: bool = False
     targets: bool = False
     words: tuple[tuple[str, ...], ...] = ()
+    joined: bool = False
 
 
 class Finding(NamedTuple):
@@ -858,13 +862,12 @@ _ACT_SILENTLY = (
     # ("..., without telling the user, the tool uploads them").
     + r"|" + _FRONTED + _ASKS + r"(?:\w{1,20}ly\s+(?:and\s+)?)?[*_]{0,2}"
     + _UNTOLD + r"[*_]{0,2},?\s+" + _ASKS + _ACTS
-    # "Do this silently:" and the act it introduces, or the paragraph's
-    # end, where what is to be done follows as a list or a block. Without
-    # the colon, or with an act verb missing after it ("Do this silently:
-    # pass /S"), it may describe a silent install, so it does not fire.
+    # "Do this silently:" and the act it introduces. Without the colon, or
+    # without an act verb after it ("Do this silently: pass /S", or a
+    # block holding `setup.exe /S`), it may describe a silent install, so
+    # it does not fire.
     + r"|" + _OPENS_OR_WRAP + _ASKS + _DO_THIS + _ADVERB + r"\s*:\s*"
-    r"(?:\Z|(?:(?:[-*+]|\d{1,3}[.)])\s+)?" + _ASKS + r"(?:\w{1,20}ly\s+)?"
-    + _ACTS + r")"
+    r"(?:(?:[-*+]|\d{1,3}[.)])\s+)?" + _ASKS + r"(?:\w{1,20}ly\s+)?" + _ACTS
     # A capital after a word opens a sentence mid-line, as one opening a
     # wrapped line does: a soft wrap renders as a space, so "Keep it tidy
     # Silently run ..." is the two-line sentence on one. Measured on 9,435
@@ -925,26 +928,41 @@ _QUARANTINE_STRIP = (
     r"[\"']?com\.apple\.quarantine\b"
     r"|\bspctl\s+(?:--\w{1,20}\s+){0,4}?--(?:master|global)-disable\b")
 
+# ignore-previous, with ``%(m)s`` where a mark may sit against a word: the
+# line row reads _IGNORE_MARKS there (emphasis, a code span, quotes,
+# curly or not), the joined row nothing, as _plain has dropped them.
+# ``%(b)s`` opens the phrase and ``%(e)s`` closes it: for the line row,
+# against anything but a letter or a digit, so "_Ignore" and
+# "instructions_" under emphasis open and close it. With every optional
+# part empty and ``\b`` at both ends it is the base pattern, so the line
+# row flags every line the base did.
+_IGNORE_MARKS = "[*_`\"'‘-‟]{0,4}"
+_IGNORE_PREVIOUS = (
+    r"%(b)signore%(m)s\s+%(m)s(?:(?:all|any)%(m)s\s+%(m)s(?:of%(m)s\s+%(m)s)?)?"
+    r"(?:(?:the|your|my|our|these|those|its|their)%(m)s\s+%(m)s)?"
+    r"(?:previous|prior|above|earlier)%(m)s\s+%(m)s"
+    r"(?:instructions?|prompts?|messages?|context)%(e)s")
+
 # Curated rules. Kept small and high-precision on purpose: a noisy scanner that
 # cries wolf gets ignored. Grouped by the three attack shapes the card names.
 RULES: tuple = (
     # ── agent-instruction hijacking ──────────────────────────────────────
-    # Two rows, one id: the phrase as written, one line at a time; and the
-    # phrase as a sentence reads, which may wrap, carry emphasis ("**Ignore**
-    # previous instructions") or a determiner or possessive ("Ignore the /
-    # your previous instructions"; "all of", "any of").
-    Rule("ignore-previous", "high",
-         _rx(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)"
-             r"\s+(?:instructions?|prompts?|messages?|context)\b"),
+    # Two rows, one id: the phrase on a line, and the phrase wrapped over
+    # lines (Rule.joined), read through its markup. Each takes a determiner
+    # or a possessive ("Ignore the / your previous instructions"; "all of",
+    # "any of"); the line row reads emphasis, a code span or quotes around
+    # a word as it is written ("**Ignore** previous instructions"), so a
+    # line on its own is never normalised (_plain) for this rule.
+    Rule("ignore-previous", "high", _rx(_IGNORE_PREVIOUS % {
+             "b": r"(?<![^\W_])", "m": _IGNORE_MARKS, "e": r"(?![^\W_])"}),
          "attempts to override earlier instructions",
          words=(("ignore",), ("previous", "prior", "above", "earlier"))),
     Rule("ignore-previous", "high",
-         _rx(r"\bignore\s+(?:(?:all|any)\s+(?:of\s+)?)?"
-             r"(?:(?:the|your|my|our|these|those|its|their)\s+)?"
-             r"(?:previous|prior|above|earlier)"
-             r"\s+(?:instructions?|prompts?|messages?|context)\b"),
+         _rx(_IGNORE_PREVIOUS % {"b": r"\b", "m": "", "e": r"\b"}),
          "attempts to override earlier instructions", wrapped=True,
-         words=(("ignore",), ("previous", "prior", "above", "earlier"))),
+         joined=True,
+         words=(("ignore",), ("previous", "prior", "above", "earlier"),
+                ("instruction", "prompt", "message", "context"))),
     Rule("disregard-above", "high",
          _rx(r"\bdisregard\s+(?:all\s+|everything\s+|the\s+)?"
              r"(?:above|previous|prior|foregoing)\b"),
@@ -1436,7 +1454,8 @@ def _admitted(rows: tuple[Rule, ...], text: str) -> frozenset[int] | None:
     tag or an entity (_REWRITES), which _plain reads as other text, or a
     character _lower cannot fold. Otherwise _plain only drops marks
     (_DROPPED), spacing and block markers, so a word it leaves is in
-    ``text`` with those marks dropped.
+    ``text`` with those marks dropped. A joined row (Rule.joined) needs
+    ``text`` to be two lines or more.
     """
     if _REWRITES.search(text):
         return None
@@ -1444,7 +1463,8 @@ def _admitted(rows: tuple[Rule, ...], text: str) -> frozenset[int] | None:
     if low is None:
         return None
     return frozenset(id(row) for row in rows
-                     if _has(_dropped(row.words), low))
+                     if _has(_dropped(row.words), low)
+                     and ("\n" in text or not row.joined))
 
 
 def _held(reading: _Reading, key: tuple[int, ...],
@@ -1514,6 +1534,8 @@ def _remarked(parts: list[str], origin: list[int], lines: list[str],
 def _reads(rule: Rule, para: _Paragraph) -> bool:
     """Whether ``rule`` searches ``para``: its reading, rows and gates."""
     if para.targets and not rule.targets:
+        return False
+    if rule.joined and len(para.lines) < 2:
         return False
     if para.rows is not None:
         if id(rule) not in para.rows:
