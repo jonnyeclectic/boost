@@ -2198,8 +2198,13 @@ def _canonical(matches: list[dict]) -> dict:
     makes the pick deterministic: resolving on dict order would install a
     different directory from one run to the next.
     """
-    return min(matches, key=lambda e: (str(e.get("rel_dir", "")).count("/"),
-                                       str(e.get("rel_dir", ""))))
+    return min(matches, key=_shallow_first)
+
+
+def _shallow_first(entry: dict) -> tuple[int, str]:
+    """:func:`_canonical`'s order: fewest path segments, then by name."""
+    rel = str(entry.get("rel_dir", ""))
+    return rel.count("/"), rel
 
 
 def _by_path(matches: list[dict], path: str) -> list[dict]:
@@ -2450,21 +2455,17 @@ def _cross_tap_example(matches: list[dict], bare: str,
     Nothing settles: the most trusted tap, as before, rather than no example.
     """
     from . import rag
-    best: dict[str, tuple] = {}
-    for e in matches:
-        rank = rag.source_rank(e)
-        if e["tap"] not in best or rank < best[e["tap"]]:
-            best[e["tap"]] = rank
     # `sorted` is stable, so a tie keeps the first tap listed — the tap
     # `min(matches, key=rag.source_rank)` named.
-    ranked = sorted(best, key=best.__getitem__)
+    ranked = sorted(dict.fromkeys(e["tap"] for e in matches),
+                    key=lambda t: min(rag.source_rank(e) for e in matches
+                                      if e["tap"] == t))
     for tap in ranked:
         spec = "%s:%s" % (tap, bare)
         if _settles(spec, path):
             return tap, None
         rows = sorted((e for e in matches if e["tap"] == tap),
-                      key=lambda e: (str(e.get("rel_dir", "")).count("/"),
-                                     str(e.get("rel_dir", ""))))
+                      key=_shallow_first)
         for rel in dict.fromkeys(str(e.get("rel_dir") or "") for e in rows):
             if rel and _settles(spec, rel):
                 return tap, rel

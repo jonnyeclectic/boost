@@ -1913,7 +1913,7 @@ class TestResolveOne:
 
     def test_ambiguity_example_names_the_copy_its_tap_needs(self, sandbox):
         _fake_taps(("owner/alpha",
-                    [_entry("dup", "owner/alpha", desc="es", rel_dir="docs/es/agents"),
+                    [_entry("dup", "owner/alpha", desc="es", rel_dir="a/es/agents"),
                      _entry("dup", "owner/alpha", desc="en", rel_dir="agents")]),
                    ("beta", [_entry("dup", "beta", desc="b")]))
         with pytest.raises(BoostError) as ei:
@@ -1924,6 +1924,23 @@ class TestResolveOne:
         assert catalog.resolve_one("owner/alpha:dup", path="agents")[
             "description"] == "en"
         assert (ei.value.qualified, ei.value.path) == ("owner/alpha:dup", "agents")
+
+    def test_ambiguity_example_keeps_the_starred_tap_and_names_its_copy(
+            self, sandbox):
+        # The ★ tap is listed second and ships the name twice; the first tap
+        # would resolve plainly, but the example stays with the user's ★.
+        _fake_taps(("first", [_entry("dup", "first", desc="one")]),
+                   ("starred", [_entry("dup", "starred", desc="s1",
+                                       rel_dir="agents", curated=True),
+                                _entry("dup", "starred", desc="s2",
+                                       rel_dir="b/agents", curated=True)]))
+        self._star("starred")
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.message == "'dup' exists in multiple taps: first, starred"
+        assert ei.value.hint == self._NAMED_COPY.replace(
+            "owner/alpha", "starred")
+        assert (ei.value.qualified, ei.value.path) == ("starred:dup", "agents")
 
     def test_ambiguity_example_skips_a_path_that_does_not_settle_it(self, sandbox):
         # Two different items under one rel_dir: `--path agents` still
