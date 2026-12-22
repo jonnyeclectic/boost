@@ -210,6 +210,51 @@ class TestPrune:
         assert upgraded.is_dir()
 
 
+class TestQuarantine:
+    """Quarantine walked the linking agents only, so on an upgraded machine it
+    left agy's old link behind, dangling once the store copy moved aside:
+    doctor went to exit 1 with a broken symlink. Uninstall and sideline go
+    through ``unlink_agents``, which already took it."""
+
+    def test_it_takes_the_link_an_older_boost_left(self, upgraded):
+        removed, blocked = store.quarantine_skill(
+            "brainstorming", lockfile.get_skill("brainstorming"))
+        assert not os.path.lexists(upgraded)
+        assert removed == ["claude-code", "windsurf", "cursor", "antigravity"]
+        assert blocked == {}
+
+    def test_doctor_stays_healthy_through_quarantine_and_release(
+            self, boost, upgraded):
+        boost("quarantine", "brainstorming")
+        r = boost("doctor")
+        assert "broken symlink" not in r.out
+        boost("quarantine", "--release", "brainstorming")
+        assert not os.path.lexists(upgraded)
+        assert checkup.agent_notes() == []
+        assert boost("doctor").rc == 0
+
+    def test_a_link_to_another_skill_or_elsewhere_stays(self, upgraded):
+        _store_skill("other")
+        other = _older_boost_link("other")
+        elsewhere = paths.home() / "elsewhere"
+        elsewhere.mkdir()
+        theirs = _agy_dir() / "theirs"
+        theirs.symlink_to(elsewhere)
+        store.quarantine_skill("brainstorming",
+                               lockfile.get_skill("brainstorming"))
+        assert other.is_symlink() and other.exists()
+        assert theirs.is_symlink()
+
+    def test_a_real_directory_by_the_name_stays(self, upgraded):
+        upgraded.unlink()
+        upgraded.mkdir()
+        (upgraded / "SKILL.md").write_text("mine", encoding="utf-8")
+        removed, _ = store.quarantine_skill(
+            "brainstorming", lockfile.get_skill("brainstorming"))
+        assert "antigravity" not in removed
+        assert (upgraded / "SKILL.md").read_text(encoding="utf-8") == "mine"
+
+
 class TestTheLockRow:
     """A skill installed while boost linked agy records ``antigravity`` in its
     lock row's ``agents``, and nothing rewrites that row on upgrade: `boost

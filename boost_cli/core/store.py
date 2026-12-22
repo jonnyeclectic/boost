@@ -6184,6 +6184,19 @@ def quarantine_skill(name: str, entry: dict) -> tuple[list[str], dict[str, Path]
                 blocked[agent] = refusing_dir(link.parent)
                 continue
             removed.append(agent)
+        # And a dir boost linked into before that agent's ``links_skills``
+        # went false, as :func:`unlink_agents` takes it: left, the link
+        # dangles once the copy moves below and doctor calls it broken. Only
+        # the link to this skill's own store dir. One that refuses is not
+        # blocked: the agent reads the store, and the hold withholds it.
+        for agent, adir in agents.remembered_native_dirs():
+            link = adir / name
+            if not (is_boost_link(link) and links_to_store_dir(link, name)):
+                continue
+            with contextlib.suppress(OSError):
+                link.unlink()
+                if agent not in removed:
+                    removed.append(agent)
         # Out of the store too: Gemini CLI and Codex read it with no link.
         held = hold_store_copy(name)
         if held:
