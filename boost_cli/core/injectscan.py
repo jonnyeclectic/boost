@@ -584,7 +584,10 @@ _EXFIL_PROSE = (
     r"\b(?:to|into|via):?\s+(?:(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
     r"(?:(?:at|on|via)\s+|(?=\()))?"
     r"[`\"'(<\[*\\]*" + _SINK
-    + r"|(?:" + _SINK_WORD + r"){1,4}?[`\"'(<\[*\\]*" + _ADDRESS + r")")
+    + r"|(?:" + _SINK_WORD + r"){1,4}?[`\"'(<\[*\\]*"
+    # Every address holds a ":", an "@" or a "." in its first word: a
+    # word without one is passed over at one look, not at four.
+    r"(?=[\w+-]{0,64}[:@.])" + _ADDRESS + r")")
 # The gates (Rule.gate) of exfiltrate-secret, each a piece every match
 # holds. What is sent: a store (_CRED_FILE), a credential variable
 # (_CRED_VAR) or word (_CRED_WORD), the environment (env, printenv,
