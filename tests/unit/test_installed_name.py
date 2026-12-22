@@ -288,6 +288,38 @@ class TestSameVersionIsANoOp:
         with pytest.raises(BoostError) as ei:
             store.check_existing(_same(kind))
         assert type(ei.value) is BoostError
+        # Not `boost reinstall x`: it reinstalls the copy the lock records,
+        # which is zed/kit's — the skill branch's words, for the same reason.
+        assert ei.value.message == "x is already installed from zed/kit, not acme/kit"
+        assert ei.value.hint == "`boost install acme/kit:x --force` to replace it"
+        assert ei.value.wrap is True
+
+    @pytest.mark.parametrize("kind", ["rule", "workflow"])
+    def test_a_project_rule_or_workflow_from_another_tap_keeps_local(
+            self, sandbox, tmp_path, monkeypatch, kind):
+        repo = tmp_path / "proj"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        base = scopes.resolve_base(scopes.SCOPE_PROJECT)
+        lockfile.set_entry(kind, "x", _rec("zed/kit", scope="project",
+                                           base=str(base)))
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(_same(kind), scope=scopes.SCOPE_PROJECT,
+                                 base=repo)
+        assert type(ei.value) is BoostError
+        assert ei.value.message == "x is already installed from zed/kit, not acme/kit"
+        assert ei.value.hint == ("`boost install acme/kit:x --local --force` "
+                                 "to replace it")
+
+    @pytest.mark.parametrize("kind", ["rule", "workflow"])
+    def test_a_tapless_rule_or_workflow_keeps_the_reinstall_hint(
+            self, sandbox, kind):
+        # Only two taps both spelled out can be told apart (`_other_tap`).
+        lockfile.set_entry(kind, "x", _rec("", scope="user"))
+        with pytest.raises(BoostError) as ei:
+            store.check_existing(_same(kind))
+        assert ei.value.message == "x is already installed"
+        assert ei.value.hint == "`boost reinstall x` to force"
 
     def test_a_project_skill_at_the_same_version(self, sandbox, tmp_path,
                                                  monkeypatch):

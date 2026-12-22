@@ -1376,6 +1376,12 @@ def cmd_install(argv: list[str]) -> int:
             failed += 1
             continue
         _report_result(res, no_mcp=args.no_mcp, defer_mcp=pending)
+        # Here, not in `_report_result`: import says it in its own words
+        # (`_warn_import`), and reinstall and update replay a scope this run
+        # did not declare. `sync`'s line, so the remedy reads the same in both.
+        if res.out_of_scope:
+            out.warn(store.out_of_scope_line(
+                [(res.name, a) for a in res.out_of_scope]))
         results.append(res)
     _offer_mcp_batch(pending or [], no_mcp=args.no_mcp)
     if results:
@@ -2066,11 +2072,7 @@ def cmd_sync(argv: list[str]) -> int:
                      % (_plural(len(oos), "link"),
                         ", ".join("%s → %s" % (n, a) for n, a in oos)))
         else:
-            out.warn("%s outside the declared scope: %s — remove with "
-                     "`boost sync --prune`, or widen the scope with "
-                     "`boost install <skill> --force` naming every `--agent`"
-                     % (_plural(len(oos), "link"),
-                        ", ".join("%s → %s" % (n, a) for n, a in oos)))
+            out.warn(store.out_of_scope_line(oos))
     # Before this, a blocked link produced no action and no warning, so the
     # branch below reported "everything in sync" for a repair that had just
     # been refused — and `boost doctor` went on prescribing this command.

@@ -143,7 +143,8 @@ class InstallResult:
     # thing `boost update` refreshes it from; the caller says so.
     replaced_tap: str | None = None
     # Agents still linked outside a declared `--agent` scope after the run
-    # (`install_from_path` only). Narrowing links into fewer agents but never
+    # (a user-scope skill's `install` and `install_from_path`). Narrowing
+    # links into fewer agents but never
     # removes a link — pruning stays `boost sync --prune`'s decision — so these
     # are exactly what the next `sync --diff` reports as out of scope.
     out_of_scope: list[str] = field(default_factory=list)
@@ -2052,6 +2053,21 @@ def out_of_scope_agents(name: str, entry: dict,
             if agent not in in_scope and is_boost_link(adir / name)]
 
 
+def out_of_scope_line(pairs: list[tuple[str, str]]) -> str:
+    """`boost sync`'s warning for ``(skill, agent)`` links outside a declared
+    ``--agent`` scope — and `boost install`'s, when its narrowing leaves some.
+
+    One wording, so the install that left the links and the sync that finds
+    them name the same remedy. heal's shorter line is its own.
+    """
+    n = len(pairs)
+    return ("%d link%s outside the declared scope: %s — remove with "
+            "`boost sync --prune`, or widen the scope with "
+            "`boost install <skill> --force` naming every `--agent`"
+            % (n, "" if n == 1 else "s",
+               ", ".join("%s → %s" % (s, a) for s, a in pairs)))
+
+
 def refusing_dir(path: Path) -> Path:
     """The directory to make writable so a write under ``path`` can succeed.
 
@@ -3631,6 +3647,19 @@ def _check_scope_conflict(name: str, existing: dict | None, scope: str,
     requested_base = str(resolved_base) if resolved_base is not None else None
     if existing.get("scope", "user") == scope and existing.get("base") == requested_base:
         if not force:
+            other = _other_tap(entry or {}, existing)
+            if other:
+                # Not `boost reinstall`: it reinstalls the copy the lock
+                # records, which is the other tap's — the skill branch of
+                # `check_existing` says the same, for the same reason.
+                raise BoostError(
+                    "%s is already installed from %s, not %s"
+                    % (name, other, (entry or {}).get("tap")),
+                    hint="`boost install %s%s --force` to replace it"
+                         % (util.shell_arg("%s:%s" % ((entry or {}).get("tap"),
+                                                      name)),
+                            " --local" if scope == scopes.SCOPE_PROJECT else ""),
+                    wrap=True)
             raise _refuse_installed(entry or {}, existing,
                                     "%s is already installed" % name,
                                     "`boost reinstall %s` to force" % name,
@@ -4321,6 +4350,11 @@ def install(entry: dict, force: bool = False,
                 _remove_backup(b)
     if via in REFRESH_VIAS:
         keep_sideline(name, existing, res)
+    # A narrowing links into fewer agents and unlinks none (pruning is `sync
+    # --prune`'s decision), so what it left is what sync and doctor report
+    # next — asked the way they ask it, of the row just written.
+    res.out_of_scope = out_of_scope_agents(
+        name, lockfile.get_skill(name) or {}, agents.linking_agents())
     journal.log("install", name, tap=entry["tap"], version=entry.get("version"), via=via)
     return res
 

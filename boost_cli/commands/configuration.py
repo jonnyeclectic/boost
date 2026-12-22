@@ -1792,6 +1792,16 @@ def _path_hint(fn: Callable[[dict], tuple[str, bool]]
                 hint='call again with "path" set to one of the above, e.g. '
                      '{"name": "%s", "path": "%s"}' % (e.qualified, e.paths[0])
             ) from e
+        except catalog.CrossTapAmbiguity as e:
+            # Only the example that needs a path names a CLI command; a
+            # plain `tap:name` reads the same in either grammar.
+            if e.path is None:
+                raise
+            raise BoostError(
+                e.message,
+                hint='call again with the qualified name and its "path", '
+                     'e.g. %s' % json.dumps({"name": e.qualified, "path": e.path})
+            ) from e
     wrapped.__doc__ = fn.__doc__
     return wrapped
 
