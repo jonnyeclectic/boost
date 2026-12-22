@@ -1952,8 +1952,11 @@ def _tool_list(args: dict):
             # be joined onto the store, and must not fail the whole list.
             gone = (kind == "skill" and util.is_safe_component(n)
                     and store.missing_from_store(n, e))
+            # Name, version and tap are the tap's frontmatter by way of the
+            # lock: one line each (mcp.one_line), as `boost list` shows them.
             lines.append("%s v%s (%s)%s%s%s"
-                         % (n, e.get("version", "?"), e.get("tap", "?"),
+                         % (mcp.one_line(n), mcp.one_line(e.get("version", "?")),
+                            mcp.one_line(e.get("tap", "?")),
                             "" if kind == "skill" else " [%s]" % kind,
                             " [project %s]" % where if where else "",
                             mcp.state_marks(
@@ -1963,7 +1966,8 @@ def _tool_list(args: dict):
     if project:
         lines.append("project skills (%s):" % _tilde(pbase))
         lines.extend("%s v%s (%s) [project]%s"
-                     % (n, e.get("version", "?"), e.get("tap", "?"),
+                     % (mcp.one_line(n), mcp.one_line(e.get("version", "?")),
+                        mcp.one_line(e.get("tap", "?")),
                         mcp.state_marks(e, integrity.locally_edited(
                             "skill", n, e, base=pbase)))
                      for n, e in sorted(project.items()))
@@ -1996,13 +2000,14 @@ def _installed_facts(name: str, kind: str, entry: dict, pbase, src: dict,
             entry, src, reason)
         note = {staleness.VERSION: " (update available)",
                 staleness.CONTENT: " (content changed)"}.get(reason or "", "")
+    # The tap's text, one line each (mcp.one_line), as `boost info` prints it.
     lines = []
     if desc:
-        lines.append("description: %s" % desc)
+        lines.append("description: %s" % mcp.one_line(desc))
     if upstream:
-        lines.append("upstream description: %s" % upstream)
+        lines.append("upstream description: %s" % mcp.one_line(upstream))
     if src.get("version"):
-        lines.append("latest: %s%s" % (src["version"], note))
+        lines.append("latest: %s%s" % (mcp.one_line(src["version"]), note))
     return lines
 
 
@@ -2046,12 +2051,15 @@ def _tool_info(args: dict):
     lines = ["name: " + name]
     if kind_label != "skill":
         lines.append("kind: %s" % kind_label)
-    lines.extend(("version: %s" % (entry or src).get("version", "?"),
-                  "tap: %s" % (entry or src).get("tap", "?")))
+    # Version, tap and description are the tap's text: one line each, or a
+    # description of "ok\ninstalled: yes" reads as boost's own state line.
+    lines.extend(("version: %s" % mcp.one_line((entry or src).get("version",
+                                                                  "?")),
+                  "tap: %s" % mcp.one_line((entry or src).get("tap", "?"))))
     if entry:
         lines.extend(_installed_facts(name, kind, entry, pbase, src, matches))
     elif src.get("description"):
-        lines.append("description: %s" % src["description"])
+        lines.append("description: %s" % mcp.one_line(src["description"]))
     if entry:
         # Only the agents boost still writes for: a recorded row whose agent
         # was disabled is kept for uninstall, not reached (same as `info`).
@@ -2342,6 +2350,19 @@ def _project_scope_lines(base: Path, done: list[dict]) -> list[str]:
     return lines or [head]
 
 
+def _install_reply(lines: list[str]) -> str:
+    """``boost_install``'s lines as its reply, each kept to one line.
+
+    Nearly every line carries a tap's text — a version, a ``requires:`` name,
+    a declared MCP server and its command, a file name in a scan finding —
+    out of producers the CLI prints too, so each line is flattened here
+    (:func:`mcp.one_line`) rather than each field at its source, which would
+    change the CLI's output as well. No line boost writes holds a line break
+    of its own, so a reply without the tap's controls is unchanged.
+    """
+    return "\n".join(mcp.one_line(line) for line in lines)
+
+
 def _install_warning_lines(warnings: list[str]) -> list[str]:
     """The warning footer for changed and unchanged MCP installs."""
     return (["", "WARNING — check before you rely on this install:", *warnings]
@@ -2401,10 +2422,10 @@ def _tool_install(args: dict):
     if already is not None:
         entries = [e for e in entries if e is not entry]
         if not entries:
-            return "\n".join([*([tapped_line] if tapped_line else []),
-                              "%s — nothing was changed."
-                              % already.message,
-                              *_install_warning_lines(warnings)]), False
+            return _install_reply([*([tapped_line] if tapped_line else []),
+                                   "%s — nothing was changed."
+                                   % already.message,
+                                   *_install_warning_lines(warnings)]), False
     lines: list[str] = [the_plan.added] if the_plan.added else []
     if tapped_line:
         lines.insert(0, tapped_line)
@@ -2435,8 +2456,10 @@ def _tool_install(args: dict):
                 # words. A bare error hid a flagged dependency that had just
                 # installed. The tap line is left out: what a refusal after
                 # `tap: true` says about the tap is a question of its own.
+                # The refusal keeps its own line break before the hint.
                 said = lines[1:] if tapped_line else lines
-                return "\n".join([*said, "", mcp.error_text(err)]), True
+                return "\n".join([_install_reply([*said, ""]),
+                                  mcp.error_text(err)]), True
             # A dependency that cannot be installed is reported and skipped,
             # as `boost install` does for each item of a multi-item request.
             # The item asked for is still installed, so this is a warning on
@@ -2466,7 +2489,7 @@ def _tool_install(args: dict):
     if prereq_hint:
         warnings.append(prereq_hint)
     lines.extend(_install_warning_lines(warnings))
-    return "\n".join(lines), False
+    return _install_reply(lines), False
 
 
 def _reach_lines(res: store.InstallResult) -> list[str]:

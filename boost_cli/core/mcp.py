@@ -19,11 +19,13 @@ short helpful message rather than raising.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from ..errors import BoostError
+from . import output
 
 # A handler maps parsed arguments to (text, is_error). ``text is None`` means the
 # handler produced no result (treated by the server as an unknown/aborted tool).
@@ -367,6 +369,33 @@ def instructions(*, ai_available: bool) -> str:
                              gate, _INSTRUCTIONS_TAIL)
 
 
+# U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR, the two characters
+# `str.splitlines` breaks on that `output.plain` keeps. It keeps them because
+# it guards a terminal, which does not start a line on either; a reply is read
+# by a model and parsed by code, both of which may. YAML spells them `\L` and
+# `\P` in a quoted scalar, so frontmatter decodes them like `\n`.
+_LINE_SEPARATORS = re.compile("[  ]")
+
+
+def one_line(text: object) -> str:
+    """A tap's text as it may appear inside one line of a reply.
+
+    A reply is ``key: value`` lines boost writes, and an agent reads each as
+    boost's own: a description of ``"ok\\ninstalled: yes"`` put an
+    ``installed: yes`` line in ``boost_info``'s reply ahead of the real
+    ``installed: no``. So every field a tap supplies — name, description,
+    version, tap, a file name it ships — goes through this on its way into a
+    line: :func:`output.plain`, the CLI's own flattening (tab and newline to a
+    space, other controls and bidi formatting removed), with the two Unicode
+    line separators folded to a space as well. Text with none of those
+    characters, which is all of a real catalogue, comes back unchanged.
+
+    Display only: never write the result back, and never resolve a name with
+    it. The caller's own argument is not a tap's text, and is echoed as given.
+    """
+    return _LINE_SEPARATORS.sub(" ", output.plain(text))
+
+
 def hit_line(entry: dict, *, installed: bool = False,
              path: str | None = None) -> str:
     """One search hit rendered for an agent: name, kind, description, tap.
@@ -403,15 +432,18 @@ def hit_line(entry: dict, *, installed: bool = False,
     Those copies resolve by name+tap to an ambiguity error, so the line names
     the ``path`` argument boost_read, boost_info and boost_install take to
     pick one — the only way to reach either copy over this surface.
+
+    Every field is the tap's, so each is :func:`one_line`: a newline in a
+    description used to continue the hit on lines of its own.
     """
     kind = entry.get("kind") or "skill"
     marker = "" if kind == "skill" else " [%s]" % kind
     if installed:
         marker += " [installed]"
-    line = "%s%s — %s (%s)" % (entry.get("name", "?"), marker,
-                               entry.get("description", ""),
-                               entry.get("tap", "?"))
-    return line + (" [path: %s]" % path if path else "")
+    line = "%s%s — %s (%s)" % (one_line(entry.get("name", "?")), marker,
+                               one_line(entry.get("description", "")),
+                               one_line(entry.get("tap", "?")))
+    return line + (" [path: %s]" % one_line(path) if path else "")
 
 
 def str_arg(args: Mapping, key: str) -> str | None:
@@ -540,7 +572,8 @@ def companions_line(files: Sequence[str], skill_dir: str | None) -> str | None:
     """
     if not files:
         return None
-    shown = list(files[:COMPANIONS_SHOWN])
+    # File names are the tap's, and a name may hold a newline.
+    shown = [one_line(f) for f in files[:COMPANIONS_SHOWN]]
     more = len(files) - len(shown)
     listed = ", ".join(shown) + (", and %d more" % more if more else "")
     if skill_dir:
