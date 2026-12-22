@@ -9315,6 +9315,15 @@ def _host_name(agent: str, skill_dir: Path) -> str:
     a copy with no ``name``, which Codex lists under its dir's name and
     Gemini CLI skips. A missed duplicate costs a warning; a false one
     costs a non-zero exit.
+
+    The limit is accepted, not modelled further: other YAML Codex refuses,
+    a file that is not UTF-8, and a ``name`` Gemini CLI's fallback parser
+    rewrites all still read as loaded, a false line for about 5 real skills
+    among the 39,691 ``SKILL.md`` files tapped, and only beside a
+    same-named ``.agents`` copy. The roadmap card
+    ``doctor-codex-duplicate-yaml-model`` lists each with its repro, and the
+    misses with them, among them a copy in a dir renamed by hand
+    (:func:`project_duplicates`).
     """
     from . import frontmatter
 
