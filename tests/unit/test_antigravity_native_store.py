@@ -233,17 +233,24 @@ class TestQuarantine:
         assert checkup.agent_notes() == []
         assert boost("doctor").rc == 0
 
-    def test_a_link_to_another_skill_or_elsewhere_stays(self, upgraded):
-        _store_skill("other")
-        other = _older_boost_link("other")
-        elsewhere = paths.home() / "elsewhere"
-        elsewhere.mkdir()
-        theirs = _agy_dir() / "theirs"
-        theirs.symlink_to(elsewhere)
-        store.quarantine_skill("brainstorming",
-                               lockfile.get_skill("brainstorming"))
-        assert other.is_symlink() and other.exists()
-        assert theirs.is_symlink()
+    @pytest.mark.parametrize("to", ["another skill", "elsewhere"])
+    def test_a_link_by_the_name_that_leads_elsewhere_stays(self, upgraded,
+                                                           to):
+        """Topology, not ownership: at the skill's own name, a link into the
+        store that leads to another skill, or one out of the store, is not
+        boost's link to this skill."""
+        if to == "another skill":
+            target = _store_skill("other")
+        else:
+            target = paths.home() / "elsewhere"
+            target.mkdir()
+        upgraded.unlink()
+        upgraded.symlink_to(target)
+        removed, _ = store.quarantine_skill(
+            "brainstorming", lockfile.get_skill("brainstorming"))
+        assert "antigravity" not in removed
+        assert upgraded.is_symlink()
+        assert os.readlink(upgraded) == str(target)
 
     def test_a_real_directory_by_the_name_stays(self, upgraded):
         upgraded.unlink()

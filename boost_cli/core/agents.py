@@ -432,7 +432,11 @@ def unlinking_agents() -> dict[str, Path]:
     cursor was disabled left ``~/.cursor/skills/<name>`` dangling into the
     deleted store dir, where Cursor still read it and doctor never looked.
     A native-store agent (``links_skills: false``) stays out, for the reason
-    :func:`linking_agents` gives — boost never linked there.
+    :func:`linking_agents` gives — boost does not link there. Where it did
+    before the flag went false (Antigravity CLI until 1.5.16 read the store),
+    :func:`remembered_native_dirs` names the dir, and a removal takes only
+    the link to that skill's own store dir from it: other tools link into
+    the store from there too.
     """
     return {n: s["dir"] for n, s in known_agents().items() if s["links_skills"]}
 
