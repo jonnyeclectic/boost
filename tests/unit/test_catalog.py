@@ -1903,6 +1903,105 @@ class TestResolveOne:
             "'dup' exists in multiple taps: first, starred, third")
         assert ei.value.hint == "qualify it, e.g. `starred:dup`"
 
+    # The example is something the user runs, so it must resolve. A tap that
+    # ships the name as two different items answers its own qualified name
+    # with "matches 2 different …", the second dead end in a row.
+    _NAMED_COPY = ("qualify it and name the copy, e.g. `boost install "
+                   "owner/alpha:dup --path agents` — owner/alpha ships the "
+                   "name more than once, and `boost cat` reads it with the "
+                   "same arguments")
+
+    def test_ambiguity_example_names_the_copy_its_tap_needs(self, sandbox):
+        _fake_taps(("owner/alpha",
+                    [_entry("dup", "owner/alpha", desc="es", rel_dir="a/es/agents"),
+                     _entry("dup", "owner/alpha", desc="en", rel_dir="agents")]),
+                   ("beta", [_entry("dup", "beta", desc="b")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.message == "'dup' exists in multiple taps: owner/alpha, beta"
+        assert ei.value.hint == self._NAMED_COPY
+        # The trusted tap is kept: the shallowest copy is the one named.
+        assert catalog.resolve_one("owner/alpha:dup", path="agents")[
+            "description"] == "en"
+        assert (ei.value.qualified, ei.value.path) == ("owner/alpha:dup", "agents")
+
+    def test_ambiguity_example_keeps_the_starred_tap_and_names_its_copy(
+            self, sandbox):
+        # The ★ tap is listed second and ships the name twice; the first tap
+        # would resolve plainly, but the example stays with the user's ★.
+        _fake_taps(("first", [_entry("dup", "first", desc="one")]),
+                   ("starred", [_entry("dup", "starred", desc="s1",
+                                       rel_dir="agents", curated=True),
+                                _entry("dup", "starred", desc="s2",
+                                       rel_dir="b/agents", curated=True)]))
+        self._star("starred")
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.message == "'dup' exists in multiple taps: first, starred"
+        assert ei.value.hint == self._NAMED_COPY.replace(
+            "owner/alpha", "starred")
+        assert (ei.value.qualified, ei.value.path) == ("starred:dup", "agents")
+
+    def test_ambiguity_example_skips_a_path_that_does_not_settle_it(self, sandbox):
+        # Two different items under one rel_dir: `--path agents` still
+        # matches both, so the next path that does settle it is named.
+        _fake_taps(("owner/alpha",
+                    [_entry("dup", "owner/alpha", desc="one", rel_dir="agents"),
+                     _entry("dup", "owner/alpha", desc="two", rel_dir="agents"),
+                     _entry("dup", "owner/alpha", desc="three", rel_dir="x/agents2")]),
+                   ("beta", [_entry("dup", "beta", desc="b")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.hint == self._NAMED_COPY.replace("--path agents",
+                                                         "--path x/agents2")
+        assert catalog.resolve_one("owner/alpha:dup", path="x/agents2")[
+            "description"] == "three"
+
+    def test_ambiguity_example_moves_on_when_no_path_settles_the_tap(
+            self, sandbox):
+        # Nothing in the trusted tap can be named, so the next tap whose
+        # qualified name resolves is the example.
+        _fake_taps(("owner/alpha",
+                    [_entry("dup", "owner/alpha", desc="one", rel_dir="agents"),
+                     _entry("dup", "owner/alpha", desc="two", rel_dir="agents")]),
+                   ("beta", [_entry("dup", "beta", desc="b")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.hint == "qualify it, e.g. `beta:dup`"
+        assert catalog.resolve_one("beta:dup")["description"] == "b"
+
+    def test_ambiguity_example_falls_back_to_the_trusted_tap(self, sandbox):
+        # No tap can be named at all: the old example, rather than none.
+        two = [("one", "agents"), ("two", "agents")]
+        _fake_taps(("owner/alpha", [_entry("dup", "owner/alpha", desc=d, rel_dir=p)
+                                    for d, p in two]),
+                   ("beta", [_entry("dup", "beta", desc=d + "b", rel_dir=p)
+                             for d, p in two]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert ei.value.hint == "qualify it, e.g. `owner/alpha:dup`"
+
+    def test_ambiguity_example_under_a_path_keeps_the_plain_form(self, sandbox):
+        # `--path agents` already picks alpha's copy; the user keeps it and
+        # qualifies the name, so the example stays `tap:name`.
+        _fake_taps(("owner/alpha",
+                    [_entry("dup", "owner/alpha", desc="en", rel_dir="agents"),
+                     _entry("dup", "owner/alpha", desc="es", rel_dir="docs/es/agents")]),
+                   ("beta", [_entry("dup", "beta", desc="b", rel_dir="agents")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup", path="agents")
+        assert ei.value.hint == "qualify it, e.g. `owner/alpha:dup`"
+        assert (ei.value.qualified, ei.value.path) == ("owner/alpha:dup", None)
+
+    def test_ambiguity_example_quotes_a_path_the_shell_would_split(self, sandbox):
+        _fake_taps(("owner/alpha",
+                    [_entry("dup", "owner/alpha", desc="a", rel_dir="my agents"),
+                     _entry("dup", "owner/alpha", desc="b", rel_dir="z/other")]),
+                   ("beta", [_entry("dup", "beta", desc="b")]))
+        with pytest.raises(BoostError) as ei:
+            catalog.resolve_one("dup")
+        assert "`boost install owner/alpha:dup --path 'my agents'`" in ei.value.hint
+
 
 class TestResolveOneVendoredCopies:
     """One tap shipping the same skill at several paths must not dead-end.

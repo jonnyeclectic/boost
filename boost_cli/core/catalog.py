@@ -2198,8 +2198,13 @@ def _canonical(matches: list[dict]) -> dict:
     makes the pick deterministic: resolving on dict order would install a
     different directory from one run to the next.
     """
-    return min(matches, key=lambda e: (str(e.get("rel_dir", "")).count("/"),
-                                       str(e.get("rel_dir", ""))))
+    return min(matches, key=_shallow_first)
+
+
+def _shallow_first(entry: dict) -> tuple[int, str]:
+    """:func:`_canonical`'s order: fewest path segments, then by name."""
+    rel = str(entry.get("rel_dir", ""))
+    return rel.count("/"), rel
 
 
 def _by_path(matches: list[dict], path: str) -> list[dict]:
@@ -2403,6 +2408,70 @@ class SameTapAmbiguity(BoostError):
         self.paths = paths
 
 
+class CrossTapAmbiguity(BoostError):
+    """Several taps ship a name as different items.
+
+    A subclass for the same reason as :class:`SameTapAmbiguity`: when the
+    example needs ``path`` its hint is a CLI command, and the MCP tools take
+    a ``path`` argument instead. ``qualified`` is the example's ``tap:name``,
+    ``path`` the ``--path`` it needs, or None when the name alone resolves.
+    """
+
+    def __init__(self, message: str, hint: str, *, qualified: str,
+                 path: str | None = None):
+        super().__init__(message, hint=hint)
+        self.qualified = qualified
+        self.path = path
+
+
+def _settles(spec: str, path: str | None) -> bool:
+    """Whether ``resolve_one(spec, path)`` would return one item.
+
+    The same collapses :func:`resolve_one` makes, through
+    :func:`distinct_candidates`, without raising: a hint asks it of the
+    example it is about to print.
+    """
+    rows = find(spec)
+    if path:
+        rows = _by_path(rows, path)
+    return len(distinct_candidates(rows)) == 1
+
+
+def _cross_tap_example(matches: list[dict], bare: str,
+                       path: str | None) -> tuple[str, str | None]:
+    """The tap (and the ``--path`` it needs) a cross-tap hint's example names.
+
+    The example is something the user runs, so it must resolve. Taps are
+    tried in :func:`rag.source_rank` order — the user's own ★ first, which is
+    the tap the example named before — and a tap that ships the name as more
+    than one item keeps its place with the ``--path`` that picks one: its
+    copies in :func:`_canonical` order, the first that settles it. Its
+    qualified name alone answered "matches N different …", the second dead
+    end in a row, for 47 of 105 such names over the 20-tap eval corpus. Only a
+    tap no path can settle (two different items under one ``rel_dir``) gives
+    way to the next. ``path`` is the one the user already passed: the plain
+    example is tried under it, since they will keep it.
+
+    Nothing settles: the most trusted tap, as before, rather than no example.
+    """
+    from . import rag
+    # `sorted` is stable, so a tie keeps the first tap listed — the tap
+    # `min(matches, key=rag.source_rank)` named.
+    ranked = sorted(dict.fromkeys(e["tap"] for e in matches),
+                    key=lambda t: min(rag.source_rank(e) for e in matches
+                                      if e["tap"] == t))
+    for tap in ranked:
+        spec = "%s:%s" % (tap, bare)
+        if _settles(spec, path):
+            return tap, None
+        rows = sorted((e for e in matches if e["tap"] == tap),
+                      key=_shallow_first)
+        for rel in dict.fromkeys(str(e.get("rel_dir") or "") for e in rows):
+            if rel and _settles(spec, rel):
+                return tap, rel
+    return ranked[0], None
+
+
 def resolve_one(name: str, path: str | None = None) -> dict:
     """Find exactly one entry or raise with a helpful hint.
 
@@ -2573,13 +2642,24 @@ def resolve_one(name: str, path: str | None = None) -> dict:
             return best
         # The example is the copy the user will type, so make it the one
         # boost would pick between identical bodies: `rag.source_rank`, the
-        # user's own ★ first. `min` is stable, so a tie keeps the first tap
-        # listed. The list keeps its order; only the example moves.
-        from . import rag
-        trusted = min(matches, key=rag.source_rank)["tap"]
-        raise BoostError(
+        # user's own ★ first, and one that resolves when typed. The list
+        # keeps its order; only the example moves.
+        tap, rel = _cross_tap_example(matches, bare, path)
+        spec = "%s:%s" % (tap, bare)
+        if rel is None:
+            hint = "qualify it, e.g. `%s`" % spec
+        else:
+            # A command, not a name: `--path` is a flag of `install` and the
+            # four readers only, so naming a bare `tap:name --path …` would
+            # be an argparse error after any other command. Installing it
+            # settles the name for every command, as the same-tap hint says.
+            hint = ("qualify it and name the copy, e.g. `boost install %s "
+                    "--path %s` — %s ships the name more than once, and "
+                    "`boost cat` reads it with the same arguments"
+                    % (util.shell_arg(spec), util.shell_arg(rel), tap))
+        raise CrossTapAmbiguity(
             "%r exists in multiple taps: %s" % (name, ", ".join(taps)),
-            hint="qualify it, e.g. `%s:%s`" % (trusted, bare))
+            hint=hint, qualified=spec, path=rel)
     return matches[0]
 
 

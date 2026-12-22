@@ -224,6 +224,24 @@ class TestOutOfScope:
             "commit-messages", lockfile.get_skill("commit-messages"),
             agents.linking_agents()) == []
 
+    def test_an_install_reports_what_its_narrowing_left(self, narrowed):
+        entry = catalog.resolve_one("commit-messages")
+        res = store.install(entry, force=True, only_agents=["cursor"])
+        assert res.out_of_scope == ["claude-code"]
+        # Widened to cover it: nothing is outside the scope any more.
+        res = store.install(entry, force=True,
+                            only_agents=["cursor", "claude-code"])
+        assert res.out_of_scope == []
+
+    def test_install_and_sync_share_one_line(self):
+        assert store.out_of_scope_line([("a", "cursor")]) == (
+            "1 link outside the declared scope: a → cursor — remove with "
+            "`boost sync --prune`, or widen the scope with `boost install "
+            "<skill> --force` naming every `--agent`")
+        assert store.out_of_scope_line(
+            [("a", "cursor"), ("b", "windsurf")]).startswith(
+            "2 links outside the declared scope: a → cursor, b → windsurf — ")
+
     def test_doctor_flags_a_hand_made_link(self, narrowed, boost):
         assert [c["message"] for c in _checks(boost, "skill-scope")] == [
             "skill commit-messages is linked for claude-code, outside its "
