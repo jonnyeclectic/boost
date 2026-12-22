@@ -1704,9 +1704,15 @@ class TestMaterializedKinds:
         assert "house comes from tap some-tap, which is no longer tapped" in r.err
 
     def test_home_resolves_an_installed_rule(self, boost, sandbox):
+        # Resolved from the lock, not "no skill named 'house'". Its tap,
+        # `some-tap`, is not configured and the row records no URL, so the
+        # answer is that, not the bare `rules/house.mdc` it used to print
+        # with exit 0 (tests/functional/test_home_after_untap.py).
         self._seed_claude_rule()
-        r = boost("home", "house", "--print")
-        assert "rules/house.mdc" in r.out
+        r = boost("home", "house", "--print", expect=1)
+        assert ("house comes from tap some-tap, which is no longer tapped "
+                "(it was rules/house.mdc there)") in " ".join(r.err.split())
+        assert r.out == ""
 
     def test_deps_counts_an_installed_rule_as_installed(self, boost, tapped):
         # jira-integration requires commit-messages; a rule of that name is

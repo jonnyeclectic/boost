@@ -1003,6 +1003,41 @@ def untapped_line(tap: str, url: str, labels: list[str]) -> str:
                "it" if one else "them", fix, ", ".join(labels)))
 
 
+def untapped_home(name: str, entry: dict, kind: str, rel: str) -> str:
+    """Where `boost home` sends installed ``name`` once its tap is untapped.
+
+    The lock row recorded the tap's URL at install (``tap_url``, which
+    :func:`url_for` already trusts after an untap), so the page or path is
+    built from it exactly as a tapped one is: a web URL's page (``tree`` for
+    a skill's directory, ``blob`` for a rule's or workflow's file), or the
+    local tap directory joined with ``rel`` while it still exists. `home`
+    printed the bare ``rel`` instead -- ``skills/solo`` -- with exit 0, a
+    path relative to nothing. When nothing recorded leads anywhere, this
+    raises in `boost log`'s words, with the re-tap that would.
+    """
+    tap = str(entry.get("tap") or "")
+    url = str(entry.get("tap_url") or "")
+    gone = "%s comes from tap %s, which is no longer tapped" % (name, tap)
+    retap = retap_hint(tap, url)
+    again = ("re-tap it with `%s`" % retap if retap.startswith("boost tap ")
+             else retap)
+    if not url or url.startswith(WHEEL_SCHEME):
+        raise BoostError(gone + ("" if rel == "." else
+                                 " (it was %s there)" % rel), hint=again)
+    page = web_url(url)
+    if page is not None:
+        view = "tree" if kind == "skill" else "blob"
+        return page if rel == "." else "%s/%s/HEAD/%s" % (page, view, rel)
+    if is_url(url):
+        raise BoostError(gone + ", and %s has no web page boost can name"
+                         % url, hint=again)
+    where = Path(url) if rel == "." else Path(url) / rel
+    if where.exists():
+        return str(where)
+    raise BoostError(gone + ", and %s no longer exists" % paths.tilde(where),
+                     hint="re-tap the registry from where it is now (`boost "
+                          "tap <path>`), or see `boost info %s`" % name)
+
 def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
     """Parse `spec`, shallow-clone it, and record the tap in config.
 

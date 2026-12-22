@@ -1599,10 +1599,18 @@ def cmd_home(argv):
     except BoostError:
         lock = store.resolve_lock_entry(args.name)[2]
         home = str((lock or {}).get("source_url") or "")
-        if not home:
+        if not home and tap_name == "local":
             out.info(_tilde(rel))   # local import — only a path to show
             return 0
-        # A URL import: the repo it was cloned from is its home.
+        if not home:
+            # A tap since untapped: its recorded URL or directory, or an
+            # error saying it is gone -- never `rel` alone, a path relative
+            # to nothing.
+            home = registry.untapped_home(_bare, lock or {}, kind, rel)
+            if not home.startswith(("http://", "https://")):
+                out.info(_tilde(home))
+                return 0
+        # A URL import's repo, or an untapped tap's page.
         out.info(home)
         if (home.startswith(("http://", "https://")) and not args.print_only
                 and sys.stdout.isatty()):
