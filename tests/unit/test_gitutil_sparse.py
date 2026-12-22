@@ -33,7 +33,7 @@ import sys
 
 import pytest
 
-from boost_cli.core import catalog, gitutil
+from boost_cli.core import agentplugin, catalog, gitutil
 from boost_cli.errors import BoostError
 
 
@@ -112,8 +112,16 @@ class TestConeMatchesWhatTheScannerReads:
         expected |= {"*" + s for s in catalog.RULE_SUFFIXES}
         expected |= set(catalog.RULE_FILENAMES)
         expected |= {"/%s/*" % provenance.SIGNED_FILE.split("/")[0]}
+        expected |= set(agentplugin.FILES)
 
         assert set(gitutil.SPARSE_PATTERNS) == expected
+
+    def test_cone_covers_every_agent_plugins_file_at_any_depth(self):
+        """A plugin can be any directory of a tap, so each name is bare: an
+        anchored `/plugin.json` would see only a plugin at the repo root."""
+        for name in agentplugin.FILES:
+            assert name in gitutil.SPARSE_PATTERNS, (
+                "%s is read at install but never checked out" % name)
 
 
 class TestCloneRequestsAPartialSparseCheckout:
@@ -836,3 +844,143 @@ class TestSparseLock:
         missing = [n for n in names
                    if not (clone / "skills" / n / "scripts" / "run.js").exists()]
         assert missing == []
+
+
+def _plugin_repo(dest):
+    """A repo holding two Agent Plugins plugins, one at the root and one
+    nested, each with a server binary the cone must leave out."""
+    for root in (dest, dest / "plugins" / "nested"):
+        skill = root / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: d\n---\n", encoding="utf-8")
+        for name in ("plugin.json", "mcp.json", "hooks.json"):
+            (root / name).write_text("{}\n", encoding="utf-8")
+        (root / "bin").mkdir()
+        (root / "bin" / "server").write_text("binary\n", encoding="utf-8")
+    for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-qm", "init"]):
+        subprocess.run(["git", *argv], cwd=dest, check=True,
+                       capture_output=True)
+    return dest
+
+
+class TestConeChecksOutAgentPluginsFiles:
+    """An Agent Plugins package declares its MCP servers and hooks in
+    ``mcp.json`` and ``hooks.json`` beside its ``plugin.json``. A tap that
+    leaves them in the promisor remote can never say what a plugin's skill
+    is missing, so the cone fetches all three, at any depth."""
+
+    def test_a_fresh_sparse_clone_has_them_at_every_plugin_root(self, tmp_path):
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(_plugin_repo(tmp_path / "src")), clone)
+        for root in (clone, clone / "plugins" / "nested"):
+            for name in ("plugin.json", "mcp.json", "hooks.json"):
+                assert (root / name).is_file(), root / name
+            # Still a cone: the server the config names is freight.
+            assert not (root / "bin" / "server").exists()
+
+
+#: The cone every clone made before the Agent Plugins files joined it holds.
+_CONE_BEFORE_PLUGINS = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules",
+                        ".clinerules", "/.boost/*")
+
+
+class TestCompleteConeReachesOlderClones:
+    """A pattern added to ``SPARSE_PATTERNS`` reaches a clone made before it
+    only through ``sparse-checkout add``: ``set`` would replace the list and
+    un-fetch every skill materialized since the clone was made."""
+
+    def _old_clone(self, tmp_path):
+        src = _plugin_repo(tmp_path / "src")
+        (src / "skills" / "demo" / "scripts").mkdir()
+        (src / "skills" / "demo" / "scripts" / "run.js").write_text(
+            "1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=src, check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-qm", "script"], cwd=src, check=True,
+                       capture_output=True)
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(src), clone)
+        gitutil.set_sparse_cone(clone, _CONE_BEFORE_PLUGINS)
+        gitutil.materialize(clone, "skills/demo")
+        assert not (clone / "plugin.json").exists()
+        return clone
+
+    def test_an_older_clone_gains_the_missing_patterns(self, tmp_path):
+        clone = self._old_clone(tmp_path)
+
+        added = gitutil.complete_cone(clone)
+
+        assert added == ["plugin.json", "mcp.json", "hooks.json"]
+        for root in (clone, clone / "plugins" / "nested"):
+            for name in ("plugin.json", "mcp.json", "hooks.json"):
+                assert (root / name).is_file(), root / name
+            assert not (root / "bin" / "server").exists()
+
+    def test_it_adds_and_never_sets(self, tmp_path):
+        clone = self._old_clone(tmp_path)
+
+        gitutil.complete_cone(clone)
+
+        assert (clone / "skills" / "demo" / "scripts" / "run.js").is_file(), (
+            "`set` un-fetched a skill materialized before the top-up")
+        cone = gitutil._sparse_list(clone)
+        assert {"/skills/demo/*", *_CONE_BEFORE_PLUGINS} <= cone
+
+    def test_a_complete_cone_is_a_file_read(self, tmp_path, monkeypatch):
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(_plugin_repo(tmp_path / "src")), clone)
+        calls: list = []
+        real = gitutil.run
+        monkeypatch.setattr(gitutil, "run",
+                            lambda *a, **k: (calls.append(a), real(*a, **k))[1])
+
+        assert gitutil.complete_cone(clone) == []
+        assert calls == []
+
+    def test_a_full_clone_is_left_full(self, tmp_path, monkeypatch):
+        """`sparse-checkout add` on a clone with no cone would give it one
+        holding only the added names, and delete the rest of its tree."""
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(_plugin_repo(tmp_path / "src")), clone,
+                              sparse=False)
+
+        def widen(*a):
+            raise AssertionError("made a full clone sparse")
+        monkeypatch.setattr(gitutil, "_sparse_add", widen)
+
+        assert gitutil.complete_cone(clone) == []
+        assert (clone / "bin" / "server").is_file()
+
+    def test_a_cone_file_on_a_clone_git_calls_full_is_left_alone(
+            self, tmp_path, monkeypatch):
+        repo = tmp_path / "r"
+        (repo / ".git" / "info").mkdir(parents=True)
+        (repo / ".git" / "info" / "sparse-checkout").write_text(
+            "*.md\n", encoding="utf-8")
+        monkeypatch.setitem(gitutil._SPARSE, str(repo), False)
+
+        def widen(*a):
+            raise AssertionError("widened a clone git does not call sparse")
+        monkeypatch.setattr(gitutil, "_sparse_add", widen)
+
+        assert gitutil.complete_cone(repo) == []
+
+    def test_only_the_missing_patterns_are_added(self, tmp_path, monkeypatch):
+        repo = tmp_path / "r"
+        (repo / ".git" / "info").mkdir(parents=True)
+        (repo / ".git" / "info" / "sparse-checkout").write_text(
+            "\n".join([*_CONE_BEFORE_PLUGINS, "mcp.json"]) + "\n",
+            encoding="utf-8")
+        monkeypatch.setitem(gitutil._SPARSE, str(repo), True)
+        seen: list = []
+        monkeypatch.setattr(gitutil, "_sparse_add",
+                            lambda r, patterns, what: seen.append(
+                                (r, list(patterns), what)))
+
+        assert gitutil.complete_cone(repo) == ["plugin.json", "hooks.json"]
+        assert seen == [(repo, ["plugin.json", "hooks.json"],
+                         "plugin.json, hooks.json")]

@@ -264,6 +264,11 @@ class TestCompactPredictsOnlyTrackedFreight:
         ("notes.md.bak/q.txt", False),        # the suffix still has to end it
         (".boost", False),                    # /.boost/* wants a child
         (".boost/sub/deep.json", True),       # … at any depth below the root
+        ("plugin.json", True),                # an Agent Plugins manifest
+        ("plugins/x/mcp.json", True),         # … and its configs, at any depth
+        ("plugins/x/hooks.json", True),
+        ("my-plugin.json", False),            # a name, not a suffix
+        ("plugins/x/bin/server", False),      # what the config names is freight
     ])
     def test_the_cone_is_the_one_git_applies(self, rel, kept):
         assert _compact().in_cone(rel) is kept
@@ -290,8 +295,12 @@ class TestCompactPredictsOnlyTrackedFreight:
         [".boost", "keep.md"],
         ["README.MD", "Docs.MD/run.py", ".CLINERULES/s.json",
          ".BOOST/x.json", "run.PY"],
+        ["plugin.json", "mcp.json", "hooks.json", "plugins/x/plugin.json",
+         "plugins/x/hooks.json", ".claude-plugin/plugin.json",
+         "hooks/hooks.json", "my-plugin.json", "plugin.json.bak",
+         "bin/server", "sub/mcp.json/inner.txt"],
     ], ids=["cline-state", "directory-names", "boost-anchor", "boost-file",
-            "case"])
+            "case", "agent-plugins"])
     def test_every_path_is_judged_the_way_git_judges_it(
             self, tmp_path, layout, ignorecase):
         """Path by path, not only in total: a matcher that kept one file too

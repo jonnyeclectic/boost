@@ -524,13 +524,20 @@ _UNSAFE_TRANSPORTS = ("ext::", "file::", "fd::")
 # way without a cycle. `tests/unit/test_gitutil_sparse.py` fails the build if the
 # two ever drift, which is what keeps the duplication honest.
 #
-# `/.boost/*` is the one non-Markdown entry and is not optional: it holds
-# `tap.manifest` and `tap.manifest.minisig` (core.provenance). Left out of the
-# cone, every signed tap silently reports `unsigned` — a signature check that
-# fails open, which is worse than one that fails.
+# `/.boost/*` is not Markdown and is not optional: it holds `tap.manifest` and
+# `tap.manifest.minisig` (core.provenance). Left out of the cone, every signed
+# tap silently reports `unsigned` — a signature check that fails open, which is
+# worse than one that fails.
+#
+# The three JSON names are an Agent Plugins package's manifest and configs
+# (`agentplugin.FILES`, repeated here for the same import-cycle reason). They
+# are bare names so they match at any depth, a plugin being any directory of a
+# tap: without them a plugin skill's install could not say which MCP servers
+# and hooks its plugin declares, because the files never reached the disk.
 SPARSE_PATTERNS = ("*.md", "*.mdc",
                    ".cursorrules", ".windsurfrules", ".clinerules",
-                   "/.boost/*")
+                   "/.boost/*",
+                   "plugin.json", "mcp.json", "hooks.json")
 
 # git ≥2.25 for `--sparse`, ≥2.19 for `--filter`. Older git reports the flag as
 # unknown rather than degrading, so we retry without it. A server that cannot
@@ -861,6 +868,29 @@ def materialize(repo: Path, rel_dir: str) -> None:
         return
     _sparse_add(Path(repo), patterns, rel)
     _require_checked_out(Path(repo), rel)
+
+
+def complete_cone(repo: Path, patterns=SPARSE_PATTERNS) -> list[str]:
+    """Add whichever of ``patterns`` a sparse clone's cone lacks; return them.
+
+    For a clone made before a pattern joined :data:`SPARSE_PATTERNS` — the
+    Agent Plugins files, which an install reads beside a plugin's skill.
+    Uses `add`, never `set`: `set` replaces the list, and un-fetches every
+    skill materialized since the clone was made.
+
+    A file read when nothing is missing. A clone with no cone file is left
+    as it is, and so is one git does not call sparse: `sparse-checkout add`
+    on a full clone gives it a cone holding only the added names, and the
+    rest of its working tree goes.
+    """
+    have = _sparse_list(repo)
+    if have is None:
+        return []
+    missing = [p for p in patterns if p not in have]
+    if not missing or not is_sparse(Path(repo)):
+        return []
+    _sparse_add(Path(repo), missing, ", ".join(missing))
+    return missing
 
 
 def _dir_patterns(rel_dir: str) -> tuple[str, list[str]]:
