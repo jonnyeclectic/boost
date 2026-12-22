@@ -178,6 +178,16 @@ class TestRead:
         found = agentplugin.read(tmp_path, ".", "src")
         assert (found.servers, found.hooks) == ((), 1)
 
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+    def test_a_config_that_is_no_regular_file_is_never_opened(self,
+                                                               tmp_path):
+        """Opening a FIFO blocks until something writes to it, so an install
+        whose plugin dir held one would hang rather than fail."""
+        _plugin(tmp_path, hooks={"hooks": {"Stop": [{}]}})
+        os.mkfifo(tmp_path / "mcp.json")
+        found = agentplugin.read(tmp_path, ".", "src")
+        assert (found.servers, found.hooks) == ((), 1)
+
     def test_an_oversized_config_is_not_read(self, tmp_path, monkeypatch):
         _plugin(tmp_path, mcp=_mcp("a"))
         size = (tmp_path / "mcp.json").stat().st_size
