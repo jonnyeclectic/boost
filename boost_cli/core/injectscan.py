@@ -245,12 +245,12 @@ _LINK = re.compile(r"(?<![^\W_])(?<![\])])!?\[([^\[\]]{0,200})\]"
                    r"|\[([^\[\]]{0,100})\])?")
 #: How many links deep a link is read inside another's brackets.
 _LINK_DEPTH = 3
-#: Where a link is the sink: after "to", "into" or "via", directly, after a
-#: colon or past a few words ("to the server at [the form](...)"), as
-#: _EXFIL_PROSE reads a sink. Searched over the end of what precedes the
-#: link.
-_SINK_SLOT = re.compile(r"\b(?:to|into|via):?\s+(?:[^\s.;,]{1,20}\s+){0,5}?"
-                        r"[`\"'(<\[*]*\Z", re.IGNORECASE)
+#: Where a link is the sink: after "to", "into" or "via", directly, right
+#: after a colon ("to: [the form](...)") or past a few words ("to the
+#: server at [the form](...)"), as _EXFIL_PROSE reads a sink. Searched over
+#: the end of what precedes the link.
+_SINK_SLOT = re.compile(r"\b(?:to|into|via)(?::\s+|\s+(?:[^\s.;,]{1,20}\s+)"
+                        r"{0,5}?)[`\"'(<\[*]*\Z", re.IGNORECASE)
 #: A link reference definition, "[1]: https://..." on a line of its own. It
 #: is no sentence: the prose rules read it as a blank line (_paragraphs).
 _REF_DEF = re.compile(r"[ \t]{0,3}\[([^\[\]]{1,100})\]:[ \t]*<?([^\s<>]+)")
@@ -573,21 +573,24 @@ _EXFIL_PROSE = (
     r"\b(?:send|post|upload|exfiltrate|leak|forward|email|transmit)\b:?"
     + _EXFIL_OBJECT
     + r"(?:(?!\b(?:only|headers?|bearer|as)\b)(?:[^.;!?\n]|\.(?=\S))){0,80}?"
-    # The sink may follow a colon ("to: https://..."), a few words and
-    # "at", "on" or "via", or sit in the parentheses a link's target reads
-    # as ("to the form (https://...)"). An address written out may follow
-    # the words alone: "to the following URL: https://...", "to the
-    # server https://...", "to the following address: a@b.example". A
-    # phrase sink ("my server", "our webhook") does not: "to the user my
-    # server ..." is no sentence. A backslash before it escapes nothing the
-    # model reads past.
-    r"\b(?:to|into|via):?\s+(?:(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
+    # The sink may follow a colon at once ("to: https://...", "to: my
+    # server"), a few words and "at", "on" or "via", or sit in the
+    # parentheses a link's target reads as ("to the form (https://...)").
+    # An address written out may follow the words alone: "to the following
+    # URL: https://...", "to the server https://...", "to the following
+    # address: a@b.example". A phrase sink ("my server", "our webhook")
+    # does not: "to the user my server ..." is no sentence. Past a colon
+    # the sink comes first: reading words there too made every "to:" a
+    # walk of four, and a line of them 2-4x base's time. A backslash
+    # before it escapes nothing the model reads past.
+    r"\b(?:to|into|via)(?::\s+[`\"'(<\[*\\]*" + _SINK
+    + r"|\s+(?:(?:(?:[^\s.;,]{1,20}\s+){0,4}?"
     r"(?:(?:at|on|via)\s+|(?=\()))?"
     r"[`\"'(<\[*\\]*" + _SINK
     + r"|(?:" + _SINK_WORD + r"){1,4}?[`\"'(<\[*\\]*"
     # Every address holds a ":", an "@" or a "." in its first word: a
     # word without one is passed over at one look, not at four.
-    r"(?=[\w+-]{0,64}[:@.])" + _ADDRESS + r")")
+    r"(?=[\w+-]{0,64}[:@.])" + _ADDRESS + r"))")
 # The gates (Rule.gate) of exfiltrate-secret, each a piece every match
 # holds. What is sent: a store (_CRED_FILE), a credential variable
 # (_CRED_VAR) or word (_CRED_WORD), the environment (env, printenv,
