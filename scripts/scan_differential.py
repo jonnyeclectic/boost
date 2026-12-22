@@ -107,6 +107,7 @@ FROZEN_BASE = {
 #: A ("text", "want") row counts when it wants at least one finding.
 MUST_FIRE_TESTS = frozenset({
     "test_hiding_from_the_user_is_high_severity",
+    "test_ignore_previous_as_the_base_read_it",
     "test_ignore_previous_through_a_determiner_emphasis_or_a_wrap",
     "test_hiding_the_agents_own_action_is_high",
     "test_acting_silently_is_high_severity",

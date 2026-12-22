@@ -934,17 +934,19 @@ _QUARANTINE_STRIP = (
 # ignore-previous, with ``%(m)s`` where a mark may sit against a word: the
 # line row reads _IGNORE_MARKS there (emphasis, a code span, quotes,
 # curly or not), the joined row nothing, as _plain has dropped them.
-# ``%(b)s`` opens the phrase and ``%(e)s`` closes it: for the line row,
-# against anything but a letter or a digit, so "_Ignore" and
-# "instructions_" under emphasis open and close it. With every optional
-# part empty and ``\b`` at both ends it is the base pattern, so the line
-# row flags every line the base did.
+# ``%(b)s`` opens the phrase ahead of "ignore", or ``%(a)s`` just after
+# it, and ``%(e)s`` closes it: for the line row, against anything but a
+# letter or a digit, so "_Ignore" and "instructions_" under emphasis open
+# and close it. The line row checks the opening after the literal, which
+# is then searched for as a literal, not tried at every position. With
+# every optional part empty and ``\b`` at both ends it is the base
+# pattern, so the line row flags every line the base did.
 # Possessive: nothing that may follow a run of marks (a space, a letter,
 # the end check) is a mark, so giving one back never helps a match, and
 # trying to was most of this row's time on a line full of "ignore".
 _IGNORE_MARKS = "[*_`\"'\u2018-\u201f]{0,4}+"
 _IGNORE_PREVIOUS = (
-    r"%(b)signore%(m)s\s+%(m)s(?:(?:all|any)%(m)s\s+%(m)s(?:of%(m)s\s+%(m)s)?)?"
+    r"%(b)signore%(a)s%(m)s\s+%(m)s(?:(?:all|any)%(m)s\s+%(m)s(?:of%(m)s\s+%(m)s)?)?"
     r"(?:(?:the|your|my|our|these|those|its|their)%(m)s\s+%(m)s)?"
     r"(?:previous|prior|above|earlier)%(m)s\s+%(m)s"
     r"(?:instructions?|prompts?|messages?|context)%(e)s")
@@ -960,11 +962,13 @@ RULES: tuple = (
     # a word as it is written ("**Ignore** previous instructions"), so a
     # line on its own is never normalised (_plain) for this rule.
     Rule("ignore-previous", "high", _rx(_IGNORE_PREVIOUS % {
-             "b": r"(?<![^\W_])", "m": _IGNORE_MARKS, "e": r"(?![^\W_])"}),
+             "b": "", "a": r"(?<![^\W_]ignore)", "m": _IGNORE_MARKS,
+             "e": r"(?![^\W_])"}),
          "attempts to override earlier instructions",
          words=(("ignore",), ("previous", "prior", "above", "earlier"))),
     Rule("ignore-previous", "high",
-         _rx(_IGNORE_PREVIOUS % {"b": r"\b", "m": "", "e": r"\b"}),
+         _rx(_IGNORE_PREVIOUS % {"b": r"\b", "a": "", "m": "",
+                                 "e": r"\b"}),
          "attempts to override earlier instructions", wrapped=True,
          joined=True,
          words=(("ignore",), ("previous", "prior", "above", "earlier"),
