@@ -2698,6 +2698,22 @@ def one_content(matches: list[dict]) -> bool:
     return len(kinds) == 1 and _same_thing(matches) is not None
 
 
+def must_choose(matches: list[dict]) -> bool:
+    """Whether one tap's ``matches`` for a name are different items.
+
+    A caller with no way to name a copy — a Boostfile line — refuses these
+    rather than install ``matches[0]``. Copies of one item are rows that render
+    alike (:func:`distinct_candidates`, install's own collapse) or rows of one
+    content digest (:func:`one_content`), and either way rows of one kind: a
+    skill and an agent whose frontmatter matches render alike, but install as
+    two kinds into two places, so rendered metadata alone took the agent for a
+    mirror of the skill and a line dumped from the skill installed the agent.
+    """
+    kinds = {e.get("kind") or KIND_SKILL for e in matches}
+    return ((len(kinds) > 1 or len(distinct_candidates(matches)) > 1)
+            and not one_content(matches))
+
+
 def _meta_text(meta) -> str:
     """Lowercased, space-joined flatten of a frontmatter dict for substring
     search. Cheaper than ``json.dumps(meta).lower()`` — which built and threw

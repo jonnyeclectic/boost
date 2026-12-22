@@ -4087,7 +4087,13 @@ class TestBundleSameTapAmbiguity:
                  "---\nname: twin\ndescription: review it\n---\n\nReview.\n"),
                 ("plugins/p/agents/twin.md",
                  "---\nname: twin\ndescription: review it\ncolor: yellow\n"
-                 "---\n\nReview.\n")):
+                 "---\n\nReview.\n"),
+                # A skill and an agent whose frontmatter is the same: the rows
+                # render alike, which install's collapse reads as one item.
+                ("skills/hook/SKILL.md",
+                 _skill_md("hook", "same description", "Skill body.\n")),
+                ("agents/hook.md",
+                 _skill_md("hook", "same description", "Agent body.\n"))):
             p = src / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, encoding="utf-8")
@@ -4211,6 +4217,65 @@ class TestBundleSameTapAmbiguity:
         lock = self._sections()
         assert "deploy" not in lock.get("skills", {})
         assert "deploy" not in lock.get("workflows", {})
+
+    @staticmethod
+    def _hook_rows():
+        """The `hook` pair, checked to be the shape this class guards: two
+        kinds that install's frontmatter collapse reads as one candidate."""
+        from boost_cli.core import catalog
+        rows = catalog.find("hook", tap="amb-tap")
+        assert sorted(e["kind"] for e in rows) == ["skill", "workflow"]
+        assert len(catalog.distinct_candidates(rows)) == 1
+        return rows
+
+    def test_a_skill_and_a_workflow_with_one_frontmatter_are_refused(
+            self, boost, amb_tap, tmp_path):
+        # The rows render alike, so a test of rendered metadata alone took
+        # them for a mirror and installed `matches[0]`: the agent.
+        self._hook_rows()
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:hook\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, expect=1)
+        assert ("Boostfile:1: 'hook' matches 2 different items in amb-tap: "
+                "agents (workflow), skills/hook (skill) — skipped; a "
+                "Boostfile line cannot pick one: `boost install amb-tap:hook "
+                "--path <one of the above>` installs it") in _flat(r.out)
+        assert "installed hook" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 failed")
+        lock = self._sections()
+        assert "hook" not in lock.get("skills", {})
+        assert "hook" not in lock.get("workflows", {})
+
+    def test_the_dry_run_refuses_one_frontmatter_across_kinds(
+            self, boost, amb_tap, tmp_path):
+        self._hook_rows()
+        bf = tmp_path / "Boostfile"
+        bf.write_text("skill amb-tap:hook\n", encoding="utf-8")
+        r = boost("bundle", "install", bf, "--dry-run", expect=1)
+        assert ("Boostfile:1: 'hook' matches 2 different items in amb-tap"
+                in _flat(r.out))
+        assert "would install hook" not in r.out
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "would install 0 skills, 1 would fail")
+
+    def test_a_dumped_skill_is_not_swapped_for_its_frontmatter_twin(
+            self, boost, amb_tap, tmp_path):
+        self._hook_rows()
+        boost("install", "amb-tap:hook", "--path", "skills/hook")
+        bf = tmp_path / "Boostfile"
+        boost("bundle", "dump", bf)
+        assert "skill amb-tap:hook@0.0.0" in bf.read_text(
+            encoding="utf-8").splitlines()
+        r = boost("bundle", "install", bf)
+        assert r.out.strip().splitlines()[-1].strip() == (
+            "Installed 0 skills, 1 already present")
+        boost("uninstall", "hook", "-y")
+        r = boost("bundle", "install", bf, expect=1)
+        assert "'hook' matches 2 different items in amb-tap" in _flat(r.out)
+        lock = self._sections()
+        assert "hook" not in lock.get("skills", {})
+        assert "hook" not in lock.get("workflows", {})
 
 
 # ── bundle: the 2026-08 CLI audit (audit-bundle-findings) ───────────────

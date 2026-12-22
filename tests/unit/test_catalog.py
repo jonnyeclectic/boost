@@ -1564,6 +1564,59 @@ class TestOneContent:
         assert catalog.one_content(rows) is True
 
 
+class TestMustChoose:
+    """`must_choose`: one tap's rows for a name are different items, so a
+    caller with no way to pick a copy must refuse rather than take one."""
+
+    @staticmethod
+    def _wf(row, **kw):
+        return dict(row, kind="workflow", **kw)
+
+    def test_one_row_is_nothing_to_choose(self):
+        assert catalog.must_choose([dict(_entry("a", "t"), content="d1")]) \
+            is False
+
+    def test_rows_that_render_alike_are_one_item(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", rel_dir="x/a"), content="d2")]
+        assert catalog.must_choose(rows) is False
+
+    def test_rows_that_render_differently_are_two_items(self):
+        rows = [dict(_entry("a", "t", desc="one"), content="d1"),
+                dict(_entry("a", "t", desc="two", rel_dir="x/a"),
+                     content="d2")]
+        assert catalog.must_choose(rows) is True
+
+    def test_one_digest_under_two_frontmatters_is_one_item(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                dict(_entry("a", "t", meta={"color": "red"}, rel_dir="x/a"),
+                     content="d1")]
+        assert catalog.must_choose(rows) is False
+
+    def test_two_kinds_that_render_alike_are_two_items(self):
+        # A skill and an agent sharing frontmatter: `_identity` cannot tell
+        # them apart, and they still install as two kinds in two places.
+        rows = [dict(_entry("a", "t"), content="d1"),
+                self._wf(_entry("a", "t", rel_dir="agents"), content="d2")]
+        assert len(catalog.distinct_candidates(rows)) == 1
+        assert catalog.must_choose(rows) is True
+
+    def test_two_kinds_of_one_digest_are_two_items(self):
+        rows = [dict(_entry("a", "t"), content="d1"),
+                self._wf(_entry("a", "t", rel_dir="agents"), content="d1")]
+        assert catalog.must_choose(rows) is True
+
+    def test_two_workflows_that_render_alike_are_one_item(self):
+        rows = [self._wf(_entry("a", "t", rel_dir="agents"), content="d1"),
+                self._wf(_entry("a", "t", rel_dir="x/agents"), content="d2")]
+        assert catalog.must_choose(rows) is False
+
+    def test_a_missing_kind_reads_as_skill(self):
+        rows = [_entry("a", "t"),
+                dict(_entry("a", "t", rel_dir="x/a"), kind="skill")]
+        assert catalog.must_choose(rows) is False
+
+
 class TestSameTapAmbiguityError:
     """`same_tap_ambiguity` builds install's refusal for a caller that warns
     instead of raising — `bundle install`, one Boostfile line at a time."""
