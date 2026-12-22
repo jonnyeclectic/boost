@@ -1201,8 +1201,15 @@ def cmd_index(argv):
                      "search/code?q=%s&per_page=100&page=%d"
                      % (urllib.parse.quote(q, safe=":"), page)]),
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=120)
-        except (subprocess.TimeoutExpired, OSError) as e:
+                errors="replace", timeout=discovery_core.GH_SEARCH_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            spin.progress_clear()
+            # Not str(e): "Command '['gh', 'api', …]' timed out after 20
+            # seconds" names no cause and no next step.
+            raise BoostError("gh api timed out on page %d" % page,
+                             hint=discovery_core.gh_timeout_hint(
+                                 discovery_core.GH_SEARCH_TIMEOUT)) from None
+        except OSError as e:
             spin.progress_clear()
             raise BoostError("gh api timed out on page %d" % page, hint=str(e)) from e
         if proc.returncode != 0:
@@ -1278,6 +1285,9 @@ _last_failure = ""
 # Its exit status, when `gh` ran and failed: 4 is "not logged in" whatever
 # words a gh release prints with it.
 _last_returncode: int | None = None
+# The bound, in seconds, when the last search ran out of it rather than fail:
+# GitHub said nothing at all, and the hint says so instead of quoting Python.
+_last_timed_out: float | None = None
 
 
 def github_skill_search_error() -> str:
@@ -1293,7 +1303,14 @@ def github_skill_search_error() -> str:
 
 def github_skill_search_hint() -> str:
     """:func:`github_skill_search_error`, worded as the one-line next step."""
+    if _last_timed_out is not None:
+        return discovery_core.gh_timeout_hint(_last_timed_out)
     return discovery_core.gh_failure_hint(_last_failure, _last_returncode)
+
+
+def github_skill_search_timed_out() -> float | None:
+    """The bound the last :func:`github_skill_search` ran out of, else None."""
+    return _last_timed_out
 
 
 def github_skill_search(query="", limit=20):
@@ -1311,14 +1328,16 @@ def github_skill_search(query="", limit=20):
     non-empty one, raw, or ``""``: :func:`discovery_core.clean_fragment`
     decides what of it may be shown.
     """
-    global _last_failure, _last_returncode
-    _last_failure, _last_returncode = "", None
+    global _last_failure, _last_returncode, _last_timed_out
+    _last_failure, _last_returncode, _last_timed_out = "", None, None
     if not shutil.which("gh"):
         return None
     q = "filename:SKILL.md"
     if query and query.strip():
         q += " " + query.strip()
     per_page = max(1, min(int(limit), 100))
+    # Read at call time, so the bound is one constant in core for every path.
+    bound = discovery_core.GH_SEARCH_TIMEOUT
     try:
         proc = subprocess.run(
             util.resolve_exe(
@@ -1327,8 +1346,12 @@ def github_skill_search(query="", limit=20):
                  "search/code?q=%s&per_page=%d&page=1"
                  % (urllib.parse.quote(q, safe=":"), per_page)]),
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=120)
-    except (subprocess.TimeoutExpired, OSError) as e:
+            errors="replace", timeout=bound)
+    except subprocess.TimeoutExpired:
+        _last_timed_out = bound
+        _last_failure = discovery_core.gh_timeout_hint(bound)
+        return None
+    except OSError as e:
         _last_failure = str(e)
         return None
     if proc.returncode != 0:
@@ -1600,6 +1623,13 @@ def cmd_discover(argv):
     if failure_hint is not None:
         if not items:
             _search_failed(failure_hint)
+        bound = github_skill_search_timed_out()
+        if bound is not None:
+            # These rows are exactly what `--local` shows, at once; a retry
+            # would wait out the bound again. Only here: with no index, or
+            # nothing in it for these terms, `--local` answers nothing.
+            failure_hint = discovery_core.gh_timeout_hint(bound,
+                                                          local_terms=tokens)
         # Announced only now: with nothing to fall back on, the notice
         # promised a second answer that never came.
         _fall_back(_SEARCH_FAILED, failure_hint)

@@ -25,9 +25,10 @@ any finding; and the reply says what it is (:data:`FRAGMENT_LABEL`).
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from . import injectscan, output
+from .util import shell_join
 
 _RATE_LIMIT_HINT = ("GitHub rate limit hit — wait a minute or authenticate: "
                      "`gh auth login` / GH_TOKEN")
@@ -37,6 +38,46 @@ _AUTH_HINT = ("GitHub code search needs authentication — run `gh auth login` "
               "or set GH_TOKEN")
 #: `gh`'s exit status when a command needs a login it does not have.
 GH_EXIT_AUTH = 4
+
+#: gh's own HTTP deadline, in seconds: what fired, as Go's "context deadline
+#: exceeded", after a minute of silence behind a proxy that accepts the
+#: connection and never answers (measured 60.4 s, gh 2.108.0).
+GH_OWN_DEADLINE = 60
+
+#: How long boost waits for one `gh api` code-search call, in seconds, before
+#: it stops waiting and says GitHub did not answer. It was 120 s — longer than
+#: gh's own deadline, so it never fired and the user sat through gh's minute
+#: and then read gh's Go error. It must stay under :data:`GH_OWN_DEADLINE`.
+#: A healthy search answers well inside it: GitHub caps how long a search
+#: query may run and returns ``incomplete_results`` rather than keep going.
+#: The cost, when it is wrong: a search that takes between this and 60 s,
+#: which used to succeed, now fails (or `discover` falls back to the local
+#: index).
+GH_SEARCH_TIMEOUT = 20
+
+_NO_ANSWER_HINT = "GitHub did not answer within %g s — check the network or proxy"
+
+
+def gh_timeout_hint(seconds: float,
+                    local_terms: Sequence[str] | None = None) -> str:
+    """The one line for a code search that ran out of :data:`GH_SEARCH_TIMEOUT`.
+
+    In place of what the expired call would otherwise say — Python's
+    ``Command '['gh', 'api', …]' timed out after 120 seconds`` or gh's own
+    ``Get "https://api.github.com/…": context deadline exceeded``, neither of
+    which names a cause or a next step.
+
+    ``local_terms`` adds the `boost discover --local` command for those terms,
+    for a caller with a local index that has an answer: it answers at once,
+    where a retry waits out the bound again. Not otherwise — with no index,
+    `--local` says "not built yet" and `boost index` needs the same network,
+    and the MCP tool has no such flag.
+    """
+    hint = _NO_ANSWER_HINT % seconds
+    if local_terms is not None:
+        hint += ("; `boost discover --local %s` answers from the local index "
+                 "without the wait" % shell_join(list(local_terms)))
+    return hint
 
 
 def gh_failure_hint(raw: str, returncode: int | None = None) -> str:
