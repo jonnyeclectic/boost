@@ -1108,13 +1108,25 @@ def _dot_home(p: str, agent, home, dirs: dict) -> str | None:
     return None
 
 
+def _in_claude_config_dir(p: str, agent) -> bool:
+    """Whether ``p`` is a claude-code row inside this machine's absolute
+    ``CLAUDE_CONFIG_DIR``, where a user-scope rule is written while it is set
+    (`rules.claude_config_dir`) -- a dir the row's own skills dir does not
+    name, and that need not be under ``$HOME``."""
+    from . import rules
+    cfg = rules.claude_config_dir() if agent == "claude-code" else None
+    return cfg is not None and _under(p, cfg)
+
+
 def _rehome(p: str, agent, old_home: str | None, home,
             dirs: dict) -> str | None:
     """``p`` placed under ``home``; ``p`` itself when it already belongs on
     this machine; None when nothing says where it would go.
 
-    It belongs when it is relative, under ``home``, or under its agent's own
-    dotdir (an agent dir configured outside ``$HOME``). Otherwise it moves
+    It belongs when it is relative, under ``home``, under its agent's own
+    dotdir (an agent dir configured outside ``$HOME``), or a claude-code row
+    in this machine's ``CLAUDE_CONFIG_DIR`` (:func:`_in_claude_config_dir`).
+    Otherwise it moves
     from ``old_home`` when it sits under that, or — for a snapshot that never
     recorded its home — from wherever its agent's dotdir appears in it, since
     ``/old/home/.claude/CLAUDE.md`` is ``.claude/CLAUDE.md`` under any home.
@@ -1122,7 +1134,8 @@ def _rehome(p: str, agent, old_home: str | None, home,
     adir = dirs.get(agent)
     dot = adir.parent if adir is not None else None
     if (not Path(p).is_absolute() or _under(p, home)
-            or (dot is not None and _under(p, dot))):
+            or (dot is not None and _under(p, dot))
+            or _in_claude_config_dir(p, agent)):
         return p
     base = _root_of(p, old_home) if old_home else None
     if base is None:

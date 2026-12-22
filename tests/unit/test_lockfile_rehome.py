@@ -194,3 +194,44 @@ def test_a_home_of_root_lands_inside_this_one(homes, recorded):
                            ) == (["rule r"], [])
     assert [m["path"] for m in lock["rules"]["r"]["materializations"]] == [
         str(new / ".claude" / "CLAUDE.md"), str(new / ".gemini" / "GEMINI.md")]
+
+
+class TestClaudeConfigDir:
+    """A user-scope claude-code rule is written into an absolute
+    ``CLAUDE_CONFIG_DIR`` when one is set (`rules.claude_config_dir`), and
+    that dir need not sit under ``$HOME`` or the row's own ``~/.claude``.
+    Measured: on one machine, with the variable naming a dir outside
+    ``$HOME``, ``boost snapshot save`` then ``restore`` refused the lock --
+    "rule tdd-first records files outside this home that boost cannot place
+    in it" -- though the row named the very file Claude Code reads here."""
+
+    def test_a_row_in_this_machines_config_dir_belongs_here(
+            self, homes, tmp_path, monkeypatch):
+        old, new, dirs = homes
+        cfg = tmp_path / "elsewhere"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        before = repr(lock)
+        assert lockfile.rehome(lock, new, str(old), dirs) == ([], [])
+        assert repr(lock) == before
+
+    def test_only_while_it_is_set(self, homes, tmp_path, monkeypatch):
+        old, new, dirs = homes
+        cfg = tmp_path / "elsewhere"
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])
+
+    def test_only_for_claude_code_rows(self, homes, tmp_path, monkeypatch):
+        old, new, dirs = homes
+        cfg = tmp_path / "elsewhere"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+        lock = _rule(_m("cursor", cfg / "rules" / "r.mdc"))
+        assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])
+
+    def test_a_sibling_of_the_config_dir_is_not_inside_it(
+            self, homes, tmp_path, monkeypatch):
+        old, new, dirs = homes
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "elsewhere"))
+        lock = _rule(_m("claude-code", tmp_path / "elsewhere2" / "CLAUDE.md"))
+        assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])

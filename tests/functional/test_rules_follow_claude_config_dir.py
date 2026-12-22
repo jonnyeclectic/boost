@@ -284,3 +284,36 @@ class TestUnrecordedBlocks:
             ("ghost", str(sandbox / ".claude" / "CLAUDE.md"))]
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
         assert store.orphaned_rule_blocks({}) == []
+
+
+class TestOutsideHome:
+    """The variable can name a dir outside ``$HOME``, which neither the
+    home nor the row's ``~/.claude`` places."""
+
+    @pytest.fixture()
+    def far(self, tmp_path, monkeypatch):
+        d = tmp_path / "elsewhere"
+        d.mkdir()
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(d))
+        return d
+
+    def test_install_doctor_and_uninstall(self, boost, ruletap, default_md,
+                                          far):
+        boost("install", RULE)
+        assert _block(far / "CLAUDE.md") == _want_block()
+        assert "fully materialized" in boost("doctor").out
+        boost("uninstall", RULE)
+        assert not os.path.lexists(far / "CLAUDE.md")
+        assert default_md.read_text(encoding="utf-8") == MINE
+
+    def test_a_snapshot_restores_on_the_machine_that_saved_it(
+            self, boost, ruletap, far):
+        # Refused before `lockfile._rehome` placed the row: "rule tdd-first
+        # records files outside this home that boost cannot place in it".
+        from boost_cli.core import paths
+        boost("install", RULE)
+        boost("snapshot", "save", "s1")
+        snap = next(paths.snapshots_dir().glob("snap-*.tar.gz")).name
+        boost("snapshot", "restore", snap[:-len(".tar.gz")], "-y")
+        assert _claude_rows() == [str(far / "CLAUDE.md")]
+        assert "fully materialized" in boost("doctor").out
