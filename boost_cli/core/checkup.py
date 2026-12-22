@@ -9,7 +9,8 @@ policy.json that refuses every install, a project skill whose files are gone,
 a tap whose clone lost its ``.git``, and a skill Gemini discovers twice, while
 ``boost doctor`` exited 1 naming each one. Five patches into the MCP handler
 would have been five more copies of the CLI's sentences to drift apart, so the
-checks live here once and both doctors call :func:`issues`.
+checks live here once and both doctors call :func:`issues`, and
+:func:`notes` for the lines neither counts.
 
 The CLI calls it a section at a time, at the position each check always held:
 its prose prints as the checks run, and a check run early would move every
@@ -282,21 +283,34 @@ HOST_DOES = {
 }
 
 
+def _layout_only(dup: store.ProjectDuplicate) -> bool:
+    """Whether both of ``dup``'s copies are boost's, for two agents.
+
+    Then the repo's layout is the cause (``.agents/skills`` linked to
+    ``../.claude/skills``, or an agent whose ``project_dir`` is ``.agents``)
+    and nothing boost runs clears it: a copy deleted by hand comes back with
+    `boost heal` or `boost sync`, which an issue sent the user round. So it
+    is a note (:func:`notes`), never a counted line.
+    """
+    return dup.other_agent not in (None, dup.agent)
+
+
 def _duplicate_line(dup: store.ProjectDuplicate) -> str:
-    """Doctor's line for a project skill a host reads from two dirs.
+    """Doctor's line for a project skill a host reads from two dirs, when
+    one of them is not boost's copy for another agent (:func:`_layout_only`
+    takes those).
 
     No command removes one agent's copy, so the line names none: it says
-    which copy to keep or drop, and why. `boost uninstall` takes no
-    ``--agent``, and uninstalling then reinstalling narrowed deletes every
-    copy first. On a clone whose HOME has no tap that left the repo with no
-    copy at all, the install having nothing to read. Neither ``boost config
-    set agents.<a>.project_scope false`` nor `boost sync` changes a file in
-    the repo, and `boost heal` writes back a copy deleted by hand, which
-    doctor reports as missing until it does. Another installer's copy is
-    that installer's to remove, never boost's. When the ``.agents`` copy is
-    boost's own, the host reads it anyway, so boost's copy for the host is
-    the one to drop. When a link makes the ``.agents`` path boost's copy
-    for the host itself, nothing is spare and the link is the fault.
+    which copy to keep, and why. `boost uninstall` takes no ``--agent``, and
+    uninstalling then reinstalling narrowed deletes every copy first. On a
+    clone whose HOME has no tap that left the repo with no copy at all, the
+    install having nothing to read. ``boost config set
+    agents.<a>.project_scope false`` changes no file in the repo, and a copy
+    deleted by hand comes back: `boost heal` and `boost sync` both write it
+    again, and doctor reports it as missing until one does. Another
+    installer's copy is that installer's to remove, never boost's. When a
+    link makes the ``.agents`` path boost's copy for the host itself,
+    nothing is spare and the link is the fault.
     """
     host = agents.display_name(dup.agent)
     head = ("project skill %s is in two dirs %s reads, boost's %s and %s — "
@@ -307,20 +321,48 @@ def _duplicate_line(dup: store.ProjectDuplicate) -> str:
                        "boost's and remove %s with the installer that wrote "
                        "it: that copy is the installer's, not boost's"
                        % (host, dup.other))
-    if dup.other_agent == dup.agent:
-        return head + ("both paths are one dir through a symlink, boost's %s "
-                       "copy, so neither is spare and no boost command "
-                       "removes one: %s reads it twice until that symlink "
-                       "goes, and deleting either path through it deletes "
-                       "boost's copy" % (host, host))
+    return head + ("both paths are one dir through a symlink, boost's %s "
+                   "copy, so neither is spare and no boost command removes "
+                   "one: %s reads it twice until that symlink goes, and "
+                   "deleting either path through it deletes boost's copy"
+                   % (host, host))
+
+
+def _layout_line(dup: store.ProjectDuplicate) -> str:
+    """The note for a :func:`_layout_only` duplicate: the cause, what the
+    host does, and that it is harmless to leave. Both copies are boost's
+    copies of one skill, so the host reads the same skill twice; nothing
+    is spare, and the line names no command."""
+    host = agents.display_name(dup.agent)
     via = ("" if dup.other_row == dup.other else
-           " as %s, the same dir through a symlink" % dup.other)
-    return head + ("both are boost's: the project lock records %s as its %s "
-                   "copy, which %s reads anyway%s, so %s is the one to drop: "
-                   "%s has the skill without it; no boost command drops one "
-                   "agent's copy alone, and doctor reports a copy deleted by "
-                   "hand as missing" % (dup.other_row, dup.other_agent, host,
-                                        via, dup.path, host))
+           " %s, through a symlink" % dup.other_row)
+    return ("project skill %s: the repo's layout makes %s read it from two "
+            "dirs boost writes, %s and %s (boost's %s copy%s), so %s %s; "
+            "both are boost's copies of the same skill, so it is harmless "
+            "to leave" % (dup.name, host, dup.path, dup.other,
+                          dup.other_agent, via, host, HOST_DOES[dup.agent]))
+
+
+def notes(project: tuple[Path | None, dict] | None = None
+          ) -> list[tuple[str, str]]:
+    """``(check, message)`` for each line both doctors say and never count.
+
+    One kind so far: a project skill the repo's layout makes Gemini CLI or
+    Codex read from two of boost's copies (:func:`_layout_only`). The CLI
+    prints each as a note and the MCP tool as a ``note:`` line, as both
+    print the ones :func:`usage.listing_notes` answers. ``project`` is the
+    ``(base, skills)`` pair :func:`issues` takes, read here when it is None.
+    It asks the :func:`store.project_duplicates` the project section asks
+    for its counted lines, so a doctor run pays that check twice: one more
+    ``stat`` in a repo with no ``.agents/skills``, and its few per row in
+    one with it.
+    """
+    base, found = integrity.project_skills() if project is None else project
+    if base is None:
+        return []
+    return [("project-duplicate", _layout_line(dup))
+            for dup in store.project_duplicates(base, found)
+            if _layout_only(dup)]
 
 
 def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
@@ -331,13 +373,15 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
     health check should surface. So is one Gemini CLI or Codex reads twice,
     because another copy sits in ``.agents/skills``: it follows the skill's
     other lines, and reads only the lock and the disk, so it is asked
-    whatever ``agents_ok`` says.
+    whatever ``agents_ok`` says. One whose two copies are both boost's is
+    a note (:func:`notes`), not counted here.
     """
     rows = []
     dups: dict[str, list[store.ProjectDuplicate]] = {}
     for dup in (store.project_duplicates(base, skills) if base is not None
                 else ()):
-        dups.setdefault(dup.name, []).append(dup)
+        if not _layout_only(dup):
+            dups.setdefault(dup.name, []).append(dup)
     err = projectlock.check(base) if base is not None else None
     if err:
         # It reads as no project skills, so the loop below finds nothing

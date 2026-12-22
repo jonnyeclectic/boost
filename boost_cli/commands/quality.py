@@ -1047,6 +1047,11 @@ def cmd_doctor(argv):
         if personal is not None:
             rep.note("project-shadow", foreign.shadow_line(name, personal),
                      wrap=True)
+    # Notes too, in MCP `boost_doctor`'s words (core/checkup): a skill the
+    # repo's layout makes a host read from two of boost's copies, which no
+    # command clears, so it is said and not counted.
+    for check, message in checkup.notes(project=(pbase, pskills)):
+        rep.note(check, message, wrap=True)
 
     # Rules and workflows don't live in the store — they materialize into agent
     # dirs (a file drop, or a CLAUDE.md managed block). Health = every recorded

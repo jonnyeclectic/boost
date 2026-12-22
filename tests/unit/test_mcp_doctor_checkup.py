@@ -225,6 +225,24 @@ class TestProjectSkills:
             "it: that copy is the installer's, not boost's\n"
             "2 issue(s) — run `boost doctor` for details", True)
 
+    def test_boosts_own_copy_for_another_agent_is_a_note(self, tapped, boost,
+                                                          project):
+        """`agents.codex.project_dir = .agents`: Gemini CLI reads boost's
+        codex copy beside its own. Nothing boost runs clears that (a copy
+        deleted by hand comes back with `boost heal` or `boost sync`), so
+        the reply notes it, uncounted, as the CLI does."""
+        boost("config", "set", "agents.codex.project_dir", ".agents")
+        boost("install", "--local", "tdd-workflow")
+        assert _doctor() == (
+            "installed skills: 0\ninstalled rules: 0 · workflows: 0\n" + CENSUS
+            + "note: project skill tdd-workflow: the repo's layout makes "
+            "Gemini CLI read it from two dirs boost writes, "
+            ".gemini/skills/tdd-workflow and .agents/skills/tdd-workflow "
+            "(boost's codex copy), so Gemini CLI loads the .agents copy and "
+            "warns \"Skill conflict detected\" each session; both are "
+            "boost's copies of the same skill, so it is harmless to leave\n"
+            + configuration.DOCTOR_CLEAN, False)
+
     def test_a_project_lock_that_does_not_parse(self, local):
         lock = local / ".boost" / "skill-lock.json"
         lock.write_text("{broken", encoding="utf-8")
@@ -425,8 +443,9 @@ CHECKUP_LINES = (
      "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("no boost command removes only its %s copy",
      "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
-    ("both are boost's: the project lock records %s as its %s copy",
-     "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
+    ("the repo's layout makes %s read it from two dirs boost writes",
+     "a project skill the repo's layout makes Gemini CLI or Codex read from "
+     "two dirs boost writes"),
     ("both paths are one dir through a symlink, boost's %s copy",
      "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("skill %s is discoverable twice by %s",
@@ -441,7 +460,7 @@ CHECKUP_LINES = (
 NOT_A_LINE = (
     "no doctor section %r (one of %s)",              # a caller's ValueError
     " once %s is %s",                                # the no-cache line's tail
-    " as %s, the same dir through a symlink",        # a duplicate's via
+    " %s, through a symlink",                        # a layout note's via
     "`git -C %s checkout -- %s` restores the committed cop%s, or ",
 )
 

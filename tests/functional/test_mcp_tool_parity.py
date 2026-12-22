@@ -81,6 +81,32 @@ class TestDoctorSeesAProjectSkillReadTwice:
         assert "2 issue(s) — run `boost doctor` for details" in text
         assert is_err is True
 
+    def test_both_doctors_note_a_layout_and_neither_counts_it(self, boost,
+                                                              tapped):
+        """Both copies boost's (`agents.codex.project_dir = .agents`):
+        nothing boost runs clears it, so both doctors note it in the same
+        words, and neither counts it."""
+        boost("config", "set", "agents.codex.project_dir", ".agents")
+        boost("install", "commit-messages", "--local")
+        doc = json.loads(boost("doctor", "--json").out)
+        assert doc["issues"] == 0
+        noted = [(c["status"], c["message"]) for c in doc["checks"]
+                 if c["name"] == "project-duplicate"]
+        assert noted == [("info", "project skill commit-messages: the repo's "
+                          "layout makes Gemini CLI read it from two dirs "
+                          "boost writes, .gemini/skills/commit-messages and "
+                          ".agents/skills/commit-messages (boost's codex "
+                          "copy), so Gemini CLI loads the .agents copy and "
+                          "warns \"Skill conflict detected\" each session; "
+                          "both are boost's copies of the same skill, so it "
+                          "is harmless to leave")]
+        text, is_err = _tool("boost_doctor")
+        assert [ln for ln in text.splitlines()
+                if ln.startswith("note: project skill")] == [
+            "note: " + message for _, message in noted]
+        assert text.splitlines()[-1] == configuration.DOCTOR_CLEAN
+        assert is_err is False
+
 
 class TestInfoResolvesTheQualifiedName:
     def test_a_qualified_install_reads_as_installed(self, boost, tapped,

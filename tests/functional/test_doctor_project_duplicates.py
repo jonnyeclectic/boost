@@ -8,6 +8,12 @@ Gemini CLI and Codex read that dir beside the ``.gemini/skills`` and
 each of them twice, and doctor called the repo healthy. The duplicate is an
 issue and exits 1, like the user-scope ``duplicate-discovery``. Without the
 other copy the report is the one it always was, byte for byte.
+
+When both copies are boost's, the repo's layout is the cause (``.agents/skills``
+linked to ``../.claude/skills``, or ``agents.codex.project_dir = .agents``),
+and nothing boost runs clears it: `boost heal` and `boost sync` write a copy
+deleted by hand back. So it is a note, and doctor exits as it did before the
+check existed.
 """
 from __future__ import annotations
 
@@ -108,27 +114,48 @@ def test_a_skill_neither_host_loads_is_no_duplicate(boost, tapped, repo,
     assert "project-duplicate" not in boost("doctor", "--json").out
 
 
+#: The note for brainstorming when the repo's layout makes ``host`` read
+#: boost's copy for another agent beside its own.
+LAYOUT_NOTE = {
+    "Codex": "project skill brainstorming: the repo's layout makes Codex read "
+             "it from two dirs boost writes, .codex/skills/brainstorming and "
+             ".agents/skills/brainstorming (boost's %s), so Codex lists both "
+             "copies to the model; both are boost's copies of the same skill, "
+             "so it is harmless to leave",
+    "Gemini CLI": "project skill brainstorming: the repo's layout makes Gemini "
+                  "CLI read it from two dirs boost writes, "
+                  ".gemini/skills/brainstorming and "
+                  ".agents/skills/brainstorming (boost's %s), so Gemini CLI "
+                  "loads the .agents copy and warns \"Skill conflict "
+                  "detected\" each session; both are boost's copies of the "
+                  "same skill, so it is harmless to leave"}
+
+#: Whose copy ``.agents/skills/brainstorming`` is, in each layout, per host.
+OWNER = {
+    "agents-linked-to-claude": {
+        "Codex": "claude-code copy .claude/skills/brainstorming, through a "
+                 "symlink",
+        "Gemini CLI": "claude-code copy .claude/skills/brainstorming, "
+                      "through a symlink"},
+    "codex-project-dir-agents": {"Gemini CLI": "codex copy"},
+}
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege")
 def test_agents_skills_linked_to_claudes_is_never_the_installers(
         boost, tapped, repo):
     """`.agents/skills -> ../.claude/skills`: the `.agents` copy is boost's
     claude-code copy. Called another installer's, deleting it deleted
-    boost's, `boost heal` restored it, and doctor flagged it again."""
+    boost's and `boost heal` restored it. Both hosts' lines are notes, and
+    doctor exits 0."""
     (repo / ".claude" / "skills").mkdir(parents=True)
     (repo / ".agents").mkdir()
     os.symlink("../.claude/skills", repo / ".agents" / "skills")
     boost("install", "--local", "brainstorming")
-    flat = " ".join(boost("doctor", expect=1).out.split())
+    flat = " ".join(boost("doctor").out.split())
     assert "installer that wrote it" not in flat
-    for host, spare in (("Codex", ".codex"), ("Gemini CLI", ".gemini")):
-        assert ("! project skill brainstorming is in two dirs %s reads, "
-                "boost's %s/skills/brainstorming and "
-                ".agents/skills/brainstorming" % (host, spare)) in flat
-        assert ("%s/skills/brainstorming is the one to drop: %s has the "
-                "skill without it" % (spare, host)) in flat
-    assert flat.count("both are boost's: the project lock records "
-                      ".claude/skills/brainstorming as its claude-code copy") \
-        == 2
+    for host, owner in OWNER["agents-linked-to-claude"].items():
+        assert LAYOUT_NOTE[host] % owner in flat
 
 
 def _commit(repo) -> None:
@@ -139,21 +166,18 @@ def _commit(repo) -> None:
                        capture_output=True)
 
 
-#: Gemini CLI's copy, which it does without in both layouts below.
-SPARE = ".gemini/skills/brainstorming"
-
-
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privilege")
-@pytest.mark.parametrize("layout", ["agents-linked-to-claude",
-                                    "codex-project-dir-agents"])
+@pytest.mark.parametrize("layout", sorted(OWNER))
 def test_both_boosts_names_no_command_and_a_clone_keeps_every_copy(
         boost, tapped, repo, tmp_path, monkeypatch, layout):
-    """A teammate clones the repo onto a HOME with no tap. The command this
-    line used to name, `boost uninstall --local` then `boost install
-    --local --agent ...`, deleted every copy there and wrote none back: the
-    install had no tap to read. Nothing else drops one agent's copy, so the
-    line names the copy to drop and no command, doctor writes nothing, and
-    what it says of a copy deleted by hand holds."""
+    """A teammate clones the repo onto a HOME with no tap. Both copies are
+    boost's, and nothing boost runs clears that: a copy deleted by hand
+    comes back with `boost heal` or `boost sync`, and `boost uninstall
+    --local` then `boost install --local --agent ...` deleted every copy
+    and wrote none back, with no tap to read. So each line is a note that
+    names no command, doctor exits 0 with no issue counted, as it did on
+    ae75c757 before this check existed (measured there: rc 0, `"issues":
+    0`, in both layouts), and the clone's tree is left as it was."""
     if layout == "agents-linked-to-claude":
         (repo / ".claude" / "skills").mkdir(parents=True)
         (repo / ".agents").mkdir()
@@ -171,21 +195,22 @@ def test_both_boosts_names_no_command_and_a_clone_keeps_every_copy(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(mate)
 
-    checks = json.loads(boost("doctor", "--json", expect=1).out)["checks"]
-    said = [c["message"] for c in checks if c["name"] == "project-duplicate"]
-    assert said and all("`" not in line for line in said)
-    assert any("%s is the one to drop: Gemini CLI has the skill without it"
-               % SPARE in line for line in said)
+    res = boost("doctor")
+    flat = " ".join(res.out.split())
+    want = [LAYOUT_NOTE[host] % owner
+            for host, owner in sorted(OWNER[layout].items())]
+    for line in want:
+        assert line in flat
+    assert "✓ 1 project skill intact in" in flat
+    doc = json.loads(boost("doctor", "--json").out)
+    assert doc["issues"] == 0
+    assert [(c["status"], c["message"]) for c in doc["checks"]
+            if c["name"] == "project-duplicate"] == [("info", line)
+                                                     for line in want]
+    assert all("`" not in line for line in want)
     status = subprocess.run(["git", "status", "--porcelain"], cwd=mate,
                             check=True, capture_output=True, text=True)
     assert status.stdout == ""
-
-    shutil.rmtree(mate / SPARE)
-    flat = " ".join(boost("doctor", expect=1).out.split())
-    assert ("project skill brainstorming is missing %s — run `boost heal`"
-            % SPARE) in flat
-    assert "doctor reports a copy deleted by hand as missing" in " ".join(
-        said)
 
 
 #: Frontmatter shapes from real SKILL.md files, which Codex 0.179.0 loads:
