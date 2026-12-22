@@ -10,6 +10,7 @@ remedy. A row that loses any of them is a different report.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -131,11 +132,13 @@ class TestTheSelector:
         refused = [Path("/x")]
         skills = {"a": {}}
         found = (Path("/repo"), {"b": {}})
+        dups = [object()]
         checkup.issues(agents_ok=False, refused=refused, skills=skills,
-                       project=found)
+                       project=found, dups=dups)
         assert stubs["_store"] == (refused,)
         assert stubs["_skills"] == (skills, False)
-        assert stubs["_project"] == (Path("/repo"), {"b": {}}, False)
+        assert stubs["_project"] == (Path("/repo"), {"b": {}}, False, dups)
+        assert stubs["_project"][3] is dups
         assert stubs["_agent_dirs"] == (False,)
         assert stubs["_policy"] == () and stubs["_taps"] == ()
 
@@ -156,8 +159,12 @@ class TestTheSelector:
         from boost_cli.core import integrity
         monkeypatch.setattr(integrity, "project_skills",
                             lambda: (Path("/cwd"), {"c": {}}))
+        asked = []
+        monkeypatch.setattr(store, "project_duplicates",
+                            lambda *a: asked.append(a) or ["dup"])
         checkup.issues("project")
-        assert stubs["_project"] == (Path("/cwd"), {"c": {}}, True)
+        assert stubs["_project"] == (Path("/cwd"), {"c": {}}, True, ["dup"])
+        assert asked == [(Path("/cwd"), {"c": {}})]
 
 
 class TestPolicy:
@@ -683,16 +690,33 @@ class TestProjectDuplicates:
         assert checkup.notes() == [
             ("project-duplicate", LAYOUT_NOTE["codex"] % ("gemini", ""))]
 
-    def test_the_notes_read_the_project_they_are_given(self, repo, boost):
-        """A caller that has read the project lock passes it, as to
-        :func:`checkup.issues`; a repo-less one has no notes."""
+    def test_one_duplicate_check_feeds_the_lines_and_the_notes(self, repo,
+                                                               boost):
+        """A caller asks :func:`checkup.project_duplicates` once and hands
+        the answer to both, which then ask nothing of the disk; a
+        repo-less project has none."""
         from boost_cli.core import integrity
         boost("config", "set", "agents.codex.project_dir", ".agents")
         boost("install", "--local", "tdd-workflow")
         base, skills = integrity.project_skills()
-        assert checkup.notes(project=(base, skills)) == checkup.notes()
-        assert checkup.notes(project=(base, {})) == []
-        assert checkup.notes(project=(None, skills)) == []
+        dups = checkup.project_duplicates((base, skills))
+        assert dups == checkup.project_duplicates() == [
+            store.ProjectDuplicate("tdd-workflow", "gemini",
+                                   ".gemini/skills/tdd-workflow",
+                                   ".agents/skills/tdd-workflow", "codex",
+                                   ".agents/skills/tdd-workflow")]
+        assert checkup.notes(dups) == checkup.notes()
+        assert checkup.project_duplicates((base, {})) == []
+        assert checkup.project_duplicates((None, skills)) == []
+        assert checkup.notes([]) == []
+        # Handed a foreign duplicate, the project section counts it: the
+        # list is read, not the disk.
+        foreign = dataclasses.replace(dups[0], other_agent=None,
+                                      other_row=None)
+        assert checkup.issues("project", dups=[foreign]) == [Issue(
+            "project-duplicate", FOREIGN_DUP["gemini"], True,
+            "tdd-workflow")]
+        assert checkup.notes([foreign]) == []
 
     def test_every_measured_host_has_its_sentence(self):
         assert set(checkup.HOST_DOES) == set(store.AGENTS_DIR_READERS)

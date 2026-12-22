@@ -65,7 +65,8 @@ SECTIONS = ("policy", "taps", "store", "skills", "project", "agents")
 
 def issues(*sections: str, agents_ok: bool = True,
            refused: Collection[Path] = (), skills: dict | None = None,
-           project: tuple[Path | None, dict] | None = None) -> list[Issue]:
+           project: tuple[Path | None, dict] | None = None,
+           dups: list[store.ProjectDuplicate] | None = None) -> list[Issue]:
     """The counted lines of ``sections``, or of every one when none is named.
 
     ``agents_ok`` is False when an agent's ``dir`` cannot resolve
@@ -76,7 +77,9 @@ def issues(*sections: str, agents_ok: bool = True,
     caller's own mkdir was refused, which it names itself. ``skills`` is the
     user lock's skills and ``project`` the ``(base, skills)`` pair
     :func:`integrity.project_skills` answers; a caller that has read either
-    passes it, so neither file is read — or warned about — twice.
+    passes it, so neither file is read — or warned about — twice. ``dups``
+    is :func:`project_duplicates` of that project, which a caller that also
+    asks :func:`notes` passes to both, so the check runs once.
     """
     unknown = [s for s in sections if s not in SECTIONS]
     if unknown:
@@ -96,7 +99,9 @@ def issues(*sections: str, agents_ok: bool = True,
         elif section == "project":
             base, found = (integrity.project_skills() if project is None
                            else project)
-            rows.extend(_project(base, found, agents_ok))
+            rows.extend(_project(base, found, agents_ok,
+                                 project_duplicates((base, found))
+                                 if dups is None else dups))
         else:
             rows.extend(_agent_dirs(agents_ok))
     return rows
@@ -343,29 +348,35 @@ def _layout_line(dup: store.ProjectDuplicate) -> str:
                           dup.other_agent, via, host, HOST_DOES[dup.agent]))
 
 
-def notes(project: tuple[Path | None, dict] | None = None
+def project_duplicates(project: tuple[Path | None, dict] | None = None
+                       ) -> list[store.ProjectDuplicate]:
+    """:func:`store.project_duplicates` of ``project``, the ``(base,
+    skills)`` pair :func:`issues` takes (read here when None); none
+    outside a repo. A doctor asks it once and hands the answer to both
+    :func:`issues` and :func:`notes`.
+    """
+    base, found = integrity.project_skills() if project is None else project
+    return store.project_duplicates(base, found) if base is not None else []
+
+
+def notes(dups: list[store.ProjectDuplicate] | None = None
           ) -> list[tuple[str, str]]:
     """``(check, message)`` for each line both doctors say and never count.
 
     One kind so far: a project skill the repo's layout makes Gemini CLI or
     Codex read from two of boost's copies (:func:`_layout_only`). The CLI
     prints each as a note and the MCP tool as a ``note:`` line, as both
-    print the ones :func:`usage.listing_notes` answers. ``project`` is the
-    ``(base, skills)`` pair :func:`issues` takes, read here when it is None.
-    It asks the :func:`store.project_duplicates` the project section asks
-    for its counted lines, so a doctor run pays that check twice: one more
-    ``stat`` in a repo with no ``.agents/skills``, and its few per row in
-    one with it.
+    print the ones :func:`usage.listing_notes` answers. ``dups`` is the
+    :func:`project_duplicates` answer the caller handed :func:`issues`,
+    asked here when None.
     """
-    base, found = integrity.project_skills() if project is None else project
-    if base is None:
-        return []
     return [("project-duplicate", _layout_line(dup))
-            for dup in store.project_duplicates(base, found)
+            for dup in (project_duplicates() if dups is None else dups)
             if _layout_only(dup)]
 
 
-def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
+def _project(base: Path | None, skills: dict, agents_ok: bool,
+             dups: list[store.ProjectDuplicate]) -> list[Issue]:
     """Project-scoped skills committed into this repo, and its lock.
 
     They do not touch the user store, so nothing else here sees them; a
@@ -374,14 +385,14 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
     because another copy sits in ``.agents/skills``: it follows the skill's
     other lines, and reads only the lock and the disk, so it is asked
     whatever ``agents_ok`` says. One whose two copies are both boost's is
-    a note (:func:`notes`), not counted here.
+    a note (:func:`notes`), not counted here. ``dups`` is
+    :func:`project_duplicates` of ``base``.
     """
     rows = []
-    dups: dict[str, list[store.ProjectDuplicate]] = {}
-    for dup in (store.project_duplicates(base, skills) if base is not None
-                else ()):
+    counted: dict[str, list[store.ProjectDuplicate]] = {}
+    for dup in dups:
         if not _layout_only(dup):
-            dups.setdefault(dup.name, []).append(dup)
+            counted.setdefault(dup.name, []).append(dup)
     err = projectlock.check(base) if base is not None else None
     if err:
         # It reads as no project skills, so the loop below finds nothing
@@ -396,7 +407,7 @@ def _project(base: Path | None, skills: dict, agents_ok: bool) -> list[Issue]:
                                                      agents_ok))
         rows.extend(Issue("project-duplicate", _duplicate_line(dup),
                           subject=name)
-                    for dup in dups.get(name, ()))
+                    for dup in counted.get(name, ()))
     return rows
 
 

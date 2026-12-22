@@ -1035,7 +1035,10 @@ def cmd_doctor(argv):
     # `agents_ok` is not passed: this section asks which agents a project
     # skill was never written for whatever the agents' state, as it always
     # has, so an unresolvable agent dir still ends the run here.
-    proj_issues = emit(checkup.issues("project", project=(pbase, pskills)))
+    # Asked once, for the counted lines and the notes below.
+    pdups = checkup.project_duplicates((pbase, pskills))
+    proj_issues = emit(checkup.issues("project", project=(pbase, pskills),
+                                      dups=pdups))
     if pskills and not proj_issues:
         rep.ok("project-skills", "%d project skill%s intact in %s"
                % (len(pskills), _s(len(pskills)), paths.tilde(pbase)))
@@ -1050,7 +1053,7 @@ def cmd_doctor(argv):
     # Notes too, in MCP `boost_doctor`'s words (core/checkup): a skill the
     # repo's layout makes a host read from two of boost's copies, which no
     # command clears, so it is said and not counted.
-    for check, message in checkup.notes(project=(pbase, pskills)):
+    for check, message in checkup.notes(pdups):
         rep.note(check, message, wrap=True)
 
     # Rules and workflows don't live in the store — they materialize into agent
