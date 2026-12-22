@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from boost_cli.core import recommend
+from boost_cli.core import recommend, util
 
 
 def _e(name, desc, *, tap="t/a", rel=None, content="", curated=False,
@@ -192,3 +192,74 @@ def test_a_row_is_counted_once_per_keyword(kw):
     e = _e("tool", "python with pytest", content="d1")
     single = recommend.rank([kw], [e])[0]["score"]
     assert recommend.rank([kw, kw], [e])[0]["score"] == single
+
+
+class TestInstallArgs:
+    """`install_args` names the row it is given, in words install accepts."""
+
+    def test_a_name_only_one_row_has_is_bare(self):
+        e = _e("solo", "x", content="d1")
+        assert recommend.install_args(e, [e, _e("other", "y")]) == "solo"
+
+    def test_identical_copies_in_one_tap_stay_bare(self):
+        # resolve_one picks the shallowest of rows that render alike.
+        rows = [_e("gen", "x", rel=rel, content="d1")
+                for rel in ("plugins/a/skills/gen", "skills/gen")]
+        assert recommend.install_args(rows[1], rows) == "gen"
+
+    def test_a_deeper_identical_copy_is_named_by_path(self):
+        # Bare `gen` installs skills/gen, which is not this row.
+        rows = [_e("gen", "x", rel=rel, content="d1")
+                for rel in ("plugins/a/skills/gen", "skills/gen")]
+        assert recommend.install_args(rows[0], rows) == (
+            "t/a:gen --path plugins/a/skills/gen")
+
+    def test_one_digest_under_two_frontmatters_names_the_copy(self):
+        # The fastapi-pro shape: install calls these "5 different skills".
+        a = _e("fp", "x", rel="skills/fp", content="d1", meta={"risk": "low"})
+        b = _e("fp", "x", rel="plugins/p/skills/fp", content="d1",
+               meta={"metadata": {"aas-risk": "low"}})
+        assert recommend.install_args(a, [a, b]) == "t/a:fp --path skills/fp"
+
+    def test_one_digest_across_taps_is_bare_for_the_copy_install_picks(self):
+        a = _e("gen", "x", tap="t/a", content="d1")
+        b = _e("gen", "x", tap="t/b", content="d1")
+        assert recommend.install_args(a, [a, b]) == "gen"
+        # ...and qualified for the copy it does not pick.
+        assert recommend.install_args(b, [a, b]) == "t/b:gen"
+
+    def test_different_skills_in_two_taps_are_tap_qualified(self):
+        a = _e("gen", "one", tap="t/a", content="d1")
+        b = _e("gen", "two", tap="t/b", content="d2")
+        assert recommend.install_args(a, [a, b]) == "t/a:gen"
+        assert recommend.install_args(b, [a, b]) == "t/b:gen"
+
+    def test_digestless_copies_in_two_taps_are_never_assumed_equal(self):
+        a = _e("gen", "x", tap="t/a")
+        b = _e("gen", "x", tap="t/b")
+        assert recommend.install_args(a, [a, b]) == "t/a:gen"
+
+    def test_both_ambiguities_at_once_take_tap_and_path(self):
+        a = _e("gen", "one", tap="t/a", rel="skills/gen", content="d1")
+        a2 = _e("gen", "one!", tap="t/a", rel="docs/es/gen", content="d3")
+        b = _e("gen", "two", tap="t/b", content="d2")
+        assert recommend.install_args(a2, [a, a2, b]) == (
+            "t/a:gen --path docs/es/gen")
+
+    def test_a_path_with_a_space_is_quoted(self):
+        a = _e("gen", "one", rel="my skills/gen", content="d1")
+        b = _e("gen", "two", rel="other/gen", content="d2")
+        assert recommend.install_args(a, [a, b]) == (
+            "t/a:gen --path " + util.shell_arg("my skills/gen"))
+        assert util.shell_arg("my skills/gen") != "my skills/gen"
+
+    def test_a_row_at_the_tap_root_is_named_with_a_dot(self):
+        a = _e("gen", "one", rel="", content="d1")
+        b = _e("gen", "two", rel="sub/gen", content="d2")
+        assert recommend.install_args(a, [a, b]) == "t/a:gen --path ."
+
+    def test_the_pool_decides_ambiguity_not_the_shown_rows(self):
+        a = _e("gen", "one", tap="t/a", content="d1")
+        b = _e("gen", "two", tap="t/b", content="d2")
+        assert recommend.install_args(a, [a]) == "gen"
+        assert recommend.install_args(a, [a, b]) == "t/a:gen"

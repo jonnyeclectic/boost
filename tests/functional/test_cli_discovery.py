@@ -2137,7 +2137,11 @@ class TestRecommend:
         matches = [r for r in data["recommendations"] if r["name"] == "shared-skill"]
         assert len(matches) == 1
         r = boost("recommend", "--path", proj)
-        assert r.out.count("shared-skill") == 1
+        # One row; the line under it is that row's install command, which
+        # names the skill again (tap-qualified: two taps ship it).
+        rows = [ln for ln in r.out.splitlines() if "because: " in ln]
+        assert [ln.split()[0] for ln in rows].count("shared-skill") == 1
+        assert r.out.count("shared-skill") == 2
 
     def test_stack_line_shows_extra_keywords_not_in_languages_or_frameworks(
             self, boost, stack_tap, tmp_path):

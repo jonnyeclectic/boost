@@ -1691,7 +1691,7 @@ def cmd_recommend(argv):
     target = paths.expand(args.path).resolve()
     if not target.is_dir():
         raise BoostError("no such directory: %s" % args.path)
-    entries = catalog.all_entries()
+    entries = everything = catalog.all_entries()
     if args.category:
         entries = catalog.filter_by_category(entries, args.category,
                                              _tap_categories())
@@ -1727,11 +1727,20 @@ def cmd_recommend(argv):
             {"entry": e, "score": 0, "because": {"curated"}}
             for e in catalog.curated_entries(entries) if e["name"] not in have]
         shown = curated[:args.limit]
+    # A command per row that installs that row: the bare name was refused for
+    # 7 of the 8 rows a FastAPI project got on the 20-repo eval corpus (copies
+    # under one tap, or one name in two). Ambiguity is a question about the
+    # whole catalogue, so the pool is never the --category slice.
+    names = {r["entry"]["name"] for r in shown}
+    pool = [e for e in everything if e.get("name") in names]
+    installs = ["boost install " + recommend.install_args(r["entry"], pool)
+                for r in shown]
     if args.as_json:
         print(json.dumps({"stack": stack, "recommendations": [
             catalog.public_entry(r["entry"]) | {"score": r["score"],
-                                                "because": sorted(r["because"])}
-            for r in shown]}))
+                                                "because": sorted(r["because"]),
+                                                "install": cmd}
+            for r, cmd in zip(shown, installs, strict=True)]}))
         return 0
     line = "stack: " + (", ".join(stack["languages"]) or "unknown")
     if stack["frameworks"]:
@@ -1754,12 +1763,14 @@ def cmd_recommend(argv):
     # between rows (34-54 at COLUMNS=100) and neither column lined up.
     desc_w = max(out.term_width() - 2 - width - 2
                  - (max(map(len, reasons)) + 2), 8)
-    for r, because in zip(shown, reasons, strict=True):
+    for r, because, cmd in zip(shown, reasons, installs, strict=True):
         e = r["entry"]
         name_cell = out.role(out.truncate(e["name"], width).ljust(width), "accent")
         desc = out.truncate(e["description"] or "", desc_w)
         out.info(name_cell + "  " + desc + " " * (desc_w - out.visible_len(desc))
                  + "  " + out.role(because, "muted"))
+        # A command is data: whole, never clipped to the pane or wrapped.
+        out.info("  " + out.role(cmd, "muted"))
     if ai.available():
         # A spinner, as search --smart has: the table above already looks
         # finished, and a hung CLI otherwise sat silent until the timeout.

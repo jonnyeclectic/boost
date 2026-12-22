@@ -12,6 +12,7 @@ to ranks 27-31, outside the eight rows shown and the AI shortlist alike.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 
 import pytest
@@ -101,3 +102,98 @@ class TestCopiesScoreOnce:
         assert single[0]["score"] > 0
         # The row shown is the registry's own copy, not a bundle's.
         assert many[0]["rel_dir"] == "skills/generic-python"
+
+
+def _spec(line_or_cmd):
+    """``boost install <args>`` -> (name, path) as resolve_one takes them."""
+    args = shlex.split(line_or_cmd)
+    assert args[:2] == ["boost", "install"], line_or_cmd
+    args = args[2:]
+    path = args[args.index("--path") + 1] if "--path" in args else None
+    return args[0], path
+
+
+@pytest.fixture()
+def refused_by_name(boost, tmp_path):
+    """The shapes `boost install <name>` refuses, as recommend rows.
+
+    - `fastapi-pro`: one tap, five copies of one digest whose frontmatter
+      differs only in provenance (`source:` at the top in three, under
+      `metadata:` in two) — "matches 5 different skills".
+    - `shared-python`: two taps, two different skills — cross-tap ambiguity.
+    - `solo-fastapi`: shipped once, so the bare name installs it.
+    """
+    a = tmp_path / "prov"
+    for i, rel in enumerate(("skills/fastapi-pro",
+                             "plugins/b1/skills/fastapi-pro",
+                             "plugins/b2/skills/fastapi-pro",
+                             "plugins/b3/skills/fastapi-pro",
+                             "plugins/b4/skills/fastapi-pro")):
+        _skill(a, rel, "fastapi-pro", "FastAPI services in Python",
+               "source: community\n" if i < 3
+               else "metadata:\n  aas-source: community\n")
+    _skill(a, "skills/shared-python", "shared-python", "Python helpers, take A")
+    _skill(a, "skills/solo-fastapi", "solo-fastapi", "FastAPI only")
+    boost("tap", _commit(a))
+    b = tmp_path / "other"
+    _skill(b, "skills/shared-python", "shared-python", "Python helpers, take B")
+    boost("tap", _commit(b))
+
+
+class TestEveryRowNamesAnInstallThatWorks:
+    def test_json_rows_carry_an_install_command_resolving_to_that_row(
+            self, boost, refused_by_name, fastapi_project):
+        from boost_cli.core import catalog
+        recs = json.loads(boost("recommend", "--path", fastapi_project,
+                                "--json").out)["recommendations"]
+        by_name = {r["name"]: r for r in recs}
+        assert set(by_name) == {"fastapi-pro", "shared-python", "solo-fastapi"}
+        assert by_name["solo-fastapi"]["install"] == "boost install solo-fastapi"
+        assert by_name["fastapi-pro"]["install"] == (
+            "boost install prov:fastapi-pro --path skills/fastapi-pro")
+        assert by_name["shared-python"]["install"] == (
+            "boost install %s:shared-python" % by_name["shared-python"]["tap"])
+        for r in recs:
+            got = catalog.resolve_one(*_spec(r["install"]))
+            assert (got["tap"], got["rel_dir"]) == (r["tap"], r["rel_dir"])
+
+    def test_the_bare_names_it_replaces_are_refused(self, boost,
+                                                    refused_by_name):
+        # Why the command is needed: the name alone does not install.
+        for name in ("fastapi-pro", "shared-python"):
+            boost("install", name, expect=1)
+
+    def test_text_prints_the_command_whole_under_each_row(
+            self, boost, refused_by_name, fastapi_project, monkeypatch):
+        # Data, so never clipped or wrapped, even in a pane narrower than it.
+        monkeypatch.setenv("COLUMNS", "40")
+        r = boost("recommend", "--path", fastapi_project)
+        lines = r.out.splitlines()
+        rows = [i for i, ln in enumerate(lines) if "because: " in ln]
+        assert len(rows) == 3
+        cmds = [lines[i + 1].strip() for i in rows]
+        assert "boost install prov:fastapi-pro --path skills/fastapi-pro" in cmds
+        assert "boost install solo-fastapi" in cmds
+        assert all(c.startswith("boost install ") for c in cmds), cmds
+
+    def test_the_printed_command_installs(self, boost, refused_by_name,
+                                          fastapi_project):
+        recs = json.loads(boost("recommend", "--path", fastapi_project,
+                                "--json").out)["recommendations"]
+        cmd = next(r["install"] for r in recs if r["name"] == "fastapi-pro")
+        boost(*shlex.split(cmd)[1:])
+        from boost_cli.core import lockfile
+        assert lockfile.read()["skills"]["fastapi-pro"]["tap"] == "prov"
+
+    def test_the_curated_fallback_rows_carry_one_too(self, boost, tmp_path):
+        a = tmp_path / "cur"
+        _skill(a, "skills/nothing-stacky", "nothing-stacky", "General advice")
+        boost("tap", _commit(a), "--curated")
+        proj = tmp_path / "empty"
+        proj.mkdir()
+        recs = json.loads(boost("recommend", "--path", proj,
+                                "--json").out)["recommendations"]
+        assert [r["install"] for r in recs] == [
+            "boost install nothing-stacky"]
+        r = boost("recommend", "--path", proj)
+        assert "    boost install nothing-stacky" in r.out.splitlines()

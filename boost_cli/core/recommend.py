@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from . import catalog
+from .util import shell_arg
 
 #: Added once to a skill whose shown copy comes from a curated tap.
 CURATED_BONUS = 10
@@ -102,3 +103,39 @@ def rank(keywords: Iterable[str], entries: list[dict],
             best[name] = rec
     return sorted(best.values(), key=lambda r: (-r["score"], r["entry"]["name"]))
 
+
+def _picks(rows: list[dict], entry: dict) -> bool:
+    """Whether :func:`catalog.resolve_one` over ``rows`` returns ``entry``.
+
+    :func:`catalog.distinct_candidates` makes resolve_one's two collapses
+    without raising: one candidate left is the row it would return, more is
+    its refusal.
+    """
+    cands = catalog.distinct_candidates(rows)
+    return len(cands) == 1 and _row_key(cands[0]) == _row_key(entry)
+
+
+def install_args(entry: dict, pool: Iterable[dict]) -> str:
+    """The arguments to `boost install` that install exactly ``entry``.
+
+    The bare name when install resolves it to this row; ``tap:name`` when the
+    bare name is ambiguous (several taps ship different skills under it) or
+    resolves to another tap's copy; and ``--path`` too when the tap itself
+    ships the name as more than one item, which ``tap:name`` alone answers
+    with "matches N different skills" — the rule `boost search` applies to
+    its next step (:func:`catalog.same_tap_path`). Shell-quoted, because the
+    line is pasted into a shell.
+
+    ``pool`` is the whole catalogue, never a ``--category`` slice of it:
+    install resolves the name against everything. Of the eight rows a FastAPI
+    project got on the 20-repo eval corpus, install refused seven by name.
+    """
+    name = str(entry.get("name") or "")
+    named = [e for e in pool if e.get("name") == name]
+    if _picks(named, entry):
+        return shell_arg(name)
+    tap = str(entry.get("tap") or "")
+    ref = shell_arg("%s:%s" % (tap, name))
+    if _picks([e for e in named if e.get("tap") == tap], entry):
+        return ref
+    return "%s --path %s" % (ref, shell_arg(str(entry.get("rel_dir") or ".")))
