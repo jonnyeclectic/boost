@@ -28,6 +28,9 @@ def rule_tap(boost, sandbox, fixture_tap_src, tmp_path):
     (dest / "rules" / "blank-desc.mdc").write_text(BLANK, encoding="utf-8")
     (dest / "rules" / "empty-rule.mdc").write_text(
         "---\ndescription:\nalwaysApply: false\n---\n", encoding="utf-8")
+    (dest / "rules" / "outlined.mdc").write_text(
+        "---\ndescription:\n---\n\n# 代码风格\n\n保持函数简短。\n",
+        encoding="utf-8")
     (dest / "rules" / "plain.mdc").write_text(
         "---\ndescription: Keep it tidy.\n---\n\n- 保持代码整洁\n",
         encoding="utf-8")
@@ -70,3 +73,11 @@ def test_a_real_description_is_unchanged(boost, rule_tap):
 def test_the_pointer_keeps_the_qualifier(boost, rule_tap):
     r = boost("explain", "rule-tap:empty-rule")
     assert "`boost cat rule-tap:empty-rule`" in r.out
+
+
+def test_an_outline_is_left_as_it_was(boost, rule_tap):
+    # The catalogue's description fills an otherwise empty summary only: a
+    # rule that already printed an outline prints just that, as before.
+    assert "保持函数简短。" in boost("info", "outlined").out
+    r = boost("explain", "outlined")
+    assert r.out.split() == ["Outline:", "代码风格"]
