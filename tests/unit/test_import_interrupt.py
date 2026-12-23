@@ -88,6 +88,29 @@ class TestInterruptedImport:
         assert lockfile.get_skill("s007") == before
         assert store.linked_agents("s007") == links
 
+    @AFTER_THE_LINKS
+    def test_another_error_after_the_links_leaves_the_copy_for_the_rerun(
+            self, sandbox, tmp_path, monkeypatch, where, step):
+        # Past the links only an interrupt is rolled back, which is what a
+        # rerun could not get past. Any other error leaves the copy as it
+        # always did, and the rerun redoes it (TestAnOrphanAlreadyOnDisk).
+        src = _skill(tmp_path)
+        real = getattr(where, step)
+
+        def fails(*_a, **_k):
+            raise OSError(5, "Input/output error")
+        monkeypatch.setattr(where, step, fails)
+        with pytest.raises(OSError, match="Input/output"):
+            store.install_from_path(src)
+        monkeypatch.setattr(where, step, real)
+        assert (store.skill_store_dir("s007") / "SKILL.md").is_file()
+        assert lockfile.get_skill("s007") is None
+        store.install_from_path(src)
+        row = lockfile.get_skill("s007")
+        assert row is not None
+        assert row["version"] == "1.0.7"
+        assert row["source_dir"] == str(src.absolute())
+
     def test_a_row_written_before_the_interrupt_keeps_the_import(
             self, sandbox, tmp_path, monkeypatch):
         # Ctrl-C after the row landed: the import happened, so nothing is

@@ -8634,26 +8634,42 @@ def install_from_path(src_dir: Path, name: str | None = None,
         res = link_agents(name,
                           only=preserved_agent_scope(only_agents, existing),
                           updated_at=None)
+    except BaseException:
+        # As in install(): nothing recorded a fresh copy, so nothing else
+        # would ever clean it up — a refused link left an unrecorded store
+        # dir that the rerun then refused to touch.
+        _drop_unrecorded_copy(name, dest, fresh)
+        raise
+    try:
         res.skipped_links = skipped
         res.score, _ = util.score_skill(dest)
         res.mcp_servers = declared_mcp_servers(dest)
         _record_import(name, res, existing, meta, tap_label, only_agents,
                        src_dir, dest, remote, package)
-    except BaseException:
-        # As in install(): nothing recorded a fresh copy, so nothing else
-        # would ever clean it up — a refused link left an unrecorded store
-        # dir that the rerun then refused to touch. The row is the last
-        # step: a Ctrl-C while the copy was scored or hashed left a complete,
-        # linked skill with no row, which doctor called "added outside boost".
-        if fresh and lockfile.get_skill(name) is None:
-            with contextlib.suppress(OSError):
-                unlink_agents(name)
-            with contextlib.suppress(OSError):
-                util.rmtree(dest)
+    except KeyboardInterrupt:
+        # The row is the last step: a Ctrl-C while the copy was scored or
+        # hashed left a complete, linked skill with no row, which doctor
+        # called "added outside boost". SIGTERM and SIGHUP arrive as one too
+        # (interrupt.Terminated). Any other error leaves the copy, as it
+        # always did, for the rerun to redo (holds_import).
+        _drop_unrecorded_copy(name, dest, fresh)
         raise
     journal.log("import", name, source=remote.url if remote
                 else str(package or src_dir))
     return res
+
+
+def _drop_unrecorded_copy(name: str, dest: Path, fresh: bool) -> None:
+    """Take back the copy and links an import just made, if no row records it.
+
+    ``fresh`` is whether ``dest`` was absent before the import began: a copy
+    that was already there is not this import's to delete.
+    """
+    if fresh and lockfile.get_skill(name) is None:
+        with contextlib.suppress(OSError):
+            unlink_agents(name)
+        with contextlib.suppress(OSError):
+            util.rmtree(dest)
 
 
 def _record_import(name: str, res: InstallResult, existing: dict | None,
