@@ -8,7 +8,7 @@ item's tap was untapped -- so it answered "healthy" (or "ready to set up").
 """
 from __future__ import annotations
 
-from boost_cli.core import registry
+from boost_cli.core import config, registry
 
 GONE = {"old/tap", "other"}
 
@@ -27,10 +27,19 @@ def test_groups_by_tap_with_the_recorded_url():
         ("other", "/p/other", ["r (rule)"])]
 
 
-def test_local_imports_quarantine_and_live_taps_are_not_counted():
+def test_a_local_import_has_no_tap_to_lose():
+    # Asked of a predicate that calls every tap gone, so the skip is the only
+    # thing keeping these rows out; the last row shows the predicate is heard.
     rows = [("skill", "imp", {"tap": "local", "source_dir": "/x"}),
             ("skill", "notap", {}),
-            ("skill", "q", {"tap": "old/tap", "quarantined": True}),
+            ("skill", "blank", {"tap": ""}),
+            ("skill", "gone", {"tap": "old/tap"})]
+    assert registry.untapped_sources(rows, tapped=lambda _t: False) == [
+        ("old/tap", "", ["gone"])]
+
+
+def test_quarantine_and_live_taps_are_not_counted():
+    rows = [("skill", "q", {"tap": "old/tap", "quarantined": True}),
             ("workflow", "w", {"tap": "still/here"})]
     assert registry.untapped_sources(rows, tapped=_tapped) == []
 
@@ -73,6 +82,9 @@ def test_line_for_an_owner_repo_name_offers_the_name():
 
 
 def test_default_predicate_reads_the_configured_taps(sandbox):
-    # Nothing is tapped in a fresh sandbox, so every recorded tap is gone.
-    rows = [("skill", "a", {"tap": "nowhere"})]
+    config.save({"taps": [{"name": "acme/skills",
+                           "url": "https://example.test/acme/skills"}]})
+    assert [t.name for t in registry.list_taps()] == ["acme/skills"]
+    rows = [("skill", "kept", {"tap": "acme/skills"}),
+            ("skill", "a", {"tap": "nowhere"})]
     assert registry.untapped_sources(rows) == [("nowhere", "", ["a"])]
