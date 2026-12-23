@@ -15,10 +15,12 @@ rollback for `boost install`.
 from __future__ import annotations
 
 import os
+import shutil
 
 import pytest
 
 from boost_cli.core import lockfile, store, util
+from boost_cli.errors import BoostError
 
 
 def _skill(tmp_path, name: str = "s007", version: str = "1.0.7"):
@@ -101,3 +103,84 @@ class TestInterruptedImport:
             store.install_from_path(src)
         assert lockfile.get_skill("s007") is not None
         assert (store.skill_store_dir("s007") / "SKILL.md").is_file()
+
+
+def _orphan(src, name: str = "s007"):
+    """What an import cut short before this fix left: a linked copy, no row."""
+    dest = store.skill_store_dir(name)
+    shutil.copytree(src, dest)
+    store.link_agents(name)
+    assert lockfile.get_skill(name) is None
+    return dest
+
+
+class TestAnOrphanAlreadyOnDisk:
+    # Left by boost <= 1.2.275, a SIGKILL or a power cut: the rollback above
+    # never ran. The rerun refused it ("the lock file does not record it")
+    # however many times it was asked, and -y could not get past that.
+    def test_an_identical_copy_is_redone_and_recorded(self, sandbox, tmp_path):
+        src = _skill(tmp_path)
+        _orphan(src)
+        store.install_from_path(src)
+        row = lockfile.get_skill("s007")
+        assert row is not None
+        assert row["version"] == "1.0.7"
+        assert row["source_dir"] == str(src.absolute())
+        assert row["sha256"] == util.sha256_dir(src)
+        assert row["agents"] == store.linked_agents("s007")
+
+    def test_a_copy_that_differs_is_still_refused(self, sandbox, tmp_path):
+        src = _skill(tmp_path)
+        dest = _orphan(src)
+        (dest / "SKILL.md").write_text("# edited in the store\n",
+                                       encoding="utf-8")
+        with pytest.raises(BoostError, match="does not record it"):
+            store.install_from_path(src)
+        assert (dest / "SKILL.md").read_text(
+            encoding="utf-8") == "# edited in the store\n"
+        assert lockfile.get_skill("s007") is None
+
+    def test_a_copy_with_an_extra_file_is_still_refused(self, sandbox,
+                                                        tmp_path):
+        src = _skill(tmp_path)
+        dest = _orphan(src)
+        (dest / "notes.md").write_text("mine\n", encoding="utf-8")
+        with pytest.raises(BoostError, match="does not record it"):
+            store.install_from_path(src)
+        assert (dest / "notes.md").is_file()
+
+    def test_a_copy_holding_a_repo_is_still_refused(self, sandbox, tmp_path):
+        # The hash does not see .git, and the re-copy would not carry it.
+        src = _skill(tmp_path)
+        dest = _orphan(src)
+        (dest / ".git").mkdir()
+        (dest / ".git" / "HEAD").write_text("ref: refs/heads/main\n",
+                                            encoding="utf-8")
+        with pytest.raises(BoostError, match="does not record it"):
+            store.install_from_path(src)
+        assert (dest / ".git" / "HEAD").is_file()
+
+    @pytest.mark.skipif(os.name == "nt", reason="no exec bit")
+    def test_a_copy_whose_modes_differ_is_still_refused(self, sandbox,
+                                                        tmp_path):
+        src = _skill(tmp_path)
+        (src / "run.sh").write_text("echo hi\n", encoding="utf-8")
+        dest = _orphan(src)
+        (dest / "run.sh").chmod(0o755)
+        with pytest.raises(BoostError, match="does not record it"):
+            store.install_from_path(src)
+        assert (dest / "run.sh").stat().st_mode & 0o100
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks")
+    def test_a_link_to_an_identical_dir_is_still_refused(self, sandbox,
+                                                         tmp_path):
+        # A second path to a skill kept elsewhere is not a copy to redo.
+        src = _skill(tmp_path)
+        elsewhere = tmp_path / "kept" / "s007"
+        shutil.copytree(src, elsewhere)
+        link = store.skill_store_dir("s007")
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(elsewhere, target_is_directory=True)
+        with pytest.raises(BoostError, match="does not record it"):
+            store.install_from_path(src)
+        assert link.is_symlink()
