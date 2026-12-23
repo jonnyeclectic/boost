@@ -35,6 +35,7 @@ from ..core import (
     lockfile,
     paths,
     registry,
+    repeatkey,
     store,
     util,
 )
@@ -748,8 +749,7 @@ def _recurring_patterns(files: list[Path], limit: int) -> list[tuple[str, int]]:
                     counts[key] += 1
                     spellings.setdefault(key, Counter())[typed] += 1
     hits = [(s, n) for s, n in counts.items()
-            if n >= 3 and 4 <= len(s.split()) <= 30
-            and len(s) >= 15 and s not in _TRIVIAL]
+            if n >= 3 and repeatkey.long_enough(s) and s not in _TRIVIAL]
     hits.sort(key=lambda x: (-x[1], x[0]))
     return [(spellings[s].most_common(1)[0][0], n) for s, n in hits[:limit]]
 
@@ -816,7 +816,8 @@ _SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
 def _sentences(text: str) -> list[tuple[str, str]]:
     """``(key, as typed)`` for each sentence of ``text``.
 
-    The key is lowercased with punctuation turned to spaces, for counting.
+    The key (:func:`repeatkey.key`) is casefolded with everything but
+    letters, digits and marks, in any script, turned to spaces, for counting.
     The typed form loses only control bytes (:func:`out.plain`: it is
     printed, written into SKILL.md and handed to the AI), runs of whitespace
     and any trailing run of terminators, since the rule absorb writes ends in
@@ -824,8 +825,7 @@ def _sentences(text: str) -> list[tuple[str, str]]:
     """
     sents = []
     for chunk in _SENTENCE_END.split(text):
-        key = re.sub(r"[^a-z0-9\s']", " ", chunk.lower())
-        key = re.sub(r"\s+", " ", key).strip()
+        key = repeatkey.key(chunk)
         if key:
             typed = re.sub(r"\s+", " ", out.plain(chunk)).strip()
             sents.append((key, typed.rstrip(".!?").rstrip()))
