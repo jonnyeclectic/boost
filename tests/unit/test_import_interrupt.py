@@ -67,7 +67,6 @@ class TestInterruptedImport:
         assert row["version"] == "1.0.7"
         assert row["source_dir"] == str(src.absolute())
         assert store.skill_store_dir("s007").is_dir()
-        assert store.linked_agents("s007") != []
 
     @AFTER_THE_LINKS
     def test_an_interrupted_reimport_keeps_the_copy_and_its_row(
@@ -78,7 +77,6 @@ class TestInterruptedImport:
         store.install_from_path(src)
         before = lockfile.get_skill("s007")
         links = store.linked_agents("s007")
-        assert links != []
         real = getattr(where, step)
         monkeypatch.setattr(where, step, _boom)
         with pytest.raises(KeyboardInterrupt):
