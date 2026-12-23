@@ -2028,6 +2028,20 @@ def replaced_links(name: str, entry: dict) -> list[tuple[str, Path]]:
             and not resolves_into_store(adir / name)]
 
 
+def shadowed_links(name: str, entry: dict) -> list[tuple[str, Path]]:
+    """:func:`replaced_links` for a skill boost means an agent to load.
+
+    None for one it unlinked on purpose -- quarantined, held aside, or
+    sidelined by focus, profile or context: doctor skips such a row and
+    `sync` will not relink it, so "move or delete it, then boost sync" only
+    deleted the user's own directory. `drift` and `test` ask this; `verify`
+    still asks :func:`replaced_links` itself.
+    """
+    if entry.get("quarantined") or entry.get("sidelined_by") or is_held(entry):
+        return []
+    return replaced_links(name, entry)
+
+
 def replaced_note(agent: str, where: str) -> str:
     """What `verify` and `attest --verify` say for one :func:`replaced_links`
     row, ``where`` already tilde'd; the remedy is `boost doctor`'s."""

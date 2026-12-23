@@ -2005,14 +2005,15 @@ def cmd_drift(argv):
         # the agent's link leads to another skill's copy (`store.misdirected`).
         # Content drift outranks it: its remedy is the one to take first.
         # Nor when an agent's entry was replaced by a directory, file or link
-        # of the user's (`store.replaced_links`): the agent loads that, and
-        # verify, doctor and `sync --diff` already say so.
+        # of the user's (`store.shadowed_links`): the agent loads that, and
+        # verify, doctor and `sync --diff` already say so -- unless boost
+        # unlinked the skill on purpose (sidelined, quarantined).
         replaced: list = []
         if (kind == "skill" and status in ("in-sync", staleness.NA)
                 and store.misdirected_links(name)):
             status = "misdirected-link"
         elif (kind == "skill" and status in ("in-sync", staleness.NA)
-                and (replaced := store.replaced_links(name, entry))):
+                and (replaced := store.shadowed_links(name, entry))):
             status = "shadowed"
         # A rule or workflow installed `--local` is recorded in the user lock
         # with its own `scope`, which is the one to report (as verify does).
@@ -2115,10 +2116,11 @@ def cmd_test(argv):
             failed.append("layout")
         # An agent loading the user's own copy in this skill's place: the
         # copy tested above is not what runs, and `verify` fails it. Not a
-        # project row, whose copies are the repo's: `replaced_links` reads the
+        # project row, whose copies are the repo's: `shadowed_links` reads the
         # user's agent dirs, where a same-named entry is not this install's.
+        # Nor one boost unlinked on purpose (`store.shadowed_links`).
         replaced = ([] if row.is_project
-                    else store.replaced_links(name, entry))
+                    else store.shadowed_links(name, entry))
         if replaced:
             failed.append("shadowed")
             shadow_notes.extend(

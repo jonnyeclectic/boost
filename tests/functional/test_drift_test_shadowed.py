@@ -106,3 +106,45 @@ def test_a_project_row_does_not_answer_for_the_users_agent_dirs(
     assert doc["skills"][0]["failed"] == []
     assert all(r["status"] != "shadowed"
                for r in json.loads(boost("drift", "--json").out)["skills"])
+
+
+def _own_copy():
+    """A personal dir in the slot of a skill boost unlinked on purpose."""
+    link = agents.linking_agents()["claude-code"] / NAME
+    assert not link.exists()
+    link.mkdir()
+    (link / "SKILL.md").write_text(
+        "---\nname: %s\ndescription: mine\n---\n\nmine\n" % NAME,
+        encoding="utf-8")
+
+
+def _drift_row(boost) -> dict:
+    return next(r for r in json.loads(boost("drift", "--json").out)["skills"]
+                if r["name"] == NAME)
+
+
+def _test_row(boost) -> dict:
+    return next(r for r in json.loads(boost("test", "--json").out)["skills"]
+                if r["name"] == NAME)
+
+
+@pytest.mark.parametrize("set_aside", ["quarantine", "focus"])
+def test_a_skill_set_aside_on_purpose_is_not_shadowed(boost, tapped,
+                                                       set_aside):
+    # Quarantine holds the copy aside and focus sidelines it: boost unlinked
+    # it, doctor and `sync --diff` call the machine healthy, and sync will not
+    # relink it -- so "move or delete it, then boost sync" only deleted the
+    # user's own directory, and `boost test` failed the run for it.
+    boost("install", NAME, "tdd-workflow")
+    if set_aside == "quarantine":
+        boost("quarantine", NAME)
+    else:
+        boost("focus", "tdd-workflow")
+    before = _drift_row(boost)
+    _own_copy()
+    assert _drift_row(boost) == before
+    assert before["status"] != "shadowed"
+    row = _test_row(boost)
+    assert (row["ok"], row["failed"]) == (True, [])
+    assert "replaced_links" not in row
+    assert "shadowed" not in boost("test").out
