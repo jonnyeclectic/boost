@@ -3744,7 +3744,10 @@ def cmd_mcp(argv) -> int:
                         "`all` for every known host regardless of install"
                         % ", ".join(mcphost.hosts()))
     p.add_argument("--stdio", action="store_true",
-                   help="run the MCP server on stdin/stdout (used by the agent)")
+                   help="run the MCP server on stdin/stdout (used by the "
+                        "agent); the `mcp_protocol` config key (legacy|dual, "
+                        "default legacy) decides whether it also answers MCP "
+                        "2026-07-28")
     p.add_argument("--dry-run", action="store_true",
                    help="print the resolved command and install status per "
                         "host; register or tap nothing")
