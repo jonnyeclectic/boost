@@ -447,16 +447,22 @@ class TestScheduledUpdate:
 
 
 class TestUnrecordedBlocks:
-    """`store.orphaned_rule_blocks` reads the user-scope file boost writes a
-    rule to for boost blocks no lock row records -- with the variable set,
-    the one in that dir.
+    """`store.orphaned_rule_blocks` reads the user-scope files for boost
+    blocks no lock row records. With the variable set, Claude Code has two:
+    the one in that dir, which boost writes, and ``~/.claude/CLAUDE.md``,
+    whose unrecorded blocks doctor named on 803372d0 and still names.
 
-    Only that file, as after a repointed ``agents.claude-code.dir``: its
-    remedy is ``boost install NAME``, which writes there, so naming a block
-    in ``~/.claude/CLAUDE.md`` with it would send the user to a command that
-    leaves that block where it is and then stops it being reported. A
-    *recorded* block left there is what doctor counts (`TestLeftInTheDefaultFile`).
+    A block in the second is named with the remedy that clears it. The
+    usual one, ``boost install NAME``, writes the first file and leaves
+    that block where it is, so the line names hand deletion. A *recorded*
+    block left there is what doctor counts as a move
+    (`TestLeftInTheDefaultFile`).
     """
+
+    LEFT = ("~/.claude/CLAUDE.md carries the block of rule ghost, which the "
+            "lock does not record, and Claude Code reads "
+            "~/.claude-work/CLAUDE.md instead while CLAUDE_CONFIG_DIR is set "
+            "— no boost command removes it; delete the block by hand")
 
     def _ghost(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -470,13 +476,39 @@ class TestUnrecordedBlocks:
         assert store.orphaned_rule_blocks({}) == [
             ("ghost", str(work / "CLAUDE.md"))]
 
-    def test_only_the_file_boost_writes_is_read(self, boost, sandbox, work,
-                                                monkeypatch):
-        self._ghost(sandbox / ".claude" / "CLAUDE.md")
-        assert store.orphaned_rule_blocks({}) == [
-            ("ghost", str(sandbox / ".claude" / "CLAUDE.md"))]
+    def test_one_left_in_the_default_file_is_still_named(self, boost, sandbox,
+                                                         work, monkeypatch):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        self._ghost(default)
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
-        assert store.orphaned_rule_blocks({}) == []
+        assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
+        out = _flat(boost("doctor", expect=1).out)
+        assert self.LEFT in out
+        assert "boost install ghost" not in out
+        assert self.LEFT in _flat(boost("heal", expect=1).out)
+
+    def test_each_file_once(self, boost, sandbox, work, monkeypatch):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        self._ghost(default)
+        self._ghost(work / "CLAUDE.md")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert store.orphaned_rule_blocks({}) == [
+            ("ghost", str(work / "CLAUDE.md")), ("ghost", str(default))]
+        out = _flat(boost("doctor", expect=1).out)
+        assert self.LEFT in out
+        assert ("~/.claude-work/CLAUDE.md carries the block of rule ghost, "
+                "which the lock does not record — no boost command removes "
+                "it until `boost install ghost` re-records it") in out
+
+    def test_unset_names_it_as_before(self, boost, sandbox):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        self._ghost(default)
+        assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
+        out = _flat(boost("doctor", expect=1).out)
+        assert ("~/.claude/CLAUDE.md carries the block of rule ghost, which "
+                "the lock does not record — no boost command removes it "
+                "until `boost install ghost` re-records it") in out
+        assert "instead while CLAUDE_CONFIG_DIR" not in out
 
 
 class TestOutsideHome:

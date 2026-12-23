@@ -7189,6 +7189,11 @@ def orphaned_rule_blocks(recorded: dict | None = None
     every session, so an all-clear over one is false. ``recorded`` is the
     rules half of the lock; a file drop into a rules dir carries no marker
     and is not looked for.
+
+    Claude Code's file beside its skills dir is read too while an absolute
+    ``CLAUDE_CONFIG_DIR`` points it at another (`rules.claude_config_dir`):
+    boost writes there no longer, but a block it wrote is still on disk and
+    still read by a session without the variable.
     """
     from . import rules
     if recorded is None:
@@ -7198,18 +7203,38 @@ def orphaned_rule_blocks(recorded: dict | None = None
     for agent, skills_dir in agents.enabled_agents().items():
         if agent not in rules.CONTEXT_FILES:
             continue
-        target = rules.rule_target(agent, skills_dir, "x")[1]
-        key = os.path.realpath(target)
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            text = target.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        found.extend((n, str(target)) for n in rules.block_names(text)
-                     if n not in recorded)
+        targets = [rules.rule_target(agent, skills_dir, "x")[1]]
+        if agent == "claude-code":
+            targets.append(rules.rule_target(agent, skills_dir, "x",
+                                             env={})[1])
+        for target in targets:
+            key = os.path.realpath(target)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                text = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            found.extend((n, str(target)) for n in rules.block_names(text)
+                         if n not in recorded)
     return found
+
+
+def _read_instead(path: Path) -> Path | None:
+    """The ``CLAUDE.md`` Claude Code reads in place of ``path``, when
+    ``path`` is the one beside its skills dir and an absolute
+    ``CLAUDE_CONFIG_DIR`` names another; None when it reads ``path``."""
+    from . import rules
+    skills_dir = agents.enabled_agents().get("claude-code")
+    if skills_dir is None:
+        return None
+    reads = rules.rule_target("claude-code", skills_dir, "x")[1]
+    beside = rules.rule_target("claude-code", skills_dir, "x", env={})[1]
+    here = os.path.realpath(path)
+    if here != os.path.realpath(beside) or here == os.path.realpath(reads):
+        return None
+    return reads
 
 
 def rule_block_lines(rows: list[tuple[str, str]],
@@ -7224,7 +7249,17 @@ def rule_block_lines(rows: list[tuple[str, str]],
     """
     lines = []
     for n, p in rows:
-        if compare_tap and _block_differs_from_tap(n, Path(p)):
+        instead = _read_instead(Path(p))
+        if instead is not None:
+            # `boost install` writes the file Claude Code reads, and leaves
+            # this one's block where it is.
+            lines.append(
+                "%s carries the block of rule %s, which the lock does not "
+                "record, and Claude Code reads %s instead while "
+                "CLAUDE_CONFIG_DIR is set — no boost command removes it; "
+                "delete the block by hand"
+                % (paths.tilde(Path(p)), n, paths.tilde(instead)))
+        elif compare_tap and _block_differs_from_tap(n, Path(p)):
             lines.append(
                 "%s carries the block of rule %s, which the lock does not "
                 "record and whose text differs from the tap's — no boost "

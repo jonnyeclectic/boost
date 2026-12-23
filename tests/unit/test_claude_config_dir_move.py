@@ -349,3 +349,58 @@ class TestRelocatedToReadsTheGivenEnvironment:
         assert Path(rules.rule_target("claude-code", skills, RULE,
                                       env={"CLAUDE_CONFIG_DIR": "rel"})[1]) \
             == skills.parent / "CLAUDE.md"
+
+
+class TestUnrecordedBlocksInBothFiles:
+    """`store.orphaned_rule_blocks` reads ``~/.claude/CLAUDE.md`` as well
+    while the variable names another dir: on 803372d0 doctor named a block
+    there that no row records, and the variable did not remove it."""
+
+    def _ghost(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rules.merge_block(MINE, "ghost", "# ghost"),
+                        encoding="utf-8")
+
+    def test_both_files_config_dir_first(self, sandbox, work, monkeypatch):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        self._ghost(default)
+        self._ghost(work / "CLAUDE.md")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert store.orphaned_rule_blocks({}) == [
+            ("ghost", str(work / "CLAUDE.md")), ("ghost", str(default))]
+        assert store.orphaned_rule_blocks({"ghost": {}}) == []
+
+    def test_one_file_when_they_are_the_same(self, sandbox, monkeypatch):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        self._ghost(default)
+        assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude"))
+        assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
+
+    def test_the_line_names_the_file_read_instead(self, sandbox, work,
+                                                  monkeypatch):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert store.rule_block_lines([("ghost", str(default))]) == [
+            "~/.claude/CLAUDE.md carries the block of rule ghost, which the "
+            "lock does not record, and Claude Code reads "
+            "~/.claude-work/CLAUDE.md instead while CLAUDE_CONFIG_DIR is "
+            "set — no boost command removes it; delete the block by hand"]
+        assert store.rule_block_lines(
+            [("ghost", str(work / "CLAUDE.md"))]) == [
+            "~/.claude-work/CLAUDE.md carries the block of rule ghost, which "
+            "the lock does not record — no boost command removes it until "
+            "`boost install ghost` re-records it, or delete the block by hand"]
+
+    def test_read_instead(self, sandbox, work, monkeypatch, boost):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        assert store._read_instead(default) is None
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert store._read_instead(default) == work / "CLAUDE.md"
+        assert store._read_instead(work / "CLAUDE.md") is None
+        assert store._read_instead(sandbox / ".gemini" / "GEMINI.md") is None
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude"))
+        assert store._read_instead(default) is None
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("config", "set", "agents.claude-code.enabled", "false")
+        assert store._read_instead(default) is None
