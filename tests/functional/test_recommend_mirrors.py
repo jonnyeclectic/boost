@@ -100,8 +100,9 @@ class TestCopiesScoreOnce:
                                 "--json").out)["recommendations"]
         assert [r["score"] for r in many] == [r["score"] for r in single]
         assert single[0]["score"] > 0
-        # The row shown is the registry's own copy, not a bundle's.
-        assert many[0]["rel_dir"] == "skills/generic-python"
+        # The row shown is the one recommend always showed: the first copy
+        # search returned. Only the score changed.
+        assert many[0]["rel_dir"] == "plugins/bundle-a/skills/generic-python"
 
 
 def _spec(line_or_cmd):
@@ -150,7 +151,8 @@ class TestEveryRowNamesAnInstallThatWorks:
         assert set(by_name) == {"fastapi-pro", "shared-python", "solo-fastapi"}
         assert by_name["solo-fastapi"]["install"] == "boost install solo-fastapi"
         assert by_name["fastapi-pro"]["install"] == (
-            "boost install prov:fastapi-pro --path skills/fastapi-pro")
+            "boost install prov:fastapi-pro --path "
+            "plugins/b1/skills/fastapi-pro")
         assert by_name["shared-python"]["install"] == (
             "boost install %s:shared-python" % by_name["shared-python"]["tap"])
         for r in recs:
@@ -172,7 +174,8 @@ class TestEveryRowNamesAnInstallThatWorks:
         rows = [i for i, ln in enumerate(lines) if "because: " in ln]
         assert len(rows) == 3
         cmds = [lines[i + 1].strip() for i in rows]
-        assert "boost install prov:fastapi-pro --path skills/fastapi-pro" in cmds
+        assert ("boost install prov:fastapi-pro --path "
+                "plugins/b1/skills/fastapi-pro") in cmds
         assert "boost install solo-fastapi" in cmds
         assert all(c.startswith("boost install ") for c in cmds), cmds
 

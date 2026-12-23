@@ -6,20 +6,15 @@
 once per catalogue *row*, and registries vendor one skill into several
 directories — `skills/x` plus a `plugins/<bundle>/skills/x` per bundle — so a
 skill scored once per copy. On the 20-repo eval corpus that ranked
-``fastapi-pro`` at 840 for a FastAPI project (five identical copies of a
-168-point match) and put ``python-patterns`` first on 12 rows of a match it
-makes only on "python", while the purpose-built ``python-fastapi-ddd-*`` skills
-sat at ranks 27-31: outside the eight rows shown and the AI shortlist alike.
+``fastapi-pro`` at 840 for a FastAPI project: five identical copies of a
+168-point match.
 
-Two collapses, for two different kinds of repetition:
-
-- **Copies of one skill** share a content digest (``entry["content"]``, see
-  CLAUDE.md "two identities"): they are one unit, scored once per keyword. A
-  row with no digest is only ever itself — two absences never match.
-- **Different skills sharing a name** (a registry's translations, two taps'
-  homonyms) have different digests, and recommend shows one row per name: that
-  row is the name's best skill, never the sum of all of them. Summing would put
-  a name's rank back in the hands of how many variants it has.
+Copies of one skill share a content digest (``entry["content"]``, see
+CLAUDE.md "two identities"), and count once per keyword. A row with no digest
+is only ever itself — two absences never match. Nothing else changed: one row
+per name, scored as the sum of the distinct skills under that name, shown as
+the first row search returned for it, ``because`` every keyword any of its
+rows matched.
 """
 from __future__ import annotations
 
@@ -28,7 +23,7 @@ from collections.abc import Iterable
 from . import catalog
 from .util import shell_arg
 
-#: Added once to a skill whose shown copy comes from a curated tap.
+#: Added once to a name whose shown row comes from a curated tap.
 CURATED_BONUS = 10
 
 
@@ -52,55 +47,42 @@ def _unit_key(entry: dict) -> tuple:
     return _row_key(entry)
 
 
-def _source_order(entry: dict) -> tuple:
-    """Which copy of one skill to show: the user's curated tap first, then the
-    registry's shipped confidence (``rag.source_rank``, the order
-    :func:`catalog._same_thing` installs by), then the tap's name, then the
-    shallowest path in it (:func:`catalog._canonical`: `skills/x` is the
-    original and `plugins/pack/skills/x` the vendored copy)."""
-    # Deferred, as catalog defers it: `rag` imports catalog at module level.
-    from . import rag
-    return (rag.source_rank(entry), str(entry.get("tap") or ""),
-            catalog._shallow_first(entry))
-
-
 def rank(keywords: Iterable[str], entries: list[dict],
          exclude: frozenset[str] = frozenset()) -> list[dict]:
     """Score ``entries`` against the stack ``keywords``, best first.
 
-    Each result is ``{"entry", "score", "because"}``: ``entry`` is the copy
-    shown (:func:`_source_order`), ``score`` the sum over keywords of the
-    best score any copy of that skill got for it (plus
-    :data:`CURATED_BONUS` when the shown copy is curated), and ``because`` the
-    set of keywords that skill matched. One result per name — the best skill
-    of that name; names in ``exclude`` (already installed) are left out.
-    Ties sort by name.
+    Each result is ``{"entry", "score", "because"}``, one per name: ``entry``
+    is the first row :func:`catalog.search` returned for that name,
+    ``because`` every keyword any of its rows matched, and ``score`` the sum
+    of each match — except that a copy of a skill (:func:`_unit_key`) already
+    counted for a keyword adds nothing for it. Search returns its best rows
+    first, so the copy that counted scored highest. A curated shown row adds
+    :data:`CURATED_BONUS`. Names in ``exclude`` (already installed) are left
+    out; ties sort by name.
 
     A keyword counts only where :func:`catalog.mentions_keyword` agrees the
     row is about it: `catalog.search` ranks substrings, which is right for a
     search box and wrong for a `because:` column (`ci` in re*ci*pes).
     """
-    units: dict[tuple, dict] = {}
+    agg: dict[str, dict] = {}
+    counted: set[tuple] = set()
     for kw in keywords:
         for e, s in catalog.search(kw, entries):
             if not catalog.mentions_keyword(catalog.entry_text(e), kw):
                 continue
-            unit = units.setdefault(_unit_key(e), {"rows": {}, "kw": {}})
-            unit["rows"].setdefault(_row_key(e), e)
-            unit["kw"][kw] = max(s, unit["kw"].get(kw, s))
-    by_name: dict[str, list[dict]] = {}
-    for unit in units.values():
-        shown = min(unit["rows"].values(), key=_source_order)
-        if shown["name"] in exclude:
-            continue
-        by_name.setdefault(shown["name"], []).append({
-            "entry": shown,
-            "score": sum(unit["kw"].values())
-            + (CURATED_BONUS if shown.get("curated") else 0),
-            "because": set(unit["kw"])})
-    best = [min(recs, key=lambda r: (-r["score"], _source_order(r["entry"])))
-            for recs in by_name.values()]
-    return sorted(best, key=lambda r: (-r["score"], r["entry"]["name"]))
+            rec = agg.setdefault(e["name"], {"entry": e, "score": 0,
+                                             "because": set()})
+            rec["because"].add(kw)
+            unit = (kw, _unit_key(e))
+            if unit not in counted:
+                counted.add(unit)
+                rec["score"] += s
+    for rec in agg.values():
+        if rec["entry"].get("curated"):
+            rec["score"] += CURATED_BONUS
+    return sorted((r for r in agg.values()
+                   if r["entry"]["name"] not in exclude),
+                  key=lambda r: (-r["score"], r["entry"]["name"]))
 
 
 def _picks(rows: list[dict], entry: dict) -> bool:
