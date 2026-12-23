@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,21 @@ class TestStagedOutput:
             folder.chmod(0o755)
         assert dest.read_bytes() == b"new"
 
+    def test_a_temp_that_fails_for_another_reason_is_not_in_place(
+            self, tmp_path, monkeypatch):
+        # A full disk is no reason to truncate OUT in place: only a directory
+        # that refuses a new file (PermissionError) takes that path.
+        dest = tmp_path / "out.bin"
+        dest.write_bytes(b"old")
+
+        def full(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(archive.tempfile, "mkstemp", full)
+        with pytest.raises(OSError, match="No space"), \
+                archive.staged_output(dest):
+            pytest.fail("the block must not run")
+        assert dest.read_bytes() == b"old"
+
     @NOT_ROOT
     def test_no_room_for_a_temp_and_no_dest_raises(self, tmp_path):
         folder = tmp_path / "ro"
@@ -207,4 +223,26 @@ class TestWriteExport:
             assert tf.extractfile(archive.BOOSTFILE).read() == b"# Boostfile\n"
         assert set(names) == {"Boostfile", "alpha", "alpha/SKILL.md",
                               "alpha/refs", "alpha/refs/a.md"}
+        assert _temps(tmp_path) == []
+        with tarfile.open(str(dest)) as tf:
+            boostfile = tf.getmember(archive.BOOSTFILE)
+        assert boostfile.mode == 0o644
+        assert boostfile.size == len(b"# Boostfile\n")
+        assert (boostfile.uid, boostfile.gid, boostfile.uname) == (0, 0, "")
+        assert boostfile.mtime > 0
+
+    def test_a_zip_holds_the_boostfile_then_each_source(self, tmp_path):
+        src = tmp_path / "alpha"
+        (src / "refs").mkdir(parents=True)
+        (src / "SKILL.md").write_text("x\n", encoding="utf-8")
+        (src / "refs" / "a.md").write_text("a\n", encoding="utf-8")
+        dest = tmp_path / "out.zip"
+        archive.write_export(dest, "# Boostfile\n", {"beta": src}, True)
+        with zipfile.ZipFile(str(dest)) as zf:
+            assert zf.namelist() == ["Boostfile", "beta/SKILL.md",
+                                     "beta/refs/a.md"]
+            assert zf.read("Boostfile") == b"# Boostfile\n"
+            assert zf.read("beta/refs/a.md") == b"a\n"
+            assert all(i.compress_type == zipfile.ZIP_DEFLATED
+                       for i in zf.infolist())
         assert _temps(tmp_path) == []

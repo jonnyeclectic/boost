@@ -183,7 +183,9 @@ def staged_output(dest: Path) -> Iterator[Path]:
     try:
         fd, tmp = tempfile.mkstemp(dir=str(target.parent),
                                    prefix=util.TEMP_PREFIX, suffix=".part")
-    except OSError:
+    except PermissionError:
+        # Only a directory refusing a new file: a full disk must not send a
+        # --force export to truncate OUT in place.
         if not (target.is_file() and os.access(target, os.W_OK)):
             raise
         yield target
