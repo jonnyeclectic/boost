@@ -91,6 +91,9 @@ class TestLongEnough:
         "ก", "ກ", "က", "ក", "々", "あ", "カ",
         "㐀", "一", "鿿", "豈", "ｦ", "\U00020000",
         "\U0003134f",
+        # Each range's last character, so a range cut short is caught.
+        "\u0eff", "\u109f", "\u17ff", "\u3007", "\u30ff", "\u4dbf",
+        "\ufaff", "\uff9f", "\uff71",
     ])
     def test_each_unspaced_script_is_counted_so(self, ch):
         assert repeatkey.long_enough(ch * 8)
