@@ -1428,10 +1428,19 @@ def cmd_who(argv) -> int:
     args = p.parse_args(argv)
 
     events = journal.events(subject=args.skill) if args.skill else journal.events()
-    # find_installed, not find_any: a skill installed `--local` is in the
-    # repo's own lock, and "not installed" beside `list`/`info` showing it in
-    # the same repo read as data loss.
-    found = integrity.find_installed(args.skill) if args.skill else None
+    # Both locks: a skill installed `--local` is in the repo's own lock, and
+    # "not installed" beside `list`/`info` showing it in the same repo read
+    # as data loss. By the name as typed, as the journal filter above reads
+    # it: a tap-qualified name is not split here.
+    found: tuple[str, dict, Any] | None = None
+    if args.skill:
+        hit = lockfile.find_any(args.skill)
+        if hit is not None:
+            found = (hit[0], hit[1], None)
+        else:
+            pbase, pskills = integrity.project_skills()
+            if args.skill in pskills:
+                found = ("skill", pskills[args.skill], pbase)
     # #780 made the empty state filter-aware; #804 made it honor --json.
     # Both are wanted: a --json caller falls through to the emitter below
     # rather than getting prose on stdout.

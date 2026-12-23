@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -75,3 +77,43 @@ def test_not_installed_has_no_scope(boost, tapped):
     data = json.loads(boost("who", "tdd-workflow", "--json").out)
     assert (data["installed"], data["kind"], data["scope"]) == (
         False, None, None)
+
+
+def test_a_tap_qualified_name_reads_as_it_did(boost, tapped):
+    # `who` filters the journal by the name as typed, so a qualified name
+    # matches no events; resolving it as installed is not this fix's to make.
+    boost("install", "brainstorming")
+    data = json.loads(boost("who", "fixture-tap:brainstorming", "--json").out)
+    assert (data["installed"], data["kind"], data["scope"], data["events"]) == (
+        False, None, None, [])
+
+
+@pytest.fixture()
+def local_rule(boost, sandbox, fixture_tap_src, tmp_path, monkeypatch):
+    dest = tmp_path / "rule-tap"
+    shutil.copytree(fixture_tap_src, dest)
+    (dest / "rules").mkdir()
+    (dest / "rules" / "tidy.mdc").write_text(
+        "---\ndescription: Keep it tidy.\n---\n\n- keep it tidy\n",
+        encoding="utf-8")
+    for argv in (["add", "-A"], ["commit", "-qm", "rule"]):
+        subprocess.run(["git", "-C", str(dest), *argv], check=True,
+                       capture_output=True)
+    boost("tap", dest)
+    proj = paths.home() / "code" / "proj"
+    (proj / ".git").mkdir(parents=True)
+    monkeypatch.chdir(proj)
+    boost("install", "tidy", "--local")
+    return proj
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_a_local_rule_has_the_scope_info_prints(boost, local_rule, inside,
+                                                monkeypatch):
+    if not inside:
+        monkeypatch.chdir(paths.home())
+    info = " ".join(boost("info", "tidy").out.split())
+    assert "scope project" in info
+    data = json.loads(boost("who", "tidy", "--json").out)
+    assert (data["installed"], data["kind"], data["scope"]) == (
+        True, "rule", "project")
