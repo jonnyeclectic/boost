@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from boost_cli.core import lockfile, paths
+from boost_cli.core import agents, lockfile, paths
 
 
 @pytest.fixture()
@@ -74,3 +74,15 @@ def test_focus_sidelined_member_counts_too(boost, tapped):
     assert lockfile.get_skill("brainstorming")["sidelined_by"] == "focus"
     assert ("~ brainstorming  (in profile, installed but sidelined by "
             "focus — unlinked)") in boost("profile", "diff", "full").out
+
+
+def test_a_member_no_agent_would_take_is_not_called_relinked(boost, lean):
+    # Every linking agent's slot holds the user's own directory, so `use`
+    # makes no link (each refusal is a warning on stderr) -- naming the
+    # skill "relinked" claimed a link that is not there.
+    for adir in agents.linking_agents().values():
+        (adir / "brainstorming").mkdir(parents=True)
+    r = json.loads(boost("profile", "use", "full", "--json").out)
+    assert r["relinked"] == []
+    assert not any((adir / "brainstorming").is_symlink()
+                   for adir in agents.linking_agents().values())

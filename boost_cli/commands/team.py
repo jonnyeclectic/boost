@@ -627,7 +627,7 @@ def cmd_profile(argv) -> int:
 
     # use
     profile = _load_profile(args.name)
-    missing, extras, changed, other_kind, relinked = _profile_diff(profile)
+    missing, extras, changed, other_kind, set_aside = _profile_diff(profile)
     want = profile.get("skills", {})
     for n, kind in sorted(other_kind.items()):
         # Installing it as a skill would shadow the rule/workflow of the same
@@ -689,17 +689,21 @@ def cmd_profile(argv) -> int:
         if not args.json:
             out.warn("%s (%s)" % (n, _row_differs(
                 want[n], lockfile.get_skill(n) or {})))
+    # The loop below relinks every member; only the ones it brought back from
+    # a sideline are a change, and `use` reported none of them -- the one
+    # restore `focus --clear` and `context disable` already count. Named only
+    # where a link was made: with every agent's slot refused, none was.
+    relinked: list[str] = []
     for n in sorted(want):
         if lockfile.get_skill(n) and not (lockfile.get_skill(n) or {}).get("quarantined"):
             # unsideline, not link_agents: a skill this profile wants may have
             # been sidelined by an earlier `profile use` (or by `focus` /
             # `context`), and relinking without clearing `sidelined_by` left
             # `list`/`doctor` still calling it set aside.
-            _warn_unwritable(store.unsideline(n),
-                             stream=sys.stderr if args.json else None)
-    # The loop above relinks every member; only the ones it brought back from
-    # a sideline are a change, and `use` reported none of them -- the one
-    # restore `focus --clear` and `context disable` already count.
+            res = store.unsideline(n)
+            _warn_unwritable(res, stream=sys.stderr if args.json else None)
+            if n in set_aside and res.linked:
+                relinked.append(n)
     if relinked and not args.json:
         out.info("relinked %d sidelined skill%s the profile names: %s"
                  % (len(relinked), _s(len(relinked)), ", ".join(relinked)))
