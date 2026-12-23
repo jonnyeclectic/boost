@@ -597,8 +597,9 @@ nothing. Consequences for code you write:
   *counting* is a host in `agents.PRECEDENCE_ONLY` (Antigravity CLI), which
   loads one of the pair by a documented precedence rule and warns about
   neither: its hits carry `warns=False`, and `checkup.agent_notes` names them
-  once per agent as an uncounted note in both doctors. They are still found,
-  so `--prune-duplicates` still removes them.
+  once per agent as an uncounted note in both doctors. A plain `boost heal`
+  leaves them unsaid (an upgrade leaves one per installed skill), but they
+  are still found, so `--prune-duplicates` still previews and removes them.
 - **`points_into_store` and `resolves_into_store` answer different questions.**
   The first reads one `readlink()` because it judges *broken* links, where
   there is nothing to resolve. The second follows the whole chain, because the

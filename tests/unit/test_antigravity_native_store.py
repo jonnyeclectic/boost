@@ -475,3 +475,31 @@ class TestBeforeTheRecord:
         boost("uninstall", "brainstorming")
         assert not os.path.lexists(unrecorded)
 
+
+class TestHealSaysNothingOfIt:
+    """Plain `boost heal` printed one wrapped line per agy link (100 lines
+    for 29 skills) and ended "nothing to heal automatically". The owner kept
+    doctor to one note for that reason; heal leaves them to the flag."""
+
+    @pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+    def test_without_the_flag(self, boost, upgraded, flags):
+        r = boost("heal", *flags)
+        assert "antigravity" not in r.out
+        assert "nothing to heal\n" in r.out
+        assert "automatically" not in r.out
+        assert os.path.lexists(upgraded)
+
+    def test_the_flag_still_previews_it(self, boost, upgraded):
+        r = boost("heal", "--dry-run", "--prune-duplicates")
+        assert ("would remove duplicate skill discovery "
+                "~/.gemini/antigravity-cli/skills/brainstorming") in r.out
+        assert os.path.lexists(upgraded)
+
+    def test_a_gemini_one_is_still_named(self, boost, upgraded):
+        gem = paths.home() / ".gemini" / "skills"
+        gem.mkdir(parents=True)
+        (gem / "brainstorming").symlink_to(paths.store_dir() / "brainstorming")
+        r = boost("heal")
+        assert "~/.gemini/skills/brainstorming" in r.out
+        assert "antigravity-cli" not in r.out
+        assert "nothing to heal automatically" in r.out
