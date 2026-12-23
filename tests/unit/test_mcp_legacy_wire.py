@@ -112,11 +112,15 @@ def fixed_registry() -> mcp.Registry:
     return reg
 
 
-@pytest.fixture()
-def pinned(sandbox, monkeypatch):
+def pin_machine(monkeypatch) -> None:
     """The machine state the golden was captured under."""
     monkeypatch.setattr(ai, "available", lambda: False)
     monkeypatch.setattr(dense, "status", lambda **_kw: dict(UNBUILT))
+
+
+@pytest.fixture()
+def pinned(sandbox, monkeypatch):
+    pin_machine(monkeypatch)
     return sandbox
 
 
