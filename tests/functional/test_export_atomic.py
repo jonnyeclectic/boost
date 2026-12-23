@@ -153,3 +153,28 @@ class TestAnInterruptedExport:
         assert "exported 3 skills" in r.out
         assert [m for m in _members(dest) if m.endswith("SKILL.md")] == [
             "alpha/SKILL.md", "bravo/SKILL.md", "charlie/SKILL.md"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptors")
+class TestADescriptor:
+    @FORMATS
+    def test_one_redirected_to_a_file_gets_the_archive(
+            self, boost, three, tmp_path, flags, suffix):
+        # `boost export -o /dev/stdout --force > out.tgz`, by descriptor
+        # number so the test's own stdout stays the capture's.
+        out = tmp_path / ("out.%s" % suffix)
+        fd = os.open(str(out), os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            dest = "/dev/fd/%d" % fd
+            try:
+                os.close(os.open(dest, os.O_WRONLY | os.O_APPEND))
+            except PermissionError:
+                pytest.skip("this sandbox refuses every open of /dev/fd")
+            r = boost("export", *flags, "-o", dest, "--force")
+        finally:
+            os.close(fd)
+        assert "exported 3 skills" in r.out
+        assert "cannot write" not in r.err
+        assert [m for m in _members(out) if m.endswith("SKILL.md")] == [
+            "alpha/SKILL.md", "bravo/SKILL.md", "charlie/SKILL.md"]
+        assert _temps(tmp_path) == []

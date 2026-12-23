@@ -156,6 +156,22 @@ def _write_archive(path: Path, manifest: str, sources: dict[str, Path],
             tf.add(str(sdir), arcname=name, filter=normalize_tar_member)
 
 
+#: Where a path names a descriptor or a kernel object, not a file in a
+#: directory that a sibling could be written into.
+_DEVICE_DIRS = (Path("/dev"), Path("/proc"))
+
+
+def names_a_device(path: Path) -> bool:
+    """Whether ``path``, made absolute but not resolved, is under /dev or /proc.
+
+    ``/dev/stdout``, ``/dev/fd/3`` and ``/proc/self/fd/1`` are a descriptor
+    the shell set up — a pipe, a terminal, or a file opened by ``>`` — and
+    :func:`staged_output` writes one where it is, as export always did.
+    """
+    absolute = Path(os.path.abspath(path))
+    return any(absolute.is_relative_to(d) for d in _DEVICE_DIRS)
+
+
 @contextlib.contextmanager
 def staged_output(dest: Path) -> Iterator[Path]:
     """Where to write the new ``dest``; it replaces ``dest`` once the block ends.
@@ -166,19 +182,25 @@ def staged_output(dest: Path) -> Iterator[Path]:
     file that takes ``dest``'s place keeps ``dest``'s mode, or gets the
     umask's for a new file, as writing ``dest`` itself would have given it.
 
-    Three shapes of ``dest`` keep what writing it directly did:
+    These shapes of ``dest`` keep what writing it directly did:
 
     * a symlink is written through, to the file it leads to, not replaced
       by a regular file;
-    * something that exists and is not a regular file (``/dev/stdout``, a
-      fifo) has no sibling to swap in, so it is written where it is;
+    * a descriptor or kernel path (:func:`names_a_device` — ``/dev/stdout``,
+      ``/dev/fd/3``, ``/proc/self/fd/1``), or anything else that exists and
+      is not a regular file (a fifo), has no sibling to swap in, so it is
+      written where it is. A descriptor redirected to a file *is* a regular
+      file, and resolving it names ``/dev/fd/1`` on macOS — a directory that
+      takes no new file — or a pipe's ``/proc/<pid>/fd/pipe:[N]`` on Linux,
+      so this is decided on ``dest`` as given, before anything resolves it;
     * an existing writable file in a directory that takes no new file is
       overwritten in place, which ``--force`` always did there — refusing
       it would fail an export that works today.
     """
     target = util.user_file_target(dest)
-    if target.exists() and not target.is_file():
-        yield target
+    if (names_a_device(dest) or names_a_device(target)
+            or (target.exists() and not target.is_file())):
+        yield dest
         return
     try:
         fd, tmp = tempfile.mkstemp(dir=str(target.parent),

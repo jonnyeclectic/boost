@@ -104,6 +104,59 @@ class TestStagedOutput:
         with archive.staged_output(Path(os.devnull)) as part:
             assert part == Path(os.devnull)
 
+    @POSIX
+    def test_a_descriptor_holding_a_regular_file_is_written_where_it_is(
+            self, tmp_path):
+        # `boost export -o /dev/stdout --force > out.tgz`: the descriptor is a
+        # regular file, so it read as one to stage beside -- in /dev/fd on
+        # macOS, which takes no new file ("cannot write /dev/stdout: No such
+        # file or directory"), and beside the redirect's file on Linux.
+        out = tmp_path / "out.tgz"
+        fd = os.open(str(out), os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            dest = Path("/dev/fd/%d" % fd)
+            with archive.staged_output(dest) as part:
+                assert part == dest
+        finally:
+            os.close(fd)
+        assert _temps(tmp_path) == []
+
+    @pytest.mark.parametrize("dest", [
+        "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", "/dev"])
+    def test_a_path_under_dev_or_proc_is_written_where_it_is(
+            self, monkeypatch, dest):
+        # Decided on the path as given: resolving it first is what sent a
+        # pipe on Linux (/proc/<pid>/fd/pipe:[N], which does not exist) and
+        # a file on macOS (/dev/fd/1) to be staged beside.
+        def no_temp(*_a, **_k):
+            pytest.fail("a descriptor has no directory to stage in")
+        monkeypatch.setattr(archive.tempfile, "mkstemp", no_temp)
+        with archive.staged_output(Path(dest)) as part:
+            assert part == Path(dest)
+
+    def test_a_link_that_resolves_under_dev_is_written_where_it_is(
+            self, tmp_path, monkeypatch):
+        link = tmp_path / "out.tgz"
+        monkeypatch.setattr(archive.util, "user_file_target",
+                            lambda _p: Path("/dev/fd/1"))
+
+        def no_temp(*_a, **_k):
+            pytest.fail("a descriptor has no directory to stage in")
+        monkeypatch.setattr(archive.tempfile, "mkstemp", no_temp)
+        with archive.staged_output(link) as part:
+            assert part == link
+
+    @pytest.mark.parametrize("name", ["devices", "dev2", "procs"])
+    def test_a_name_that_only_starts_like_dev_is_staged(self, tmp_path,
+                                                        monkeypatch, name):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / name).mkdir()
+        dest = Path(name) / "out.bin"
+        with archive.staged_output(dest) as part:
+            assert part != dest
+            part.write_bytes(b"new")
+        assert (tmp_path / name / "out.bin").read_bytes() == b"new"
+
     @NOT_ROOT
     def test_a_dir_that_takes_no_new_file_overwrites_in_place(self, tmp_path):
         folder = tmp_path / "ro"
