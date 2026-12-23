@@ -193,6 +193,8 @@ def staged_output(dest: Path) -> Iterator[Path]:
       file, and resolving it names ``/dev/fd/1`` on macOS — a directory that
       takes no new file — or a pipe's ``/proc/<pid>/fd/pipe:[N]`` on Linux,
       so this is decided on ``dest`` as given, before anything resolves it;
+    * an existing file the user may not write is refused, as opening it was:
+      the swap would replace it, read-only or not;
     * an existing writable file in a directory that takes no new file is
       overwritten in place, which ``--force`` always did there — refusing
       it would fail an export that works today.
@@ -202,13 +204,16 @@ def staged_output(dest: Path) -> Iterator[Path]:
             or (target.exists() and not target.is_file())):
         yield dest
         return
+    if target.is_file():
+        # The PermissionError opening it raised, with nothing written.
+        os.close(os.open(str(target), os.O_WRONLY | os.O_APPEND))
     try:
         fd, tmp = tempfile.mkstemp(dir=str(target.parent),
                                    prefix=util.TEMP_PREFIX, suffix=".part")
     except PermissionError:
         # Only a directory refusing a new file: a full disk must not send a
         # --force export to truncate OUT in place.
-        if not (target.is_file() and os.access(target, os.W_OK)):
+        if not target.is_file():
             raise
         yield target
         return

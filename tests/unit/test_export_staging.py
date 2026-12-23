@@ -158,6 +158,20 @@ class TestStagedOutput:
         assert (tmp_path / name / "out.bin").read_bytes() == b"new"
 
     @NOT_ROOT
+    def test_an_unwritable_dest_in_a_writable_dir_is_refused(self, tmp_path):
+        # Opening it, as export did, was refused; a swap would replace it.
+        dest = tmp_path / "out.bin"
+        dest.write_bytes(b"old")
+        dest.chmod(0o444)
+        with pytest.raises(PermissionError) as exc, \
+                archive.staged_output(dest):
+            pytest.fail("the block must not run")
+        assert exc.value.filename == str(dest)
+        assert dest.read_bytes() == b"old"
+        assert dest.stat().st_mode & 0o777 == 0o444
+        assert _temps(tmp_path) == []
+
+    @NOT_ROOT
     def test_a_dir_that_takes_no_new_file_overwrites_in_place(self, tmp_path):
         folder = tmp_path / "ro"
         folder.mkdir()

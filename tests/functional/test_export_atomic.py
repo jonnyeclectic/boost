@@ -100,6 +100,22 @@ class TestAnUnreadableStoreFile:
         assert _temps(tmp_path) == []
 
 
+@POSIX_PERMS
+class TestAReadOnlyOut:
+    @FORMATS
+    def test_force_refuses_it_and_leaves_it(self, boost, three, tmp_path,
+                                            flags, suffix):
+        # Opening it was refused; the swap replaced it (rc 0, mode 444 kept).
+        dest = tmp_path / ("ro.%s" % suffix)
+        dest.write_bytes(b"keep me")
+        dest.chmod(0o444)
+        r = boost("export", *flags, "-o", dest, "--force", expect=1)
+        assert "cannot write %s: Permission denied" % paths.tilde(dest) in r.err
+        assert dest.read_bytes() == b"keep me"
+        assert dest.stat().st_mode & 0o777 == 0o444
+        assert _temps(tmp_path) == []
+
+
 class TestAnInterruptedExport:
     @staticmethod
     def _interrupt_at_second_skill(monkeypatch):
