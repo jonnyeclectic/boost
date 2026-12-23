@@ -114,8 +114,20 @@ class TestWhichModeTheServerRuns:
         config.mutate(lambda cfg: cfg.__setitem__("mcp_protocol", "dual"))
         with caplog.at_level("WARNING", logger="boost"):
             assert mcpera.mode() == "dual"
-        assert "BOOST_MCP_PROTOCOL='modern'" in caplog.text
-        assert "legacy, dual" in caplog.text
+        assert [r.getMessage() for r in caplog.records] == [
+            "mcp: ignoring BOOST_MCP_PROTOCOL='modern' — expected one of "
+            "legacy, dual"]
+
+    @pytest.mark.parametrize(("stored", "shown"), [
+        ("modern", "'modern'"), (7, "int"), (None, "NoneType")])
+    def test_a_config_value_it_cannot_read_is_logged(self, sandbox, caplog,
+                                                     stored, shown):
+        config.mutate(lambda cfg: cfg.__setitem__("mcp_protocol", stored))
+        with caplog.at_level("WARNING", logger="boost"):
+            assert mcpera.mode() == "legacy"
+        assert [r.getMessage() for r in caplog.records] == [
+            "mcp: ignoring mcp_protocol %s — expected one of legacy, dual"
+            % shown]
 
     def test_a_readable_value_logs_nothing(self, sandbox, monkeypatch,
                                            caplog):

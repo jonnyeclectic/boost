@@ -76,8 +76,9 @@ def mode() -> str:
         if raw_env.strip():
             _unreadable("%s=%r" % (ENV, raw_env))
     # Spelled out rather than CONFIG_KEY: test_config's "every default has a
-    # reader" check finds readers by the literal key.
-    stored = config.get("mcp_protocol", LEGACY)
+    # reader" check finds readers by the literal key. No default argument:
+    # DEFAULTS holds the key, so the merged config always has it.
+    stored = config.get("mcp_protocol")
     chosen = parse_mode(stored)
     if chosen:
         return chosen

@@ -232,7 +232,10 @@ class TestRouting:
     @pytest.mark.parametrize("params", [
         None, [], "x", {"_meta": "x"}, {"_meta": []}, {"_meta": None},
         {"_meta": {"io.modelcontextprotocol/clientCapabilities": {}}},
-        {"_meta": {"protocolVersion": "2026-07-28"}}])
+        {"_meta": {"protocolVersion": "2026-07-28"}},
+        # Not objects, though `in` would find the key in each of them.
+        {"_meta": "io.modelcontextprotocol/protocolVersion"},
+        {"_meta": ["io.modelcontextprotocol/protocolVersion"]}])
     def test_a_request_without_a_modern_version_is_legacy(self, pinned,
                                                           params):
         req = {"jsonrpc": "2.0", "id": 8, "method": "tools/list"}
