@@ -289,7 +289,10 @@ class TestTheSnapshotsConfigDir:
                                claude_config_dir=str(cfg)) == ([], ["rule r"])
 
     @pytest.mark.parametrize("recorded", [None, "", "elsewhere"])
-    def test_no_absolute_record_places_nothing(self, homes, cfg, recorded):
+    def test_no_absolute_record_places_nothing(self, homes, cfg, recorded,
+                                               monkeypatch):
+        # From the dir a relative record would resolve to the row's own.
+        monkeypatch.chdir(cfg.parent)
         _old, new, dirs = homes
         lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
         assert lockfile.rehome(lock, new, str(new), dirs,
