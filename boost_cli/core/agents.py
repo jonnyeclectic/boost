@@ -485,12 +485,37 @@ def _remembered_link_dirs() -> dict[str, list[str]]:
             for a, ds in data.items() if isinstance(ds, list)}
 
 
+#: The dir a built-in row linked skills into by default, before its host
+#: read the canonical store and the row went ``links_skills: false``. Boost
+#: has recorded the dirs it links into (:func:`remember_link_dir`) only since
+#: 2026-10-20 and linked Antigravity CLI's from 2026-08-30, so a machine whose
+#: last link predates the record holds links there that no record names, and
+#: uninstall and quarantine left them dangling where nothing looked again.
+#: Read as recorded (:func:`_linked_dirs`); the readers' own guards decide
+#: what goes. Gemini CLI is not here: ``~/.gemini/skills`` is a dir other
+#: tools link into, and its flip predates this fact.
+FORMER_DEFAULT_LINK_DIRS = {"antigravity": "~/.gemini/antigravity-cli/skills"}
+
+
+def _linked_dirs() -> dict[str, list[str]]:
+    """:func:`_remembered_link_dirs` with :data:`FORMER_DEFAULT_LINK_DIRS`
+    added as if recorded. Kept apart from the record itself, which
+    :func:`remember_link_dir` writes back whole."""
+    seen = _remembered_link_dirs()
+    for agent, d in FORMER_DEFAULT_LINK_DIRS.items():
+        key = str(paths.expand(d))
+        if key not in seen.get(agent, ()):
+            seen.setdefault(agent, []).append(key)
+    return seen
+
+
 def former_link_dirs() -> list[tuple[str, Path]]:
     """``(agent, dir)`` for skills dirs boost may have linked into before.
 
     The dirs :func:`remember_link_dir` recorded, and each linking agent's
-    default dir from ``config.DEFAULTS`` (links made before the record
-    existed), less every dir :func:`unlinking_agents` already walks. A dir
+    default dir from ``config.DEFAULTS`` or :data:`FORMER_DEFAULT_LINK_DIRS`
+    (links made before the record existed), less every dir
+    :func:`unlinking_agents` already walks. A dir
     that is now a native-store agent's is left out, for the reason
     :func:`linking_agents` gives: boost never links there, so what it holds
     belongs to someone else.
@@ -512,7 +537,7 @@ def former_link_dirs() -> list[tuple[str, Path]]:
     for agent, spec in defaults.items():
         if spec.get("links_skills", True) and spec.get("dir"):
             found.setdefault(str(paths.expand(spec["dir"])), agent)
-    for agent, dirs in _remembered_link_dirs().items():
+    for agent, dirs in _linked_dirs().items():
         for d in dirs:
             found.setdefault(d, agent)
     # A dir that is the store holds the store's own skills, never a link.
@@ -565,9 +590,12 @@ def remembered_native_dirs() -> list[tuple[str, Path]]:
     :func:`former_link_dirs` and :func:`unlinking_agents` leave native-store
     dirs out because boost never links there -- true of a dir boost never
     linked into, false of one :func:`remember_link_dir` recorded for that very
-    agent before its ``links_skills`` was flipped off. The links made then
-    stay: uninstall left ``~/.windsurf/skills/<name>`` dangling into the store
-    dir it had just deleted, and doctor called that "0 broken links".
+    agent before its ``links_skills`` was flipped off, or of the dir its
+    built-in row linked into by default before that
+    (:data:`FORMER_DEFAULT_LINK_DIRS`). The links made then stay: uninstall
+    left
+    ``~/.windsurf/skills/<name>`` dangling into the store dir it had just
+    deleted, and doctor called that "0 broken links".
 
     Kept apart from :func:`sweep_dirs` on purpose. A native dir is where other
     tools link into the store too (:func:`store.duplicate_discovery`), so the
@@ -578,7 +606,7 @@ def remembered_native_dirs() -> list[tuple[str, Path]]:
     # ``/private/tmp/...`` and read now as ``/tmp/...`` is one dir, and an
     # exact-string test left that agent's links dangling after uninstall.
     remembered = {n: {dir_identity(Path(d)) for d in dirs}
-                  for n, dirs in _remembered_link_dirs().items()}
+                  for n, dirs in _linked_dirs().items()}
     return [(n, s["dir"]) for n, s in known_agents().items()
             if not s["links_skills"]
             and dir_identity(s["dir"]) in remembered.get(n, set())

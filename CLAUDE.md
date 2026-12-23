@@ -624,7 +624,11 @@ nothing. Consequences for code you write:
   so they are harmless: `agents.PRECEDENCE_ONLY` marks it, doctor says them
   as a note rather than an issue (counting them flipped every agy user's
   doctor to exit 1 on upgrade), and `boost heal --prune-duplicates` removes
-  them. A lock row that still names `antigravity` is not "unwritten" either
+  them. That dir is `agents.FORMER_DEFAULT_LINK_DIRS`, read as if
+  `link-dirs.json` recorded it: boost linked agy from 2026-08-30 but has
+  recorded the dirs it links into only since 2026-10-20, and without the
+  fact uninstall and quarantine left an unrecorded link dangling where no
+  sweep looked. A lock row that still names `antigravity` is not "unwritten" either
   (`store.unwritten_materializations` skips a native-store agent at user
   scope). An agy older than 1.5.16 reads only its own dir:
   `boost config set agents.antigravity.links_skills true` links it again.

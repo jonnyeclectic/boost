@@ -372,3 +372,106 @@ class TestTheDefault:
             self, boost, upgraded):
         boost("uninstall", "brainstorming")
         assert not os.path.lexists(upgraded)
+
+
+@pytest.fixture(params=["no record", "a record without it"])
+def unrecorded(request, boost, tapped):
+    """brainstorming installed, and agy's link from a boost that predates
+    link-dirs.json (2026-10-20; agy was linked from 2026-08-30): on disk,
+    and in no record. Either the file is gone, or later links elsewhere
+    wrote one that does not name antigravity."""
+    _native_agy()
+    boost("install", "brainstorming")
+    d = _agy_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    link = d / "brainstorming"
+    link.symlink_to(paths.store_dir() / "brainstorming")
+    if request.param == "no record":
+        agents.link_dirs_path().unlink()
+    else:
+        assert agents.link_dirs_path().is_file()
+    assert "antigravity" not in agents._remembered_link_dirs()
+    return link
+
+
+def _dangling(name: str) -> Path:
+    """agy's link to a store dir that is gone, recorded nowhere: what an
+    uninstall that skipped agy's dir left."""
+    link = _agy_dir() / name
+    link.symlink_to(paths.store_dir() / name)
+    assert not link.exists()
+    return link
+
+
+class TestBeforeTheRecord:
+    """The dir agy's built-in row linked into is read as recorded, so the
+    links an unrecorded boost made there are still reached. Without that,
+    uninstall and quarantine left them dangling, and nothing after could see
+    them: doctor said "0 broken links", heal, clean and sync --prune left
+    them, and prune skips a link that leads nowhere."""
+
+    def test_agys_default_dir_is_remembered_and_gemini_s_is_not(
+            self, unrecorded):
+        assert agents.remembered_native_dirs() == [("antigravity", _agy_dir())]
+
+    def test_uninstall_takes_it(self, boost, unrecorded):
+        r = boost("uninstall", "brainstorming")
+        assert not os.path.lexists(unrecorded)
+        assert "unlinked ← claude-code · windsurf · cursor · antigravity" \
+            in r.out
+
+    def test_quarantine_takes_it(self, unrecorded):
+        removed, blocked = store.quarantine_skill(
+            "brainstorming", lockfile.get_skill("brainstorming"))
+        assert not os.path.lexists(unrecorded)
+        assert removed == ["claude-code", "windsurf", "cursor", "antigravity"]
+        assert blocked == {}
+
+    def test_doctor_counts_one_left_dangling(self, boost, unrecorded):
+        _dangling("gone")
+        doc = json.loads(boost("doctor", "--json", expect=1).out)
+        assert [c["message"] for c in doc["checks"]
+                if c["name"] == "broken-links"] == [
+            "1 broken symlink in agent dirs — run `boost heal`"]
+
+    @pytest.mark.parametrize("verb", [("heal",), ("clean",),
+                                      ("sync", "--prune")])
+    def test_each_sweep_removes_one_left_dangling(self, boost, unrecorded,
+                                                  verb):
+        link = _dangling("gone")
+        boost(*verb, expect=None)
+        assert not os.path.lexists(link)
+        assert unrecorded.is_symlink()           # the live one is prune's
+
+    def test_what_is_not_boost_s_stays(self, boost, unrecorded):
+        """A real dir by the skill's name, a link by its name into another
+        skill, and a live link named for no skill."""
+        other = _store_skill("other")
+        stray = _agy_dir() / "stray"
+        stray.symlink_to(other)
+        unrecorded.unlink()
+        unrecorded.symlink_to(other)
+        boost("uninstall", "brainstorming")
+        boost("heal")
+        assert os.readlink(unrecorded) == str(other)
+        assert os.readlink(stray) == str(other)
+        unrecorded.unlink()
+        unrecorded.mkdir()
+        (unrecorded / "SKILL.md").write_text("mine", encoding="utf-8")
+        boost("install", "brainstorming")
+        boost("uninstall", "brainstorming")
+        boost("heal")
+        assert (unrecorded / "SKILL.md").read_text(encoding="utf-8") == "mine"
+
+    @pytest.mark.parametrize("links", ["false", "true"])
+    def test_a_repointed_agy_still_reaches_the_old_dir(self, boost,
+                                                       unrecorded, links):
+        """Repointing agy's dir left the old one a former dir, which base
+        walked as a linking agent's default; it still is, linking or not."""
+        boost("config", "set", "agents.antigravity.dir",
+              str(paths.home() / "agy-elsewhere"))
+        boost("config", "set", "agents.antigravity.links_skills", links)
+        assert ("antigravity", _agy_dir()) in agents.former_link_dirs()
+        boost("uninstall", "brainstorming")
+        assert not os.path.lexists(unrecorded)
+
