@@ -10,14 +10,19 @@ from its tap: a pinned rule whose source had moved was declined (exit 1,
 the block still where Claude Code does not read it), a rule whose source
 had gone could not move, and an unpinned one took the tap's newer text
 unreviewed. The move reads the recorded body out of the old file instead.
+
+verify, drift and health read such a block where it is, as before the
+variable counted (`integrity.materialized_status`): the owner scoped the
+report to doctor.
 """
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from boost_cli.core import agents, lockfile, rules, store
+from boost_cli.core import agents, integrity, lockfile, paths, rules, store
 
 RULE = "tdd-first"
 BODY = "# %s\n\nWrite the failing test before the code." % RULE
@@ -294,3 +299,53 @@ class TestSyncAroundTheMove:
         assert not store._rule_needs_repair(
             RULE, entry, moving={id(_claude_row(entry))})
         assert store._rule_needs_repair(RULE, entry, moving={id(object())})
+
+
+class TestVerifyReadsItWhereItIs:
+    def test_left_by_the_variable_is_ok(self, left):
+        entry = _entry()
+        assert integrity.materialized_status(RULE, entry, "rule") \
+            == integrity.STATUS_OK
+
+    def test_relocated_without_the_variable_is_missing(self, left, boost,
+                                                       monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        boost("config", "set", "agents.cursor.dir", "~/.cursor2/skills")
+        assert integrity.materialized_status(RULE, _entry(), "rule") \
+            == integrity.STATUS_MISSING
+
+    def test_the_move_back_is_missing(self, boost, ruletap, default_md, work,
+                                      monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        assert integrity.materialized_status(RULE, _entry(), "rule") \
+            == integrity.STATUS_MISSING
+
+
+class TestRelocatedToReadsTheGivenEnvironment:
+    def test_left_out_the_variable_names_no_move(self, left, work):
+        entry = _entry()
+        m = _claude_row(entry)
+        assert agents.relocated_to("rule", RULE, entry, m) == (
+            work / "CLAUDE.md")
+        assert agents.relocated_to("rule", RULE, entry, m, env={}) is None
+
+    def test_an_environment_naming_another_dir(self, left, sandbox):
+        entry = _entry()
+        other = sandbox / "other"
+        assert agents.relocated_to(
+            "rule", RULE, entry, _claude_row(entry),
+            env={"CLAUDE_CONFIG_DIR": str(other)}) == other / "CLAUDE.md"
+
+    def test_rule_target_takes_it_too(self, sandbox):
+        skills = paths.home() / ".claude" / "skills"
+        assert rules.rule_target(
+            "claude-code", skills, RULE,
+            env={"CLAUDE_CONFIG_DIR": str(sandbox / "w")})[1] == (
+                sandbox / "w" / "CLAUDE.md")
+        assert rules.rule_target("claude-code", skills, RULE, env={})[1] == (
+            skills.parent / "CLAUDE.md")
+        assert Path(rules.rule_target("claude-code", skills, RULE,
+                                      env={"CLAUDE_CONFIG_DIR": "rel"})[1]) \
+            == skills.parent / "CLAUDE.md"

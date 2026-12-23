@@ -402,7 +402,15 @@ def materialized_status(name: str, entry: dict,
             continue
         # Written where the agent's dir used to be: the file may be intact,
         # but the agent reads the new dir, so from where it looks it is gone.
-        if agents.relocated_to(kind, name, entry, m) is not None:
+        #
+        # Not when the only move is an absolute CLAUDE_CONFIG_DIR's (asked
+        # again with the variable left out): the owner scoped that report to
+        # doctor, which counts the row and names the `boost sync` that moves
+        # it. verify, drift and health read the block where it is, as they
+        # did before the variable counted.
+        if (agents.relocated_to(kind, name, entry, m) is not None
+                and agents.relocated_to(kind, name, entry, m,
+                                        env={}) is not None):
             return STATUS_MISSING
         p = Path(m.get("path", ""))
         if m.get("mode") == rules.MODE_CLAUDE:

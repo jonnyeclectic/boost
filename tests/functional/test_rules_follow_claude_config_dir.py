@@ -164,7 +164,21 @@ class TestLeftInTheDefaultFile:
                 "`boost sync` to move it" % RULE) in out
         assert "fully materialized" not in out
 
-    def test_verify_fails_it(self, boost, left):
+    def test_verify_drift_and_health_read_it_as_before(self, boost, left):
+        # The owner scoped the report to doctor. These read the block where
+        # it is, as on 803372d0, rather than calling it missing.
+        assert _flat(boost("verify").out).startswith("%s ok rule" % RULE)
+        drift = _flat(boost("drift").out)
+        assert "store-missing" not in drift
+        assert "%s (rule) in-sync" % RULE in drift
+        health = _flat(boost("health").out)
+        assert "needs attention" not in health
+
+    def test_a_repointed_dir_is_still_missing_to_verify(self, boost, left,
+                                                        tmp_path):
+        # The relocation verify already read as missing keeps that answer.
+        boost("config", "set", "agents.claude-code.dir",
+              str(tmp_path / "elsewhere" / "skills"))
         assert "%s missing rule" % RULE in _flat(boost("verify", expect=1).out)
 
     def test_sync_moves_only_the_block(self, boost, left, work):

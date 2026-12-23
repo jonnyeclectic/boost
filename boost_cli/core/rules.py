@@ -116,7 +116,8 @@ def markers(name: str) -> tuple[str, str]:
 
 def rule_target(agent: str, skills_dir: Path, name: str,
                 base: Path | None = None,
-                dotdir: str | None = None) -> tuple[str, Path]:
+                dotdir: str | None = None,
+                env: Mapping[str, str] | None = None) -> tuple[str, Path]:
     """Where rule ``name`` materializes for ``agent``.
 
     Returns ``(mode, path)``: ``MODE_CLAUDE`` writes/merges the agent's context
@@ -128,7 +129,8 @@ def rule_target(agent: str, skills_dir: Path, name: str,
         ``~/.claude/CLAUDE.md`` / ``~/.gemini/GEMINI.md`` for the context-file
         agents — except that claude-code's ``CLAUDE.md`` is in the dir an
         absolute ``CLAUDE_CONFIG_DIR`` names when one is set
-        (:func:`claude_config_dir`), the one input not passed in.
+        (:func:`claude_config_dir`, read from ``env``, the process
+        environment by default).
       * a directory (project scope) — that repo: ``<base>/.cursor/rules/…`` and,
         since those agents read per-repo memory from the root,
         ``<base>/CLAUDE.local.md`` or ``<base>/GEMINI.md`` (see
@@ -155,7 +157,7 @@ def rule_target(agent: str, skills_dir: Path, name: str,
             return MODE_CLAUDE, Path(base) / project_name
         # Instructions only: the skills dir, and so every link, stays where
         # the row says (`foreign.claude_home` says why the row wins there).
-        home = claude_config_dir() if agent == "claude-code" else None
+        home = claude_config_dir(env) if agent == "claude-code" else None
         if home is not None:
             return MODE_CLAUDE, home / user_name
         return MODE_CLAUDE, Path(skills_dir).parent / user_name
