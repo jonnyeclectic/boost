@@ -10303,13 +10303,7 @@ def _plan_materializations(plan: dict[str, list],
         # `boost sync` into a failure line; doctor names it with its remedy.
         if entry.get("quarantined") or scopes.stranded(entry):
             continue
-        if any(m.get("unwritable") or m.get("stale")
-               or not _rule_materialization_ok(name, m, damaged_blocks)
-               or agents.relocated_to("rule", name, entry, m) is not None
-               for m in entry.get("materializations") or []
-               if materialization_is_written("rule", entry, m)) \
-                or _freed_foreign(entry, "rule") \
-                or unmaterialized_agents("rule", entry):
+        if _rule_needs_repair(name, entry, damaged_blocks):
             plan["missing_materializations"].append(("rule", name))
     for name, entry in lockfile.installed_workflows().items():
         if entry.get("quarantined") or scopes.stranded(entry):
@@ -10323,6 +10317,151 @@ def _plan_materializations(plan: dict[str, list],
                 or unmaterialized_agents("workflow", entry):
             plan["missing_materializations"].append(("workflow", name))
     return plan
+
+
+def _rule_needs_repair(name: str, entry: dict, damaged_blocks: bool = True,
+                       moving: Collection[int] = ()) -> bool:
+    """Whether rule ``name`` has a materialization for `sync` to repair: a
+    row missing, refused, stale or relocated, a freed foreign row, or an
+    agent with no row. ``moving`` holds the ``id`` of rows a
+    :func:`movable_blocks` move is about to put where the agent reads.
+    """
+    return (any(id(m) not in moving
+                and (m.get("unwritable") or m.get("stale")
+                     or not _rule_materialization_ok(name, m, damaged_blocks)
+                     or agents.relocated_to("rule", name, entry, m) is not None)
+                for m in entry.get("materializations") or []
+                if materialization_is_written("rule", entry, m))
+            or bool(_freed_foreign(entry, "rule"))
+            or bool(unmaterialized_agents("rule", entry)))
+
+
+@dataclass(frozen=True)
+class BlockMove:
+    """One Claude Code block `sync` moves as it is (:func:`movable_blocks`)."""
+
+    row: dict
+    dest: Path
+    body: str
+
+
+_MOVED_BLOCK = "moved rule %s's block from %s to %s"
+_WOULD_MOVE_BLOCK = "would move rule %s's block from %s to %s"
+
+
+def movable_blocks(name: str, entry: dict) -> list[BlockMove]:
+    """The rows of rule ``name`` that `sync` moves verbatim. Read-only.
+
+    A user-scope Claude Code block left in the ``CLAUDE.md`` beside the
+    agent's skills dir after an absolute ``CLAUDE_CONFIG_DIR`` pointed
+    Claude Code at another (:func:`rules.claude_config_dir`), whose body is
+    still what boost wrote: well formed, and hashing to the row's
+    ``sha256``. Its destination must take it unchanged -- no block of this
+    rule there, or the same body, which a move cut short left.
+
+    Every other relocation is repaired by re-installing from the tap, and
+    that is what made the remedy doctor names fail here: a pinned rule whose
+    source had moved (what `boost update` leaves a held-back pin as) was
+    declined, a rule whose source had gone could not move, and an unpinned
+    rule took the tap's newer text without `boost update`'s review. Moving
+    the recorded body needs no tap and changes no content, so the row's pin,
+    version and hashes hold. Only while the variable is set and only for
+    Claude Code: a repointed agent dir, Codex's ``CODEX_HOME`` and the move
+    back after the variable is unset are re-installed as they were.
+    """
+    from . import rules
+    if rules.claude_config_dir() is None:
+        return []
+    found = []
+    for m in entry.get("materializations") or ():
+        if (m.get("agent") != "claude-code" or m.get("mode") != rules.MODE_CLAUDE
+                or m.get("unwritable") or m.get("stale") or not m.get("sha256")
+                or not materialization_is_written("rule", entry, m)):
+            continue
+        dest = agents.relocated_to("rule", name, entry, m)
+        if dest is None:
+            continue
+        body = _block_as_written(name, Path(m.get("path", "")), m["sha256"])
+        if body is not None and _takes_block(name, dest, body):
+            found.append(BlockMove(m, dest, body))
+    return found
+
+
+def _block_as_written(name: str, path: Path, sha: str) -> str | None:
+    """Rule ``name``'s block body in ``path`` when it is the one boost wrote
+    (hashes to ``sha``), else None: absent, damaged, edited or unreadable."""
+    from . import rules
+    try:
+        text = util.read_user_text(path)
+        rules.require_well_formed(text, name, path)
+    except (OSError, NotUTF8Error, BoostError):
+        return None
+    body = rules.read_block(text, name)
+    if body is None or len(rules.block_spans(text, name)) > 1:
+        return None
+    return body if _text_sha(body) == sha else None
+
+
+def _takes_block(name: str, dest: Path, body: str) -> bool:
+    """Whether ``dest`` can take rule ``name``'s ``body`` with nothing of its
+    own replaced: absent, or well formed with no block of the rule, or one
+    holding ``body`` already."""
+    from . import rules
+    if not os.path.lexists(dest):
+        return True
+    try:
+        text = util.read_user_text(dest)
+        rules.require_well_formed(text, name, dest)
+    except (OSError, NotUTF8Error, BoostError):
+        return False
+    there = rules.block_bodies(text, name)
+    return not there or there == [body]
+
+
+def move_blocks(name: str) -> list[str]:
+    """Make the :func:`movable_blocks` moves of rule ``name``; one line each.
+
+    Written in :func:`_install_rule`'s order -- the new file, the old
+    block out (:func:`_retire_block`: only boost's block, and the file only
+    if boost made it and it is now empty), the lock -- and undone the same
+    way if the lock write does not land. The row keeps every field but its
+    path and whether boost created the file it now names. `sync_apply`
+    journals the run.
+    """
+    from . import rules
+    entry = lockfile.get_rule(name)
+    moves = movable_blocks(name, entry or {})
+    if entry is None or not moves:
+        return []
+    rows = list(entry.get("materializations") or [])
+    prior = {m.get("path"): m for m in rows if isinstance(m, dict)}
+    undo: list[tuple[Path, str | None, bool]] = []
+    lines: list[str] = []
+    record: dict | None = None
+    try:
+        for move in moves:
+            old = Path(move.row["path"])
+            created = _context_file_created(name, move.dest, prior)
+            current = (util.read_user_text(move.dest)
+                       if os.path.lexists(move.dest) else "")
+            if rules.read_block(current, name) is None:
+                _note_prior(undo, move.dest, user_file=True)
+                move.dest.parent.mkdir(parents=True, exist_ok=True)
+                util.write_user_file(
+                    move.dest, rules.merge_block(current, name, move.body))
+            _note_prior(undo, old, user_file=True)
+            _retire_block(name, old, move.row, None)
+            i = next(i for i, m in enumerate(rows) if m is move.row)
+            rows[i] = dict(move.row, path=str(move.dest), created=created)
+            lines.append(_MOVED_BLOCK % (name, paths.tilde(old),
+                                         paths.tilde(move.dest)))
+        record = dict(entry, materializations=rows)
+        lockfile.set_rule(name, record)
+    except BaseException:
+        if not _row_landed(lockfile.get_rule, name, record):
+            _undo_writes(undo)
+        raise
+    return lines
 
 
 def _dangles(link: Path) -> bool:
@@ -10843,6 +10982,17 @@ def sync_preview(plan: dict[str, list]) -> list[str]:
     lines += adoption_previews(plan.get("adoptable_store", []))
     repairs = [plan_missing_store(name) for name in plan.get("missing_store", [])]
     for kind, name in plan.get("missing_materializations", []):
+        if kind == "rule":
+            # The run's move, worded ahead of it, and only what it leaves
+            # goes on to the re-install's preview.
+            entry = lockfile.get_rule(name) or {}
+            moves = movable_blocks(name, entry)
+            lines += [_WOULD_MOVE_BLOCK % (
+                name, paths.tilde(Path(mv.row["path"])), paths.tilde(mv.dest))
+                for mv in moves]
+            if moves and not _rule_needs_repair(
+                    name, entry, moving={id(mv.row) for mv in moves}):
+                continue
         repair = plan_missing_materialization(kind, name)
         # `sync_apply` reports no repair while a dir still refuses one of the
         # writes, and the caller names that dir instead; "would re-materialize"
@@ -11617,6 +11767,14 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
         lockfile.remove_skill(name)
         actions.append(_DROPPED % name)
     for kind, name in plan.get("missing_materializations", []):
+        if kind == "rule":
+            # Before the re-install below, which needs the tap and may give
+            # the rule other text; only what the move left goes on to it.
+            moved = move_blocks(name)
+            actions += moved
+            if moved and not _rule_needs_repair(name,
+                                                lockfile.get_rule(name) or {}):
+                continue
         mat = plan_missing_materialization(kind, name)
         if mat.warning:
             actions.append(mat.warning)

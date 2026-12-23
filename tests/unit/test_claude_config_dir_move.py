@@ -1,0 +1,296 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""`boost sync` moves a Claude Code block an absolute ``CLAUDE_CONFIG_DIR``
+left behind as it is (`store.movable_blocks`, `store.move_blocks`).
+
+Claude Code 2.1.347 reads ``$CLAUDE_CONFIG_DIR/CLAUDE.md`` instead of
+``~/.claude/CLAUDE.md`` while the variable is set. Doctor counts a block
+left in the old file and names `boost sync`, which re-installed the rule
+from its tap: a pinned rule whose source had moved was declined (exit 1,
+the block still where Claude Code does not read it), a rule whose source
+had gone could not move, and an unpinned one took the tap's newer text
+unreviewed. The move reads the recorded body out of the old file instead.
+"""
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from boost_cli.core import agents, lockfile, rules, store
+
+RULE = "tdd-first"
+BODY = "# %s\n\nWrite the failing test before the code." % RULE
+MINE = "# my notes\n\nkeep me\n"
+WORK_NOTES = "# work notes\n"
+
+
+@pytest.fixture()
+def ruletap(boost, tmp_path):
+    src = tmp_path / "rule-tap"
+    (src / "rules").mkdir(parents=True)
+    (src / "rules" / (RULE + ".mdc")).write_text(
+        "---\ndescription: Write the test first.\nalwaysApply: true\n---\n"
+        "Write the failing test before the code.\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "."], cwd=src, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=src, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "init"], cwd=src, check=True)
+    boost("tap", str(src))
+    return src
+
+
+@pytest.fixture()
+def default_md(sandbox):
+    p = sandbox / ".claude" / "CLAUDE.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(MINE, encoding="utf-8")
+    return p
+
+
+@pytest.fixture()
+def work(sandbox):
+    d = sandbox / ".claude-work"
+    d.mkdir()
+    return d
+
+
+@pytest.fixture()
+def left(boost, ruletap, default_md, work, monkeypatch):
+    """Installed before the variable named ``work``."""
+    boost("install", RULE)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+    return default_md
+
+
+def _entry():
+    return lockfile.get_rule(RULE)
+
+
+def _claude_row(entry=None):
+    return next(m for m in (entry or _entry())["materializations"]
+                if m.get("agent") == "claude-code")
+
+
+def _set_claude_row(**fields):
+    entry = _entry()
+    for m in entry["materializations"]:
+        if m.get("agent") == "claude-code":
+            m.update(fields)
+    lockfile.set_rule(RULE, entry)
+
+
+class TestMovableBlocks:
+    def test_the_left_behind_block(self, left, work):
+        entry = _entry()
+        assert store.movable_blocks(RULE, entry) == [store.BlockMove(
+            _claude_row(entry), work / "CLAUDE.md", BODY)]
+
+    def test_none_while_the_variable_is_unset(self, left, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_for_the_move_back(self, boost, ruletap, default_md, work,
+                                    monkeypatch):
+        # Relocated, but re-installed as every other relocation is.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        entry = _entry()
+        assert agents.relocated_to("rule", RULE, entry, _claude_row(entry))
+        assert store.movable_blocks(RULE, entry) == []
+
+    def test_none_for_a_row_already_there(self, boost, ruletap, work,
+                                          monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_only_claude_code_rows(self, left, boost, sandbox, work):
+        boost("config", "set", "agents.gemini.dir", "~/.gemini2/skills")
+        entry = _entry()
+        assert agents.relocated_to(
+            "rule", RULE, entry,
+            next(m for m in entry["materializations"]
+                 if m.get("agent") == "gemini")) is not None
+        assert [mv.row.get("agent") for mv in
+                store.movable_blocks(RULE, entry)] == ["claude-code"]
+
+    @pytest.mark.parametrize("fields", [
+        {"sha256": ""}, {"unwritable": True}, {"stale": True},
+        {"mode": rules.MODE_FILE}])
+    def test_none_for_a_row_it_cannot_vouch_for(self, left, fields):
+        _set_claude_row(**fields)
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_for_an_edited_block(self, left):
+        left.write_text(rules.merge_block(MINE, RULE, BODY + " Edited."),
+                        encoding="utf-8")
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_for_a_damaged_block(self, left):
+        start, _end = rules.markers(RULE)
+        left.write_text(MINE + start + "\n" + BODY + "\n", encoding="utf-8")
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_for_two_copies(self, left):
+        text = left.read_text(encoding="utf-8")
+        start, end = rules.markers(RULE)
+        left.write_text(text + "\n" + start + "\n" + BODY + "\n" + end + "\n",
+                        encoding="utf-8")
+        assert len(rules.block_spans(left.read_text(encoding="utf-8"),
+                                     RULE)) == 2
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_for_a_file_that_is_not_utf8(self, left):
+        left.write_bytes(b"\xff\xfe" + left.read_bytes())
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_when_the_old_file_is_gone(self, left):
+        left.unlink()
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_over_other_text_of_the_rule_there(self, left, work):
+        (work / "CLAUDE.md").write_text(
+            rules.merge_block(WORK_NOTES, RULE, "# mine"), encoding="utf-8")
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_over_a_damaged_destination(self, left, work):
+        start, _end = rules.markers(RULE)
+        (work / "CLAUDE.md").write_text(start + "\n", encoding="utf-8")
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_over_a_destination_that_is_not_utf8(self, left, work):
+        (work / "CLAUDE.md").write_bytes(b"\xff\xfe")
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_the_same_body_there_is_a_move_cut_short(self, left, work):
+        (work / "CLAUDE.md").write_text(
+            rules.merge_block(WORK_NOTES, RULE, BODY), encoding="utf-8")
+        assert [mv.dest for mv in store.movable_blocks(RULE, _entry())] == [
+            work / "CLAUDE.md"]
+
+    def test_another_rules_block_there_is_no_obstacle(self, left, work):
+        (work / "CLAUDE.md").write_text(
+            rules.merge_block(WORK_NOTES, "other", "# other"),
+            encoding="utf-8")
+        assert len(store.movable_blocks(RULE, _entry())) == 1
+
+
+class TestMoveBlocks:
+    def test_moves_the_block_and_only_the_block(self, left, work):
+        before = _entry()
+        assert store.move_blocks(RULE) == [
+            "moved rule %s's block from ~/.claude/CLAUDE.md to "
+            "~/.claude-work/CLAUDE.md" % RULE]
+        assert left.read_text(encoding="utf-8") == MINE
+        assert rules.read_block((work / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+        after = _entry()
+        assert {k: v for k, v in after.items() if k != "materializations"} \
+            == {k: v for k, v in before.items() if k != "materializations"}
+        assert _claude_row(after) == dict(
+            _claude_row(before), path=str(work / "CLAUDE.md"), created=True)
+        others = [m for m in after["materializations"]
+                  if m.get("agent") != "claude-code"]
+        assert others == [m for m in before["materializations"]
+                          if m.get("agent") != "claude-code"]
+        assert store.move_blocks(RULE) == []
+
+    def test_a_users_file_there_is_not_boosts(self, left, work):
+        (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+        store.move_blocks(RULE)
+        text = (work / "CLAUDE.md").read_text(encoding="utf-8")
+        assert rules.strip_block(text, RULE) == WORK_NOTES
+        assert _claude_row()["created"] is False
+
+    def test_a_copy_already_there_is_not_written_twice(self, left, work):
+        there = rules.merge_block(WORK_NOTES, RULE, BODY)
+        (work / "CLAUDE.md").write_text(there, encoding="utf-8")
+        store.move_blocks(RULE)
+        assert (work / "CLAUDE.md").read_text(encoding="utf-8") == there
+        assert left.read_text(encoding="utf-8") == MINE
+        assert _claude_row()["path"] == str(work / "CLAUDE.md")
+
+    def test_an_old_file_boost_made_goes_when_emptied(self, boost, ruletap,
+                                                      sandbox, work,
+                                                      monkeypatch):
+        boost("install", RULE)
+        made = sandbox / ".claude" / "CLAUDE.md"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        store.move_blocks(RULE)
+        assert not made.exists()
+        assert rules.read_block((work / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+
+    def test_the_config_dir_is_made(self, left, sandbox, monkeypatch):
+        far = sandbox / "not" / "yet"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(far))
+        store.move_blocks(RULE)
+        assert rules.read_block((far / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+
+    def test_nothing_to_move_writes_nothing(self, left, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        before = _entry()
+        assert store.move_blocks(RULE) == []
+        assert _entry() == before
+
+    def test_an_unknown_rule_moves_nothing(self, sandbox):
+        assert store.move_blocks("no-such-rule") == []
+
+    def test_a_lock_that_refuses_puts_both_files_back(self, left, work,
+                                                      monkeypatch):
+        (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+        old = left.read_text(encoding="utf-8")
+        before = _entry()
+
+        def refuse(name, entry):
+            raise OSError("lock refused")
+        monkeypatch.setattr(lockfile, "set_rule", refuse)
+        with pytest.raises(OSError, match="lock refused"):
+            store.move_blocks(RULE)
+        assert left.read_text(encoding="utf-8") == old
+        assert (work / "CLAUDE.md").read_text(encoding="utf-8") == WORK_NOTES
+        assert _entry() == before
+
+
+class TestSyncAroundTheMove:
+    def test_the_plan_lists_it_and_the_run_moves_only(self, left, work):
+        plan = store.sync_plan()
+        assert ("rule", RULE) in plan["missing_materializations"]
+        actions = store.sync_apply(plan)
+        assert actions == [
+            "moved rule %s's block from ~/.claude/CLAUDE.md to "
+            "~/.claude-work/CLAUDE.md" % RULE]
+        assert ("rule", RULE) not in store.sync_plan()[
+            "missing_materializations"]
+
+    def test_the_preview_words_the_move_alone(self, left, work):
+        lines = store.sync_preview(store.sync_plan())
+        assert ("would move rule %s's block from ~/.claude/CLAUDE.md to "
+                "~/.claude-work/CLAUDE.md" % RULE) in lines
+        assert not any("re-materialize" in ln for ln in lines)
+        assert not (work / "CLAUDE.md").exists()
+
+    def test_another_fault_still_goes_to_the_reinstall(self, left, boost,
+                                                       work):
+        boost("config", "set", "agents.cursor.dir", "~/.cursor2/skills")
+        plan = store.sync_plan()
+        lines = store.sync_preview(plan)
+        assert any(ln.startswith("would move rule %s's block" % RULE)
+                   for ln in lines)
+        assert "would re-materialize rule %s from rule-tap" % RULE in lines
+        actions = store.sync_apply(plan)
+        assert actions[0].startswith("moved rule %s's block" % RULE)
+        assert "re-materialized rule %s from rule-tap" % RULE in actions
+        assert _claude_row()["path"] == str(work / "CLAUDE.md")
+        assert ("rule", RULE) not in store.sync_plan()[
+            "missing_materializations"]
+
+    def test_moving_rows_are_left_out_of_the_question(self, left):
+        entry = _entry()
+        assert store._rule_needs_repair(RULE, entry)
+        assert not store._rule_needs_repair(
+            RULE, entry, moving={id(_claude_row(entry))})
+        assert store._rule_needs_repair(RULE, entry, moving={id(object())})

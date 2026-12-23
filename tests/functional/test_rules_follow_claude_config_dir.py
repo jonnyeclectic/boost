@@ -86,6 +86,20 @@ def _want_block():
     return "# %s\n\n%s" % (RULE, BODY)
 
 
+#: `boost sync`'s line for a block it moved as it was.
+_MOVED = ("moved rule %s's block from ~/.claude/CLAUDE.md to "
+          "~/.claude-work/CLAUDE.md" % RULE)
+
+
+def _advance(src, words="New words."):
+    """Commit new text for the rule to the tap's source repo."""
+    (src / "rules" / (RULE + ".mdc")).write_text(
+        "---\ndescription: Write the test first.\nalwaysApply: true\n---\n"
+        + words + "\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qam", "v2"], cwd=src, check=True)
+
+
 class TestInstall:
     def test_the_block_lands_in_the_config_dir(self, boost, ruletap,
                                                default_md, work,
@@ -155,7 +169,7 @@ class TestLeftInTheDefaultFile:
 
     def test_sync_moves_only_the_block(self, boost, left, work):
         (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
-        assert "re-materialized rule %s" % RULE in boost("sync").out
+        assert _MOVED in _flat(boost("sync").out)
         # Every byte of the user's own text stays, in both files.
         assert left.read_text(encoding="utf-8") == MINE
         moved = (work / "CLAUDE.md").read_text(encoding="utf-8")
@@ -164,7 +178,9 @@ class TestLeftInTheDefaultFile:
         assert _claude_rows() == [str(work / "CLAUDE.md")]
         assert "fully materialized" in boost("doctor").out
         boost("verify")
-        assert "re-materialized" not in boost("sync").out
+        again = boost("sync").out
+        assert "re-materialized" not in again
+        assert "moved rule" not in again
 
     def test_a_default_file_boost_created_goes_when_emptied(
             self, boost, ruletap, sandbox, work, monkeypatch):
@@ -200,6 +216,141 @@ class TestLeftInTheDefaultFile:
         assert "Mine now." in _block(left)
         assert _block(work / "CLAUDE.md") == _want_block()
         assert _claude_rows() == [str(work / "CLAUDE.md"), str(left)]
+
+
+class TestTheMoveIsVerbatim:
+    """`boost sync` moves a left-behind block as it is: the recorded,
+    unedited body read out of the old file, never the tap's text.
+
+    It used to re-install the rule from its tap instead, so the one
+    command doctor named declined a pinned rule whose source had moved
+    ("repair declined (`boost unpin`, then `boost reinstall`...)") and
+    exited 1 with the block still where Claude Code does not read it,
+    could not move a rule whose source had gone, and handed an unpinned
+    rule the tap's newer text without `boost update`'s review.
+    """
+
+    @pytest.fixture()
+    def moved_on(self, boost, ruletap, default_md):
+        """Installed, then the tap's copy of the rule moved on."""
+        boost("install", RULE)
+        _advance(ruletap)
+        return lockfile.get_rule(RULE)
+
+    def _held(self, before):
+        """The fields a verbatim move must leave as they were."""
+        after = lockfile.get_rule(RULE)
+        for key in ("sha256", "commit", "version", "pinned", "updated_at",
+                    "content"):
+            assert after.get(key) == before.get(key), key
+        [was] = [m for m in before["materializations"]
+                 if m.get("agent") == "claude-code"]
+        [now] = [m for m in after["materializations"]
+                 if m.get("agent") == "claude-code"]
+        assert now == dict(was, path=now["path"], created=now["created"])
+        return now
+
+    def test_a_pinned_rule_whose_source_moved(self, boost, ruletap,
+                                              default_md, work, monkeypatch):
+        boost("install", RULE)
+        boost("pin", RULE)
+        _advance(ruletap)
+        assert "held back" in boost("update").out
+        before = lockfile.get_rule(RULE)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert "run `boost sync` to move it" in _flat(
+            boost("doctor", expect=1).out)
+        out = _flat(boost("sync").out)
+        assert _MOVED in out
+        assert "declined" not in out
+        assert "re-materialized" not in out
+        assert _block(work / "CLAUDE.md") == _want_block()
+        assert default_md.read_text(encoding="utf-8") == MINE
+        now = self._held(before)
+        assert now["path"] == str(work / "CLAUDE.md")
+        assert now["created"] is True
+        assert "fully materialized" in boost("doctor").out
+        assert "moved rule" not in boost("sync").out
+
+    def test_heal_previews_and_makes_the_same_move(self, boost, ruletap,
+                                                   default_md, work,
+                                                   monkeypatch):
+        boost("install", RULE)
+        boost("pin", RULE)
+        _advance(ruletap)
+        boost("update")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        dry = _flat(boost("heal", "--dry-run", expect=None).out)
+        assert "would move" + _MOVED[len("moved"):] in dry
+        assert "declined" not in dry
+        assert "would re-materialize" not in dry
+        assert not os.path.lexists(work / "CLAUDE.md")
+        assert _MOVED in _flat(boost("heal").out)
+        assert _block(work / "CLAUDE.md") == _want_block()
+
+    def test_an_unpinned_rule_keeps_its_text(self, boost, moved_on, ruletap,
+                                             default_md, work, monkeypatch):
+        boost("update", "--taps-only")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert _MOVED in _flat(boost("sync").out)
+        assert _block(work / "CLAUDE.md") == _want_block()
+        self._held(moved_on)
+        # The new text is still `boost update`'s to offer.
+        assert "refreshed rule %s" % RULE in boost("update").out
+        assert _block(work / "CLAUDE.md") == "# %s\n\nNew words." % RULE
+
+    def test_a_rule_whose_source_is_gone(self, boost, moved_on, default_md,
+                                         work, monkeypatch):
+        from boost_cli.core import registry
+        tap = registry.get(moved_on["tap"])
+        (tap.path / moved_on["source_file"]).unlink()
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        out = _flat(boost("sync").out)
+        assert _MOVED in out
+        assert "source is gone" not in out
+        assert _block(work / "CLAUDE.md") == _want_block()
+        assert default_md.read_text(encoding="utf-8") == MINE
+
+    def test_a_copy_already_there_is_not_doubled(self, boost, moved_on,
+                                                 default_md, work,
+                                                 monkeypatch):
+        # A move cut short after the new file was written.
+        there = rules.merge_block(WORK_NOTES, RULE, _want_block())
+        (work / "CLAUDE.md").write_text(there, encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert _MOVED in _flat(boost("sync").out)
+        assert (work / "CLAUDE.md").read_text(encoding="utf-8") == there
+        assert default_md.read_text(encoding="utf-8") == MINE
+        # The file was the user's before the move reached it.
+        assert self._held(moved_on)["created"] is False
+
+    def test_codex_is_re_installed_as_before(self, boost, ruletap, work,
+                                             tmp_path, monkeypatch):
+        # What 803372d0 does for a relocated CODEX_HOME, whose pinned rule
+        # it declines: the verbatim move is Claude Code's alone.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        boost("pin", RULE)
+        _advance(ruletap)
+        boost("update")
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codexhome"))
+        out = _flat(boost("sync", expect=1).out)
+        assert ("rule %s is pinned and its tap source has moved — repair "
+                "declined" % RULE) in out
+        assert "moved rule" not in out
+        assert _block(work / "CLAUDE.md") == _want_block()
+
+    def test_other_text_there_is_the_tap_install_s_to_replace(
+            self, boost, ruletap, default_md, work, monkeypatch):
+        boost("install", RULE)
+        (work / "CLAUDE.md").write_text(
+            rules.merge_block(WORK_NOTES, RULE, "# mine\n\nother"),
+            encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        out = _flat(boost("sync").out)
+        assert "moved rule" not in out
+        assert "re-materialized rule %s" % RULE in out
+        assert _block(work / "CLAUDE.md") == _want_block()
 
 
 class TestUninstall:
