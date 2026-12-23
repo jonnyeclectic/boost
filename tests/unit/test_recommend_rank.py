@@ -301,6 +301,15 @@ class TestWhatOneSkillIs:
         assert [r["score"] for r in ranked] == [each]
         assert ranked[0]["because"] == {"fastapi", "pytest"}
 
+    def test_one_digest_as_a_skill_and_a_workflow_counts_twice_per_keyword(
+            self):
+        s = _e("tool", "python advice", content="d1")
+        w = _e("tool", "python advice", kind="workflow", rel="agents",
+               content="d1")
+        one = recommend.rank(["python"], [s])[0]["score"]
+        assert one > 0
+        assert recommend.rank(["python"], [s, w])[0]["score"] == 2 * one
+
     def test_a_row_that_does_not_mention_the_keyword_does_not_end_the_scan(
             self):
         # catalog.search ranks `pasta` (two substring hits for `ci`) first;
