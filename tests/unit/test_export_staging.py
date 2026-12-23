@@ -104,6 +104,21 @@ class TestStagedOutput:
         with archive.staged_output(Path(os.devnull)) as part:
             assert part == Path(os.devnull)
 
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no fifos")
+    def test_a_fifo_outside_dev_is_written_where_it_is(self, tmp_path,
+                                                       monkeypatch):
+        # Not a regular file, so there is nothing to swap it with: a temp
+        # renamed over it would replace the pipe a reader is waiting on.
+        fifo = tmp_path / "pipe"
+        os.mkfifo(str(fifo))
+
+        def no_temp(*_a, **_k):
+            pytest.fail("a fifo has no file to stage beside")
+        monkeypatch.setattr(archive.tempfile, "mkstemp", no_temp)
+        with archive.staged_output(fifo) as part:
+            assert part == fifo
+        assert _temps(tmp_path) == []
+
     @POSIX
     def test_a_descriptor_holding_a_regular_file_is_written_where_it_is(
             self, tmp_path):
@@ -121,6 +136,7 @@ class TestStagedOutput:
             os.close(fd)
         assert _temps(tmp_path) == []
 
+    @POSIX
     @pytest.mark.parametrize("dest", [
         "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1", "/dev"])
     def test_a_path_under_dev_or_proc_is_written_where_it_is(
@@ -134,6 +150,7 @@ class TestStagedOutput:
         with archive.staged_output(Path(dest)) as part:
             assert part == Path(dest)
 
+    @POSIX
     def test_a_link_that_resolves_under_dev_is_written_where_it_is(
             self, tmp_path, monkeypatch):
         link = tmp_path / "out.tgz"
