@@ -816,7 +816,7 @@ _SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
 def _sentences(text: str) -> list[tuple[str, str]]:
     """``(key, as typed)`` for each sentence of ``text``.
 
-    The key (:func:`repeatkey.key`) is casefolded with everything but
+    The key (:func:`repeatkey.key`) is lowercased with everything but
     letters, digits and marks, in any script, turned to spaces, for counting.
     The typed form loses only control bytes (:func:`out.plain`: it is
     printed, written into SKILL.md and handed to the AI), runs of whitespace

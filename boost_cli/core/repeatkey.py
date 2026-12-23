@@ -34,7 +34,7 @@ MIN_WORDS, MAX_WORDS, MIN_CHARS = 4, 30, 15
 
 
 def key(text: str) -> str:
-    """``text`` casefolded, with all but letters, digits and marks as spaces.
+    """``text`` lowercased, with all but letters, digits and marks as spaces.
 
     Letters, digits and combining marks are kept in every script, so
     Cyrillic, Greek, CJK and accented Latin count as the words they are; a
@@ -45,7 +45,9 @@ def key(text: str) -> str:
     symbols — becomes a space and runs of space become one, so for ASCII
     text this is exactly the ``[^a-z0-9\\s']`` key absorb always had.
     """
-    folded = unicodedata.normalize("NFC", text.casefold())
+    # lower(), the case rule absorb always had, not casefold(): that would
+    # also fold ``ß`` to ``ss`` and a final ``ς`` to ``σ``.
+    folded = unicodedata.normalize("NFC", text.lower())
     kept = "".join(ch if ch == "'" or unicodedata.category(ch)[0] in "LNM"
                    else " " for ch in folded)
     return " ".join(kept.split())
