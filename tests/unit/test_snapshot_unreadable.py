@@ -102,17 +102,21 @@ def test_a_linked_member_names_the_target_it_could_not_read(tmp_path):
 
 
 @_CHMOD
-def test_a_link_whose_target_cannot_be_reached_names_the_target(tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_link_whose_target_cannot_be_reached_names_the_target(tmp_path,
+                                                                relative):
     # The target sits in a directory that lists but cannot be entered, so
     # following the link is refused before anything is read. The error named
     # the link, which chmod cannot follow either; on 3.14+, where
     # Path.exists swallows the refusal, the live skill was skipped as a
-    # "dangling symlink" and the save went on without it.
+    # "dangling symlink" and the save went on without it. A relative link
+    # still names the target's full path, not what the link says.
     root = _store(tmp_path)
     dev = tmp_path / "dev"
     (dev / "mydev").mkdir(parents=True)
     (dev / "mydev" / "SKILL.md").write_text("# dev\n", encoding="utf-8")
-    (root / "mydev").symlink_to(dev / "mydev")
+    (root / "mydev").symlink_to(
+        os.path.relpath(dev / "mydev", root) if relative else dev / "mydev")
     dev.chmod(0o600)
     try:
         err = _refused(root, tmp_path / "t.tar.gz")
