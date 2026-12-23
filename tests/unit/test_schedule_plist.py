@@ -115,6 +115,54 @@ class TestPlistBody:
             "BOOST_AGENTS_STORE": str(tmp_path / "alt-store")}
 
 
+class TestScheduleCarriesClaudeConfigDir:
+    """The scheduled `boost update` re-renders a rule whose source changed,
+    and a user-scope Claude Code rule goes where ``CLAUDE_CONFIG_DIR`` says
+    (`rules.claude_config_dir`). launchd and cron start the job without the
+    user's shell, so a job not handed the variable moved the block back to
+    ``~/.claude/CLAUDE.md``, which Claude Code 2.1.347+ does not load while
+    it is set, and said only "refreshed rule X (source changed)"."""
+
+    @pytest.fixture()
+    def home(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("BOOST_HOME", raising=False)
+        monkeypatch.delenv("BOOST_AGENTS_STORE", raising=False)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        return tmp_path
+
+    def test_an_absolute_value_rides_along(self, home, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "claude work"))
+        want = {"BOOST_HOME": str(home / ".boost"), "HOME": str(home),
+                "CLAUDE_CONFIG_DIR": str(home / "claude work")}
+        assert _schedule_env() == want
+        data = plistlib.loads(_plist_body(Path("/x/boost"), 60).encode("utf-8"))
+        assert data["EnvironmentVariables"] == want
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="cron entries are POSIX")
+    def test_the_cron_entry_carries_it_quoted(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/h")
+        monkeypatch.setenv("BOOST_HOME", "/h/.boost")
+        monkeypatch.delenv("BOOST_AGENTS_STORE", raising=False)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/h/claude work")
+        assert _cron_entry("0 6 * * *", Path("/x/boost")) == (
+            "0 6 * * * BOOST_HOME=/h/.boost HOME=/h "
+            "CLAUDE_CONFIG_DIR='/h/claude work' /x/boost update >> "
+            "/h/.boost/logs/schedule.log 2>&1 # boost-sync")
+
+    @pytest.mark.parametrize("value", ["", "work", "./work", "~/.claude-work"])
+    def test_a_value_claude_code_refuses_stays_out(self, home, monkeypatch,
+                                                   value):
+        # The job would read it the same way and ignore it; handing it on
+        # would only make the job's environment look like it mattered.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+        assert _schedule_env() == {"BOOST_HOME": str(home / ".boost"),
+                                   "HOME": str(home)}
+
+    def test_unset_adds_nothing(self, home):
+        assert "CLAUDE_CONFIG_DIR" not in _schedule_env()
+
+
 # The expected lines spell POSIX paths and shell quoting; cron is a POSIX
 # backend, and on Windows str(Path("/x")) is a backslashed path that
 # shlex.quote then wraps.

@@ -253,6 +253,34 @@ class TestUnsetAgain:
         assert not os.path.lexists(work / "CLAUDE.md")
 
 
+class TestScheduledUpdate:
+    """launchd and cron run `boost update` with only what
+    `configuration._schedule_env` hands them. Handed no variable, the job's
+    refresh of a changed rule put the block back in ``~/.claude/CLAUDE.md``
+    and emptied ``$CLAUDE_CONFIG_DIR/CLAUDE.md``."""
+
+    def test_the_job_refreshes_the_block_where_it_is(self, boost, ruletap,
+                                                     default_md, work,
+                                                     monkeypatch):
+        from boost_cli.commands import configuration
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        job_env = configuration._schedule_env()
+        # The job's environment, not the shell's.
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        for k, v in job_env.items():
+            monkeypatch.setenv(k, v)
+        (ruletap / "rules" / (RULE + ".mdc")).write_text(
+            "---\ndescription: Write the test first.\nalwaysApply: true\n"
+            "---\nNew words.\n", encoding="utf-8")
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-qam", "v2"], cwd=ruletap, check=True)
+        assert "refreshed rule %s" % RULE in boost("update").out
+        assert _block(work / "CLAUDE.md") == "# %s\n\nNew words." % RULE
+        assert default_md.read_text(encoding="utf-8") == MINE
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+
+
 class TestUnrecordedBlocks:
     """`store.orphaned_rule_blocks` reads the user-scope file boost writes a
     rule to for boost blocks no lock row records -- with the variable set,
