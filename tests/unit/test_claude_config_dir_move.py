@@ -338,6 +338,23 @@ class TestMoveBlocks:
         assert len([m for m in _entry()["materializations"]
                     if m.get("agent") == "claude-code"]) == 2
 
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="POSIX modes, which root ignores")
+    def test_a_store_that_refuses_the_record_writes_nothing(
+            self, left, sandbox, monkeypatch, request):
+        # Asked before the first write, as an install asks: otherwise the
+        # config dir was made, written, and left behind empty by the undo.
+        far = sandbox / "not-yet"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(far))
+        store_dir = paths.store_dir()
+        store_dir.chmod(0o555)
+        request.addfinalizer(lambda: store_dir.chmod(0o755))
+        with pytest.raises(BoostError):
+            store.move_blocks(RULE)
+        assert not os.path.lexists(far)
+        assert rules.read_block(left.read_text(encoding="utf-8"),
+                                RULE) == BODY
+
     def test_a_lock_that_refuses_puts_both_files_back(self, left, work,
                                                       monkeypatch):
         (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
