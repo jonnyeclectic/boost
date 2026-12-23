@@ -31,7 +31,11 @@ agent reading either reported success over a skill whose server was never wired.
 <b>Shipped.</b> The three names join <code>gitutil.SPARSE_PATTERNS</code> as bare names, so a
 plugin at any depth is fetched. A clone made before that gets them at install through
 <code>gitutil.complete_cone</code>. It runs <code>sparse-checkout add</code>, never
-<code>set</code>, is a file read once the cone is complete, and leaves a full clone full. When the
+<code>set</code>, is a file read once the cone is complete, and leaves a full clone full. It adds
+the three names and nothing else the cone lacks, so an older clone's <code>/.boost/*</code> and
+the signature status it decides stay as they were. It runs only when the clone's index lists the
+skill's root <code>plugin.json</code>, a local lookup, so installing any other skill under a
+<code>skills/</code> fetches nothing and an offline install stays offline. When the
 catalog's <code>rel_dir</code> is <code>&lt;root&gt;/skills/&lt;name&gt;</code> and the root's
 <code>plugin.json</code> carries an agent-plugins.org <code>$schema</code>,
 <code>boost install</code> and <code>boost_install</code> both print the same two lines. For a
@@ -46,5 +50,7 @@ scope. Here the commands run from a plugin root that boost's copy does not have,
 them would launch paths that are not there. No host command is printed, because none has been
 verified. The lookup runs last, after the journal row and a project's <code>.mcp.json</code>
 write, so an interrupt during its fetch cannot leave the install half-recorded, and
-<code>update</code> and <code>reinstall</code> skip it. Every other skill's install output is byte-identical. The tests pin a plain skill and
+<code>update</code> and <code>reinstall</code> skip it. A config the decoder cannot parse,
+including one nested past its recursion limit, reads as no config: it never turns a finished
+install into a failed one. Every other skill's install output is byte-identical. The tests pin a plain skill and
 a plugin that declares nothing.

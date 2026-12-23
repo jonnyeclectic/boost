@@ -870,13 +870,20 @@ def materialize(repo: Path, rel_dir: str) -> None:
     _require_checked_out(Path(repo), rel)
 
 
-def complete_cone(repo: Path, patterns=SPARSE_PATTERNS) -> list[str]:
-    """Add whichever of ``patterns`` a sparse clone's cone lacks; return them.
+def complete_cone(repo: Path, patterns, wanted: str) -> list[str]:
+    """Add whichever of ``patterns`` a sparse clone's cone lacks, when the
+    clone tracks ``wanted``; return what was added.
 
     For a clone made before a pattern joined :data:`SPARSE_PATTERNS` — the
     Agent Plugins files, which an install reads beside a plugin's skill.
     Uses `add`, never `set`: `set` replaces the list, and un-fetches every
     skill materialized since the clone was made.
+
+    ``wanted`` is the file the caller is about to read. The add fetches
+    every file the patterns match from the promisor remote, so it runs only
+    when the clone's index lists that file (:func:`tracks`, which reads no
+    network): a tap with nothing there to read pays no fetch, and an
+    offline install of its skill stays offline.
 
     A file read when nothing is missing. A clone with no cone file is left
     as it is, and so is one git does not call sparse: `sparse-checkout add`
@@ -887,7 +894,8 @@ def complete_cone(repo: Path, patterns=SPARSE_PATTERNS) -> list[str]:
     if have is None:
         return []
     missing = [p for p in patterns if p not in have]
-    if not missing or not is_sparse(Path(repo)):
+    if (not missing or not is_sparse(Path(repo))
+            or not tracks(Path(repo), wanted)):
         return []
     _sparse_add(Path(repo), missing, ", ".join(missing))
     return missing

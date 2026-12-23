@@ -886,17 +886,24 @@ class TestConeChecksOutAgentPluginsFiles:
 _CONE_BEFORE_PLUGINS = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules",
                         ".clinerules", "/.boost/*")
 
+#: The three Agent Plugins names, as ``store.plugin_declared`` asks for them.
+_PLUGIN_FILES = ("plugin.json", "mcp.json", "hooks.json")
+
 
 class TestCompleteConeReachesOlderClones:
     """A pattern added to ``SPARSE_PATTERNS`` reaches a clone made before it
     only through ``sparse-checkout add``: ``set`` would replace the list and
     un-fetch every skill materialized since the clone was made."""
 
-    def _old_clone(self, tmp_path):
+    def _old_clone(self, tmp_path, cone=_CONE_BEFORE_PLUGINS):
         src = _plugin_repo(tmp_path / "src")
         (src / "skills" / "demo" / "scripts").mkdir()
         (src / "skills" / "demo" / "scripts" / "run.js").write_text(
             "1\n", encoding="utf-8")
+        # A skill under a skills/ whose root holds no plugin.json.
+        (src / "other" / "skills" / "plain").mkdir(parents=True)
+        (src / "other" / "skills" / "plain" / "SKILL.md").write_text(
+            "---\nname: plain\ndescription: d\n---\n", encoding="utf-8")
         subprocess.run(["git", "add", "-A"], cwd=src, check=True,
                        capture_output=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
@@ -904,7 +911,7 @@ class TestCompleteConeReachesOlderClones:
                        capture_output=True)
         clone = tmp_path / "c"
         gitutil.clone_shallow(str(src), clone)
-        gitutil.set_sparse_cone(clone, _CONE_BEFORE_PLUGINS)
+        gitutil.set_sparse_cone(clone, cone)
         gitutil.materialize(clone, "skills/demo")
         assert not (clone / "plugin.json").exists()
         return clone
@@ -912,7 +919,7 @@ class TestCompleteConeReachesOlderClones:
     def test_an_older_clone_gains_the_missing_patterns(self, tmp_path):
         clone = self._old_clone(tmp_path)
 
-        added = gitutil.complete_cone(clone)
+        added = gitutil.complete_cone(clone, _PLUGIN_FILES, "plugin.json")
 
         assert added == ["plugin.json", "mcp.json", "hooks.json"]
         for root in (clone, clone / "plugins" / "nested"):
@@ -920,15 +927,69 @@ class TestCompleteConeReachesOlderClones:
                 assert (root / name).is_file(), root / name
             assert not (root / "bin" / "server").exists()
 
+    def test_a_nested_wanted_file_is_found_too(self, tmp_path):
+        clone = self._old_clone(tmp_path)
+
+        added = gitutil.complete_cone(clone, _PLUGIN_FILES,
+                                      "plugins/nested/plugin.json")
+
+        assert added == list(_PLUGIN_FILES)
+        assert (clone / "plugins" / "nested" / "mcp.json").is_file()
+
     def test_it_adds_and_never_sets(self, tmp_path):
         clone = self._old_clone(tmp_path)
 
-        gitutil.complete_cone(clone)
+        gitutil.complete_cone(clone, _PLUGIN_FILES, "plugin.json")
 
         assert (clone / "skills" / "demo" / "scripts" / "run.js").is_file(), (
             "`set` un-fetched a skill materialized before the top-up")
         cone = gitutil._sparse_list(clone)
         assert {"/skills/demo/*", *_CONE_BEFORE_PLUGINS} <= cone
+
+    def test_a_clone_without_the_wanted_file_is_not_fetched_into(
+            self, tmp_path, monkeypatch):
+        """The add fetches every file the patterns match, from the network.
+        A skill whose root holds no plugin.json has nothing there to read,
+        so its install leaves the cone as it was and never fetches."""
+        clone = self._old_clone(tmp_path)
+        gitutil.materialize(clone, "other/skills/plain")
+        cone_file = clone / ".git" / "info" / "sparse-checkout"
+        before = cone_file.read_bytes()
+
+        def widen(*a):
+            raise AssertionError("fetched for a root with no plugin.json")
+        monkeypatch.setattr(gitutil, "_sparse_add", widen)
+
+        assert gitutil.complete_cone(clone, _PLUGIN_FILES,
+                                     "other/plugin.json") == []
+        assert cone_file.read_bytes() == before
+        assert not (clone / "plugin.json").exists()
+
+    def test_the_wanted_file_is_looked_up_offline(self, tmp_path):
+        """Whether the clone tracks the file is read from its own index:
+        with the origin gone, a root with no plugin.json still answers []
+        rather than failing on a fetch."""
+        clone = self._old_clone(tmp_path)
+        subprocess.run(["git", "-C", str(clone), "remote", "set-url",
+                        "origin", str(tmp_path / "gone")], check=True,
+                       capture_output=True)
+
+        assert gitutil.complete_cone(clone, _PLUGIN_FILES,
+                                     "other/plugin.json") == []
+
+    def test_only_the_patterns_asked_for_are_added(self, tmp_path):
+        """A clone older still, without ``/.boost/*``, gains only the three
+        names: the provenance files are not this top-up's to fetch, and
+        fetching them changes what a tap's signature check reports."""
+        cone = tuple(p for p in _CONE_BEFORE_PLUGINS if p != "/.boost/*")
+        clone = self._old_clone(tmp_path, cone=cone)
+
+        added = gitutil.complete_cone(clone, _PLUGIN_FILES, "plugin.json")
+
+        assert added == list(_PLUGIN_FILES)
+        after = gitutil._sparse_list(clone)
+        assert "/.boost/*" not in after
+        assert set(_PLUGIN_FILES) <= after
 
     def test_a_complete_cone_is_a_file_read(self, tmp_path, monkeypatch):
         clone = tmp_path / "c"
@@ -938,7 +999,8 @@ class TestCompleteConeReachesOlderClones:
         monkeypatch.setattr(gitutil, "run",
                             lambda *a, **k: (calls.append(a), real(*a, **k))[1])
 
-        assert gitutil.complete_cone(clone) == []
+        assert gitutil.complete_cone(clone, _PLUGIN_FILES,
+                                     "plugin.json") == []
         assert calls == []
 
     def test_a_full_clone_is_left_full(self, tmp_path, monkeypatch):
@@ -952,7 +1014,8 @@ class TestCompleteConeReachesOlderClones:
             raise AssertionError("made a full clone sparse")
         monkeypatch.setattr(gitutil, "_sparse_add", widen)
 
-        assert gitutil.complete_cone(clone) == []
+        assert gitutil.complete_cone(clone, _PLUGIN_FILES,
+                                     "plugin.json") == []
         assert (clone / "bin" / "server").is_file()
 
     def test_a_cone_file_on_a_clone_git_calls_full_is_left_alone(
@@ -962,12 +1025,14 @@ class TestCompleteConeReachesOlderClones:
         (repo / ".git" / "info" / "sparse-checkout").write_text(
             "*.md\n", encoding="utf-8")
         monkeypatch.setitem(gitutil._SPARSE, str(repo), False)
+        monkeypatch.setattr(gitutil, "tracks", lambda repo, rel: True)
 
         def widen(*a):
             raise AssertionError("widened a clone git does not call sparse")
         monkeypatch.setattr(gitutil, "_sparse_add", widen)
 
-        assert gitutil.complete_cone(repo) == []
+        assert gitutil.complete_cone(repo, _PLUGIN_FILES,
+                                     "plugin.json") == []
 
     def test_only_the_missing_patterns_are_added(self, tmp_path, monkeypatch):
         repo = tmp_path / "r"
@@ -976,11 +1041,17 @@ class TestCompleteConeReachesOlderClones:
             "\n".join([*_CONE_BEFORE_PLUGINS, "mcp.json"]) + "\n",
             encoding="utf-8")
         monkeypatch.setitem(gitutil._SPARSE, str(repo), True)
+        asked: list = []
+        monkeypatch.setattr(gitutil, "tracks", lambda r, rel: (
+            asked.append((r, rel)), True)[1])
         seen: list = []
         monkeypatch.setattr(gitutil, "_sparse_add",
                             lambda r, patterns, what: seen.append(
                                 (r, list(patterns), what)))
 
-        assert gitutil.complete_cone(repo) == ["plugin.json", "hooks.json"]
+        assert gitutil.complete_cone(repo, _PLUGIN_FILES,
+                                     "plugins/p/plugin.json") == [
+            "plugin.json", "hooks.json"]
+        assert asked == [(repo, "plugins/p/plugin.json")]
         assert seen == [(repo, ["plugin.json", "hooks.json"],
                          "plugin.json, hooks.json")]

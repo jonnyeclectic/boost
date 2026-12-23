@@ -216,12 +216,53 @@ class TestAnOlderCloneGetsTheFiles:
         cone = gitutil._sparse_list(clone)
         assert {"/other/skills/plain-skill/*", *self.old_cone} <= cone
 
+    def test_a_skill_with_no_plugin_at_its_root_leaves_the_cone_alone(
+            self, boost, plugin_tap, monkeypatch):
+        """``other/skills/plain-skill``: under a skills/ whose root has no
+        plugin.json. Its install fetches nothing and adds no pattern, so an
+        old clone's cone reads as it did and an offline install stays one."""
+        clone = plugin_tap.path
+        gitutil.set_sparse_cone(clone, self.old_cone)
+        gitutil.materialize(clone, "other/skills/plain-skill")
+        cone_file = clone / ".git" / "info" / "sparse-checkout"
+        before = cone_file.read_bytes()
+        adds: list = []
+        real_add = gitutil._sparse_add
+
+        def spy(repo, patterns, what):
+            adds.append(list(patterns))
+            return real_add(repo, patterns, what)
+        monkeypatch.setattr(gitutil, "_sparse_add", spy)
+
+        res = boost("install", "plain-skill")
+
+        assert adds == []
+        assert cone_file.read_bytes() == before
+        assert not (clone / "plugin.json").exists()
+        assert "Agent Plugins" not in res.out
+
+    def test_a_cone_without_the_provenance_files_does_not_gain_them(
+            self, boost, plugin_tap):
+        """The top-up adds the three Agent Plugins names and nothing else of
+        SPARSE_PATTERNS: ``/.boost/*`` changes what a tap's signature check
+        reports, and that is not an install note's to change."""
+        clone = plugin_tap.path
+        older = tuple(p for p in self.old_cone if p != "/.boost/*")
+        gitutil.set_sparse_cone(clone, older)
+
+        flat = _flat(boost("install", "demo-skill").out)
+
+        assert _demo_lines(plugin_tap)[0] in flat
+        cone = gitutil._sparse_list(clone)
+        assert "/.boost/*" not in cone
+        assert {"plugin.json", "mcp.json", "hooks.json", *older} <= cone
+
     def test_a_failed_top_up_still_reads_what_is_on_disk(self, boost,
                                                          plugin_tap,
                                                          monkeypatch):
         from boost_cli.errors import BoostError
 
-        def offline(repo):
+        def offline(repo, patterns, wanted):
             raise BoostError("could not fetch plugin.json from the tap")
         monkeypatch.setattr(gitutil, "complete_cone", offline)
 
@@ -234,7 +275,7 @@ class TestAnOlderCloneGetsTheFiles:
                                                       monkeypatch):
         from boost_cli.errors import BoostError
 
-        def offline(repo):
+        def offline(repo, patterns, wanted):
             raise BoostError("could not fetch plugin.json from the tap")
         monkeypatch.setattr(gitutil, "complete_cone", offline)
         gitutil.set_sparse_cone(plugin_tap.path, self.old_cone)

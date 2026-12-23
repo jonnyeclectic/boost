@@ -158,20 +158,29 @@ class TestPluginDeclared:
 
     def test_a_failed_top_up_still_reads_what_is_on_disk(self, plugin_tap,
                                                          monkeypatch):
-        def offline(repo):
+        def offline(repo, patterns, wanted):
             raise BoostError("could not fetch plugin.json from the tap")
         monkeypatch.setattr(gitutil, "complete_cone", offline)
         assert store.plugin_declared(
             {"tap": plugin_tap.name, "rel_dir": "skills/demo-skill"}) == \
             _demo(plugin_tap)
 
-    def test_the_top_up_runs_on_the_taps_own_clone(self, plugin_tap,
-                                                   monkeypatch):
+    @pytest.mark.parametrize(("rel_dir", "wanted"), [
+        ("skills/demo-skill", "plugin.json"),
+        ("plugins/nested/skills/nested-skill", "plugins/nested/plugin.json"),
+    ])
+    def test_the_top_up_asks_for_the_plugin_files_at_that_root(
+            self, plugin_tap, monkeypatch, rel_dir, wanted):
+        """Only the three Agent Plugins names, never the rest of
+        SPARSE_PATTERNS (``/.boost/*`` decides what a signature check
+        reports), and only worth a fetch when the clone tracks that root's
+        manifest."""
         seen = []
-        monkeypatch.setattr(gitutil, "complete_cone", seen.append)
-        store.plugin_declared({"tap": plugin_tap.name,
-                               "rel_dir": "skills/demo-skill"})
-        assert seen == [plugin_tap.path]
+        monkeypatch.setattr(gitutil, "complete_cone",
+                            lambda *a: seen.append(a))
+        store.plugin_declared({"tap": plugin_tap.name, "rel_dir": rel_dir})
+        assert seen == [(plugin_tap.path,
+                         ("plugin.json", "mcp.json", "hooks.json"), wanted)]
 
     @pytest.mark.parametrize("exc", [OSError("denied"), BoostError("bad"),
                                      KeyError("tap")])

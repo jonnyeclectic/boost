@@ -890,9 +890,11 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
     Found from the catalog's ``rel_dir`` (``<root>/skills/<name>``), never
     from the installed copy, whose parent is the store. A clone made before
     the cone held the plugin files gets them first (``complete_cone``, an
-    `add`); that may need the network, so a failure there only means the
-    note is not said. Best-effort throughout: the install has already
-    succeeded, and nothing here may undo it.
+    `add` of the three names and nothing else the cone lacks), and only when
+    its index lists the root's ``plugin.json``: any other skill under a
+    ``skills/`` fetches nothing. The add may need the network, so a failure
+    there only means the note is not said. Best-effort throughout: the
+    install has already succeeded, and nothing here may undo it.
     """
     root = agentplugin.root_of(str(entry.get("rel_dir") or "."))
     if root is None:
@@ -900,7 +902,9 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
     try:
         tap = registry.get(entry["tap"])
         with contextlib.suppress(BoostError):
-            gitutil.complete_cone(tap.path)
+            gitutil.complete_cone(
+                tap.path, agentplugin.FILES,
+                PurePosixPath(root, agentplugin.MANIFEST).as_posix())
         return agentplugin.read(tap.path, root, tap.url or tap.name)
     except (BoostError, KeyError, OSError):
         return None
