@@ -629,9 +629,10 @@ nothing. Consequences for code you write:
   `link-dirs.json` recorded it: boost linked agy from 2026-08-30 but has
   recorded the dirs it links into only since 2026-10-20, and without the
   fact uninstall and quarantine left an unrecorded link dangling where no
-  sweep looked. A lock row that still names `antigravity` is not "unwritten" either
-  (`store.unwritten_materializations` skips a native-store agent at user
-  scope). An agy older than 1.5.16 reads only its own dir:
+  sweep looked. A lock row that still names `antigravity` is not "unwritten"
+  either: `store.unwritten_materializations` skips it at user scope while
+  agy is enabled and reads the store, and only it — a row naming `gemini`
+  is reported as it always was. An agy older than 1.5.16 reads only its own dir:
   `boost config set agents.antigravity.links_skills true` links it again.
   The dir stays the CLI-scoped one, never the *shared* `~/.gemini/skills`:
   Gemini CLI reads that path too and already sees the same skills through

@@ -279,13 +279,25 @@ class TestTheLockRow:
         self._old_row()
         assert store.unwritten_materializations() == []
 
-    def test_so_is_a_gemini_row_from_before_its_flip(self, upgraded):
-        """The same fact for the first native-store agent: gemini's
-        `links_skills` went false long ago and its old rows stayed."""
+    def test_a_gemini_row_is_still_named_as_before(self, upgraded):
+        """The skip is agy's alone, the agent whose built-in row linked by
+        default until this release. A row naming gemini is reported as it
+        always was."""
         entry = lockfile.get_skill("brainstorming")
         entry["agents"] = [*entry["agents"], "gemini"]
         lockfile.set_skill("brainstorming", entry)
-        assert store.unwritten_materializations() == []
+        assert store.unwritten_materializations() == [
+            ("skill", "brainstorming", "gemini", "is not written")]
+
+    def test_a_project_row_naming_it_is_still_unwritten(self, upgraded):
+        """User scope only: a project skill is a real copy per agent, and agy
+        has no project scope, so its row there names nothing written."""
+        from boost_cli.core import projectlock, scopes
+        base = scopes.resolve_base(scopes.SCOPE_PROJECT)
+        projectlock.set_skill(base, "beta", {
+            "scope": "project", "agents": ["antigravity"]})
+        assert store.unwritten_materializations() == [
+            ("skill", "beta", "antigravity", "has no project scope")]
 
     def test_a_disabled_one_still_is(self, upgraded):
         self._old_row()
