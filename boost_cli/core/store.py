@@ -8606,19 +8606,33 @@ def install_from_path(src_dir: Path, name: str | None = None,
         res = link_agents(name,
                           only=preserved_agent_scope(only_agents, existing),
                           updated_at=None)
+        res.skipped_links = skipped
+        res.score, _ = util.score_skill(dest)
+        res.mcp_servers = declared_mcp_servers(dest)
+        _record_import(name, res, existing, meta, tap_label, only_agents,
+                       src_dir, dest, remote, package)
     except BaseException:
         # As in install(): nothing recorded a fresh copy, so nothing else
         # would ever clean it up — a refused link left an unrecorded store
-        # dir that the rerun then refused to touch.
+        # dir that the rerun then refused to touch. The row is the last
+        # step: a Ctrl-C while the copy was scored or hashed left a complete,
+        # linked skill with no row, which doctor called "added outside boost".
         if fresh and lockfile.get_skill(name) is None:
             with contextlib.suppress(OSError):
                 unlink_agents(name)
             with contextlib.suppress(OSError):
                 util.rmtree(dest)
         raise
-    res.skipped_links = skipped
-    res.score, _ = util.score_skill(dest)
-    res.mcp_servers = declared_mcp_servers(dest)
+    journal.log("import", name, source=remote.url if remote
+                else str(package or src_dir))
+    return res
+
+
+def _record_import(name: str, res: InstallResult, existing: dict | None,
+                   meta: dict, tap_label: str, only_agents: list[str] | None,
+                   src_dir: Path, dest: Path, remote: RemoteSource | None,
+                   package: Path | None) -> None:
+    """:func:`install_from_path`'s lock row for the copy now at ``dest``."""
     prior_tap = (existing or {}).get("tap")
     res.replaced_tap = prior_tap if prior_tap != tap_label else None
     linked = linked_agents(name)
@@ -8652,9 +8666,6 @@ def install_from_path(src_dir: Path, name: str | None = None,
         **({"refused_agents": refused} if (refused := unrecorded_agents(name, res))
            else {}),
     })
-    journal.log("import", name, source=remote.url if remote
-                else str(package or src_dir))
-    return res
 
 
 def existing_skill_owner(name: str) -> str | None:
