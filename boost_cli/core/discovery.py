@@ -55,7 +55,9 @@ GH_OWN_DEADLINE = 60
 #: index).
 GH_SEARCH_TIMEOUT = 20
 
-_NO_ANSWER_HINT = "GitHub did not answer within %g s — check the network or proxy"
+# "20s", not "20 s": a hint is word-wrapped, and a space let the number and
+# its unit land on two lines.
+_NO_ANSWER_HINT = "GitHub did not answer within %gs — check the network or proxy"
 
 
 def gh_timeout_hint(seconds: float,

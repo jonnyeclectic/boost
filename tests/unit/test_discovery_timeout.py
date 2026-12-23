@@ -16,7 +16,7 @@ import pytest
 
 from boost_cli.commands import configuration
 from boost_cli.commands import discovery as discovery_cmd
-from boost_cli.core import discovery, util
+from boost_cli.core import discovery, output, util
 
 
 def test_the_bound_is_twenty_seconds_and_under_ghs_own_deadline():
@@ -27,15 +27,15 @@ def test_the_bound_is_twenty_seconds_and_under_ghs_own_deadline():
 class TestTimeoutHint:
     def test_names_the_bound_and_the_likely_cause(self):
         assert discovery.gh_timeout_hint(20) == (
-            "GitHub did not answer within 20 s — check the network or proxy")
+            "GitHub did not answer within 20s — check the network or proxy")
 
     def test_a_fractional_bound_is_not_rounded_away(self):
         assert discovery.gh_timeout_hint(0.5).startswith(
-            "GitHub did not answer within 0.5 s")
+            "GitHub did not answer within 0.5s")
 
     def test_local_terms_add_the_command_that_skips_the_wait(self):
         assert discovery.gh_timeout_hint(20, local_terms=["code", "review"]) \
-            == ("GitHub did not answer within 20 s — check the network or "
+            == ("GitHub did not answer within 20s — check the network or "
                 "proxy; `boost discover --local code review` answers from "
                 "the local index without the wait")
 
@@ -47,6 +47,16 @@ class TestTimeoutHint:
 
     def test_one_line(self):
         assert "\n" not in discovery.gh_timeout_hint(20, local_terms=["x"])
+
+    @pytest.mark.parametrize("seconds", [20, 0.5, 7])
+    def test_the_number_and_its_unit_never_wrap_apart(self, seconds):
+        # A BoostError hint is word-wrapped to the pane; at 40 columns
+        # "20 s" split into "… within 20" and "s — check …".
+        hint = discovery.gh_timeout_hint(seconds, local_terms=["x"])
+        for width in range(8, 120):
+            lines = output.wrap(hint, width)
+            assert not any(ln.rstrip().endswith("%g" % seconds)
+                           for ln in lines), (width, lines)
 
 
 @pytest.fixture()
@@ -80,7 +90,7 @@ class TestSearchUsesTheBound:
                             _expire([]))
         discovery_cmd.github_skill_search("x")
         assert discovery_cmd.github_skill_search_hint() == (
-            "GitHub did not answer within 7 s — check the network or proxy")
+            "GitHub did not answer within 7s — check the network or proxy")
         assert discovery_cmd.github_skill_search_timed_out() == 7
         assert "Command" not in discovery_cmd.github_skill_search_error()
 
@@ -107,4 +117,4 @@ class TestSearchUsesTheBound:
                                                {"query": "x"})
         assert is_err is True
         assert text == ("GitHub code search failed — GitHub did not answer "
-                        "within 7 s — check the network or proxy")
+                        "within 7s — check the network or proxy")

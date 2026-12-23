@@ -115,7 +115,7 @@ class TestDiscover:
         assert took < BOUND + 8, took
         assert r.err.splitlines()[-2:] == [
             "Error: GitHub code search failed",
-            "  hint: GitHub did not answer within 1 s — check the network "
+            "  hint: GitHub did not answer within 1s — check the network "
             "or proxy"]
         _assert_plain(r.err)
         # No index to read: `--local` would answer "not built yet", and
@@ -127,7 +127,7 @@ class TestDiscover:
         r = boost("discover", "code", "review", "--json", expect=1)
         assert json.loads(r.out) == {
             "error": "GitHub code search failed",
-            "hint": "GitHub did not answer within 1 s — check the network "
+            "hint": "GitHub did not answer within 1s — check the network "
                     "or proxy"}
 
     def test_with_an_index_to_show_it_falls_back_and_names_local(
@@ -140,7 +140,7 @@ class TestDiscover:
         assert "octo/reviews" in r.out
         assert ("GitHub code search failed — falling back to the local index"
                 in " ".join(r.err.split()))
-        assert ("GitHub did not answer within 1 s — check the network or "
+        assert ("GitHub did not answer within 1s — check the network or "
                 "proxy; `boost discover --local code review` answers from "
                 "the local index without the wait") in r.err
         _assert_plain(r.err)
@@ -154,6 +154,6 @@ class TestIndex:
         assert took < BOUND + 8, took
         assert r.err.splitlines()[-2:] == [
             "Error: GitHub code search failed",
-            "  hint: GitHub did not answer within 1 s — check the network "
+            "  hint: GitHub did not answer within 1s — check the network "
             "or proxy"]
         _assert_plain(r.err)
