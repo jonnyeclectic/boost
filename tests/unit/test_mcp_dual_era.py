@@ -135,6 +135,25 @@ class TestDiscover:
         assert dual(modern("server/discover"))["result"]["resultType"] == \
             "complete"
 
+    @pytest.mark.parametrize("store", [False, True])
+    def test_it_loads_no_catalogue_with_the_real_dense_status(
+            self, sandbox, vector_store, monkeypatch, store):
+        # The same, without `pinned`'s stub: `dense.status` itself, over no
+        # store and over a built one, reads no catalogue either.
+        monkeypatch.setattr(ai, "available", lambda: False)
+        if store:
+            assert vector_store()["store_exists"]
+
+        def boom(*_a, **_kw):
+            raise AssertionError("server/discover touched the catalogue")
+        for mod, name in [(catalog, "all_entries"), (catalog, "load_tap"),
+                          (catalog, "scan_dir"), (rag, "build"),
+                          (rag, "retrieve_any"), (rag, "_load_raw"),
+                          (registry, "list_taps")]:
+            monkeypatch.setattr(mod, name, boom)
+        result = dual(modern("server/discover"))["result"]
+        assert "SEARCH ENGINE:" in result["instructions"]
+
     def test_it_asks_the_machine_what_initialize_asks_once(self, pinned,
                                                            monkeypatch):
         calls = []

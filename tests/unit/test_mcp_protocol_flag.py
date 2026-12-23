@@ -16,10 +16,12 @@ which is the answer that changes nothing on the wire.
 from __future__ import annotations
 
 import json
+import os
+import sys
 
 import pytest
 
-from boost_cli.core import config, mcpera, typedvalue
+from boost_cli.core import config, mcpera, paths, typedvalue
 
 
 class TestTheConfigKey:
@@ -128,6 +130,30 @@ class TestWhichModeTheServerRuns:
         assert [r.getMessage() for r in caplog.records] == [
             "mcp: ignoring mcp_protocol %s — expected one of legacy, dual"
             % shown]
+
+    def test_a_corrupt_config_file_reads_as_legacy(self, sandbox, capsys):
+        # The server reads config before its first message now, so a broken
+        # file must cost it nothing: config already reads one as empty (and
+        # says so on stderr, as it did before this key existed).
+        paths.ensure_dirs()
+        paths.config_path().write_text('{bad', encoding="utf-8")
+        assert mcpera.mode() == "legacy"
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.skipif(
+        sys.platform == "win32"
+        or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="chmod 000 does not stop root, and Windows ignores the mode")
+    def test_an_unreadable_config_file_reads_as_legacy(self, sandbox, capsys):
+        paths.ensure_dirs()
+        cfg = paths.config_path()
+        cfg.write_text('{"mcp_protocol": "dual"}', encoding="utf-8")
+        cfg.chmod(0)
+        try:
+            assert mcpera.mode() == "legacy"
+        finally:
+            cfg.chmod(0o600)
+        assert capsys.readouterr().out == ""
 
     def test_a_readable_value_logs_nothing(self, sandbox, monkeypatch,
                                            caplog):

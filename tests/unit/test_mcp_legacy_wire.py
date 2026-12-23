@@ -37,7 +37,7 @@ import pathlib
 
 import pytest
 
-from boost_cli.core import ai, dense, mcp
+from boost_cli.core import ai, dense, mcp, paths
 from boost_cli.errors import BoostError
 
 GOLDEN = pathlib.Path(__file__).parent / "data" / "mcp_legacy_wire.jsonl"
@@ -162,6 +162,13 @@ class TestTheLegacyWireIsByteIdentical:
             assert replies[rid]["result"]["instructions"] == "@INSTRUCTIONS@"
 
     def test_every_reply_matches_the_capture_from_803372d0(self, pinned):
+        assert replay(LEGACY_CLIENT + MODERN_CLIENT) == golden_text()
+
+    def test_a_corrupt_config_file_changes_no_byte(self, pinned):
+        # serve_stdio reads `mcp_protocol` before the first message; over a
+        # config.json that does not parse it must still be legacy, exactly.
+        paths.ensure_dirs()
+        paths.config_path().write_text('{bad', encoding="utf-8")
         assert replay(LEGACY_CLIENT + MODERN_CLIENT) == golden_text()
 
     def test_server_discover_is_still_method_not_found(self, pinned):
