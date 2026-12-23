@@ -33,7 +33,7 @@ import pathlib
 from typing import ClassVar
 
 import pytest
-from test_mcp_legacy_wire import (
+from _mcp_wire_support import (
     LEGACY_CLIENT,
     MODERN,
     VERSION,
