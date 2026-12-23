@@ -966,14 +966,20 @@ def untapped_sources(rows: Iterable[tuple[str, str, dict]],
     attention (run boost doctor)", and doctor had no check for it, so it
     answered "healthy". A local import (``tap`` local or absent) has no tap
     to lose, and a quarantined row is quarantine's, as health reads it.
+    Nor is boost's own tap counted: its rows record a ``builtin:`` URL no
+    `boost tap` takes, and `boost health` stops at "no such tap" there
+    rather than sending anyone to doctor.
     ``tap_url`` is the first one a row recorded, for
     :func:`retap_hint`; ``tapped`` is asked once per tap.
     """
+    # Imported here: `builtin` imports this module.
+    from . import builtin
     answers: dict[str, bool] = {}
     found: dict[str, tuple[str, list[str]]] = {}
     for kind, name, entry in rows:
         tap = str(entry.get("tap") or "")
-        if tap in ("", "local") or entry.get("quarantined"):
+        if (tap in ("", "local") or builtin.is_builtin(tap)
+                or entry.get("quarantined")):
             continue
         if tap not in answers:
             answers[tap] = tapped(tap)

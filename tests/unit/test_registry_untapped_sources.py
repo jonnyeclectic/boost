@@ -88,3 +88,14 @@ def test_default_predicate_reads_the_configured_taps(sandbox):
     rows = [("skill", "kept", {"tap": "acme/skills"}),
             ("skill", "a", {"tap": "nowhere"})]
     assert registry.untapped_sources(rows) == [("nowhere", "", ["a"])]
+
+
+def test_boost_own_tap_is_left_out():
+    # Its rows record `builtin:boost`, a URL no `boost tap` takes, so the note
+    # could only say "re-tap it from its original source", and `boost health`
+    # on that state stops at "no such tap" rather than sending anyone here.
+    rows = [("skill", "boost-find-and-install",
+             {"tap": "boost/builtin", "tap_url": "builtin:boost"}),
+            ("skill", "gone", {"tap": "old/tap"})]
+    assert registry.untapped_sources(rows, tapped=lambda _t: False) == [
+        ("old/tap", "", ["gone"])]
