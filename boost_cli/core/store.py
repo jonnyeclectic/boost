@@ -10385,6 +10385,10 @@ class BlockMove:
 
 _MOVED_BLOCK = "moved rule %s's block from %s to %s"
 _WOULD_MOVE_BLOCK = "would move rule %s's block from %s to %s"
+#: A move that copied the block and could not take it out of the old file.
+_NOT_TAKEN_OUT_MARK = " but not taken out of "
+_NOT_TAKEN_OUT = ("rule %s's block was copied to %s" + _NOT_TAKEN_OUT_MARK
+                  + "%s: %s — run `boost sync` once it can be written")
 
 
 def movable_blocks(name: str, entry: dict) -> list[BlockMove]:
@@ -10406,6 +10410,10 @@ def movable_blocks(name: str, entry: dict) -> list[BlockMove]:
     version and hashes hold. Only while the variable is set and only for
     Claude Code: a repointed agent dir, Codex's ``CODEX_HOME`` and the move
     back after the variable is unset are re-installed as they were.
+
+    Both files' dirs must take the writes (`paths.refuses_writes`): one that
+    refuses is left to that re-install, which records the refusal and names
+    the dir, so `heal --dry-run` promises no move the run cannot make.
     """
     from . import rules
     if rules.claude_config_dir() is None:
@@ -10417,7 +10425,9 @@ def movable_blocks(name: str, entry: dict) -> list[BlockMove]:
                 or not materialization_is_written("rule", entry, m)):
             continue
         dest = agents.relocated_to("rule", name, entry, m)
-        if dest is None:
+        if dest is None or any(
+                paths.refuses_writes(d.parent) is not None
+                for d in (dest, Path(m.get("path", "")))):
             continue
         body = _block_as_written(name, Path(m.get("path", "")), m["sha256"])
         if body is not None and _takes_block(name, dest, body):
@@ -10459,26 +10469,28 @@ def _takes_block(name: str, dest: Path, body: str) -> bool:
 def move_blocks(name: str) -> list[str]:
     """Make the :func:`movable_blocks` moves of rule ``name``; one line each.
 
-    Written in :func:`_install_rule`'s order -- the new file, the old
-    block out (:func:`_retire_block`: only boost's block, and the file only
-    if boost made it and it is now empty), the lock -- and undone the same
-    way if the lock write does not land. The row keeps every field but its
-    path and whether boost created the file it now names. `sync_apply`
-    journals the run.
+    The new file first, then the lock, recording each moved row at its new
+    path *and* still at its old one, then the old block out
+    (:func:`_retire_block`: only boost's block, and the file only if boost
+    made it and it is now empty), then the lock again without the old row.
+    So a stop at any point leaves a lock that matches the disk: before the
+    first lock write the new file is put back as it was, and after it both
+    files hold the block and both rows say so, which the next `boost sync`
+    finishes. The new row keeps every field of the old but its path and
+    whether boost created the file it names. `sync_apply` journals the run.
     """
     from . import rules
     entry = lockfile.get_rule(name)
     moves = movable_blocks(name, entry or {})
     if entry is None or not moves:
         return []
+    _require_writable(name)
     rows = list(entry.get("materializations") or [])
     prior = {m.get("path"): m for m in rows if isinstance(m, dict)}
     undo: list[tuple[Path, str | None, bool]] = []
-    lines: list[str] = []
     record: dict | None = None
     try:
         for move in moves:
-            old = Path(move.row["path"])
             created = _context_file_created(name, move.dest, prior)
             current = (util.read_user_text(move.dest)
                        if os.path.lexists(move.dest) else "")
@@ -10487,18 +10499,37 @@ def move_blocks(name: str) -> list[str]:
                 move.dest.parent.mkdir(parents=True, exist_ok=True)
                 util.write_user_file(
                     move.dest, rules.merge_block(current, name, move.body))
-            _note_prior(undo, old, user_file=True)
-            _retire_block(name, old, move.row, None)
-            i = next(i for i, m in enumerate(rows) if m is move.row)
-            rows[i] = dict(move.row, path=str(move.dest), created=created)
-            lines.append(_MOVED_BLOCK % (name, paths.tilde(old),
-                                         paths.tilde(move.dest)))
-        record = dict(entry, materializations=rows)
+            # A row already there is a move cut short after this write.
+            if not any(r.get("agent") == move.row.get("agent")
+                       and r.get("path") == str(move.dest) for r in rows):
+                i = next(i for i, m in enumerate(rows) if m is move.row)
+                rows.insert(i, dict(move.row, path=str(move.dest),
+                                    created=created))
+        record = dict(entry, materializations=list(rows))
         lockfile.set_rule(name, record)
     except BaseException:
         if not _row_landed(lockfile.get_rule, name, record):
             _undo_writes(undo)
         raise
+    lines: list[str] = []
+    for move in moves:
+        old = Path(move.row["path"])
+        try:
+            why = (None if _retire_block(name, old, move.row, None)
+                   else "it changed during the move")
+        except OSError as err:
+            why = err.strerror or str(err)
+        if why is not None:
+            # Its row stays: uninstall still reaches the block, and doctor
+            # still names it.
+            lines.append(_NOT_TAKEN_OUT % (name, paths.tilde(move.dest),
+                                           paths.tilde(old), why))
+            continue
+        rows.remove(move.row)
+        lines.append(_MOVED_BLOCK % (name, paths.tilde(old),
+                                     paths.tilde(move.dest)))
+    if len(rows) != len(record["materializations"]):
+        lockfile.set_rule(name, dict(entry, materializations=rows))
     return lines
 
 
@@ -10766,7 +10797,7 @@ def is_unrepaired(action: str) -> bool:
     return any(mark in action for mark in (
         _NOT_REMATERIALIZED, _NOT_LINKED_MARK, _NOT_RECORDED_MARK,
         _DECLINED_MARK, _NOT_CLONED_MARK, _PROJECT_GONE_MARK,
-        _NOT_VOUCHED_MARK, _NOT_RESTORED_MARK))
+        _NOT_VOUCHED_MARK, _NOT_RESTORED_MARK, _NOT_TAKEN_OUT_MARK))
 
 
 #: A pin that blocks a repair. Missing from :func:`is_unrepaired` until it was
@@ -11808,7 +11839,13 @@ def sync_apply(plan: dict[str, list]) -> list[str]:
         if kind == "rule":
             # Before the re-install below, which needs the tap and may give
             # the rule other text; only what the move left goes on to it.
-            moved = move_blocks(name)
+            try:
+                moved = move_blocks(name)
+            except (BoostError, OSError):
+                # Undone before it raised. A dir that refused since
+                # `movable_blocks` checked it is the re-install's to record
+                # and name, as it is for every other refused write.
+                moved = []
             actions += moved
             if moved and not _rule_needs_repair(name,
                                                 lockfile.get_rule(name) or {}):

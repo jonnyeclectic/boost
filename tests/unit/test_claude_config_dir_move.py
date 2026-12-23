@@ -17,12 +17,14 @@ report to doctor.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from boost_cli.core import agents, integrity, lockfile, paths, rules, store
+from boost_cli.errors import BoostError
 
 RULE = "tdd-first"
 BODY = "# %s\n\nWrite the failing test before the code." % RULE
@@ -169,6 +171,26 @@ class TestMovableBlocks:
         (work / "CLAUDE.md").write_bytes(b"\xff\xfe")
         assert store.movable_blocks(RULE, _entry()) == []
 
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="POSIX modes, which root ignores")
+    def test_none_into_a_dir_that_refuses_writes(self, left, work, request):
+        work.chmod(0o555)
+        request.addfinalizer(lambda: work.chmod(0o755))
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    def test_none_where_a_file_is_in_the_way(self, left, sandbox,
+                                             monkeypatch):
+        (sandbox / "w").write_text("x\n", encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / "w"))
+        assert store.movable_blocks(RULE, _entry()) == []
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="POSIX modes, which root ignores")
+    def test_none_out_of_a_dir_that_refuses_writes(self, left, request):
+        left.parent.chmod(0o555)
+        request.addfinalizer(lambda: left.parent.chmod(0o755))
+        assert store.movable_blocks(RULE, _entry()) == []
+
     def test_the_same_body_there_is_a_move_cut_short(self, left, work):
         (work / "CLAUDE.md").write_text(
             rules.merge_block(WORK_NOTES, RULE, BODY), encoding="utf-8")
@@ -244,6 +266,78 @@ class TestMoveBlocks:
     def test_an_unknown_rule_moves_nothing(self, sandbox):
         assert store.move_blocks("no-such-rule") == []
 
+    def test_a_lock_that_refuses_leaves_a_file_boost_made(self, boost,
+                                                          ruletap, sandbox,
+                                                          work, monkeypatch):
+        # The old block came out before the lock was written, and the undo
+        # could not bring back a file the strip had deleted: the block was
+        # then in neither file while the row named the old one.
+        boost("install", RULE)
+        made = sandbox / ".claude" / "CLAUDE.md"
+        old = made.read_text(encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        before = _entry()
+
+        def refuse(name, entry):
+            raise OSError("lock refused")
+        monkeypatch.setattr(lockfile, "set_rule", refuse)
+        with pytest.raises(OSError, match="lock refused"):
+            store.move_blocks(RULE)
+        assert made.read_text(encoding="utf-8") == old
+        assert not (work / "CLAUDE.md").exists()
+        assert _entry() == before
+
+    def test_both_rows_are_recorded_before_the_old_block_goes(
+            self, left, work, monkeypatch):
+        # A stop between the lock and the strip leaves a lock that matches
+        # the disk -- the block in both files, a row for each -- and the
+        # next run finishes the move.
+        def stop(*_a, **_k):
+            raise KeyboardInterrupt
+        real = store._retire_block
+        monkeypatch.setattr(store, "_retire_block", stop)
+        with pytest.raises(KeyboardInterrupt):
+            store.move_blocks(RULE)
+        monkeypatch.setattr(store, "_retire_block", real)
+        assert [m["path"] for m in _entry()["materializations"]
+                if m.get("agent") == "claude-code"] == [
+            str(work / "CLAUDE.md"), str(left)]
+        assert rules.read_block(left.read_text(encoding="utf-8"),
+                                RULE) == BODY
+        assert len(store.move_blocks(RULE)) == 1
+        assert [m["path"] for m in _entry()["materializations"]
+                if m.get("agent") == "claude-code"] == [
+            str(work / "CLAUDE.md")]
+        assert left.read_text(encoding="utf-8") == MINE
+
+    def test_an_old_file_that_refuses_the_strip_is_named(self, left, work,
+                                                         monkeypatch):
+        def refuse(*_a, **_k):
+            raise PermissionError("no")
+        monkeypatch.setattr(store, "_retire_block", refuse)
+        [line] = store.move_blocks(RULE)
+        assert line == (
+            "rule %s's block was copied to ~/.claude-work/CLAUDE.md but not "
+            "taken out of ~/.claude/CLAUDE.md: no — run `boost sync` once it "
+            "can be written" % RULE)
+        assert store.is_unrepaired(line)
+        assert not store.is_unrepaired(
+            "moved rule %s's block from a to b" % RULE)
+        assert [m["path"] for m in _entry()["materializations"]
+                if m.get("agent") == "claude-code"] == [
+            str(work / "CLAUDE.md"), str(left)]
+
+    def test_an_old_block_edited_meanwhile_stays_recorded(self, left, work,
+                                                          monkeypatch):
+        monkeypatch.setattr(store, "_retire_block", lambda *_a: False)
+        [line] = store.move_blocks(RULE)
+        assert line == (
+            "rule %s's block was copied to ~/.claude-work/CLAUDE.md but not "
+            "taken out of ~/.claude/CLAUDE.md: it changed during the move — "
+            "run `boost sync` once it can be written" % RULE)
+        assert len([m for m in _entry()["materializations"]
+                    if m.get("agent") == "claude-code"]) == 2
+
     def test_a_lock_that_refuses_puts_both_files_back(self, left, work,
                                                       monkeypatch):
         (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
@@ -292,6 +386,19 @@ class TestSyncAroundTheMove:
         assert _claude_row()["path"] == str(work / "CLAUDE.md")
         assert ("rule", RULE) not in store.sync_plan()[
             "missing_materializations"]
+
+    @pytest.mark.parametrize("err", [OSError("refused"),
+                                     BoostError("store refused")])
+    def test_a_move_that_fails_goes_to_the_reinstall(self, left, work,
+                                                     monkeypatch, err):
+        # A dir that changed between the check and the write: the move has
+        # undone itself, and the rest of the run goes on.
+        def fail(name):
+            raise err
+        monkeypatch.setattr(store, "move_blocks", fail)
+        actions = store.sync_apply(store.sync_plan())
+        assert actions == ["re-materialized rule %s from rule-tap" % RULE]
+        assert _claude_row()["path"] == str(work / "CLAUDE.md")
 
     def test_moving_rows_are_left_out_of_the_question(self, left):
         entry = _entry()

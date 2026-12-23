@@ -338,6 +338,40 @@ class TestTheMoveIsVerbatim:
         # The file was the user's before the move reached it.
         assert self._held(moved_on)["created"] is False
 
+    @pytest.mark.skipif(sys.platform == "win32"
+                        or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                        reason="POSIX modes, which root ignores")
+    @pytest.mark.parametrize("shape", ["read-only", "under-read-only",
+                                       "a-file"])
+    def test_a_config_dir_that_refuses_is_left_to_the_reinstall(
+            self, boost, ruletap, default_md, sandbox, monkeypatch, request,
+            shape):
+        # The move wrote first and asked nothing, so sync and heal crashed
+        # (exit 70, PermissionError / FileExistsError). 7031d162 re-installed
+        # and named the dir; so does this, and the block stays put.
+        boost("install", RULE)
+        if shape == "a-file":
+            cfg = sandbox / "w"
+            cfg.write_text("x\n", encoding="utf-8")
+        else:
+            ro = sandbox / "ro"
+            ro.mkdir()
+            cfg = ro if shape == "read-only" else ro / "w"
+            ro.chmod(0o555)
+            request.addfinalizer(lambda: ro.chmod(0o755))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+        assert "would move" not in boost("heal", "--dry-run", expect=None).out
+        out = _flat(boost("sync", expect=1).out)
+        assert "moved rule" not in out
+        assert ("is not writable" in out) != (shape == "a-file")
+        assert ("is not a directory" in out) == (shape == "a-file")
+        assert _block(default_md) == _want_block()
+        # The re-install's own record of the refusal, as on 7031d162.
+        [row] = [m for m in lockfile.get_rule(RULE)["materializations"]
+                 if m.get("agent") == "claude-code"]
+        assert row["unwritable"] is True
+        assert "moved rule" not in _flat(boost("heal", expect=1).out)
+
     def test_codex_is_re_installed_as_before(self, boost, ruletap, work,
                                              tmp_path, monkeypatch):
         # What 803372d0 does for a relocated CODEX_HOME, whose pinned rule
