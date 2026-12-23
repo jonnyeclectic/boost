@@ -408,6 +408,9 @@ def agent_notes(agents_ok: bool = True) -> list[tuple[str, str]]:
         if len(dups) > _NOTE_NAMES:
             names[-1] += " and %d more" % (len(dups) - _NOTE_NAMES)
         one = len(dups) == 1
+        # The counted issue's check name, as :func:`notes` shares
+        # "project-duplicate" with its issue: `doctor --json` tells a note
+        # from an issue by its status, not a second name.
         rows.append(("duplicate-discovery", (
             "%s reads %s directly, and %s holds %s into it (%s): %s loads one "
             "of each pair by precedence and warns about neither, and both "

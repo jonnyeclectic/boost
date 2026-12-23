@@ -500,12 +500,11 @@ FORMER_DEFAULT_LINK_DIRS = {"antigravity": "~/.gemini/antigravity-cli/skills"}
 def _linked_dirs() -> dict[str, list[str]]:
     """:func:`_remembered_link_dirs` with :data:`FORMER_DEFAULT_LINK_DIRS`
     added as if recorded. Kept apart from the record itself, which
-    :func:`remember_link_dir` writes back whole."""
+    :func:`remember_link_dir` writes back whole. A dir both recorded and
+    named here is listed twice; both readers key by dir, so it counts once."""
     seen = _remembered_link_dirs()
     for agent, d in FORMER_DEFAULT_LINK_DIRS.items():
-        key = str(paths.expand(d))
-        if key not in seen.get(agent, ()):
-            seen.setdefault(agent, []).append(key)
+        seen.setdefault(agent, []).append(str(paths.expand(d)))
     return seen
 
 
