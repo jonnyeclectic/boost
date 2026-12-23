@@ -150,6 +150,49 @@ class TestEveryOtherSkillReadsAsItDid:
         assert store.plugin_lines(res) == []
 
 
+class TestADeeplyNestedConfigLeavesTheInstallAlone:
+    """A tap's ``mcp.json`` nested past the JSON decoder's recursion limit
+    (100 KB, far under the size cap) raised RecursionError out of the lookup,
+    after the lock and journal rows were written: the skill was installed
+    while the CLI exited 70 with a crash report, ``boost_install`` replied
+    isError, and a whole-tap install stopped after its first skill."""
+
+    @pytest.fixture()
+    def deep_tap(self, boost, sandbox, tmp_path):
+        src = plugin_tap_repo(tmp_path / "plugin-tap")
+        (src / "mcp.json").write_text("[" * 100_000, encoding="utf-8")
+        for argv in (["add", "-A"],
+                     ["-c", "user.email=t@t", "-c", "user.name=t", "commit",
+                      "-qm", "deep mcp.json"]):
+            subprocess.run(["git", *argv], cwd=src, check=True,
+                           capture_output=True)
+        boost("tap", src)
+        return registry.get("plugin-tap")
+
+    def test_the_cli_exits_0_and_still_counts_the_hooks(self, boost,
+                                                         deep_tap):
+        res = boost("install", "demo-skill")
+        flat = _flat(res.out + res.err)
+        assert ("demo-skill: its Agent Plugins plugin demo-plugin declares "
+                "3 hooks; boost installed the skill alone and did not "
+                "register them") in flat
+        assert "unexpected error" not in flat
+        assert (paths.store_dir() / "demo-skill" / "SKILL.md").is_file()
+
+    def test_the_tool_reply_is_no_error(self, deep_tap):
+        text, is_err = _call("boost_install", name="demo-skill")
+        assert is_err is False
+        assert ("demo-skill: its Agent Plugins plugin demo-plugin declares "
+                "3 hooks; boost installed the skill alone and did not "
+                "register them") in text.splitlines()
+
+    def test_a_whole_tap_install_installs_every_skill(self, boost, deep_tap):
+        from boost_cli.core import lockfile
+        boost("install", "plugin-tap", "-y")
+        assert sorted(lockfile.read()["skills"]) == [
+            "demo-skill", "nested-skill", "plain-skill", "quiet-skill"]
+
+
 class TestAnOlderCloneGetsTheFiles:
     """A tap cloned before the cone held the Agent Plugins files has none of
     them on disk. The install tops its cone up with `sparse-checkout add`,

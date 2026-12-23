@@ -167,6 +167,30 @@ class TestRead:
         found = agentplugin.read(tmp_path, ".", "src")
         assert (found.servers, found.hooks) == (("a",), 0)
 
+    # Nested deeper than the decoder's recursion limit, and 100 KB: far under
+    # MAX_BYTES, so only the parse can refuse it. json raises RecursionError
+    # here, which is neither OSError nor ValueError, and it escaped `read`
+    # after the install it reports on had already succeeded.
+    DEEP = "[" * 100_000
+
+    def test_a_deeply_nested_manifest_is_no_plugin(self, tmp_path):
+        _plugin(tmp_path, manifest=self.DEEP, mcp=_mcp("a"),
+                hooks={"hooks": {"Stop": [{}]}})
+        assert agentplugin.read(tmp_path, ".", "src") is None
+
+    def test_a_deeply_nested_mcp_json_still_counts_the_hooks(self, tmp_path):
+        _plugin(tmp_path, mcp=self.DEEP, hooks={"hooks": {"Stop": [{}]}})
+        assert agentplugin.read(tmp_path, ".", "src") == Declared(
+            plugin="demo-plugin", root=".", servers=(), hooks=1,
+            source="src")
+
+    def test_a_deeply_nested_hooks_json_still_names_the_servers(
+            self, tmp_path):
+        _plugin(tmp_path, mcp=_mcp("a"), hooks=self.DEEP)
+        assert agentplugin.read(tmp_path, ".", "src") == Declared(
+            plugin="demo-plugin", root=".", servers=("a",), hooks=0,
+            source="src")
+
     def test_a_byte_order_mark_is_not_corruption(self, tmp_path):
         _plugin(tmp_path)
         (tmp_path / "mcp.json").write_text(

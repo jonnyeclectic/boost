@@ -119,10 +119,14 @@ def hook_count(doc: object) -> int:
 
 def _load(repo: Path, path: Path) -> object:
     """The JSON at ``path``, or None: absent, not a regular file, leading out
-    of ``repo``, larger than :data:`MAX_BYTES`, unreadable, or not JSON.
+    of ``repo``, larger than :data:`MAX_BYTES`, unreadable, not JSON, or
+    nested deeper than the decoder recurses.
 
     Never raises. The note is a report on an install that has already
-    succeeded, and a tap's broken file is not a reason to fail it.
+    succeeded, and a tap's broken file is not a reason to fail it. The depth
+    is the one way out that is neither OSError nor ValueError: 100 KB of
+    ``[`` raises RecursionError, and that exited an install that had already
+    written its lock row with status 70.
     """
     try:
         real = Path(os.path.realpath(path))
@@ -132,7 +136,7 @@ def _load(repo: Path, path: Path) -> object:
             return None
         with real.open(encoding="utf-8-sig") as fh:
             return json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
