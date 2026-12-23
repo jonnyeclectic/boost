@@ -1194,6 +1194,7 @@ def cmd_index(argv):
         spin.progress(page, pages, "searching GitHub for SKILL.md")
         if page > 1:
             time.sleep(1)  # stay under the code-search rate limit
+        proc: subprocess.CompletedProcess[str] | None
         try:
             proc = subprocess.run(
                 util.resolve_exe(
@@ -1203,22 +1204,24 @@ def cmd_index(argv):
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=discovery_core.GH_SEARCH_TIMEOUT)
         except subprocess.TimeoutExpired:
-            spin.progress_clear()
-            # Not str(e): "Command '['gh', 'api', …]' timed out after 20
-            # seconds" names no cause and no next step.
-            raise BoostError("gh api timed out on page %d" % page,
-                             hint=discovery_core.gh_timeout_hint(
-                                 discovery_core.GH_SEARCH_TIMEOUT)) from None
+            # Handled as gh failing the page, which is what its own 60 s
+            # deadline did before this bound came under it: the same
+            # headline, and a later page keeps what the earlier ones fetched.
+            # Only the hint differs — gh's Go error named no cause.
+            proc = None
         except OSError as e:
             spin.progress_clear()
             raise BoostError("gh api timed out on page %d" % page, hint=str(e)) from e
-        if proc.returncode != 0:
+        if proc is None or proc.returncode != 0:
             spin.progress_clear()
             if not items:
                 raise BoostError("GitHub code search failed",
-                                hint=discovery_core.gh_failure_hint(
-                                    proc.stderr or proc.stdout or "",
-                                    proc.returncode))
+                                 hint=discovery_core.gh_timeout_hint(
+                                     discovery_core.GH_SEARCH_TIMEOUT)
+                                 if proc is None
+                                 else discovery_core.gh_failure_hint(
+                                     proc.stderr or proc.stdout or "",
+                                     proc.returncode))
             out.warn("page %d failed — keeping the %d items fetched so far"
                      % (page, len(items)))
             break

@@ -153,7 +153,7 @@ class TestIndex:
         assert hanging_gh
         assert took < BOUND + 8, took
         assert r.err.splitlines()[-2:] == [
-            "Error: gh api timed out on page 1",
+            "Error: GitHub code search failed",
             "  hint: GitHub did not answer within 1 s — check the network "
             "or proxy"]
         _assert_plain(r.err)

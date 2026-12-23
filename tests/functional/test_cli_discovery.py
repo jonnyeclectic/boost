@@ -1129,6 +1129,47 @@ class TestIndex:
         data = json.loads((paths.cache_dir() / "discovery.json").read_text(encoding="utf-8"))
         assert len(data["items"]) == 100
 
+    def test_a_silent_page2_keeps_page1_items_too(self, boost, sandbox,
+                                                  monkeypatch):
+        # Out of boost's bound, a page fails the way gh failing it always
+        # did (its own 60 s deadline, a non-zero exit): what page 1 fetched
+        # is kept and indexed, not thrown away with an error.
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr("boost_cli.commands.discovery.time.sleep",
+                            lambda s: None)
+        calls = {"n": 0}
+
+        def fake_run(cmd, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                items = [_gh_item("octo/r%d" % i, "s/SKILL.md")
+                         for i in range(100)]
+                return types.SimpleNamespace(returncode=0, stderr="",
+                                             stdout=_gh_page(items, total=250))
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", fake_run)
+        r = boost("index", "--limit", "200")
+        assert "page 2 failed — keeping the 100 items fetched so far" in r.out
+        data = json.loads((paths.cache_dir() / "discovery.json").read_text(encoding="utf-8"))
+        assert len(data["items"]) == 100
+
+    def test_a_silent_page1_is_a_failed_search_with_the_plain_hint(
+            self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+
+        def silent(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", silent)
+        r = boost("index", expect=1)
+        assert "Error: GitHub code search failed" in r.err
+        assert "timed out" not in r.err
+        assert "GitHub did not answer within" in r.err
+        assert not (paths.cache_dir() / "discovery.json").exists()
+
     def test_gh_oserror(self, boost, sandbox, monkeypatch):
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
