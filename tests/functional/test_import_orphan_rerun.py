@@ -13,6 +13,7 @@ held the same bytes. Only `-y` got through.
 """
 from __future__ import annotations
 
+import io
 import shutil
 
 import pytest
@@ -75,3 +76,33 @@ class TestTheRerun:
                 "and the lock file does not record it") in _said(r)
         assert edited.read_text(encoding="utf-8") == "# my edit\n"
         assert lockfile.get_skill("s002") is None
+
+
+class TestAfterTheSyncDoctorNames:
+    def test_the_import_finishes_off_a_terminal(self, boost, orphaned,
+                                                 monkeypatch):
+        assert "`boost sync` records it" in _said(boost("doctor", expect=1))
+        assert "recorded s002 as a local skill" in _said(boost("sync"))
+        assert "added outside boost" not in _said(boost("doctor",
+                                                        expect=None))
+        monkeypatch.delenv("BOOST_ASSUME_YES")
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        r = boost("import", orphaned, "--all")
+        assert "only copy" not in _said(r)
+        assert "cancelled" not in _said(r)
+        assert "Imported 3 skills" in r.out
+        assert _recorded(orphaned) == _want(orphaned)
+
+    def test_a_copy_edited_since_still_asks(self, boost, orphaned,
+                                            monkeypatch):
+        boost("sync")
+        edited = store.skill_store_dir("s002") / "SKILL.md"
+        edited.write_text("# my edit\n", encoding="utf-8")
+        monkeypatch.delenv("BOOST_ASSUME_YES")
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        r = boost("import", orphaned, "--all", expect=1)
+        assert " ".join(r.err.split()) == (
+            "! the store holds the only copy of s002, and importing replaces "
+            "it for good")
+        assert "cancelled" in r.out
+        assert edited.read_text(encoding="utf-8") == "# my edit\n"

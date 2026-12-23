@@ -207,3 +207,43 @@ class TestAnOrphanAlreadyOnDisk:
         with pytest.raises(BoostError, match="does not record it"):
             store.install_from_path(src)
         assert link.is_symlink()
+
+
+class TestAfterSyncRecordedIt:
+    # `boost doctor` names `boost sync` for such a copy, and sync records it
+    # as kept in the store. The import after that asked "the store holds the
+    # only copy ... replaces it for good", and off a terminal that is a
+    # cancel, though the dir being imported held the same bytes.
+    @pytest.fixture()
+    def adopted(self, sandbox, tmp_path):
+        src = _skill(tmp_path)
+        _orphan(src)
+        store.unlink_agents("s007")
+        store.adopt_unrecorded("s007")
+        assert store.only_copy("s007", lockfile.get_skill("s007"))
+        return src
+
+    def test_an_identical_dir_does_not_replace_the_only_copy(self, adopted):
+        assert not store.replaces_only_copy("s007", adopted)
+
+    def test_a_dir_that_differs_does(self, adopted):
+        (adopted / "SKILL.md").write_text("# changed\n", encoding="utf-8")
+        assert store.replaces_only_copy("s007", adopted)
+
+    def test_a_package_does(self, adopted):
+        # A package is extracted to a dir deleted when the import returns,
+        # so the store is the only copy again afterwards.
+        assert store.replaces_only_copy("s007", adopted, package=True)
+
+    def test_a_store_copy_holding_a_repo_does(self, adopted):
+        (store.skill_store_dir("s007") / ".git").mkdir()
+        assert store.replaces_only_copy("s007", adopted)
+
+    def test_a_row_whose_source_is_gone_does(self, sandbox, tmp_path):
+        # Not kept in the store: imported from a dir since moved. The import
+        # of the moved dir re-points it, and asks first, as it always did.
+        src = _skill(tmp_path)
+        store.install_from_path(src)
+        moved = tmp_path / "moved"
+        shutil.move(str(src), str(moved))
+        assert store.replaces_only_copy("s007", moved)

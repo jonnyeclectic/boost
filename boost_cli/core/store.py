@@ -8508,7 +8508,8 @@ def holds_import(name: str, src_dir: Path) -> bool:
             and util.exec_bits(sdir) == util.exec_bits(src_dir))
 
 
-def replaces_only_copy(name: str, src_dir: Path) -> bool:
+def replaces_only_copy(name: str, src_dir: Path, *,
+                       package: bool = False) -> bool:
     """Whether installing ``src_dir`` as ``name`` overwrites the only copy of it.
 
     A skill :func:`only_copy` describes has nowhere to be put back from, so
@@ -8516,10 +8517,22 @@ def replaces_only_copy(name: str, src_dir: Path) -> bool:
     loses it as surely as uninstalling it does, and gets the same question
     first. ``src_dir`` being that store dir replaces nothing:
     :func:`install_from_path` refuses it on its own.
+
+    Nor does a dir holding exactly what a skill kept in the store holds
+    (:func:`integrity.self_sourced` and :func:`holds_import`): the import
+    loses no byte, and afterwards the row names ``src_dir``, so the store is
+    no longer the only copy. That is the import a cut-short run left for
+    `boost sync` to record — the remedy `boost doctor` names — and asking
+    there cancelled it off a terminal. ``package`` says ``src_dir`` is a
+    skill package extracted to a dir deleted when the import returns: the
+    store is the only copy again afterwards, so the question stands.
     """
     entry = lockfile.get_skill(name)
-    return (entry is not None and only_copy(name, entry)
-            and not foreign.same_dir(Path(src_dir), skill_store_dir(name)))
+    if (entry is None or not only_copy(name, entry)
+            or foreign.same_dir(Path(src_dir), skill_store_dir(name))):
+        return False
+    return (package or not integrity.self_sourced(name, entry)
+            or not holds_import(name, src_dir))
 
 
 def _rename_frontmatter(skill_md: Path, name: str, meta: dict) -> bool:
