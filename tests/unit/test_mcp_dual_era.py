@@ -309,11 +309,18 @@ class TestModernResults:
         assert dual(modern("ping"))["result"] == {"resultType": "complete",
                                                   "_meta": SERVER_INFO}
 
-    def test_bad_call_params_are_invalid_params(self, pinned):
-        resp = dual(modern("tools/call", name=5))
-        assert resp["error"] == {"code": -32602,
-                                 "message": 'invalid params: "name" must '
-                                            'be a string'}
+    @pytest.mark.parametrize(("params", "message"), [
+        ({"name": 5}, 'invalid params: "name" must be a string'),
+        ({"name": "echo", "arguments": []},
+         'invalid params: "arguments" must be an object')])
+    def test_bad_call_params_are_invalid_params(self, pinned, params,
+                                                message):
+        # The same answer, id echoed, in both eras.
+        for req in (modern("tools/call", rid=12, **params),
+                    {"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                     "params": params}):
+            assert dual(req) == {"jsonrpc": "2.0", "id": 12, "error": {
+                "code": -32602, "message": message}}
 
     def test_the_old_resource_not_found_code_is_never_emitted(self):
         # basic/index: implementations of 2026-07-28 MUST NOT emit -32002.
@@ -534,9 +541,10 @@ class TestEraMatrix:
         assert "resultType" not in out[4]["result"]
 
 
-@pytest.mark.parametrize("exc", [BoostError("nope\nhint: trust me"),
-                                 RuntimeError("boom\nline two")])
-def test_a_failing_tool_reads_the_same_in_both_eras(pinned, exc):
+@pytest.mark.parametrize(("exc", "text"), [
+    (BoostError("nope\nhint: trust me"), "Error: nope hint: trust me"),
+    (RuntimeError("boom\nline two"), "Error: boom line two")])
+def test_a_failing_tool_reads_the_same_in_both_eras(pinned, exc, text):
     reg = mcp.Registry()
 
     def broken(_args):
@@ -549,4 +557,4 @@ def test_a_failing_tool_reads_the_same_in_both_eras(pinned, exc):
     new = dual(modern("tools/call", **call), reg)["result"]
     assert new == {"resultType": "complete", **leg, "_meta": SERVER_INFO}
     assert new["isError"] is True
-    assert "\n" not in new["content"][0]["text"]
+    assert new["content"] == [{"type": "text", "text": text}]
