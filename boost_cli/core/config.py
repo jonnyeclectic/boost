@@ -130,6 +130,14 @@ DEFAULTS = {
     # Off: turning it on sends search text to skills.sh (core/skillssh.py).
     "skills_sh": {"enabled": False},
     "policy_enforce": True,
+    # Which MCP protocol eras `boost mcp --stdio` speaks: "legacy" (the
+    # `initialize` handshake, as every release before this one) or "dual"
+    # (also the stateless 2026-07-28 revision: `server/discover` and
+    # per-request `_meta`). Legacy by default because answering
+    # `server/discover` moves a probing host onto the modern path for every
+    # later message; turning it back off is the rollback. Overridden by
+    # BOOST_MCP_PROTOCOL. See core/mcpera.py.
+    "mcp_protocol": "legacy",
     # A workflow (a subagent, or a slash command with a description) also gets
     # a copy in the canonical store, ``~/.agents/skills/<name>/SKILL.md``, so
     # agents that read skills and no workflow format can reach it: Codex reads
@@ -903,11 +911,13 @@ def _choices(dotted: str) -> tuple[str, ...] | None:
     Compared case-insensitively and stored in the spelling listed. A string
     key otherwise takes any text, so `logging.level verbose` was saved behind
     a check mark and then silently read as OFF. Imported lazily from
-    :mod:`logs`, which owns the vocabulary its readers accept.
+    :mod:`logs` and :mod:`mcpera`, which own the vocabularies their readers
+    accept.
     """
-    from . import logs
+    from . import logs, mcpera
     return {"logging.level": logs.LEVEL_CHOICES,
-            "logging.format": logs.FORMAT_CHOICES}.get(dotted)
+            "logging.format": logs.FORMAT_CHOICES,
+            mcpera.CONFIG_KEY: mcpera.MODES}.get(dotted)
 
 
 #: Inclusive bounds for numeric keys. `serve.port 99999` used to be saved and
