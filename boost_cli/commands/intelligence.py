@@ -912,7 +912,7 @@ def cmd_evolve(argv: list[str]) -> int:
            else None)
     if new is None:
         _note_fallback()
-        new = _evolve_append(old, old_ver, feedback)
+        new = _evolve_append(old, old_ver, feedback, name=args.name)
     _print_diff(old, new)
     new_meta, _ = frontmatter.parse(new)
     new_ver = str(new_meta.get("version") or old_ver)
@@ -994,7 +994,8 @@ def _evolve_ai(name: str, old: str, old_ver: str,
     return text
 
 
-def _evolve_append(old: str, old_ver: str, feedback: str) -> str:
+def _evolve_append(old: str, old_ver: str, feedback: str,
+                   name: str | None = None) -> str:
     """Heuristic revision: feedback appended as a dated rules section.
 
     Splices the bumped ``version`` into the original frontmatter text
@@ -1002,9 +1003,13 @@ def _evolve_append(old: str, old_ver: str, feedback: str) -> str:
     back — a parse -> dump round trip rewrites every field through dump's
     own quoting rules, turning a diff that only bumped the version into one
     that also silently reformats every other line the feedback never
-    touched.
+    touched. A SKILL.md with no frontmatter (or the empty block this once
+    wrote in its place) first gets one holding ``name`` and the version.
     """
-    revised = frontmatter.set_field(old, "version", _bump_patch(old_ver))
+    bumped = _bump_patch(old_ver)
+    seeded = frontmatter.with_block(
+        old, {**({"name": name} if name else {}), "version": bumped})
+    revised = frontmatter.set_field(seeded, "version", bumped)
     block, body = frontmatter.split(revised)
     bullets = [s.strip().rstrip(".")
                for s in re.split(r"(?<=[.!?])\s+|\n+|;\s*", feedback)

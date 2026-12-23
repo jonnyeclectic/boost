@@ -655,3 +655,22 @@ def set_field(text: str, key: str, value) -> str:
     else:
         lines.append("%s: %s" % (key, formatted))
     return "---\n%s\n---\n\n%s" % ("\n".join(lines), body)
+
+
+def with_block(text: str, fields: dict) -> str:
+    """`text` with a frontmatter block of `fields` when its own is empty or absent.
+
+    `set_field` leaves a text with no block unchanged, by contract, so
+    `evolve`'s heuristic revision of a SKILL.md without frontmatter bumped
+    nothing: it wrote an empty ``---``/``---`` fence over the body instead,
+    reported "→ v0.0.0", and every later evolve found that empty fence and
+    bumped nothing again. Seeding a block first gives `set_field` one to
+    splice into. A text whose block holds anything comes back as it is, so
+    a skill with frontmatter keeps every byte of it. An unclosed fence
+    counts as no block, as `split` reads it: the new block goes above it and
+    its lines stay in the body, as they were.
+    """
+    block, body = split(text)
+    if block:
+        return text
+    return dump(fields) + "\n\n" + body
