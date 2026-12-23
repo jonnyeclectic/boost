@@ -235,3 +235,69 @@ class TestClaudeConfigDir:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "elsewhere"))
         lock = _rule(_m("claude-code", tmp_path / "elsewhere2" / "CLAUDE.md"))
         assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])
+
+
+class TestTheSnapshotsConfigDir:
+    """A snapshot records the absolute ``CLAUDE_CONFIG_DIR`` it was saved
+    under (its sidecar's ``claude_config_dir``), and a claude-code row
+    inside that dir is placed by it. Without the record, a snapshot saved
+    with the variable naming a dir outside ``$HOME`` was refused whole when
+    restored without it -- "rule alpha-rule records files outside this
+    home that boost cannot place in it" -- where 803372d0, whose row sat in
+    ``~/.claude``, restored it."""
+
+    @pytest.fixture()
+    def cfg(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        return tmp_path / "elsewhere"
+
+    def test_on_the_home_that_saved_it_the_row_stays(self, homes, cfg):
+        # The block is in that file: doctor and sync move it from there.
+        _old, new, dirs = homes
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        before = repr(lock)
+        assert lockfile.rehome(lock, new, str(new), dirs,
+                               claude_config_dir=str(cfg)) == ([], [])
+        assert repr(lock) == before
+
+    def test_on_another_home_it_lands_where_claude_code_reads(
+            self, homes, cfg, tmp_path, monkeypatch):
+        old, new, dirs = homes
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        assert lockfile.rehome(lock, new, str(old), dirs,
+                               claude_config_dir=str(cfg)) == (["rule r"], [])
+        assert lock["rules"]["r"]["materializations"][0]["path"] == str(
+            new / ".claude" / "CLAUDE.md")
+        here = tmp_path / "here"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(here))
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        assert lockfile.rehome(lock, new, str(old), dirs,
+                               claude_config_dir=str(cfg)) == (["rule r"], [])
+        assert lock["rules"]["r"]["materializations"][0]["path"] == str(
+            here / "CLAUDE.md")
+
+    def test_only_a_row_inside_it(self, homes, cfg, tmp_path):
+        _old, new, dirs = homes
+        lock = _rule(_m("claude-code", tmp_path / "elsewhere2" / "CLAUDE.md"))
+        assert lockfile.rehome(lock, new, str(new), dirs,
+                               claude_config_dir=str(cfg)) == ([], ["rule r"])
+
+    def test_only_claude_code_rows(self, homes, cfg):
+        _old, new, dirs = homes
+        lock = _rule(_m("cursor", cfg / "rules" / "r.mdc"))
+        assert lockfile.rehome(lock, new, str(new), dirs,
+                               claude_config_dir=str(cfg)) == ([], ["rule r"])
+
+    @pytest.mark.parametrize("recorded", [None, "", "elsewhere"])
+    def test_no_absolute_record_places_nothing(self, homes, cfg, recorded):
+        _old, new, dirs = homes
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        assert lockfile.rehome(lock, new, str(new), dirs,
+                               claude_config_dir=recorded) == ([], ["rule r"])
+
+    def test_no_claude_code_dir_here_places_nothing(self, homes, cfg):
+        old, new, dirs = homes
+        lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
+        dirs = {k: v for k, v in dirs.items() if k != "claude-code"}
+        assert lockfile.rehome(lock, new, str(old), dirs,
+                               claude_config_dir=str(cfg)) == ([], ["rule r"])

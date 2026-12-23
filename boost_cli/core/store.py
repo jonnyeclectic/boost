@@ -9503,10 +9503,13 @@ def snapshot_rehomer(snap_id: str, tar_path: Path):
         tar_path.with_name(snap_id + snapshot.META_SUFFIX))
     old_home = (meta or {}).get("home")
     old_home = old_home if isinstance(old_home, str) and old_home else None
+    cfg = (meta or {}).get("claude_config_dir")
+    cfg = cfg if isinstance(cfg, str) else None
     dirs = {name: spec["dir"] for name, spec in agents.known_agents().items()}
 
     def rehome(lock: dict) -> bool:
-        moved, unplaced = lockfile.rehome(lock, paths.home(), old_home, dirs)
+        moved, unplaced = lockfile.rehome(lock, paths.home(), old_home, dirs,
+                                          claude_config_dir=cfg)
         if unplaced:
             raise BoostError(
                 "snapshot %s cannot be restored: %s %s files outside this "

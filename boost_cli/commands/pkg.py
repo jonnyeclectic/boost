@@ -39,6 +39,7 @@ from ..core import (
     projectlock,
     rag,
     registry,
+    rules,
     scopes,
     snapshot,
     staleness,
@@ -4457,9 +4458,14 @@ def _snapshot_save(label: str | None) -> int:
     arch = snapshot.archive(paths.store_dir(), tar_path, store.held_copies())
     skill_count = len(lockfile.installed())
     # The home the lock's rule/workflow paths are under, so a restore on
-    # another machine can move them onto its own (lockfile.rehome).
+    # another machine can move them onto its own (lockfile.rehome) -- and
+    # the CLAUDE_CONFIG_DIR a Claude Code rule row may sit in instead, which
+    # need not be under it.
     manifest = {"id": snap_id, "label": label or "", "created": util.now_iso(),
                 "skills": skill_count, "home": str(paths.home())}
+    cfg = rules.claude_config_dir()
+    if cfg is not None:
+        manifest["claude_config_dir"] = str(cfg)
     (paths.snapshots_dir() / (snap_id + ".json")).write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     journal.log("snapshot", snap_id, label=label)

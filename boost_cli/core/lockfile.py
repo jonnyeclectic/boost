@@ -1118,15 +1118,42 @@ def _in_claude_config_dir(p: str, agent) -> bool:
     return cfg is not None and _under(p, cfg)
 
 
+def _from_saved_config_dir(p: str, agent, old_home: str | None, home,
+                          dirs: dict, saved: str | None) -> str | None:
+    """``p`` placed by ``saved``, the absolute ``CLAUDE_CONFIG_DIR`` a
+    snapshot was saved under, for a claude-code row inside it; else None.
+
+    On the home that saved it the row stays: the block is in that file, and
+    doctor and sync move it when Claude Code here reads another. On another
+    home it lands at the same place under the dir Claude Code reads here --
+    this machine's variable, or the row's own dotdir.
+    """
+    from . import rules
+    if agent != "claude-code" or not saved or not os.path.isabs(saved):
+        return None
+    root = _root_of(p, saved)
+    if root is None:
+        return None
+    if old_home and os.path.realpath(old_home) == os.path.realpath(home):
+        return p
+    adir = dirs.get(agent)
+    here = rules.claude_config_dir() or (adir.parent if adir is not None
+                                         else None)
+    if here is None:
+        return None
+    return os.path.join(str(here), os.path.relpath(p, root))
+
+
 def _rehome(p: str, agent, old_home: str | None, home,
-            dirs: dict) -> str | None:
+            dirs: dict, saved_cfg: str | None = None) -> str | None:
     """``p`` placed under ``home``; ``p`` itself when it already belongs on
     this machine; None when nothing says where it would go.
 
     It belongs when it is relative, under ``home``, under its agent's own
     dotdir (an agent dir configured outside ``$HOME``), or a claude-code row
     in this machine's ``CLAUDE_CONFIG_DIR`` (:func:`_in_claude_config_dir`).
-    Otherwise it moves
+    A claude-code row in the one the snapshot was saved under (``saved_cfg``)
+    is placed by :func:`_from_saved_config_dir`. Otherwise it moves
     from ``old_home`` when it sits under that, or — for a snapshot that never
     recorded its home — from wherever its agent's dotdir appears in it, since
     ``/old/home/.claude/CLAUDE.md`` is ``.claude/CLAUDE.md`` under any home.
@@ -1137,6 +1164,9 @@ def _rehome(p: str, agent, old_home: str | None, home,
             or (dot is not None and _under(p, dot))
             or _in_claude_config_dir(p, agent)):
         return p
+    placed = _from_saved_config_dir(p, agent, old_home, home, dirs, saved_cfg)
+    if placed is not None:
+        return placed
     base = _root_of(p, old_home) if old_home else None
     if base is None:
         base = _dot_home(p, agent, home, dirs)
@@ -1184,7 +1214,8 @@ def _row_paths(entry: dict):
 
 
 def rehome(lock: dict, home, old_home: str | None = None,
-           dirs: dict | None = None) -> tuple[list[str], list[str]]:
+           dirs: dict | None = None, claude_config_dir: str | None = None,
+           ) -> tuple[list[str], list[str]]:
     """Move a user-scope rule/workflow row's absolute paths onto ``home``.
 
     A snapshot carries the lock of the machine that saved it, whose
@@ -1195,8 +1226,10 @@ def rehome(lock: dict, home, old_home: str | None = None,
     names the file this machine's agent reads, and `boost sync` writes it
     when it is missing. ``old_home`` is the home the snapshot was saved
     under, when its sidecar says; ``dirs`` maps an agent to its skills dir
-    here (:func:`agents.known_agents`). A project-scope row is the repo's
-    and is left alone.
+    here (:func:`agents.known_agents`). ``claude_config_dir`` is the
+    absolute ``CLAUDE_CONFIG_DIR`` the snapshot was saved under, when its
+    sidecar says (:func:`_from_saved_config_dir`). A project-scope row is
+    the repo's and is left alone.
 
     Mutates ``lock``; returns ``(moved, unplaced)`` as ``kind name`` labels
     — a row with a path neither ``old_home`` nor its agent's dotdir places
@@ -1210,7 +1243,8 @@ def rehome(lock: dict, home, old_home: str | None = None,
     unplaced: list[str] = []
     for label, entry in _user_rows(lock):
         for m in _row_paths(entry):
-            new = _rehome(m["path"], m.get("agent"), old_home, home, dirs)
+            new = _rehome(m["path"], m.get("agent"), old_home, home, dirs,
+                          claude_config_dir)
             if new is None:
                 if label not in unplaced:
                     unplaced.append(label)

@@ -542,3 +542,19 @@ class TestOutsideHome:
         boost("snapshot", "restore", snap[:-len(".tar.gz")], "-y")
         assert _claude_rows() == [str(far / "CLAUDE.md")]
         assert "fully materialized" in boost("doctor").out
+
+    def test_a_snapshot_restores_without_the_variable(
+            self, boost, ruletap, default_md, far, monkeypatch):
+        # Refused whole before the sidecar recorded the variable: "rule
+        # tdd-first records files outside this home that boost cannot place
+        # in it". 803372d0 restored it, its row being in ~/.claude.
+        from boost_cli.core import paths
+        boost("install", RULE)
+        boost("snapshot", "save", "s1")
+        snap = next(paths.snapshots_dir().glob("snap-*.tar.gz")).name
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        boost("snapshot", "restore", snap[:-len(".tar.gz")], "-y")
+        assert _claude_rows() == [str(default_md)]
+        assert _block(default_md) == _want_block()
+        assert not os.path.lexists(far / "CLAUDE.md")
+        assert "fully materialized" in boost("doctor").out

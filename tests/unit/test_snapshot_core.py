@@ -749,3 +749,29 @@ def test_save_of_an_empty_store_without_a_lock_is_allowed(tmp_path):
     tar = tmp_path / "snapcore-bare.tar.gz"
     snapshot.archive(root, tar)
     assert snapshot.restore(tar, root, "snap-bare").carried == []
+
+
+@pytest.mark.parametrize("recorded", [True, False, 7])
+def test_rehomer_reads_the_recorded_claude_config_dir(sandbox, tmp_path,
+                                                      monkeypatch, recorded):
+    """A Claude Code row sits in the absolute ``CLAUDE_CONFIG_DIR`` it was
+    written under, which need not be under ``$HOME``. Restored without the
+    variable, nothing but the sidecar's record places it."""
+    from boost_cli.core import paths
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    tar = tmp_path / "snap-x.tar.gz"
+    far = tmp_path / "elsewhere"
+    meta = {"home": str(paths.home())}
+    if recorded is not False:
+        # 7: a sidecar edited by hand records nothing usable.
+        meta["claude_config_dir"] = str(far) if recorded is True else recorded
+    (tmp_path / "snap-x.json").write_text(json.dumps(meta), encoding="utf-8")
+    rows = [{"agent": "claude-code", "path": str(far / "CLAUDE.md")}]
+    lock = {"rules": {"a": {"materializations": rows}}}
+    if recorded is not True:
+        with pytest.raises(BoostError, match="rule a records files outside"):
+            store.snapshot_rehomer("snap-x", tar)(lock)
+        return
+    assert store.snapshot_rehomer("snap-x", tar)(lock) is False
+    assert lock["rules"]["a"]["materializations"][0]["path"] == str(
+        far / "CLAUDE.md")
