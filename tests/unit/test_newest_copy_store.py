@@ -32,7 +32,7 @@ from boost_cli.core import (
 )
 
 PLUGIN = "eight-backend@eight"
-LINKED = ["claude-code", "windsurf", "cursor", "antigravity"]
+LINKED = ["claude-code", "windsurf", "cursor"]
 REST = [a for a in LINKED if a != "claude-code"]
 OLD, NEW = 1577836800, 1609459200          # 2020-01-01, 2021-01-01
 #: Later than any commit the fixture tap can have been made at.

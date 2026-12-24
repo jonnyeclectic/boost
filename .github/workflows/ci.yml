@@ -2117,6 +2117,19 @@ jobs:
     # Free's free slots; 20 shards would pass at 265 but take every slot.
     # Observed shards ran 115-151 min, so a cap only binds on a hang.
     #
+    # 310 / 300 -> 340 / 330 (2026-12-24, owner decision). The refresh in
+    # #1510 counted 66,949 mutants against 54,708 when 300 was set (+22%).
+    # Its recorded time also rose 22% over the previous weights file, mostly
+    # re-timing: 6,409 ms per mutant against 5,407, inside the 5,072-7,255
+    # seen since 2026-11-10. Its re-pack puts the slowest of 18 shards at a
+    # 213.6-min tail (111.8 min median x 1.91); a fifth more is 252.4, 84% of
+    # 300, so the headroom test failed the bot's pull request again. Main's
+    # old pack scored on those times put one shard at a 304-min tail, past
+    # 300. 330 puts the refreshed pack at 76% and leaves about 5% of growth
+    # beyond the fifth; 350 / 360 is the last raise under GitHub's 6-hour
+    # job limit, so the lasting fix is cutting per-mutant cost (store.py is
+    # a third of the total), not another raise. The width stays 18.
+    #
     # tests/unit/test_mutation_shard_count.py pins all of it: that this number,
     # the planner's FULL_SHARDS (the matrix below is built from its plan) and
     # every `--shards` in this repo agree; that the committed pack passes
@@ -2124,7 +2137,7 @@ jobs:
     # cap, which is the one that fires first; and that the step's cap sits
     # under this one. So the next pack that would be cancelled fails a unit
     # test instead, which is the point.
-    timeout-minutes: 310
+    timeout-minutes: 340
     permissions:
       contents: read
     strategy:
@@ -2193,7 +2206,7 @@ jobs:
         # check in tests/unit/test_mutation_shard_count.py scores. The 10-min
         # gap to the job's cap is 2.7x the most time any of 168 jobs spent
         # outside this step (3.67 min; see the block above the job's cap).
-        timeout-minutes: 300
+        timeout-minutes: 330
         env:
           SET: ${{ matrix.set }}
           SHARD: ${{ matrix.index }}
@@ -2284,7 +2297,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'schedule' && needs.mutation-plan.result == 'success' && needs.mutation-plan.outputs.advisory_matrix != '' && needs.mutation-plan.outputs.advisory_matrix != '[]' }}
     continue-on-error: true
     runs-on: ubuntu-latest
-    timeout-minutes: 310
+    timeout-minutes: 340
     permissions:
       contents: read
     strategy:
@@ -2334,7 +2347,7 @@ jobs:
         # check in tests/unit/test_mutation_shard_count.py scores that job's
         # step, not this one, and the measurements behind the 10-min gap to
         # the job's cap sit above `mutation-shard`'s cap, not this job's.
-        timeout-minutes: 300
+        timeout-minutes: 330
         env:
           SET: ${{ matrix.set }}
           SHARD: ${{ matrix.index }}

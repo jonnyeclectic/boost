@@ -1224,7 +1224,7 @@
         <div class="args-h">Options</div>
         <div class="args">
           <div class="arg"><code>--host H</code><span>agent CLI to (un)register with: claude, gemini, agy, codex, `auto` (default) for every one that is installed, or `all` for every known host regardless of install</span></div>
-          <div class="arg"><code>--stdio</code><span>run the MCP server on stdin/stdout (used by the agent)</span></div>
+          <div class="arg"><code>--stdio</code><span>run the MCP server on stdin/stdout (used by the agent); the `mcp_protocol` config key (legacy|dual, default legacy) decides whether it also answers MCP 2026-07-28</span></div>
           <div class="arg"><code>--dry-run</code><span>print the resolved command and install status per host; register or tap nothing</span></div>
           <div class="arg"><code>--force</code><span>(un)register even when the host would write outside this $HOME — for a config home deliberately kept elsewhere</span></div>
           <div class="arg"><code>--seed</code><span>top up any missing recommended registries even if others are already tapped (the repair path)</span></div>

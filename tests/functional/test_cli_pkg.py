@@ -207,10 +207,10 @@ class TestInstall:
     def test_exact_report_lines(self, boost, tapped):
         r = boost("install", "brainstorming")
         assert "copied to ~/.agents/skills/brainstorming" in r.out
-        assert "linked → claude-code · windsurf · cursor · antigravity" in r.out
-        # gemini and codex read the canonical store directly: no symlink, but
-        # the report must still say the skill reached them
-        assert ("available to Gemini CLI · Codex (reads the store directly)"
+        assert "linked → claude-code · windsurf · cursor\n" in r.out
+        # gemini, antigravity and codex read the canonical store directly: no
+        # symlink, but the report must still say the skill reached them
+        assert ("available to Gemini CLI · Antigravity CLI · Codex (reads the store directly)"
                 in r.out)
         assert "lock updated (.skill-lock.json)" in r.out
         assert "Installed 1 new skill; quality score 95/100" in r.out
@@ -230,9 +230,9 @@ class TestInstall:
         entry = _lock()["brainstorming"]
         assert entry["version"] == "1.4.0"
         assert entry["tap"] == "fixture-tap"
-        # the lock records real symlinks only — gemini and codex need none
-        assert entry["agents"] == ["claude-code", "windsurf", "cursor",
-                                   "antigravity"]
+        # the lock records real symlinks only — gemini, antigravity and codex
+        # need none
+        assert entry["agents"] == ["claude-code", "windsurf", "cursor"]
         assert entry["pinned"] is False and entry["quarantined"] is False
         assert not (paths.home() / ".gemini" / "skills").exists()
         assert not (paths.home() / ".codex" / "skills").exists()
@@ -255,10 +255,10 @@ class TestInstall:
         # Codex read the canonical store directly and are never symlinked, so
         # promising one here made the dry run wrong about the one thing it
         # exists to predict.
-        assert "link  → claude-code · windsurf · cursor" in r.out
+        assert "link  → claude-code · windsurf · cursor\n" in r.out
         assert "· gemini" not in r.out
         assert "· codex" not in r.out
-        assert ("available to Gemini CLI · Codex (reads the store directly)"
+        assert ("available to Gemini CLI · Antigravity CLI · Codex (reads the store directly)"
                 in r.out)
         assert "dry run — nothing was changed" in r.out
         assert not (paths.store_dir() / "brainstorming").exists()
@@ -280,8 +280,8 @@ class TestInstall:
         # "a · b", so a substring check would have passed on the bug.
         assert agents_on(preview, "link  →") == agents_on(real, "linked →")
         for text in (preview, real):
-            assert ("available to Gemini CLI · Codex (reads the store "
-                    "directly)") in text
+            assert ("available to Gemini CLI · Antigravity CLI · Codex "
+                    "(reads the store directly)") in text
         assert not (paths.home() / ".gemini" / "skills").exists()
         assert not (paths.home() / ".codex" / "skills").exists()
 
@@ -382,24 +382,28 @@ class TestInstall:
         assert not (home / ".gemini" / "skills" / "brainstorming").exists()
         assert _lock()["brainstorming"]["agents"] == ["claude-code"]
 
-    def test_antigravity_gets_a_real_symlink(self, boost, tapped):
-        # Antigravity CLI shares Gemini's ~/.gemini tree but does not read the
-        # canonical store, so unlike Gemini it needs the link — into its own
-        # CLI tier, never the shared ~/.gemini/skills that Gemini also reads.
+    def test_antigravity_reads_the_store_and_gets_no_link(self, boost, tapped):
+        # Antigravity CLI shares Gemini's ~/.gemini tree and, since 1.5.16,
+        # reads the canonical store as Gemini does, so like Gemini it takes
+        # no link — neither in its own CLI tier nor in the shared
+        # ~/.gemini/skills.
         boost("install", "brainstorming")
         home = paths.home()
         link = home / ".gemini" / "antigravity-cli" / "skills" / "brainstorming"
-        assert link.is_symlink()
-        assert link.resolve() == (paths.store_dir() / "brainstorming").resolve()
+        assert not os.path.lexists(link)
         assert not (home / ".gemini" / "skills" / "brainstorming").exists()
 
-    def test_agent_flag_can_target_antigravity_alone(self, boost, tapped):
+    def test_agent_flag_antigravity_alone_links_nothing(self, boost, tapped):
+        # As `--agent gemini` does: the store copy is what it reads.
         r = boost("install", "brainstorming", "--agent", "antigravity")
-        assert "linked → antigravity" in r.out
+        assert "linked →" not in r.out
+        assert ("available to Gemini CLI · Antigravity CLI · Codex (reads "
+                "the store directly)") in r.out
         home = paths.home()
-        assert (home / ".gemini" / "antigravity-cli" / "skills"
-                / "brainstorming").is_symlink()
+        assert not os.path.lexists(home / ".gemini" / "antigravity-cli"
+                                   / "skills" / "brainstorming")
         assert not (home / ".claude" / "skills" / "brainstorming").exists()
+        assert (paths.store_dir() / "brainstorming" / "SKILL.md").is_file()
 
     def test_unknown_agent_rc1(self, boost, tapped):
         r = boost("install", "brainstorming", "--agent", "emacs", expect=1)
@@ -3539,11 +3543,10 @@ class TestInstallEdges:
         r = boost("install", "brainstorming")
         assert ("not linked: ~/.claude/skills/brainstorming exists and is "
                 "not managed by boost") in r.out
-        assert "linked → windsurf · cursor · antigravity" in r.out
-        assert ("available to Gemini CLI · Codex (reads the store directly)"
+        assert "linked → windsurf · cursor\n" in r.out
+        assert ("available to Gemini CLI · Antigravity CLI · Codex (reads the store directly)"
                 in r.out)
-        assert _lock()["brainstorming"]["agents"] == ["windsurf", "cursor",
-                                                      "antigravity"]
+        assert _lock()["brainstorming"]["agents"] == ["windsurf", "cursor"]
         assert blocker.is_dir() and not blocker.is_symlink()
 
     def test_path_picks_between_two_same_named_skills(self, boost, tapped):
@@ -3637,8 +3640,7 @@ class TestSyncJson:
         JSON round-trips the (skill, agent) tuples as lists.
         """
         boost("install", "brainstorming", "--force", "--agent", "cursor")
-        stray = [["brainstorming", "antigravity"],
-                 ["brainstorming", "claude-code"],
+        stray = [["brainstorming", "claude-code"],
                  ["brainstorming", "windsurf"]]
 
         plan = json.loads(boost("sync", "--diff", "--json").out)
@@ -5016,12 +5018,12 @@ class TestImportAgentScope:
         boost("import", d)
         r = boost("import", d, "--agent", "cursor")
         assert "linked → cursor" in r.out
-        assert ("scoped is still linked into claude-code, windsurf, antigravity, "
+        assert ("scoped is still linked into claude-code, windsurf, "
                 "outside the --agent scope just declared") in _flat(r.out)
         assert "`boost sync --prune` removes those links" in _flat(r.out)
         # What the warning names is exactly what sync --diff then reports.
         diff = boost("sync", "--diff")
-        assert "linked outside declared scope (3)" in diff.out
+        assert "linked outside declared scope (2)" in diff.out
 
     def test_an_inherited_narrowing_does_not_claim_it_was_just_declared(
             self, boost, sandbox, tmp_path):
@@ -5033,7 +5035,7 @@ class TestImportAgentScope:
         boost("import", d)
         boost("import", d, "--agent", "cursor")
         r = boost("import", d)
-        assert ("scoped is still linked into claude-code, windsurf, antigravity, "
+        assert ("scoped is still linked into claude-code, windsurf, "
                 "outside the --agent scope an earlier run declared") in _flat(r.out)
         assert "just declared" not in _flat(r.out)
         assert "`boost sync --prune` removes those links" in _flat(r.out)

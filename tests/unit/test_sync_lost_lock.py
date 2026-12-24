@@ -21,7 +21,7 @@ import pytest
 
 from boost_cli.core import catalog, journal, lockfile, paths, registry, store, util
 
-LINKED = ["claude-code", "windsurf", "cursor", "antigravity"]
+LINKED = ["claude-code", "windsurf", "cursor"]
 
 
 @pytest.fixture()
@@ -202,8 +202,7 @@ class TestSyncApplyRecovers:
             "re-recorded brainstorming from %s" % installed.name]
 
     def test_a_narrowed_install_keeps_its_narrowing(self, installed):
-        for agent in ("windsurf", "antigravity"):
-            _links()[agent].unlink()
+        _links()["windsurf"].unlink()
         _lose_lock()
         store.sync_apply(store.sync_plan())
         entry = lockfile.get_skill("brainstorming")

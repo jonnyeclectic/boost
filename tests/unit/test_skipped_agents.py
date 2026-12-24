@@ -20,6 +20,16 @@ from boost_cli.commands import pkg
 from boost_cli.core import agents, catalog, config, lockfile, paths, registry, store
 
 
+@pytest.fixture(autouse=True)
+def _antigravity_links(monkeypatch):
+    """Antigravity as an agy older than 1.5.16 needs it, `links_skills: true`:
+    the one built-in skills-only agent that takes a link, which is the case
+    these tests are written around. By default it reads the store and takes
+    no link (tests/unit/test_antigravity_native_store.py)."""
+    monkeypatch.setitem(config.DEFAULTS["agents"]["antigravity"],
+                        "links_skills", True)
+
+
 @pytest.fixture()
 def tap(sandbox, fixture_tap_src):
     t = registry.add(str(fixture_tap_src))

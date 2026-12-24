@@ -1,0 +1,16 @@
+{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "boost", "version": "0.0.0+golden"}, "instructions": "@INSTRUCTIONS@"}}
+{"jsonrpc": "2.0", "id": 2, "result": {}}
+{"jsonrpc": "2.0", "id": 3, "result": {"tools": [{"name": "echo", "description": "says its text back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "refuse", "description": "always refuses", "inputSchema": {"type": "object"}}]}}
+{"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": "hi"}]}}
+{"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": "Error: refused on purpose\nhint: this is the hint"}], "isError": true}}
+{"jsonrpc": "2.0", "id": 6, "error": {"code": -32602, "message": "unknown tool 'nope'"}}
+{"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "method not found: resources/list"}}
+{"jsonrpc": "2.0", "id": 8, "error": {"code": -32602, "message": "invalid params: \"params\" must be an object"}}
+{"jsonrpc": "2.0", "id": 9, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "boost", "version": "0.0.0+golden"}, "instructions": "@INSTRUCTIONS@"}}
+{"jsonrpc": "2.0", "id": 10, "error": {"code": -32601, "message": "method not found: server/discover"}}
+{"jsonrpc": "2.0", "id": 11, "error": {"code": -32601, "message": "method not found: server/discover"}}
+{"jsonrpc": "2.0", "id": 12, "result": {"tools": [{"name": "echo", "description": "says its text back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "refuse", "description": "always refuses", "inputSchema": {"type": "object"}}]}}
+{"jsonrpc": "2.0", "id": 13, "result": {"content": [{"type": "text", "text": "hi"}]}}
+{"jsonrpc": "2.0", "id": 14, "result": {}}
+{"jsonrpc": "2.0", "id": 15, "error": {"code": -32601, "message": "method not found: resources/list"}}
+{"jsonrpc": "2.0", "id": 16, "result": {"tools": [{"name": "echo", "description": "says its text back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "refuse", "description": "always refuses", "inputSchema": {"type": "object"}}]}}

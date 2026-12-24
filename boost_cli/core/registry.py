@@ -13,7 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
@@ -939,6 +939,110 @@ def retap_hint(name: str, url: str = "") -> str:
         return "re-tap %s from its original source (its URL was not recorded)" % name
     return "boost tap %s" % util.shell_arg(name)
 
+
+def _resolves(tap: str) -> bool:
+    """Whether a lock row's ``tap`` still names a configured tap.
+
+    :func:`get`, the lookup drift and health read the source
+    through, so this says "no longer tapped" of exactly the rows `boost
+    health` counts as ``source-missing`` for that reason.
+    """
+    try:
+        get(tap)
+    except BoostError:
+        return False
+    return True
+
+
+def untapped_sources(rows: Iterable[tuple[str, str, dict]],
+                     tapped: Callable[[str], bool] = _resolves
+                     ) -> list[tuple[str, str, list[str]]]:
+    """``(tap, tap_url, labels)`` for each tap that installed items came from
+    and that is no longer tapped, sorted by tap.
+
+    ``rows`` are ``(kind, name, entry)`` over the user lock (every kind, as
+    `boost health`'s drift row walks them). Such an item keeps working, but
+    nothing updates it: health counts it ``source-missing`` and says "needs
+    attention (run boost doctor)", and doctor had no check for it, so it
+    answered "healthy". A local import (``tap`` local or absent) has no tap
+    to lose, and a quarantined row is quarantine's, as health reads it.
+    Nor is boost's own tap counted: its rows record a ``builtin:`` URL no
+    `boost tap` takes, and `boost health` stops at "no such tap" there
+    rather than sending anyone to doctor.
+    ``tap_url`` is the first one a row recorded, for
+    :func:`retap_hint`; ``tapped`` is asked once per tap.
+    """
+    # Imported here: `builtin` imports this module.
+    from . import builtin
+    answers: dict[str, bool] = {}
+    found: dict[str, tuple[str, list[str]]] = {}
+    for kind, name, entry in rows:
+        tap = str(entry.get("tap") or "")
+        if (tap in ("", "local") or builtin.is_builtin(tap)
+                or entry.get("quarantined")):
+            continue
+        if tap not in answers:
+            answers[tap] = tapped(tap)
+        if answers[tap]:
+            continue
+        url, labels = found.get(tap, ("", []))
+        labels.append(name if kind == "skill" else "%s (%s)" % (name, kind))
+        found[tap] = (url or str(entry.get("tap_url") or ""), labels)
+    return [(tap, url, sorted(labels))
+            for tap, (url, labels) in sorted(found.items())]
+
+
+def untapped_line(tap: str, url: str, labels: list[str]) -> str:
+    """`boost doctor`'s note for one :func:`untapped_sources` row.
+
+    The remedy is drift's for the same state (:func:`retap_hint`),
+    so the two commands name one fix.
+    """
+    n = len(labels)
+    one = n == 1
+    hint = retap_hint(tap, url)
+    fix = ("`%s` restores %s source" % (hint, "its" if one else "their")
+           if hint.startswith("boost tap ") else hint)
+    return ("%d item%s installed from %s, which is no longer tapped — %s "
+            "working but nothing updates %s; %s: %s"
+            % (n, "" if one else "s", tap, "it keeps" if one else "they keep",
+               "it" if one else "them", fix, ", ".join(labels)))
+
+
+def untapped_home(name: str, entry: dict, kind: str, rel: str) -> str:
+    """Where `boost home` sends installed ``name`` once its tap is untapped.
+
+    The lock row recorded the tap's URL at install (``tap_url``, which
+    :func:`url_for` already trusts after an untap), so the page or path is
+    built from it exactly as a tapped one is: a web URL's page (``tree`` for
+    a skill's directory, ``blob`` for a rule's or workflow's file), or the
+    local tap directory joined with ``rel`` while it still exists. `home`
+    printed the bare ``rel`` instead -- ``skills/solo`` -- with exit 0, a
+    path relative to nothing. When nothing recorded leads anywhere, this
+    raises in `boost log`'s words, with the re-tap that would.
+    """
+    tap = str(entry.get("tap") or "")
+    url = str(entry.get("tap_url") or "")
+    gone = "%s comes from tap %s, which is no longer tapped" % (name, tap)
+    retap = retap_hint(tap, url)
+    again = ("re-tap it with `%s`" % retap if retap.startswith("boost tap ")
+             else retap)
+    if not url or url.startswith(WHEEL_SCHEME):
+        raise BoostError(gone + ("" if rel == "." else
+                                 " (it was %s there)" % rel), hint=again)
+    page = web_url(url)
+    if page is not None:
+        view = "tree" if kind == "skill" else "blob"
+        return page if rel == "." else "%s/%s/HEAD/%s" % (page, view, rel)
+    if is_url(url):
+        raise BoostError(gone + ", and %s has no web page boost can name"
+                         % url, hint=again)
+    where = Path(url) if rel == "." else Path(url) / rel
+    if where.exists():
+        return str(where)
+    raise BoostError(gone + ", and %s no longer exists" % paths.tilde(where),
+                     hint="re-tap the registry from where it is now (`boost "
+                          "tap <path>`), or see `boost info %s`" % name)
 
 def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
     """Parse `spec`, shallow-clone it, and record the tap in config.
