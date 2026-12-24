@@ -4271,7 +4271,8 @@ def install(entry: dict, force: bool = False,
             scope: str = "user", base=None,
             via: str | None = None,
             as_skill: bool | None = None,
-            record_mcp: bool | None = None) -> InstallResult:
+            record_mcp: bool | None = None,
+            discard_edits: bool = False) -> InstallResult:
     """Install a catalog entry. Raises BoostError on policy block or conflict.
 
     ``scope`` is ``"user"`` (default — the canonical store, symlinked into the
@@ -4293,6 +4294,11 @@ def install(entry: dict, force: bool = False,
     ``None`` replays the lock row's ``no_mcp``, so ``reinstall``, ``update``
     and ``sync`` keep a choice made at install. User scope ignores it: there
     the command layer's offer is the only writer.
+
+    ``discard_edits`` is `boost reinstall`'s: a rule's Claude Code block left
+    behind in another file by the recorded ``CLAUDE_CONFIG_DIR`` comes out
+    even when it was edited (:func:`_retire_moved`), as the edit of a block
+    in place is written over. Any other kind ignores it.
     """
     scopes.check_scope(scope)
     _refuse_self_installing(entry)
@@ -4304,7 +4310,8 @@ def install(entry: dict, force: bool = False,
     kind = entry.get("kind", "skill")
     if kind == "rule":
         return _install_rule(entry, force=force, only_agents=only_agents,
-                             scope=scope, base=base, via=via)
+                             scope=scope, base=base, via=via,
+                             discard_edits=discard_edits)
     if kind == "workflow":
         return _install_workflow(entry, force=force, only_agents=only_agents,
                                  scope=scope, base=base, via=via,
@@ -5662,7 +5669,8 @@ def _context_file_created(name: str, path: Path, prior: dict) -> bool:
 def _install_rule(entry: dict, force: bool = False,
                   only_agents: list[str] | None = None,
                   scope: str = "user", base=None,
-                  via: str | None = None) -> InstallResult:
+                  via: str | None = None,
+                  discard_edits: bool = False) -> InstallResult:
     """Materialize a rule into each enabled agent's native format.
 
     Cursor/Windsurf/Cline get a verbatim file drop in their ``rules/`` dir
@@ -5801,6 +5809,10 @@ def _install_rule(entry: dict, force: bool = False,
                 continue
             notes.extend(_written_rule_notes(
                 agent, path, src.name, meta, hides.get(path), replaced))
+            if (mode == rules.MODE_CLAUDE and resolved_base is None
+                    and agent == "claude-code"):
+                notes.extend(_take_out_unrecorded(name, skills_dir, path,
+                                                  prior, undo))
             row = {"agent": agent, "mode": mode, "path": str(path),
                    "sha256": hashlib.sha256(written.encode("utf-8")).hexdigest()}
             if created is not None:
@@ -5813,7 +5825,8 @@ def _install_rule(entry: dict, force: bool = False,
         # now, or nothing would ever record it again.
         materializations.extend(_retire_moved(name, existing, linked,
                                               materializations,
-                                              base=resolved_base))
+                                              base=resolved_base,
+                                              discard_edits=discard_edits))
         # Carry forward the agents this run did not touch — the same reason the
         # project-scope skill path does it, but the stakes are higher here. A
         # rule's materialization is a managed block inside a file the user reads
@@ -5883,6 +5896,46 @@ def _install_rule(entry: dict, force: bool = False,
     res.skipped_agents = skipped_agents("rule", record)
     res.rule_notes = notes
     return res
+
+
+#: The install note for an unrecorded block taken out of the file beside
+#: Claude Code's skills dir (``%s``: that file, then the one written).
+_TOOK_OUT_BLOCK = ("took the block out of %s, which boost had no record of: "
+                   "it writes Claude Code's rules to %s, the recorded "
+                   "claude_config_dir")
+
+
+def _take_out_unrecorded(name: str, skills_dir: Path, written: Path,
+                         prior: dict, undo: list) -> list[str]:
+    """Take rule ``name``'s block out of the ``CLAUDE.md`` beside Claude
+    Code's skills dir when this install wrote ``written``, the recorded
+    config dir's, instead, and no row of the rule records the old one; the
+    note saying so, or nothing.
+
+    An install replaced such a block when it wrote that file (the block
+    `uninstall` keeps when it was edited, or one the lock has lost), and
+    `uninstall` says ``boost install`` would. Writing the other file left it
+    where a session without the variable still reads it, beside the rule's
+    new copy, with nothing to remove it. A recorded row there is
+    :func:`_retire_moved`'s; a damaged block is left for doctor to name.
+    """
+    from . import rules
+    beside = rules.rule_target("claude-code", skills_dir, name,
+                               follow_config_dir=False)[1]
+    here = _real_file(beside)
+    if here == _real_file(written) or any(
+            _real_file(p) == here for p in prior if p):
+        return []
+    try:
+        text = util.read_user_text(beside)
+        rules.require_well_formed(text, name, beside)
+    except (OSError, NotUTF8Error, BoostError):
+        return []
+    if rules.read_block(text, name) is None:
+        return []
+    _note_prior(undo, beside, user_file=True)
+    util.write_user_file(beside, rules.strip_block(text, name))
+    return [_TOOK_OUT_BLOCK % (paths.tilde(beside), paths.tilde(written))]
 
 
 #: The install note for an unrecorded block whose text differed (``%s`` is
@@ -6751,7 +6804,8 @@ def _freed_foreign(entry: dict, kind: str = "workflow") -> list[dict]:
 
 
 def _retire_moved(name: str, existing: dict | None, linked: list[str],
-                  materializations: list[dict], base=None) -> list[dict]:
+                  materializations: list[dict], base=None,
+                  discard_edits: bool = False) -> list[dict]:
     """Remove the files a re-install stopped writing; the rows to keep.
 
     For an agent this run wrote to, an old row at a path the new run did not
@@ -6761,8 +6815,15 @@ def _retire_moved(name: str, existing: dict | None, linked: list[str],
     reaches it and ``boost verify`` still reports the edit. An agent this run
     did *not* write keeps its rows through :func:`_untouched_materializations`,
     so its old command survives a refused new write.
+
+    ``discard_edits`` (`boost reinstall`) takes an edited Claude Code block
+    out too when the move is to the recorded ``CLAUDE_CONFIG_DIR``
+    (:func:`edited_left_behind`): that is the edit doctor names the reinstall
+    for, saying it is discarded, as an edit of a block in place always was.
+    Every other move keeps an edited file, as before.
     """
     from . import rules
+    edits = discard_edits and rules.claude_config_dir() is not None
     new_paths = {m["path"] for m in materializations}
     # Resolved too: two agents' dirs can lead to one file, and the old row of
     # one is then the new row of the other.
@@ -6779,7 +6840,9 @@ def _retire_moved(name: str, existing: dict | None, linked: list[str],
                 continue
             if m.get("mode") == rules.MODE_CLAUDE:
                 # A context file is the user's: only boost's block comes out.
-                if not _retire_block(name, path, m, base):
+                if not _retire_block(name, path, m, base,
+                                     edits=edits
+                                     and m.get("agent") == "claude-code"):
                     kept.append(m)
                 continue
             if m.get("sha256") and _file_sha(path) != m["sha256"]:
@@ -6789,13 +6852,14 @@ def _retire_moved(name: str, existing: dict | None, linked: list[str],
     return kept
 
 
-def _retire_block(name: str, path: Path, m: dict, base) -> bool:
+def _retire_block(name: str, path: Path, m: dict, base,
+                  edits: bool = False) -> bool:
     """Strip rule ``name``'s block from the context file a moved row names.
 
-    False -- keep the row -- when the block was edited since boost wrote it,
-    or is damaged and :func:`rules.strip_block` would have to guess. The file
-    is deleted only when the row says boost created it and nothing else is
-    left, as :func:`_uninstall_rule` does.
+    False -- keep the row -- when the block was edited since boost wrote it
+    (unless ``edits``), or is damaged and :func:`rules.strip_block` would
+    have to guess. The file is deleted only when the row says boost created
+    it and nothing else is left, as :func:`_uninstall_rule` does.
     """
     from . import rules
     try:
@@ -6809,7 +6873,7 @@ def _retire_block(name: str, path: Path, m: dict, base) -> bool:
     body = rules.read_block(text, name)
     if body is None:
         return True  # nothing of ours there
-    if m.get("sha256") and _text_sha(body) != m["sha256"]:
+    if not edits and m.get("sha256") and _text_sha(body) != m["sha256"]:
         return False
     stripped = rules.strip_block(text, name)
     if not stripped and m.get("created") is True:
@@ -7266,14 +7330,8 @@ def rule_block_lines(rows: list[tuple[str, str]],
     for n, p in rows:
         instead = _read_instead(Path(p))
         if instead is not None:
-            # `boost install` writes the file Claude Code reads, and leaves
-            # this one's block where it is.
-            lines.append(
-                "%s carries the block of rule %s, which the lock does not "
-                "record, and Claude Code reads %s instead while "
-                "CLAUDE_CONFIG_DIR is set — no boost command removes it; "
-                "delete the block by hand"
-                % (paths.tilde(Path(p)), n, paths.tilde(instead)))
+            lines.append(_left_beside_line(n, Path(p), instead,
+                                           compare_tap))
         elif compare_tap and _block_differs_from_tap(n, Path(p)):
             lines.append(
                 "%s carries the block of rule %s, which the lock does not "
@@ -7288,6 +7346,37 @@ def rule_block_lines(rows: list[tuple[str, str]],
                 "%s` re-records it, or delete the block by hand"
                 % (paths.tilde(Path(p)), n, n))
     return lines
+
+
+def _left_beside_line(name: str, path: Path, instead: Path,
+                      compare_tap: bool = False) -> str:
+    """The :func:`rule_block_lines` line for an unrecorded block of rule
+    ``name`` in ``path``, the ``CLAUDE.md`` beside Claude Code's skills dir,
+    while boost writes its rules to ``instead`` (the recorded config dir).
+
+    Its remedy is the install that takes it out (:func:`_take_out_unrecorded`):
+    `boost install` when the rule is not installed, `boost reinstall` when
+    it is, for Claude Code; for a rule installed without Claude Code, which
+    neither touches, hand deletion alone. ``compare_tap``: as for
+    :func:`rule_block_lines`, a block whose text the tap's would not write
+    (an edit `uninstall` kept) is said to be discarded.
+    """
+    entry = lockfile.get_rule(name)
+    head = ("%s carries the block of rule %s, which the lock does not record "
+            "there, and boost writes Claude Code's rules to %s, the recorded "
+            "claude_config_dir — " % (paths.tilde(path), name,
+                                      paths.tilde(instead)))
+    if entry is None:
+        cmd = "boost install %s" % name
+    elif any(isinstance(m, dict) and m.get("agent") == "claude-code"
+             for m in entry.get("materializations") or ()):
+        cmd = "boost reinstall %s" % name
+    else:
+        return head + "delete the block by hand"
+    lost = (", discarding its different text"
+            if compare_tap and _block_differs_from_tap(name, path) else "")
+    return head + ("`%s` writes the tap's text there and takes this block "
+                   "out%s, or delete the block by hand" % (cmd, lost))
 
 
 def _block_differs_from_tap(name: str, path: Path) -> bool:
@@ -10377,14 +10466,17 @@ def _rule_needs_repair(name: str, entry: dict, damaged_blocks: bool = True,
     """Whether rule ``name`` has a materialization for `sync` to repair: a
     row missing, refused, stale or relocated, a freed foreign row, or an
     agent with no row. ``moving`` holds the ``id`` of rows a
-    :func:`movable_blocks` move is about to put where the agent reads.
+    :func:`movable_blocks` move is about to put where the agent reads. An
+    :func:`edited_left_behind` row is not one: like an edited block in
+    place, it is `boost reinstall`'s.
     """
     return (any(id(m) not in moving
                 and (m.get("unwritable") or m.get("stale")
                      or not _rule_materialization_ok(name, m, damaged_blocks)
                      or agents.relocated_to("rule", name, entry, m) is not None)
                 for m in entry.get("materializations") or []
-                if materialization_is_written("rule", entry, m))
+                if materialization_is_written("rule", entry, m)
+                and not edited_left_behind(name, entry, m))
             or bool(_freed_foreign(entry, "rule"))
             or bool(unmaterialized_agents("rule", entry)))
 
@@ -10463,6 +10555,47 @@ def _block_as_written(name: str, path: Path, sha: str) -> str | None:
     if body is None or len(rules.block_spans(text, name)) > 1:
         return None
     return body if _text_sha(body) == sha else None
+
+
+def edited_left_behind(name: str, entry: dict, m: dict) -> bool:
+    """Whether row ``m`` of rule ``name`` is a Claude Code block left outside
+    the recorded ``CLAUDE_CONFIG_DIR`` (:func:`rules.claude_config_dir`) and
+    edited since boost wrote it: well formed, once, hashing to something
+    other than the row's ``sha256``. Read-only.
+
+    `sync` cannot move it as it is (:func:`movable_blocks` moves only what
+    boost wrote) and must not drop the edit, so it leaves it alone, as it
+    leaves an edited block in place; doctor names `boost reinstall`, which
+    discards the edit there as it does in place (:func:`_retire_moved`).
+    """
+    from . import rules
+    if (rules.claude_config_dir() is None
+            or m.get("agent") != "claude-code"
+            or m.get("mode") != rules.MODE_CLAUDE or not m.get("sha256")
+            or m.get("unwritable") or m.get("stale")
+            or not materialization_is_written("rule", entry, m)
+            or agents.relocated_to("rule", name, entry, m) is None):
+        return False
+    path = Path(m.get("path", ""))
+    try:
+        text = util.read_user_text(path)
+        rules.require_well_formed(text, name, path)
+    except (OSError, NotUTF8Error, BoostError):
+        return False
+    body = rules.read_block(text, name)
+    return (body is not None and len(rules.block_spans(text, name)) == 1
+            and _text_sha(body) != m["sha256"])
+
+
+def edited_left_behind_line(name: str, m: dict, belongs: Path) -> str:
+    """`boost doctor`'s line for an :func:`edited_left_behind` row, naming
+    the reinstall and what it does with the edit."""
+    return ("rule %s for claude-code is at %s, but Claude Code now reads %s, "
+            "and the block there was edited since boost wrote it — `boost "
+            "reinstall %s` writes the tap's text to %s and takes the edited "
+            "block out, discarding the edit (copy it first to keep it)"
+            % (name, paths.tilde(Path(m.get("path", ""))),
+               paths.tilde(belongs), name, paths.tilde(belongs)))
 
 
 def _takes_block(name: str, dest: Path, body: str) -> bool:

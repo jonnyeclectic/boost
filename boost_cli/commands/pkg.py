@@ -3268,9 +3268,12 @@ def cmd_reinstall(argv: list[str]) -> int:
                 failed += 1
                 continue
             try:
+                # A rule's edited block left outside the recorded
+                # CLAUDE_CONFIG_DIR is discarded, as one in place is.
                 res = store.install(entry, force=True,
                                     scope=lk.get("scope", "user"),
-                                    base=lk.get("base"), via="reinstall")
+                                    base=lk.get("base"), via="reinstall",
+                                    discard_edits=True)
             except BoostError as err:
                 # The hint too: a refusal to recreate a deleted repo is only
                 # useful with the `boost uninstall` that clears it.

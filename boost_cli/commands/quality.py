@@ -1110,12 +1110,19 @@ def cmd_doctor(argv):
                 if belongs is not None:
                     # Present or not, it is not where the agent now reads:
                     # its dir was repointed after the write.
-                    bad(kind, "%s %s for %s is at %s, but %s now reads %s — "
-                        "run `boost sync` to move it"
-                        % (kind, name, m.get("agent", "?"),
-                           _tilde(m.get("path", "")),
-                           agents.display_name(m.get("agent", "?")),
-                           _tilde(str(belongs))), wrap=True)
+                    if kind == "rule" and store.edited_left_behind(name, entry,
+                                                                   m):
+                        # `boost sync` moves only what boost wrote, and
+                        # leaves an edit alone; the reinstall replaces it.
+                        bad(kind, store.edited_left_behind_line(
+                            name, m, belongs), wrap=True)
+                    else:
+                        bad(kind, "%s %s for %s is at %s, but %s now reads %s "
+                            "— run `boost sync` to move it"
+                            % (kind, name, m.get("agent", "?"),
+                               _tilde(m.get("path", "")),
+                               agents.display_name(m.get("agent", "?")),
+                               _tilde(str(belongs))), wrap=True)
                     mat_issues += 1
                     continue
                 if m.get("unwritable"):

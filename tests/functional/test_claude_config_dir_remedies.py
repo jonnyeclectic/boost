@@ -1,0 +1,194 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""Every command `boost doctor` names for a Claude Code block left behind by
+a recorded ``CLAUDE_CONFIG_DIR`` clears doctor.
+
+Driven by doctor itself: each state is built, ``boost doctor --json`` (which
+records the dir) is read for the backticked ``boost …`` commands its issues
+name, and each command runs alone, in a fresh copy of the state, from a
+shell without the variable. Afterwards doctor must be healthy, no boost
+block may be left in ``~/.claude/CLAUDE.md``, the user's own text in both
+files must be byte for byte what it was, and a hand edit must either have
+been carried to the new file or been named, on the issue line that gave the
+command, as discarded.
+
+Measured on 30932d7c: with the block edited, doctor named `boost sync` and
+`boost reinstall`, both exited 0, and doctor still reported the same two
+issues; after `boost uninstall` kept an edited block, doctor named no
+command at all ("delete the block by hand").
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+
+import pytest
+
+from boost_cli.core import lockfile, paths, rules
+
+RULE = "tdd-first"
+BODY = "Write the failing test before the code."
+EDIT = "MY EDIT"
+MINE = "# my notes\n\nkeep me\n"
+WORK_NOTES = "# work notes\n"
+_COMMAND = re.compile(r"`(boost [^`<>]+)`")
+
+
+@pytest.fixture()
+def tap_src(tmp_path):
+    """A local repo with one rule (tapped per home by :func:`_home`)."""
+    src = tmp_path / "rule-tap"
+    (src / "rules").mkdir(parents=True)
+    (src / "rules" / (RULE + ".mdc")).write_text(
+        "---\ndescription: Write the test first.\nalwaysApply: true\n---\n"
+        + BODY + "\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "."], cwd=src, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=src, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "init"], cwd=src, check=True)
+    return src
+
+
+def _default():
+    return paths.home() / ".claude" / "CLAUDE.md"
+
+
+def _work():
+    return paths.home() / ".claude-work"
+
+
+def _edit_default():
+    p = _default()
+    p.write_text(p.read_text(encoding="utf-8").replace(BODY, EDIT),
+                 encoding="utf-8")
+
+
+def _second_row(edited: bool):
+    """A block and a row in the config dir's file too, as a move cut short
+    (or 30932d7c's sync over an edited block) left them."""
+    if edited:
+        _edit_default()
+    work_md = _work() / "CLAUDE.md"
+    body = rules.render_claude_body(RULE, BODY + "\n")
+    work_md.write_text(rules.merge_block(WORK_NOTES, RULE, body),
+                       encoding="utf-8")
+    entry = lockfile.get_rule(RULE)
+    rows = entry["materializations"]
+    old = next(m for m in rows if m.get("agent") == "claude-code")
+    rows.append(dict(old, path=str(work_md), created=False))
+    lockfile.set_rule(RULE, entry)
+
+
+def _clean(boost):
+    pass
+
+
+def _edited(boost):
+    _edit_default()
+
+
+def _both_clean(boost):
+    _second_row(edited=False)
+
+
+def _both_edited(boost):
+    _second_row(edited=True)
+
+
+def _uninstalled_left(boost):
+    _edit_default()
+    out = " ".join(boost("uninstall", RULE).out.split())
+    # The hint this state is built on, which `TestTheHints` holds to.
+    assert ("`boost install %s` would replace the edited text" % RULE) in out
+
+
+def _lock_lost(boost):
+    paths.lockfile_path().unlink()
+
+
+STATES = {"clean": _clean, "edited": _edited, "both-clean": _both_clean,
+          "both-edited": _both_edited, "uninstalled-left": _uninstalled_left,
+          "lock-lost": _lock_lost}
+EDITED = {"edited", "both-edited", "uninstalled-left"}
+
+
+def _home(boost, monkeypatch, tmp_path, tap_src, label, state):
+    """A fresh home in ``state``, the dir recorded by a doctor run; returns
+    doctor's issue messages."""
+    home = tmp_path / label
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude-work").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _default().write_text(MINE, encoding="utf-8")
+    (_work() / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+    boost("tap", str(tap_src))
+    boost("install", RULE)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(_work()))
+    STATES[state](boost)
+    res = boost("doctor", "--json", expect=1)
+    # Recorded by now, by doctor or by the state's own uninstall.
+    assert rules.recorded_claude_config_dir() == _work()
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    return [c["message"] for c in json.loads(res.out)["checks"]
+            if c["status"] == "issue"]
+
+
+def _named(issues):
+    """``{command: [issue lines naming it]}``."""
+    found: dict[str, list[str]] = {}
+    for line in issues:
+        for cmd in _COMMAND.findall(" ".join(line.split())):
+            found.setdefault(cmd, []).append(line)
+    return found
+
+
+@pytest.mark.parametrize("state", sorted(STATES))
+def test_every_command_doctor_names_clears_doctor(boost, monkeypatch,
+                                                  tmp_path, tap_src, state):
+    named = _named(_home(boost, monkeypatch, tmp_path, tap_src, "probe",
+                         state))
+    assert named, "doctor named no command for the %s state" % state
+    for i, (cmd, lines) in enumerate(sorted(named.items())):
+        _home(boost, monkeypatch, tmp_path, tap_src, "run%d" % i, state)
+        boost(*cmd.split()[1:])
+        flat = " ".join(boost("doctor").out.split())
+        assert "● healthy" in flat, (state, cmd, flat)
+        default = _default().read_text(encoding="utf-8")
+        assert rules.block_names(default) == [], (state, cmd)
+        assert default == MINE, (state, cmd)
+        work = (_work() / "CLAUDE.md").read_text(encoding="utf-8")
+        assert rules.strip_block(work, RULE) == WORK_NOTES, (state, cmd)
+        assert rules.block_names(work) == [RULE], (state, cmd)
+        if state in EDITED and EDIT not in work:
+            assert any("discard" in line for line in lines), (state, cmd,
+                                                               lines)
+
+
+class TestTheHints:
+    """What boost says about these blocks is what the named command does."""
+
+    def test_the_uninstall_hint_is_what_install_does(self, boost, monkeypatch,
+                                                     tmp_path, tap_src):
+        _home(boost, monkeypatch, tmp_path, tap_src, "h", "uninstalled-left")
+        out = " ".join(boost("install", RULE).out.split())
+        # Replaced: gone from the old file, the tap's text in the new one.
+        assert ("took the block out of ~/.claude/CLAUDE.md" in out)
+        assert _default().read_text(encoding="utf-8") == MINE
+        assert rules.read_block(
+            (_work() / "CLAUDE.md").read_text(encoding="utf-8"), RULE) == (
+            "# %s\n\n%s" % (RULE, BODY))
+
+    def test_sync_leaves_an_edited_block_to_the_reinstall(
+            self, boost, monkeypatch, tmp_path, tap_src):
+        # It used to write the config dir's copy and keep the edited one,
+        # saying "re-materialized" on every run while doctor named it again.
+        issues = _home(boost, monkeypatch, tmp_path, tap_src, "h", "edited")
+        assert not any("`boost sync`" in line for line in issues)
+        out = boost("sync").out
+        assert "re-materialized" not in out
+        assert "moved rule" not in out
+        assert EDIT in _default().read_text(encoding="utf-8")
+        assert (_work() / "CLAUDE.md").read_text(encoding="utf-8") \
+            == WORK_NOTES

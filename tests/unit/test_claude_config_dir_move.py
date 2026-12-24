@@ -436,6 +436,217 @@ class TestSyncAroundTheMove:
         assert store._rule_needs_repair(RULE, entry, moving={id(object())})
 
 
+def _edit(path, words="Mine now."):
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("Write the failing test before the code.",
+                                 words), encoding="utf-8")
+
+
+def _cat_entry():
+    from boost_cli.core import catalog
+    return next(e for e in catalog.find(RULE) if e.get("kind") == "rule")
+
+
+class TestEditedLeftBehind:
+    """A block left outside the recorded dir and edited since: `sync` leaves
+    it (it moves only what boost wrote, and drops no edit), and doctor names
+    `boost reinstall`, which discards the edit as it does in place."""
+
+    def test_an_edited_block_left_behind(self, left):
+        _edit(left)
+        entry = _entry()
+        assert store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_while_nothing_is_recorded(self, left):
+        _edit(left)
+        _forget()
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_a_block_as_boost_wrote_it(self, left):
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_a_damaged_block(self, left):
+        start, _end = rules.markers(RULE)
+        left.write_text(MINE + start + "\nMine now.\n", encoding="utf-8")
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_two_copies(self, left):
+        _edit(left)
+        start, end = rules.markers(RULE)
+        with left.open("a", encoding="utf-8") as fh:
+            fh.write("\n" + start + "\nMine too.\n" + end + "\n")
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_a_file_that_is_not_utf8(self, left):
+        _edit(left)
+        left.write_bytes(b"\xff\xfe" + left.read_bytes())
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_an_absent_block(self, left):
+        left.write_text(MINE, encoding="utf-8")
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    @pytest.mark.parametrize("fields", [{"sha256": None}, {"unwritable": True},
+                                        {"stale": True},
+                                        {"mode": rules.MODE_FILE}])
+    def test_not_a_row_it_cannot_judge(self, left, fields):
+        _edit(left)
+        _set_claude_row(**fields)
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_only_claude_code_rows(self, left, boost, tmp_path):
+        # Gemini's block, edited, its dir repointed: a relocation like any.
+        gemini_md = paths.home() / ".gemini" / "GEMINI.md"
+        _edit(gemini_md)
+        boost("config", "set", "agents.gemini.dir",
+              str(tmp_path / "g2" / "skills"))
+        entry = _entry()
+        row = next(m for m in entry["materializations"]
+                   if m.get("agent") == "gemini")
+        assert agents.relocated_to("rule", RULE, entry, row) is not None
+        assert not store.edited_left_behind(RULE, entry, row)
+
+    def test_not_a_row_where_claude_reads(self, boost, ruletap, work):
+        _record(work)
+        boost("install", RULE)
+        _edit(work / "CLAUDE.md")
+        entry = _entry()
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_sync_leaves_it_and_takes_a_clean_one(self, left):
+        assert ("rule", RULE) in store.sync_plan()["missing_materializations"]
+        _edit(left)
+        assert ("rule", RULE) not in store.sync_plan()[
+            "missing_materializations"]
+
+    def test_another_fault_of_the_rule_still_goes_to_sync(self, left):
+        _edit(left)
+        (paths.home() / ".cursor" / "rules" / (RULE + ".mdc")).unlink()
+        assert ("rule", RULE) in store.sync_plan()["missing_materializations"]
+
+    def test_the_doctor_line(self, left, work):
+        assert store.edited_left_behind_line(
+            RULE, {"path": str(left)}, work / "CLAUDE.md") == (
+            "rule tdd-first for claude-code is at ~/.claude/CLAUDE.md, but "
+            "Claude Code now reads ~/.claude-work/CLAUDE.md, and the block "
+            "there was edited since boost wrote it — `boost reinstall "
+            "tdd-first` writes the tap's text to ~/.claude-work/CLAUDE.md and "
+            "takes the edited block out, discarding the edit (copy it first "
+            "to keep it)")
+
+
+class TestReinstallDiscardsTheEdit:
+    """`store.install(..., discard_edits=True)` is `boost reinstall`'s: an
+    edited block left outside the recorded dir comes out, as the edit of a
+    block in place is written over. Every other install keeps it."""
+
+    def test_the_reinstall_takes_it_out(self, left, work):
+        _edit(left)
+        store.install(_cat_entry(), force=True, discard_edits=True)
+        assert left.read_text(encoding="utf-8") == MINE
+        assert rules.read_block((work / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+        assert [m["path"] for m in _entry()["materializations"]
+                if m["agent"] == "claude-code"] == [str(work / "CLAUDE.md")]
+
+    def test_any_other_install_keeps_it(self, left, work):
+        _edit(left)
+        store.install(_cat_entry(), force=True)
+        assert "Mine now." in left.read_text(encoding="utf-8")
+        assert sorted(m["path"] for m in _entry()["materializations"]
+                      if m["agent"] == "claude-code") == sorted(
+            [str(work / "CLAUDE.md"), str(left)])
+
+    def test_not_without_a_record(self, boost, ruletap, default_md, tmp_path):
+        # A repointed Claude Code dir keeps an edited block, as on 803372d0.
+        boost("install", RULE)
+        _edit(default_md)
+        boost("config", "set", "agents.claude-code.dir",
+              str(tmp_path / "c2" / "skills"))
+        store.install(_cat_entry(), force=True, discard_edits=True)
+        assert "Mine now." in default_md.read_text(encoding="utf-8")
+
+    def test_not_another_agents_block(self, left, boost, tmp_path):
+        gemini_md = paths.home() / ".gemini" / "GEMINI.md"
+        _edit(gemini_md)
+        boost("config", "set", "agents.gemini.dir",
+              str(tmp_path / "g2" / "skills"))
+        store.install(_cat_entry(), force=True, discard_edits=True)
+        assert "Mine now." in gemini_md.read_text(encoding="utf-8")
+        assert left.read_text(encoding="utf-8") == MINE
+
+
+class TestTakeOutUnrecorded:
+    """An install that writes the recorded dir's ``CLAUDE.md`` takes the
+    rule's unrecorded block out of the one beside the skills dir, as it
+    replaced that block when it wrote that file -- and as `uninstall`'s
+    hint says it would."""
+
+    @pytest.fixture()
+    def kept(self, left, boost):
+        """An edited block `uninstall` kept, with no row."""
+        _edit(left)
+        boost("uninstall", RULE)
+        assert lockfile.get_rule(RULE) is None
+        assert "Mine now." in left.read_text(encoding="utf-8")
+        return left
+
+    def test_the_install_takes_it_out_and_says_so(self, kept, work):
+        other = rules.merge_block(kept.read_text(encoding="utf-8"), "other",
+                                  "# other")
+        kept.write_text(other, encoding="utf-8")
+        res = store.install(_cat_entry())
+        assert res.rule_notes == [
+            "took the block out of ~/.claude/CLAUDE.md, which boost had no "
+            "record of: it writes Claude Code's rules to "
+            "~/.claude-work/CLAUDE.md, the recorded claude_config_dir"]
+        # Only this rule's block: the user's text and another rule's stay.
+        assert kept.read_text(encoding="utf-8") == rules.merge_block(
+            MINE, "other", "# other")
+        assert rules.read_block((work / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+
+    def test_without_a_record_it_is_replaced_in_place(self, kept):
+        _forget()
+        res = store.install(_cat_entry())
+        assert not any("took the block out" in n for n in res.rule_notes)
+        assert rules.read_block(kept.read_text(encoding="utf-8"),
+                                RULE) == BODY
+
+    def test_a_damaged_block_is_left(self, left, boost, work):
+        boost("uninstall", RULE)
+        start, _end = rules.markers(RULE)
+        damaged = MINE + start + "\nMine now.\n"
+        left.write_text(damaged, encoding="utf-8")
+        res = store.install(_cat_entry())
+        assert left.read_text(encoding="utf-8") == damaged
+        assert not any("took the block out" in n for n in res.rule_notes)
+
+    def test_a_lock_that_refuses_puts_it_back(self, kept, monkeypatch):
+        before = kept.read_text(encoding="utf-8")
+
+        def refuse(*_a, **_k):
+            raise PermissionError(13, "Permission denied")
+        monkeypatch.setattr(lockfile, "set_rule", refuse)
+        with pytest.raises(PermissionError):
+            store.install(_cat_entry())
+        assert kept.read_text(encoding="utf-8") == before
+
+    def test_a_row_there_is_the_moves_not_this(self, left, work):
+        # Recorded: `_retire_moved` takes a clean one out, keeps an edit.
+        _edit(left)
+        res = store.install(_cat_entry(), force=True)
+        assert not any("took the block out" in n for n in res.rule_notes)
+        assert "Mine now." in left.read_text(encoding="utf-8")
+
+
 class TestVerifyReadsItWhereItIs:
     def test_left_by_the_variable_is_ok(self, left):
         entry = _entry()
@@ -551,11 +762,25 @@ class TestUnrecordedBlocksInBothFiles:
                                                   monkeypatch):
         default = sandbox / ".claude" / "CLAUDE.md"
         _record(work)
+        head = ("~/.claude/CLAUDE.md carries the block of rule ghost, which "
+                "the lock does not record there, and boost writes Claude "
+                "Code's rules to ~/.claude-work/CLAUDE.md, the recorded "
+                "claude_config_dir — ")
         assert store.rule_block_lines([("ghost", str(default))]) == [
-            "~/.claude/CLAUDE.md carries the block of rule ghost, which the "
-            "lock does not record, and Claude Code reads "
-            "~/.claude-work/CLAUDE.md instead while CLAUDE_CONFIG_DIR is "
-            "set — no boost command removes it; delete the block by hand"]
+            head + "`boost install ghost` writes the tap's text there and "
+            "takes this block out, or delete the block by hand"]
+        # Installed, for Claude Code: the reinstall is what takes it out.
+        rows = [{"agent": "claude-code", "path": str(work / "CLAUDE.md")}]
+        lockfile.set_rule("ghost", {"kind": "rule", "materializations": rows})
+        assert store.rule_block_lines([("ghost", str(default))]) == [
+            head + "`boost reinstall ghost` writes the tap's text there and "
+            "takes this block out, or delete the block by hand"]
+        # Installed without Claude Code: neither install touches the file.
+        rows[0]["agent"] = "cursor"
+        lockfile.set_rule("ghost", {"kind": "rule", "materializations": rows})
+        assert store.rule_block_lines([("ghost", str(default))]) == [
+            head + "delete the block by hand"]
+        lockfile.remove_rule("ghost")
         assert store.rule_block_lines(
             [("ghost", str(work / "CLAUDE.md"))]) == [
             "~/.claude-work/CLAUDE.md carries the block of rule ghost, which "

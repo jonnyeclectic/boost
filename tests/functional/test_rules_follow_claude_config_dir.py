@@ -233,13 +233,29 @@ class TestLeftInTheDefaultFile:
         assert "fully materialized" in boost("doctor").out
         assert "re-materialized" not in boost("sync").out
 
-    def test_an_edited_block_stays_with_its_row(self, boost, left, work):
+    def test_an_edited_block_is_left_to_the_reinstall(self, boost, left,
+                                                      work):
+        # sync used to write the config dir's copy and keep the edited one,
+        # saying "re-materialized" on every run while doctor named it again.
         text = left.read_text(encoding="utf-8")
         left.write_text(text.replace(BODY, "Mine now."), encoding="utf-8")
-        boost("sync")
+        out = _flat(boost("doctor", expect=1).out)
+        assert ("rule %s for claude-code is at ~/.claude/CLAUDE.md, but "
+                "Claude Code now reads ~/.claude-work/CLAUDE.md, and the block "
+                "there was edited since boost wrote it — `boost reinstall %s` "
+                "writes the tap's text to ~/.claude-work/CLAUDE.md and takes "
+                "the edited block out, discarding the edit (copy it first to "
+                "keep it)" % (RULE, RULE)) in out
+        assert "`boost sync`" not in out
+        assert "re-materialized" not in boost("sync").out
         assert "Mine now." in _block(left)
+        assert not os.path.lexists(work / "CLAUDE.md")
+        assert _claude_rows() == [str(left)]
+        boost("reinstall", RULE)
+        assert left.read_text(encoding="utf-8") == MINE
         assert _block(work / "CLAUDE.md") == _want_block()
-        assert _claude_rows() == [str(work / "CLAUDE.md"), str(left)]
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+        assert "● healthy" in boost("doctor").out
 
 
 class TestTheMoveIsVerbatim:
@@ -590,17 +606,17 @@ class TestUnrecordedBlocks:
     the one in that dir, which boost writes, and ``~/.claude/CLAUDE.md``,
     whose unrecorded blocks doctor named on 803372d0 and still names.
 
-    A block in the second is named with the remedy that clears it. The
-    usual one, ``boost install NAME``, writes the first file and leaves
-    that block where it is, so the line names hand deletion. A *recorded*
-    block left there is what doctor counts as a move
-    (`TestLeftInTheDefaultFile`).
+    A block in the second is named with the remedy that clears it:
+    ``boost install NAME`` writes the first file and takes that block out
+    (`store._take_out_unrecorded`). A *recorded* block left there is what
+    doctor counts as a move (`TestLeftInTheDefaultFile`).
     """
 
     LEFT = ("~/.claude/CLAUDE.md carries the block of rule ghost, which the "
-            "lock does not record, and Claude Code reads "
-            "~/.claude-work/CLAUDE.md instead while CLAUDE_CONFIG_DIR is set "
-            "— no boost command removes it; delete the block by hand")
+            "lock does not record there, and boost writes Claude Code's rules "
+            "to ~/.claude-work/CLAUDE.md, the recorded claude_config_dir — "
+            "`boost install ghost` writes the tap's text there and takes this "
+            "block out, or delete the block by hand")
 
     def _ghost(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -622,7 +638,6 @@ class TestUnrecordedBlocks:
         assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
         out = _flat(boost("doctor", expect=1).out)
         assert self.LEFT in out
-        assert "boost install ghost" not in out
         assert self.LEFT in _flat(boost("heal", expect=1).out)
 
     def test_each_file_once(self, boost, sandbox, work, monkeypatch):
