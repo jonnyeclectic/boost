@@ -105,8 +105,9 @@ MODULE_TO_DIST = {
 #: Importable from a checkout without being installed: first-party packages and
 #: the ``scripts/`` modules the suite puts on ``sys.path`` to test directly.
 REPO_LOCAL = {
-    "_tapped_support", "boost_cli", "boost_langchain", "conftest", "evals",
-    "noxfile", "publish_shards", "scripts", "shard_plan", "tests",
+    "_mcp_wire_support", "_tapped_support", "boost_cli", "boost_langchain",
+    "conftest", "evals", "noxfile", "publish_shards", "scripts", "shard_plan",
+    "tests",
 }
 
 
