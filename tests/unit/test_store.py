@@ -53,15 +53,15 @@ AGENT_DIRS = {"claude-code": ".claude", "windsurf": ".windsurf",
 PROJECT_AGENT_DIRS = {k: v for k, v in AGENT_DIRS.items()
                       if k != "antigravity"}
 # The agents a *user-scope skill* is symlinked into. gemini is deliberately
-# absent, and so is codex: both read ~/.agents/skills (the canonical store)
-# natively, so links_skills is False and link_agents never touches
-# ~/.gemini/skills or ~/.codex/skills. Gemini is
+# absent, and so are antigravity and codex: all three read ~/.agents/skills
+# (the canonical store) natively, so links_skills is False and link_agents
+# never touches ~/.gemini/skills, ~/.gemini/antigravity-cli/skills or
+# ~/.codex/skills. Gemini is
 # still a full agent everywhere else — rules, workflows and project-scope
 # copies all materialize into ~/.gemini, so those assertions DO include it.
-# antigravity IS here: it shares gemini's tree but reads neither the canonical
-# store nor the shared ~/.gemini/skills, so it takes a real link into its own
-# CLI tier.
-LINKED_AGENTS = ["claude-code", "windsurf", "cursor", "antigravity"]
+LINKED_AGENTS = ["claude-code", "windsurf", "cursor"]
+# The agents that read a user-scope skill from the store, in table order.
+NATIVE_AGENTS = ["gemini", "antigravity", "codex"]
 
 
 def _link(agent):
@@ -112,7 +112,7 @@ class TestInstall:
         assert res.name == "brainstorming"
         assert res.dest == dest
         assert res.linked == LINKED_AGENTS
-        assert res.native == ["gemini", "codex"]
+        assert res.native == NATIVE_AGENTS
         assert res.conflicts == []
         assert res.upgraded is False
         assert res.score == 95
@@ -257,11 +257,11 @@ class TestInstall:
 
         res = store.install(entry)
         assert res.conflicts == [str(blocker)]
-        assert res.linked == ["windsurf", "cursor", "antigravity"]
+        assert res.linked == ["windsurf", "cursor"]
         assert not blocker.is_symlink()
         assert (blocker / "precious.txt").read_text(encoding="utf-8") == "mine"
         assert lockfile.get_skill("brainstorming")["agents"] == [
-            "windsurf", "cursor", "antigravity"]
+            "windsurf", "cursor"]
 
     def test_source_vanished_raises(self, tap, entry):
         shutil.rmtree(tap.path / "skills" / "brainstorming")
@@ -433,7 +433,7 @@ class TestUnlinkAgents:
         cursor_link.unlink()
         cursor_link.mkdir()
         removed = store.unlink_agents("brainstorming")
-        assert removed == ["claude-code", "windsurf", "antigravity"]
+        assert removed == ["claude-code", "windsurf"]
         assert cursor_link.is_dir()
         assert not _link("claude-code").exists()
         assert not _link("windsurf").exists()
@@ -861,7 +861,7 @@ class TestNativeStoreAgents:
     def test_result_reports_gemini_as_native_not_linked(self, tap, entry):
         res = store.install(entry)
         assert res.linked == LINKED_AGENTS
-        assert res.native == ["gemini", "codex"]
+        assert res.native == NATIVE_AGENTS
         assert "gemini" not in res.linked
 
     def test_the_lock_records_only_real_links(self, brainstorming):
@@ -875,7 +875,7 @@ class TestNativeStoreAgents:
         # otherwise would be untrue.
         res = store.install(entry, only_agents=["cursor"])
         assert res.linked == ["cursor"]
-        assert res.native == ["gemini", "codex"]
+        assert res.native == NATIVE_AGENTS
 
     def test_native_survives_a_reinstall(self, tap, entry):
         # Regression: reinstall replays the lock's recorded links as the scope,
@@ -883,7 +883,7 @@ class TestNativeStoreAgents:
         # scope silently emptied it on every reinstall.
         store.install(entry)
         res = store.install(entry, force=True)
-        assert res.native == ["gemini", "codex"]
+        assert res.native == NATIVE_AGENTS
 
     def test_sync_never_wants_a_gemini_link(self, brainstorming):
         plan = store.sync_plan()
@@ -902,7 +902,7 @@ class TestNativeStoreAgents:
         config.save(cfg)
         res = store.install(entry)
         assert "gemini" in res.linked
-        assert res.native == ["codex"]
+        assert res.native == ["antigravity", "codex"]
         assert _link("gemini").is_symlink()
 
 
@@ -1472,7 +1472,7 @@ class TestImportProvenance:
         store.install_from_path(src)
         res = store.install_from_path(src, only_agents=["cursor"])
         assert res.linked == ["cursor"]
-        assert res.out_of_scope == ["claude-code", "windsurf", "antigravity"]
+        assert res.out_of_scope == ["claude-code", "windsurf"]
 
     def test_an_inherited_narrowing_still_reports_stray_links(self, sandbox,
                                                               tmp_path):
@@ -1482,7 +1482,7 @@ class TestImportProvenance:
         store.install_from_path(src)
         store.install_from_path(src, only_agents=["cursor"])
         res = store.install_from_path(src)
-        assert res.out_of_scope == ["claude-code", "windsurf", "antigravity"]
+        assert res.out_of_scope == ["claude-code", "windsurf"]
 
     def test_a_fresh_narrow_import_has_no_stray_links(self, sandbox, tmp_path):
         res = store.install_from_path(self._skill(tmp_path), only_agents=["cursor"])
@@ -1884,14 +1884,15 @@ class TestSyncPlan:
         e["only_agents"] = None
         lockfile.set_skill("brainstorming", e)
         assert not (paths.home() / ".windsurf" / "skills").exists()
-        # gemini never gets a link, so its dir is absent for a different reason
-        # and sync must NOT report one as missing — doing so would make `boost
-        # sync` recreate the duplicate links_skills exists to prevent.
+        # gemini and antigravity never get a link, so their dirs are absent
+        # for a different reason and sync must NOT report one as missing —
+        # doing so would make `boost sync` recreate the duplicate
+        # links_skills exists to prevent.
         assert not (paths.home() / ".gemini" / "skills").exists()
+        assert not (paths.home() / ".gemini" / "antigravity-cli").exists()
         plan = store.sync_plan()
         assert plan == {**self.EMPTY, "missing_links": [
-            ("brainstorming", "windsurf"), ("brainstorming", "cursor"),
-            ("brainstorming", "antigravity")]}
+            ("brainstorming", "windsurf"), ("brainstorming", "cursor")]}
 
     def test_missing_store(self, brainstorming):
         shutil.rmtree(paths.store_dir() / "brainstorming")
@@ -1976,7 +1977,7 @@ class TestSyncApply:
     def test_missing_store_reinstalled_from_tap(self, brainstorming):
         shutil.rmtree(paths.store_dir() / "brainstorming")
         actions = store.sync_apply(store.sync_plan())
-        assert len(actions) == 5                     # 4 stale links + reinstall
+        assert len(actions) == 4                     # 3 stale links + reinstall
         assert actions[-1] == "reinstalled missing brainstorming from fixture-tap"
         assert (paths.store_dir() / "brainstorming" / "SKILL.md").is_file()
         assert lockfile.get_skill("brainstorming") is not None
@@ -2065,7 +2066,7 @@ class TestSyncApply:
         store.install_from_path(src)
         shutil.rmtree(paths.store_dir() / "local-skill")
         actions = store.sync_apply(store.sync_plan())
-        assert len(actions) == 5           # 4 stale links + reinstall
+        assert len(actions) == 4           # 3 stale links + reinstall
         assert actions[-1] == "reinstalled missing local-skill from local source %s" % src
         assert (paths.store_dir() / "local-skill" / "SKILL.md").is_file()
         assert lockfile.get_skill("local-skill") is not None
@@ -4770,7 +4771,7 @@ class TestReinstallKeepsAgentScope:
         store.install(entry)
         res = store.install(entry, force=True)
         assert res.linked == LINKED_AGENTS
-        assert res.native == ["gemini", "codex"]
+        assert res.native == NATIVE_AGENTS
 
     def test_install_from_path_keeps_the_scope_too(self, tap, entry, tmp_path):
         # `boost reinstall` on a local skill goes through install_from_path.
@@ -4921,7 +4922,7 @@ class TestSyncRespectsDeclaredScope:
         for agent in LINKED_AGENTS:
             _link(agent).unlink()
         assert sorted(store.sync_plan()["missing_links"]) == [
-            ("brainstorming", "antigravity"), ("brainstorming", "claude-code"),
+            ("brainstorming", "claude-code"),
             ("brainstorming", "cursor"), ("brainstorming", "windsurf")]
 
     def test_the_declaration_is_written_to_the_lock(self, tap, entry):
@@ -5019,7 +5020,7 @@ class TestAgentsRecordsWhatIsLinked:
         _link("windsurf").unlink()
         store.install(entry, force=True, only_agents=["cursor"])
         assert lockfile.get_skill("brainstorming")["agents"] == [
-            "claude-code", "cursor", "antigravity"]
+            "claude-code", "cursor"]
 
     def test_import_from_path_records_disk_too(self, sandbox, tmp_path):
         # The second entry point to the same lock entry, with the same bug.
@@ -5254,8 +5255,7 @@ class TestSyncSeesLinksOutsideTheDeclaredScope:
     def test_a_narrowing_reinstall_is_reported(self, tap, entry):
         self._narrowed(entry)
         assert sorted(store.sync_plan()["out_of_scope_links"]) == [
-            ("brainstorming", "antigravity"), ("brainstorming", "claude-code"),
-            ("brainstorming", "windsurf")]
+            ("brainstorming", "claude-code"), ("brainstorming", "windsurf")]
 
     def test_an_unnarrowed_skill_reports_nothing(self, brainstorming):
         # scoped_agents fails open, so every agent is in scope by definition.
@@ -5270,7 +5270,6 @@ class TestSyncSeesLinksOutsideTheDeclaredScope:
         self._narrowed(entry)
         _link("claude-code").unlink()
         _link("windsurf").unlink()
-        _link("antigravity").unlink()
         assert store.sync_plan()["out_of_scope_links"] == []
 
     def test_sync_apply_leaves_them_alone(self, tap, entry):
@@ -5291,11 +5290,10 @@ class TestSyncSeesLinksOutsideTheDeclaredScope:
 
     def test_prune_removes_them(self, tap, entry):
         self._narrowed(entry)
-        assert len(store.prune_out_of_scope_links(store.sync_plan())) == 3
+        assert len(store.prune_out_of_scope_links(store.sync_plan())) == 2
         assert _link("cursor").is_symlink()
         assert not _link("claude-code").exists()
         assert not _link("windsurf").exists()
-        assert not _link("antigravity").exists()
 
     def test_prune_corrects_the_lock_as_well_as_the_disk(self, tap, entry):
         # Leaving `agents` naming a link it just deleted would recreate the

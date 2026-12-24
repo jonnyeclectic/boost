@@ -143,8 +143,9 @@ WEIGHTS = Path("scripts/mutation_weights.json")
 #: 18 since 2026-12-01 (owner decision): the free runner slots on GitHub Free,
 #: so the full set runs in one wave instead of 26 in two. Its slowest tail
 #: needed the mutate step's cap raised from 190 to 265 to keep 20% headroom
-#: through the weight swing one refresh can bring, and to 300 on 2026-12-02,
-#: when the next re-pack's tail grew 10%.
+#: through the weight swing one refresh can bring, to 300 on 2026-12-02,
+#: when the next re-pack's tail grew 10%, and to 330 on 2026-12-24, when the
+#: mutant count had grown 22% since (#1510).
 SHARDS = 18
 
 #: ``mutmut``'s worker count on the runner. It defaults to ``os.cpu_count()``

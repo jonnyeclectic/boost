@@ -12,16 +12,15 @@ reads unless it is linked to.
 The entry is "replaced" when it is there, in an agent that links skills and in
 the skill's scope, and does not resolve into the store. A link into the wrong
 store dir is `misdirected` and stays that check's; a dangling one loads
-nothing and stays `doctor`'s. `integrity.status`, `drift` and `audit` are
-unchanged, so the MCP replies built from them are too.
+nothing and stays `doctor`'s. `integrity.status` and `audit` are unchanged,
+so the MCP replies built from them are too; `drift` now calls the skill
+``shadowed`` (tests/functional/test_drift_test_shadowed.py).
 """
 from __future__ import annotations
 
 import json
 import shutil
 from pathlib import Path
-
-import pytest
 
 from boost_cli.core import agents, integrity, lockfile, paths, store
 
@@ -224,10 +223,15 @@ class TestOtherChecksUnchanged:
         _swap_for_an_edited_copy()
         assert integrity.status(NAME, _entry()) == integrity.STATUS_OK
 
-    @pytest.mark.parametrize("argv", [("drift", NAME), ("audit",)])
-    def test_drift_and_audit_still_pass(self, installed, boost, argv):
+    def test_audit_still_passes(self, installed, boost):
         _swap_for_an_edited_copy()
-        boost(*argv)
+        boost("audit")
+
+    def test_drift_says_shadowed_and_still_exits_0(self, installed, boost):
+        # drift's exit code was never a gate; its STATUS is what changed.
+        _swap_for_an_edited_copy()
+        [row] = json.loads(boost("drift", NAME, "--json").out)["skills"]
+        assert row["status"] == "shadowed"
 
 
 class TestTheRemedyWorks:

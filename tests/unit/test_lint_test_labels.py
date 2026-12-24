@@ -145,8 +145,14 @@ class TestSkillGlobs:
             yield str(root), ["z", "a"], []
             yield str(Path(root) / "z"), [], ["SKILL.md"]
             yield str(Path(root) / "a" / "b"), [], ["SKILL.md"]
-        monkeypatch.setattr(catalog.os, "walk", walk)
-        assert catalog.skill_globs(tmp_path) == (2, [
+        # Scoped, not test-wide: with tmp_path_retention_policy = "failed"
+        # pytest deletes a passing test's tmp_path at teardown, before the
+        # autouse fixtures' monkeypatch is undone, and on Windows
+        # shutil.rmtree walks with os.walk(topdown=False) -- this fake.
+        with monkeypatch.context() as m:
+            m.setattr(catalog.os, "walk", walk)
+            got = catalog.skill_globs(tmp_path)
+        assert got == (2, [
             _q(tmp_path) + "/a/b/SKILL.md", _q(tmp_path) + "/z/SKILL.md"])
 
     @pytest.mark.skipif(sys.platform == "win32",
