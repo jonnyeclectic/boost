@@ -852,6 +852,17 @@ class TestConfigDirNote:
         assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": value}) == (
             "this shell sets CLAUDE_CONFIG_DIR to %s" % value + self.TAIL)
 
+    def test_a_relative_value_naming_the_dir_from_here_is_named(
+            self, sandbox, monkeypatch):
+        # Claude Code refuses it, so it reads no dir at all: the note stays.
+        work = sandbox / "work"
+        work.mkdir()
+        _record(str(work))
+        monkeypatch.chdir(sandbox)
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": "work"}) is not None
+        monkeypatch.chdir(work)
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": ""}) is not None
+
     def test_the_process_environment_is_the_default(self, sandbox,
                                                     monkeypatch):
         _record(WORK)

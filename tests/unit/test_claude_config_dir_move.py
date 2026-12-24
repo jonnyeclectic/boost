@@ -463,6 +463,26 @@ class TestEditedLeftBehind:
         entry = _entry()
         assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
 
+    def test_not_a_repointed_dir_without_a_record(self, boost, ruletap,
+                                                  default_md, tmp_path):
+        # Moved by `agents.claude-code.dir`, not by a record: as on 803372d0.
+        boost("install", RULE)
+        _edit(default_md)
+        boost("config", "set", "agents.claude-code.dir",
+              str(tmp_path / "c2" / "skills"))
+        entry = _entry()
+        row = _claude_row(entry)
+        assert agents.relocated_to("rule", RULE, entry, row) is not None
+        assert not store.edited_left_behind(RULE, entry, row)
+        start, _end = rules.markers(RULE)
+        default_md.write_text(MINE + start + "\nMine now.\n",
+                              encoding="utf-8")
+        assert not store.damaged_left_behind(RULE, entry, row)
+        # Nor does the install refuse that damage, as it did not on 803372d0.
+        store.install(_cat_entry(), force=True)
+        assert rules.read_block((tmp_path / "c2" / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+
     def test_not_a_block_as_boost_wrote_it(self, left):
         entry = _entry()
         assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
@@ -677,6 +697,15 @@ class TestTakeOutUnrecorded:
             MINE, "other", "# other")
         assert rules.read_block((work / "CLAUDE.md").read_text(
             encoding="utf-8"), RULE) == BODY
+
+    def test_no_block_there_is_no_note_and_no_write(self, left, boost):
+        boost("uninstall", RULE)
+        assert left.read_text(encoding="utf-8") == MINE
+        before = left.stat().st_mtime_ns
+        res = store.install(_cat_entry())
+        assert not any("took the block out" in n for n in res.rule_notes)
+        assert left.read_text(encoding="utf-8") == MINE
+        assert left.stat().st_mtime_ns == before
 
     def test_without_a_record_it_is_replaced_in_place(self, kept):
         _forget()

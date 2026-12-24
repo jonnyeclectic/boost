@@ -162,8 +162,10 @@ def test_every_command_doctor_names_clears_doctor(boost, monkeypatch,
         assert rules.strip_block(work, RULE) == WORK_NOTES, (state, cmd)
         assert rules.block_names(work) == [RULE], (state, cmd)
         if state in EDITED and EDIT not in work:
-            assert any("discard" in line for line in lines), (state, cmd,
-                                                               lines)
+            # The line about the left-behind block itself, not the generic
+            # "modified since install ... to discard local edits".
+            assert any("discarding" in line for line in lines), (state, cmd,
+                                                                 lines)
 
 
 class TestTheHints:
