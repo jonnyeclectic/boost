@@ -154,6 +154,15 @@ class TestOrderAndBonus:
         assert [r["entry"]["name"] for r in recommend.rank(["python"], rows)] \
             == ["a", "b", "c"]
 
+    def test_ties_sort_by_name_across_keywords_too(self):
+        # catalog.search already orders one keyword's ties by name; the sort
+        # must also order names first found under different keywords.
+        rows = [_e("zz", "python advice", content="d1"),
+                _e("aa", "rust advice", content="d2")]
+        ranked = recommend.rank(["python", "rust"], rows)
+        assert ranked[0]["score"] == ranked[1]["score"]
+        assert [r["entry"]["name"] for r in ranked] == ["aa", "zz"]
+
     def test_higher_score_first(self):
         hi = _e("zz", "python with pytest", content="d1")
         lo = _e("aa", "python", content="d2")
