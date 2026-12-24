@@ -113,6 +113,14 @@ def shell_claude_config_dir(env: Mapping[str, str] | None = None
     return Path(value) if value and os.path.isabs(value) else None
 
 
+def absolute_dir(value: object) -> bool:
+    """Whether ``value`` is a string naming an absolute path, as Claude Code
+    requires of ``CLAUDE_CONFIG_DIR`` and so boost of its record
+    (`config.check_value`). A plain bool on purpose: an inline isinstance
+    there narrowed the value for the checks after it."""
+    return isinstance(value, str) and os.path.isabs(value)
+
+
 def recorded_claude_config_dir() -> Path | None:
     """The absolute dir config.json records under :data:`CLAUDE_CONFIG_KEY`,
     or None: nothing recorded, or a hand-edited value that is not an

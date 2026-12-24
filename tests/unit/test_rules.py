@@ -883,6 +883,14 @@ class TestConfigSetRefusesARelativeDir:
             config.set_value("claude_config_dir", value)
         assert config.get("claude_config_dir") is None
 
+    @pytest.mark.parametrize("value", [5, None, ["/h/work"]])
+    def test_a_value_that_is_not_a_path_is_refused(self, sandbox, value):
+        # A hand-edited config.json can hold anything; it is refused by
+        # name, not by a TypeError out of os.path.
+        from boost_cli.core import config, typedvalue
+        with pytest.raises(typedvalue.ValueTypeError, match="absolute"):
+            config.check_value("claude_config_dir", value)
+
     def test_the_refusal_s_retry_names_an_absolute_dir(self, sandbox, boost):
         res = boost("config", "set", "claude_config_dir", "work", expect=1)
         flat = " ".join(res.err.split())

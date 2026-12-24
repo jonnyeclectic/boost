@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import difflib
 import json
-import os
 import sys
 from collections.abc import Callable
 from copy import deepcopy
@@ -945,8 +944,9 @@ def check_value(dotted: str, value: Any, raw: Any = None) -> Any:
     shown = value if raw is None else raw
     # Lazy: rules imports this module.
     from . import rules
-    if dotted == rules.CLAUDE_CONFIG_KEY and not (
-            isinstance(value, str) and os.path.isabs(value)):
+    # The test lives in `rules`: written inline, its isinstance narrowed
+    # ``value`` to ``Any | str`` for the range check below (pyright).
+    if dotted == rules.CLAUDE_CONFIG_KEY and not rules.absolute_dir(value):
         raise typedvalue.ValueTypeError(
             dotted, shown, spec_for(dotted),
             expected="an absolute path, as Claude Code reads %s"
