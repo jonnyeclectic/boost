@@ -79,14 +79,14 @@ class TestSearchUsesTheBound:
                                                     monkeypatch):
         calls: list[dict] = []
         monkeypatch.setattr(discovery, "GH_SEARCH_TIMEOUT", 7)
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run",
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh",
                             _expire(calls))
         assert discovery_cmd.github_skill_search("x") is None
         assert calls[0]["timeout"] == 7
 
     def test_expiry_reads_as_the_plain_line(self, gh_present, monkeypatch):
         monkeypatch.setattr(discovery, "GH_SEARCH_TIMEOUT", 7)
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run",
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh",
                             _expire([]))
         discovery_cmd.github_skill_search("x")
         assert discovery_cmd.github_skill_search_hint() == (
@@ -95,11 +95,11 @@ class TestSearchUsesTheBound:
         assert "Command" not in discovery_cmd.github_skill_search_error()
 
     def test_the_next_search_starts_clean(self, gh_present, monkeypatch):
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run",
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh",
                             _expire([]))
         discovery_cmd.github_skill_search("x")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="", stderr="gh: Not Found (HTTP 404)"))
         assert discovery_cmd.github_skill_search("x") is None
@@ -111,7 +111,7 @@ class TestSearchUsesTheBound:
                                                      gh_present, monkeypatch):
         # The MCP tool has no --local; its reply must not name one.
         monkeypatch.setattr(discovery, "GH_SEARCH_TIMEOUT", 7)
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run",
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh",
                             _expire([]))
         text, is_err = configuration._mcp_tool("boost_discover_github",
                                                {"query": "x"})

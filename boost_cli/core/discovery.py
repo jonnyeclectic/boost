@@ -22,10 +22,21 @@ own excerpt of the file, which judged a hit about as well as its frontmatter
 did in the probe, at no extra call. It is unreviewed third-party text headed
 for an agent's context, so it is capped, flattened, scanned, and withheld on
 any finding; and the reply says what it is (:data:`FRAGMENT_LABEL`).
+
+Every `gh api` code search runs through :func:`run_gh`, which gives up on a
+network that says nothing (:data:`GH_SEARCH_TIMEOUT`) rather than on one that
+is slow (:data:`GH_CALL_TIMEOUT`).
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import os
+import socket
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
 
 from . import injectscan, output
 from .util import shell_join
@@ -44,16 +55,24 @@ GH_EXIT_AUTH = 4
 #: connection and never answers (measured 60.4 s, gh 2.108.0).
 GH_OWN_DEADLINE = 60
 
-#: How long boost waits for one `gh api` code-search call, in seconds, before
-#: it stops waiting and says GitHub did not answer. It was 120 s — longer than
-#: gh's own deadline, so it never fired and the user sat through gh's minute
-#: and then read gh's Go error. It must stay under :data:`GH_OWN_DEADLINE`.
-#: A healthy search answers well inside it: GitHub caps how long a search
-#: query may run and returns ``incomplete_results`` rather than keep going.
-#: The cost, when it is wrong: a search that takes between this and 60 s,
-#: which used to succeed, now fails (or `discover` falls back to the local
-#: index).
+#: How long boost waits, in seconds, for a first sign that a `gh api` code
+#: search is being answered — the network path gh takes answering a
+#: connection (:func:`network_answers`), or a byte from gh — before it stops
+#: waiting and says GitHub did not answer. A bound on *silence*, not on the
+#: call: behind a proxy that accepts the connection and never answers, gh sat
+#: out its own 60 s deadline under boost's 120 s one and then printed its Go
+#: error. It must stay under :data:`GH_OWN_DEADLINE`, or gh's fires first.
 GH_SEARCH_TIMEOUT = 20
+
+#: The bound on the whole call, in seconds, once it has shown a sign of life:
+#: 120, as it always was, so a GitHub that answers slowly is still waited for.
+GH_CALL_TIMEOUT = 120
+
+#: How often :func:`run_gh` looks at the call while it waits.
+_POLL = 0.05
+
+#: The port Go dials for a proxy URL that names none, by scheme — gh's rule.
+_PROXY_PORT = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080}
 
 # "20s", not "20 s": a hint is word-wrapped, and a space let the number and
 # its unit land on two lines.
@@ -80,6 +99,167 @@ def gh_timeout_hint(seconds: float,
         hint += ("; `boost discover --local %s` answers from the local index "
                  "without the wait" % shell_join(list(local_terms)))
     return hint
+
+
+def gh_api_host(env: Mapping[str, str]) -> tuple[str, int]:
+    """``(host, port)`` that `gh api` sends a request to.
+
+    ``api.github.com`` unless ``GH_HOST`` names another host (GitHub
+    Enterprise), as ``host`` or ``host:port``. A default host gh keeps in its
+    own config, with ``GH_HOST`` unset, is not read: the probe then asks
+    about github.com's path, which is the same network in all but an
+    Enterprise-only one.
+    """
+    host = (env.get("GH_HOST") or "").strip().lower()
+    if host in ("", "github.com"):
+        return ("api.github.com", 443)
+    split = urllib.parse.urlsplit("//" + host)
+    return (split.hostname or host, split.port or 443)
+
+
+def _proxy_for(host: str, env: Mapping[str, str]) -> str | None:
+    """The proxy gh's HTTPS request to ``host`` goes through, else None.
+
+    Go's rules, which gh follows: ``HTTPS_PROXY`` before ``https_proxy``, no
+    scheme meaning ``http://``, and ``NO_PROXY``/``no_proxy`` exempting a
+    host (matched as urllib matches it).
+    """
+    url = env.get("HTTPS_PROXY") or env.get("https_proxy")
+    if not url:
+        return None
+    exempt = env.get("NO_PROXY") or env.get("no_proxy")
+    # Undocumented but long-standing stdlib (typeshed omits it): the same
+    # name-and-subdomains, '*' and port-stripping match Go makes.
+    bypass = urllib.request.proxy_bypass_environment  # type: ignore[attr-defined]
+    if exempt and bypass(host, {"no": exempt}):
+        return None
+    return url if "://" in url else "http://" + url
+
+
+def network_answers(seconds: float,
+                    env: Mapping[str, str] | None = None) -> bool:
+    """Whether the network path `gh api` takes says anything within
+    ``seconds``: False only for silence.
+
+    Through an HTTP proxy, it asks for a tunnel to gh's host and waits for
+    any byte back — a refusal, a ``407``, or a hang-up all count; through a
+    SOCKS5 proxy it sends the greeting and waits the same way. Direct, or
+    through a proxy it cannot speak to first (``https://``), a completed TCP
+    connection is what it can see. A connection refused, a failed lookup or
+    a reset is an answer too: gh will put it in words. So the one result that
+    stops a search early is the one the original stall was — a connection
+    accepted, or never completed, and then nothing. Nothing is sent beyond
+    the tunnel request or greeting, and no credentials at all.
+    """
+    env = os.environ if env is None else env
+    host, port = gh_api_host(env)
+    proxy = _proxy_for(host, env)
+    deadline = time.monotonic() + seconds
+    hello = None
+    if proxy is not None:
+        url = urllib.parse.urlsplit(proxy)
+        scheme = url.scheme.lower()
+        if scheme == "http":
+            hello = (b"CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n"
+                     % (host.encode(), port, host.encode(), port))
+        elif scheme in ("socks5", "socks5h"):
+            hello = b"\x05\x01\x00"
+        try:
+            host = url.hostname or ""
+            port = url.port or _PROXY_PORT.get(scheme, 80)
+        except ValueError:
+            return True
+    try:
+        with socket.create_connection((host, port), timeout=seconds) as sock:
+            if hello is not None:
+                sock.settimeout(max(deadline - time.monotonic(), 0.001))
+                sock.sendall(hello)
+                sock.recv(1)
+    except TimeoutError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _text(raw: bytes) -> str:
+    """``raw`` as text mode reads it: UTF-8 with replacement, universal
+    newlines."""
+    return raw.decode("utf-8", "replace").replace("\r\n", "\n").replace(
+        "\r", "\n")
+
+
+def _drain(stream, sink: list[bytes], heard: threading.Event) -> None:
+    """Read ``stream`` to its end into ``sink``, setting ``heard`` on a byte."""
+    for chunk in iter(lambda: stream.read1(65536), b""):
+        sink.append(chunk)
+        heard.set()
+
+
+def run_gh(argv: list[str], timeout: float | None = None,
+           total: float | None = None,
+           probe: Callable[[float], bool] | None = None,
+           ) -> subprocess.CompletedProcess[str]:
+    """Run a `gh api` call, bounded on silence, as ``subprocess.run`` would.
+
+    ``timeout`` (default :data:`GH_SEARCH_TIMEOUT`) is how long it may go
+    without a sign of life: ``probe(timeout)`` returning True (default
+    :func:`network_answers`), or a byte on gh's stdout or stderr. gh's own
+    output cannot be the only sign — it prints nothing until the body
+    arrives, and holds back the first few kilobytes of that. Once either is
+    seen, ``total`` (default :data:`GH_CALL_TIMEOUT`) bounds the whole call,
+    as the old single bound did. Either bound raises
+    ``subprocess.TimeoutExpired`` carrying the bound that ran out, with gh
+    killed and reaped. A probe that fails is no sign of silence. Output is
+    decoded as UTF-8 with replacement, whatever the locale, and line
+    endings read as ``subprocess.run(text=True)`` reads them.
+    """
+    timeout = GH_SEARCH_TIMEOUT if timeout is None else timeout
+    total = GH_CALL_TIMEOUT if total is None else total
+    probe = network_answers if probe is None else probe
+    heard = threading.Event()
+
+    def ask() -> None:
+        try:
+            alive = probe(timeout)
+        except Exception:
+            alive = True  # a broken probe is no evidence of silence
+        if alive:
+            heard.set()
+
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out: list[bytes] = []
+    err: list[bytes] = []
+    readers = [threading.Thread(target=_drain, args=(pipe, sink, heard),
+                                daemon=True)
+               for pipe, sink in ((proc.stdout, out), (proc.stderr, err))]
+    for t in (*readers, threading.Thread(target=ask, daemon=True)):
+        t.start()
+    started = time.monotonic()
+    try:
+        while True:
+            waited = time.monotonic() - started
+            bound = total if heard.is_set() else timeout
+            if waited >= bound:
+                raise subprocess.TimeoutExpired(argv, bound)
+            try:
+                proc.wait(timeout=min(_POLL, bound - waited))
+            except subprocess.TimeoutExpired:
+                continue
+            break
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        for t, pipe in zip(readers, (proc.stdout, proc.stderr), strict=True):
+            t.join(5)
+            if pipe is not None and not t.is_alive():
+                pipe.close()
+    return subprocess.CompletedProcess(
+        argv, proc.returncode,
+        _text(b"".join(out)), _text(b"".join(err)))
 
 
 def gh_failure_hint(raw: str, returncode: int | None = None) -> str:

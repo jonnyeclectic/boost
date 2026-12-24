@@ -296,6 +296,11 @@ def _fake_gh(tmp_path: Path, monkeypatch, payload: bytes) -> list[list[str]]:
         return [sys.executable, str(script)]
     monkeypatch.setattr(util, "resolve_exe", resolve)
     monkeypatch.setattr(util.shutil, "which", lambda n: "/x/" + n)
+    # run_gh's liveness probe dials the real network; this fake answers at
+    # once, so the probe has nothing to add and must not leave the machine.
+    from boost_cli.core import discovery as discovery_core
+    monkeypatch.setattr(discovery_core, "network_answers",
+                        lambda seconds, env=None: True)
     return launched
 
 

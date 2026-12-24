@@ -2746,7 +2746,7 @@ class TestMcp:
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="",
                 stderr="gh: API rate limit exceeded for user ID 1. (HTTP 403)"))
@@ -2768,7 +2768,7 @@ class TestMcp:
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="",
                 stderr="gh: Bad gateway\n(HTTP 502)"))
@@ -2918,7 +2918,7 @@ class TestMcp:
                               {"fragment": "second match"}]}]}
         seen = []
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
                 returncode=0, stdout=json.dumps(page), stderr=""))
         text, is_err = configuration._mcp_tool("boost_discover_github",

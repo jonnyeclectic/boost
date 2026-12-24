@@ -1195,20 +1195,21 @@ def cmd_index(argv):
         if page > 1:
             time.sleep(1)  # stay under the code-search rate limit
         proc: subprocess.CompletedProcess[str] | None
+        silent_for: float = 0
         try:
-            proc = subprocess.run(
+            # Bounded on silence, not on length (discovery_core.run_gh).
+            proc = discovery_core.run_gh(
                 util.resolve_exe(
                     ["gh", "api", "-H", "Accept: application/vnd.github+json",
                      "search/code?q=%s&per_page=100&page=%d"
                      % (urllib.parse.quote(q, safe=":"), page)]),
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=discovery_core.GH_SEARCH_TIMEOUT)
-        except subprocess.TimeoutExpired:
+                timeout=discovery_core.GH_SEARCH_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
             # Handled as gh failing the page, which is what its own 60 s
             # deadline did before this bound came under it: the same
             # headline, and a later page keeps what the earlier ones fetched.
             # Only the hint differs — gh's Go error named no cause.
-            proc = None
+            proc, silent_for = None, float(e.timeout)
         except OSError as e:
             spin.progress_clear()
             raise BoostError("gh api timed out on page %d" % page, hint=str(e)) from e
@@ -1217,7 +1218,7 @@ def cmd_index(argv):
             if not items:
                 raise BoostError("GitHub code search failed",
                                  hint=discovery_core.gh_timeout_hint(
-                                     discovery_core.GH_SEARCH_TIMEOUT)
+                                     silent_for)
                                  if proc is None
                                  else discovery_core.gh_failure_hint(
                                      proc.stderr or proc.stdout or "",
@@ -1339,20 +1340,19 @@ def github_skill_search(query="", limit=20):
     if query and query.strip():
         q += " " + query.strip()
     per_page = max(1, min(int(limit), 100))
-    # Read at call time, so the bound is one constant in core for every path.
-    bound = discovery_core.GH_SEARCH_TIMEOUT
     try:
-        proc = subprocess.run(
+        # Bounded on silence, not on length (discovery_core.run_gh); the
+        # bound is read at call time, one constant in core for every path.
+        proc = discovery_core.run_gh(
             util.resolve_exe(
                 ["gh", "api", "-H",
                  "Accept: application/vnd.github.text-match+json",
                  "search/code?q=%s&per_page=%d&page=1"
                  % (urllib.parse.quote(q, safe=":"), per_page)]),
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=bound)
-    except subprocess.TimeoutExpired:
-        _last_timed_out = bound
-        _last_failure = discovery_core.gh_timeout_hint(bound)
+            timeout=discovery_core.GH_SEARCH_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        _last_timed_out = float(e.timeout)
+        _last_failure = discovery_core.gh_timeout_hint(_last_timed_out)
         return None
     except OSError as e:
         _last_failure = str(e)

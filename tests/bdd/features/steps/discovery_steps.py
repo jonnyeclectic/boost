@@ -52,14 +52,14 @@ def step_gh_present_two_items(context):
             [_gh_item("octo/skills", "skills/a/SKILL.md"),
              _gh_item("acme/pack", "skills/b/SKILL.md", desc="")]))
 
-    _patch(context, "boost_cli.commands.discovery.subprocess.run", fake_run)
+    _patch(context, "boost_cli.core.discovery.run_gh", fake_run)
 
 
 @given("the GitHub CLI is installed but code search fails")
 def step_gh_present_fails(context):
     _patch(context, "boost_cli.commands.discovery.shutil.which",
            lambda c: "/usr/bin/gh")
-    _patch(context, "boost_cli.commands.discovery.subprocess.run",
+    _patch(context, "boost_cli.core.discovery.run_gh",
            lambda cmd, **kw: types.SimpleNamespace(
                returncode=1, stdout="", stderr="gh: Not Found (HTTP 404)"))
 
