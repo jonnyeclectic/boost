@@ -663,9 +663,10 @@ def test_every_key_a_selector_matches_lies_in_the_file_it_maps_to():
 #: exercises the sentinel such a bin carries; 18 wide gives every such bin a
 #: whole file too, and needs none. Which widths do moves with the measured
 #: weights: on 2026-12-13 every width from 27 to 60 did, and 26 (the full
-#: set's width before 2026-12-01) stopped. 32 sits inside that run rather
-#: than on its edge.
-_SENTINEL_WIDTH = 32
+#: set's width before 2026-12-01) stopped. On 2026-12-24 the run was 33 to
+#: 80 and 32 had stopped, once ``store.plugin_lines`` grew the Agent Plugins
+#: lookup. 44 sits inside that run rather than on its edge.
+_SENTINEL_WIDTH = 44
 
 
 @pytest.mark.skipif(_real_tree_is_mutated(), reason="tree rewritten by mutmut; packing it is slow")
