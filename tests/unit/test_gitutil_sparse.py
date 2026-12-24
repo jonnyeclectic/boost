@@ -1055,3 +1055,61 @@ class TestCompleteConeReachesOlderClones:
         assert asked == [(repo, "plugins/p/plugin.json")]
         assert seen == [(repo, ["plugin.json", "hooks.json"],
                          "plugin.json, hooks.json")]
+
+
+class TestConePatternsNeverNameWhatAClonesLacks:
+    """``narrow`` sets ``cone_patterns`` on an existing clone, never all of
+    ``SPARSE_PATTERNS``: a `set` naming an Agent Plugins file a pre-change
+    blobless clone never fetched goes to the network, and offline it fails
+    after it has emptied the clone's materialized skills."""
+
+    def _cone(self, tmp_path, *lines):
+        repo = tmp_path / "r"
+        (repo / ".git" / "info").mkdir(parents=True)
+        if lines:
+            (repo / ".git" / "info" / "sparse-checkout").write_text(
+                "\n".join(lines) + "\n", encoding="utf-8")
+        return repo
+
+    def test_the_late_names_are_the_agent_plugins_files(self):
+        assert gitutil.PLUGIN_PATTERNS == agentplugin.FILES
+        assert gitutil.SPARSE_PATTERNS[-3:] == gitutil.PLUGIN_PATTERNS
+
+    def test_a_clone_with_no_cone_file_gets_what_it_always_got(self,
+                                                               tmp_path):
+        assert gitutil.cone_patterns(self._cone(tmp_path)) == \
+            _CONE_BEFORE_PLUGINS
+
+    def test_a_pre_change_cone_gains_none_of_them(self, tmp_path):
+        repo = self._cone(tmp_path, *_CONE_BEFORE_PLUGINS, "/skills/demo/*")
+        assert gitutil.cone_patterns(repo) == _CONE_BEFORE_PLUGINS
+
+    def test_a_cone_listing_them_keeps_them(self, tmp_path):
+        repo = self._cone(tmp_path, *gitutil.SPARSE_PATTERNS, "/skills/x/*")
+        assert gitutil.cone_patterns(repo) == gitutil.SPARSE_PATTERNS
+
+    def test_each_name_is_judged_on_its_own(self, tmp_path):
+        repo = self._cone(tmp_path, *_CONE_BEFORE_PLUGINS, "hooks.json")
+        assert gitutil.cone_patterns(repo) == (*_CONE_BEFORE_PLUGINS,
+                                               "hooks.json")
+
+    def test_a_base_pattern_the_cone_lacks_is_still_set(self, tmp_path):
+        """Only the late names are held back: an older cone without
+        ``/.boost/*`` is narrowed with it, exactly as it always was."""
+        repo = self._cone(tmp_path, "*.md")
+        assert gitutil.cone_patterns(repo) == _CONE_BEFORE_PLUGINS
+
+    def test_narrow_sets_the_clones_own_patterns(self, tmp_path,
+                                                 monkeypatch):
+        repo = self._cone(tmp_path, *_CONE_BEFORE_PLUGINS, "mcp.json")
+        seen: list = []
+        monkeypatch.setattr(gitutil, "run", lambda *a, **k: type(
+            "P", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+        monkeypatch.setattr(gitutil, "set_sparse_cone",
+                            lambda r, patterns: seen.append(tuple(patterns)))
+        monkeypatch.setattr(gitutil, "_reapply", lambda r: [])
+
+        gitutil.narrow(repo)
+        gitutil.narrow(repo, ("*.md",))
+
+        assert seen == [(*_CONE_BEFORE_PLUGINS, "mcp.json"), ("*.md",)]

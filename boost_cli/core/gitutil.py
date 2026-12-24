@@ -534,10 +534,17 @@ _UNSAFE_TRANSPORTS = ("ext::", "file::", "fd::")
 # are bare names so they match at any depth, a plugin being any directory of a
 # tap: without them a plugin skill's install could not say which MCP servers
 # and hooks its plugin declares, because the files never reached the disk.
+#
+# They joined after clones already existed, so a clone made before them holds
+# none of their blobs and gains them only through `sparse-checkout add`
+# (:func:`complete_cone`). Anything that `set`s the cone on an existing clone
+# takes :func:`cone_patterns`, never this tuple whole: a `set` naming them
+# fetches, and offline it fails after it has already emptied the clone.
+PLUGIN_PATTERNS = ("plugin.json", "mcp.json", "hooks.json")
 SPARSE_PATTERNS = ("*.md", "*.mdc",
                    ".cursorrules", ".windsurfrules", ".clinerules",
                    "/.boost/*",
-                   "plugin.json", "mcp.json", "hooks.json")
+                   *PLUGIN_PATTERNS)
 
 # git ≥2.25 for `--sparse`, ≥2.19 for `--filter`. Older git reports the flag as
 # unknown rather than degrading, so we retry without it. A server that cannot
@@ -669,18 +676,39 @@ def set_sparse_cone(repo: Path, patterns=SPARSE_PATTERNS) -> None:
     _SPARSE[str(repo)] = True
 
 
-def narrow(repo: Path, patterns=SPARSE_PATTERNS) -> None:
+def cone_patterns(repo: Path) -> tuple[str, ...]:
+    """:data:`SPARSE_PATTERNS` as ``repo`` holds them without a fetch.
+
+    Every pattern, less each of :data:`PLUGIN_PATTERNS` that the clone's cone
+    file does not already list. A clone made before those names joined the
+    cone never downloaded their blobs, so a `set` naming them goes to the
+    network: online it fetches files the clone never had, and offline it
+    fails after the `set` has emptied every materialized skill. A clone with
+    no cone file (made before taps went sparse) gets the patterns it always
+    got. One file read, no subprocess.
+    """
+    have = _sparse_list(repo) or set()
+    return tuple(p for p in SPARSE_PATTERNS
+                 if p not in PLUGIN_PATTERNS or p in have)
+
+
+def narrow(repo: Path, patterns=None) -> None:
     """Apply the sparse cone to an existing clone, in place and offline.
 
     For the clones already on disk when taps went sparse. The freight leaves the
     working tree; `.git` keeps every blob it already downloaded, because a clone
     cannot be made blobless after the fact — that needs a re-clone.
 
+    ``patterns`` defaults to the clone's own :func:`cone_patterns`, which is
+    what keeps it offline on a clone older than a pattern.
+
     The refresh is load-bearing: git silently declines to remove a path it
     considers not up to date, so a clone whose mtimes have moved — a restored
     backup, a copied BOOST_HOME — keeps every file while reporting success.
     `update-index --refresh` exits nonzero precisely when it had work to do.
     """
+    if patterns is None:
+        patterns = cone_patterns(repo)
     run(["-C", str(repo), "update-index", "--refresh"], check=False)
     set_sparse_cone(repo, patterns)
     left = _reapply(repo)

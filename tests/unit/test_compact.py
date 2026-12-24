@@ -20,9 +20,12 @@ success. `compact` refreshes the index first.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 
-from boost_cli.core import gitutil, paths, registry
+import pytest
+
+from boost_cli.core import gitutil, paths, registry, util
 
 
 def _fat_clone(src, dest):
@@ -490,3 +493,187 @@ class TestAProjectInstallKeepsItsAssets:
                                             "c": {"tap": "t", "source_dir": ""},
                                             "d": {"source_dir": "x"}}})
         assert compact.keep_dirs(start=proj) == {"": ["x"]}
+
+
+#: The cone of every clone made before the Agent Plugins names joined
+#: ``SPARSE_PATTERNS``: what a user's taps hold when they upgrade.
+_CONE_BEFORE_PLUGINS = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules",
+                        ".clinerules", "/.boost/*")
+
+#: The three Agent Plugins names, and the tracked config of one plugin deep in
+#: the tap whose blobs a pre-change blobless clone never downloaded.
+_PLUGIN_NAMES = ("plugin.json", "mcp.json", "hooks.json")
+_DEEP_PLUGIN = ("plugins/p/plugin.json", "plugins/p/mcp.json",
+                "plugins/p/hooks.json")
+
+
+def _plugin_src(dest):
+    """A tap whose skills and plugins compact must treat as it always did.
+
+    ``skills/demo`` is installed (its ``scripts/`` stay), ``skills/gone`` was
+    materialized and is no longer installed (its ``scripts/`` and its
+    ``.claude-plugin/plugin.json`` are freight), and ``plugins/p`` is an Agent
+    Plugins package whose three configs no pre-change clone fetched. Served
+    with ``uploadpack.allowFilter`` so a ``file://`` clone is truly blobless.
+    """
+    files = {
+        "skills/demo/SKILL.md": "---\nname: demo\ndescription: d\n---\n",
+        "skills/demo/scripts/run.js": "run\n" * 500,
+        "skills/gone/SKILL.md": "---\nname: gone\ndescription: g\n---\n",
+        "skills/gone/scripts/x.js": "gone\n" * 700,
+        "skills/gone/.claude-plugin/plugin.json": '{"name": "gone"}\n',
+        "plugins/p/skills/inner/SKILL.md":
+            "---\nname: inner\ndescription: i\n---\n",
+        "plugins/p/plugin.json": '{"name": "p"}\n',
+        "plugins/p/mcp.json": '{"mcpServers": {}}\n',
+        "plugins/p/hooks.json": '{"hooks": {}}\n',
+    }
+    for rel, text in files.items():
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dest / rel).write_text(text, encoding="utf-8")
+    for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-qm", "init"],
+                 ["config", "uploadpack.allowFilter", "true"]):
+        subprocess.run(["git", *argv], cwd=dest, check=True,
+                       capture_output=True)
+    return dest
+
+
+def _missing_blobs(clone) -> set[str]:
+    """The objects a partial clone has not downloaded."""
+    out = gitutil.run(["-C", str(clone), "rev-list", "--objects",
+                       "--missing=print", "--all"]).stdout
+    return {line[1:] for line in out.splitlines() if line.startswith("?")}
+
+
+def _worktree(clone) -> dict[str, int]:
+    """``{rel: size}`` of every working-tree file, ``.git`` aside."""
+    return {f.relative_to(clone).as_posix(): f.stat().st_size
+            for f in clone.rglob("*")
+            if f.is_file() and ".git" not in f.relative_to(clone).parts}
+
+
+def _blob(clone, rel) -> str:
+    return gitutil.run(["-C", str(clone), "rev-parse",
+                        "HEAD:%s" % rel]).stdout.strip()
+
+
+class TestAnOlderCloneCompactsAsItDid:
+    """A clone made before the Agent Plugins names joined the cone.
+
+    `compact` used to `set` every name in ``SPARSE_PATTERNS`` on it, and a
+    `set` of a name whose blobs a blobless clone never fetched goes to the
+    network. Offline that failed after `set` had already emptied the clone's
+    materialized skills, so `compact` exited 1, an installed skill's
+    ``scripts/`` were gone from the clone and a later offline reinstall
+    copied the skill without them. It narrows to what the clone already
+    holds instead: the clone's own cone, never a name it would have to fetch.
+    """
+
+    @pytest.fixture()
+    def old_tap(self, boost, sandbox, tmp_path):
+        src = _plugin_src(tmp_path / "src")
+        boost("tap", str(src))
+        tap = registry.list_taps()[0]
+        # A path clone ignores --filter; re-clone over file:// as a real tap
+        # is, with the cone such a tap was given before this change.
+        util.rmtree(tap.path)
+        gitutil.run(["clone", "--depth", "1", "--quiet", "--filter=blob:none",
+                     "--sparse", "--no-checkout", src.as_uri(),
+                     str(tap.path)])
+        gitutil.set_sparse_cone(tap.path, _CONE_BEFORE_PLUGINS)
+        gitutil.run(["-C", str(tap.path), "checkout", "-q", "main"])
+        boost("install", "demo")
+        gitutil.materialize(tap.path, "skills/gone")
+        assert (tap.path / "skills" / "gone" / "scripts" / "x.js").is_file()
+        never = {_blob(tap.path, rel) for rel in _DEEP_PLUGIN}
+        assert never <= _missing_blobs(tap.path), "the clone is not blobless"
+        return tap
+
+    @staticmethod
+    def _offline(tap, tmp_path):
+        gitutil.run(["-C", str(tap.path), "remote", "set-url", "origin",
+                     str(tmp_path / "unreachable")])
+
+    def test_offline_it_exits_0_and_keeps_the_installed_skill(
+            self, boost, old_tap, tmp_path):
+        self._offline(old_tap, tmp_path)
+
+        res = boost("compact", old_tap.name)
+
+        assert "could not compact" not in res.out + res.err
+        assert "compacted 1 tap(s)" in res.out
+        demo = old_tap.path / "skills" / "demo"
+        assert (demo / "scripts" / "run.js").is_file(), (
+            "compact stripped an installed skill's scripts from its clone")
+        gone = old_tap.path / "skills" / "gone"
+        assert not (gone / "scripts" / "x.js").exists()
+        # The freight is freight whatever its name, as it always was.
+        assert not (gone / ".claude-plugin" / "plugin.json").exists()
+        assert (gone / "SKILL.md").is_file()
+
+    def test_offline_its_cone_gains_no_name_it_never_fetched(
+            self, boost, old_tap, tmp_path):
+        self._offline(old_tap, tmp_path)
+        missing = _missing_blobs(old_tap.path)
+
+        boost("compact", old_tap.name)
+
+        cone = gitutil._sparse_list(old_tap.path)
+        assert cone == {*_CONE_BEFORE_PLUGINS, "/skills/demo/*"}
+        assert _missing_blobs(old_tap.path) == missing
+
+    def test_online_it_fetches_nothing(self, boost, old_tap):
+        missing = _missing_blobs(old_tap.path)
+
+        boost("compact", old_tap.name)
+
+        assert _missing_blobs(old_tap.path) == missing
+        assert not (old_tap.path / "plugins" / "p" / "mcp.json").exists()
+        assert not set(_PLUGIN_NAMES) & gitutil._sparse_list(old_tap.path)
+
+    def test_the_dry_run_predicts_the_run(self, boost, old_tap, tmp_path):
+        """File by file: the preview promised the freight's plugin.json as
+        kept while the run that got through dropped it. (The run's own
+        figure is measured over ``.git`` too, so the comparison is with the
+        working tree, which is what a narrow frees.)"""
+        self._offline(old_tap, tmp_path)
+        before = _worktree(old_tap.path)
+
+        dry = json.loads(boost("compact", old_tap.name, "--dry-run",
+                               "--json").out)
+        real = json.loads(boost("compact", old_tap.name, "--json").out)
+
+        gone = {rel: size for rel, size in before.items()
+                if rel not in _worktree(old_tap.path)}
+        assert sorted(gone) == ["skills/gone/.claude-plugin/plugin.json",
+                                "skills/gone/scripts/x.js"]
+        assert dry["ok"] is real["ok"] is True
+        assert dry["count"] == real["count"] == 1
+        assert dry["bytes"] == sum(gone.values())
+
+    def test_an_offline_reinstall_copies_the_whole_skill(
+            self, boost, old_tap, tmp_path):
+        self._offline(old_tap, tmp_path)
+        boost("compact", old_tap.name)
+
+        boost("reinstall", "demo")
+
+        assert (paths.store_dir() / "demo" / "scripts" / "run.js").is_file()
+
+    def test_a_cone_already_holding_the_names_keeps_them_offline(
+            self, boost, old_tap, tmp_path):
+        """A clone an install topped up (``gitutil.complete_cone``) has the
+        three names' blobs, so narrowing keeps them and fetches nothing."""
+        gitutil.complete_cone(old_tap.path, _PLUGIN_NAMES,
+                              "plugins/p/plugin.json")
+        self._offline(old_tap, tmp_path)
+
+        res = boost("compact", old_tap.name)
+
+        assert "could not compact" not in res.out + res.err
+        assert set(_PLUGIN_NAMES) <= gitutil._sparse_list(old_tap.path)
+        assert (old_tap.path / "plugins" / "p" / "mcp.json").is_file()
+        assert (old_tap.path / "skills" / "demo" / "scripts"
+                / "run.js").is_file()

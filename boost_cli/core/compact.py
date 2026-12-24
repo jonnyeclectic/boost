@@ -59,7 +59,8 @@ class Plan:
         return self.freight + self.git_bytes
 
 
-def in_cone(rel: str | PurePosixPath, ignorecase: bool = False) -> bool:
+def in_cone(rel: str | PurePosixPath, ignorecase: bool = False,
+            patterns=None) -> bool:
     """True when the sparse cone keeps `rel` (a path relative to the clone).
 
     Derived from `gitutil.SPARSE_PATTERNS` rather than restating `*.md` here,
@@ -81,9 +82,14 @@ def in_cone(rel: str | PurePosixPath, ignorecase: bool = False) -> bool:
     git's own sparse matching follows: on macOS `*.md` keeps a `README.MD`, on
     Linux it drops it. The patterns are lowercase literals, so folding the path
     alone is enough.
+
+    ``patterns`` is the cone being applied, all of `gitutil.SPARSE_PATTERNS`
+    by default; the default run narrows an existing clone to its own
+    `gitutil.cone_patterns`, and the preview must judge by the same list.
     """
     parts = PurePosixPath(str(rel).lower() if ignorecase else rel).parts
-    for pattern in gitutil.SPARSE_PATTERNS:
+    for pattern in (gitutil.SPARSE_PATTERNS if patterns is None
+                    else patterns):
         if pattern.startswith("/") and pattern.endswith("/*"):
             if len(parts) > 1 and parts[0] == pattern[1:-2]:
                 return True
@@ -162,13 +168,15 @@ def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:
                  for d in keep_dirs)
 
 
-def _off_cone_files(repo: Path, keep_dirs: list[str]):
+def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
     """Yield (rel, size) for each on-disk file the cone does not keep.
 
     `source_dir` keeps an installed skill's own assets on disk — `compact`
     re-materializes them after narrowing — so they are never freight, in either
     mode. `.git` is walked by neither: the default never touches it, and
     `--reclone` accounts for it whole through `util.dir_size`.
+
+    ``patterns`` is the cone the run applies (:func:`in_cone`).
     """
     kept = _kept_prefixes(keep_dirs)
     fold = folds_case(repo)
@@ -182,7 +190,7 @@ def _off_cone_files(repo: Path, keep_dirs: list[str]):
         if ".git" in rel.parts:
             continue
         posix = rel.as_posix()
-        if in_cone(posix, fold) or posix.startswith(kept):
+        if in_cone(posix, fold, patterns) or posix.startswith(kept):
             continue
         yield posix, f.stat().st_size
 
@@ -198,11 +206,16 @@ def freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
     clone boost owns, `gitutil.narrow` puts such a file back to the commit
     first, so it is freed and counted. Anywhere else narrow leaves it, so it
     is not promised: the dry run promised it, and the real run freed nothing.
+
+    The cone is the one `gitutil.narrow` sets on this clone,
+    `gitutil.cone_patterns`: a clone older than a pattern is not given it, so
+    a file only that pattern would keep is freight here, as it is in the run.
     """
     tracked = tracked_files(repo)
     if not gitutil.owned_clone(repo):
         tracked -= modified_files(repo)
-    return sum(size for rel, size in _off_cone_files(repo, keep_dirs)
+    return sum(size for rel, size in _off_cone_files(
+                   repo, keep_dirs, gitutil.cone_patterns(repo))
                if rel in tracked)
 
 
@@ -217,7 +230,8 @@ def worktree_freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
 
     `--reclone` is `util.remove_path` followed by a fresh clone, so whether git
     knows about a file has no bearing on whether it survives. This is the count
-    the default path used to use, and it was right only for this mode.
+    the default path used to use, and it was right only for this mode. What
+    comes back is a fresh clone's cone, all of `gitutil.SPARSE_PATTERNS`.
     """
     return sum(size for _rel, size in _off_cone_files(repo, keep_dirs))
 
