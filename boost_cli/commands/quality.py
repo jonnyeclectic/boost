@@ -347,7 +347,7 @@ _DRIFT_ROLE = {"in-sync": "success", "local-edits": "warn",
                "store-missing": "danger", "n/a": "muted",
                "quarantined": "muted", "unreachable": "warn",
                "stranded": "danger", "outdated": "warn",
-               "misdirected-link": "warn"}
+               "misdirected-link": "warn", "shadowed": "warn"}
 
 
 def _drift_hint(name: str, status: str, tap: str = "",
@@ -804,6 +804,17 @@ def cmd_doctor(argv):
         # `owner/repo`, and bare `boost` said `quickstart`.
         rep.note("taps", "no registries tapped — nothing is searchable yet; "
                  + config.setup_hint("add the recommended ones with"), wrap=True)
+    # Items whose tap was untapped: `boost health` counts them source-missing
+    # and sends the reader here, where nothing named them. A note, as for an
+    # item loaded by nothing below -- they still work, and untap said so --
+    # but the verdict must not then read "healthy". Not with config.json
+    # unreadable, where every tap reads as gone and the config line above is
+    # the one fault.
+    untapped = ([] if cfg_err
+                else registry.untapped_sources(_iter_installed_all()))
+    for tap, url, labels in untapped:
+        rep.note("untapped-source", registry.untapped_line(tap, url, labels),
+                 wrap=True)
 
     # lockfile.read() collapses missing/corrupt/wrong-schema into an empty
     # skeleton so ordinary reads degrade cleanly — but that is exactly why
@@ -1553,6 +1564,10 @@ def cmd_doctor(argv):
     # entry for a skill that store already carries; then every dir boost
     # writes into that something blocks or that refuses the write.
     emit(checkup.issues("agents", agents_ok=agents_ok))
+    # The same entries for a host that settles the pair by precedence and
+    # warns about neither (Antigravity CLI): said once, never counted.
+    for check, message in checkup.agent_notes(agents_ok):
+        rep.note(check, message, wrap=True)
 
     feed_err = journal.read_error()
     if feed_err:
@@ -1647,7 +1662,15 @@ def cmd_doctor(argv):
     # MCP `boost_doctor` tool already refused to say "healthy" here; this is
     # the CLI half of the same rule.
     issues = rep.issues
-    if issues == 0 and nowhere:
+    n_untapped = sum(len(labels) for _t, _u, labels in untapped)
+    if issues == 0 and n_untapped and not nowhere:
+        # The `nowhere` rule below, for the state `boost health` keys
+        # "needs attention" on and sends the reader here for; ahead of the
+        # no-taps branch for the same reason -- untapping the last tap is
+        # not a fresh install.
+        rep.verdict(False, "%d item%s from a tap no longer tapped — see above"
+                    % (n_untapped, _s(n_untapped)))
+    elif issues == 0 and nowhere:
         # Same rule as the no-taps case above, for the same reason: "healthy"
         # is the one word this machine is not. An item nothing loads is not
         # an issue -- it is the user's own config, and doctor's convention is
@@ -1659,8 +1682,10 @@ def cmd_doctor(argv):
         # installed item is not "ready to set up", and that wording would
         # bury the more specific fact under a setup prompt.
         rep.verdict(False,
-                    "%d item%s installed but loaded by nothing — see above"
-                    % (len(nowhere), _s(len(nowhere))))
+                    "%d item%s installed but loaded by nothing%s — see above"
+                    % (len(nowhere), _s(len(nowhere)),
+                       ", %d from a tap no longer tapped" % n_untapped
+                       if n_untapped else ""))
     elif issues == 0 and not configured:
         rep.verdict(True, "ready to set up — tap a registry to make boost "
                           "searchable")
@@ -2001,9 +2026,17 @@ def cmd_drift(argv):
         # A copy that matches its source is still not what an agent runs when
         # the agent's link leads to another skill's copy (`store.misdirected`).
         # Content drift outranks it: its remedy is the one to take first.
+        # Nor when an agent's entry was replaced by a directory, file or link
+        # of the user's (`store.shadowed_links`): the agent loads that, and
+        # verify, doctor and `sync --diff` already say so -- unless boost
+        # unlinked the skill on purpose (sidelined, quarantined).
+        replaced: list = []
         if (kind == "skill" and status in ("in-sync", staleness.NA)
                 and store.misdirected_links(name)):
             status = "misdirected-link"
+        elif (kind == "skill" and status in ("in-sync", staleness.NA)
+                and (replaced := store.shadowed_links(name, entry))):
+            status = "shadowed"
         # A rule or workflow installed `--local` is recorded in the user lock
         # with its own `scope`, which is the one to report (as verify does).
         scope = (entry.get("scope") or scopes.SCOPE_USER) if kind != "skill" \
@@ -2012,6 +2045,7 @@ def cmd_drift(argv):
         # reinstall) is the repair for — the split doctor and verify name.
         hint = (" ".join(integrity.modified_remedy(name))
                 if kind == "skill" and status == "local-edits"
+                else store.shadowed_hint(replaced) if replaced
                 # A held copy that is gone: heal skips a held row, so the
                 # store-missing hint looped (`store.lost_held_copy_hint`).
                 else store.lost_held_copy_hint(name).replace("`", "")
@@ -2081,6 +2115,8 @@ def cmd_test(argv):
     # escapes for the table, which is display, not data — a consumer parsing
     # those would be parsing our palette.
     results: list[dict] = []
+    # What `boost verify` says of a shadowed skill, printed under the table.
+    shadow_notes: list[str] = []
     names = [store.installed_name(n) for n in args.names]
     for row in _iter_installed_rows(names or None):
         name, entry, sdir = row.name, row.entry, row_dir(row)
@@ -2100,6 +2136,18 @@ def cmd_test(argv):
             failed.append("size")
         if not md.exists():
             failed.append("layout")
+        # An agent loading the user's own copy in this skill's place: the
+        # copy tested above is not what runs, and `verify` fails it. Not a
+        # project row, whose copies are the repo's: `shadowed_links` reads the
+        # user's agent dirs, where a same-named entry is not this install's.
+        # Nor one boost unlinked on purpose (`store.shadowed_links`).
+        replaced = ([] if row.is_project
+                    else store.shadowed_links(name, entry))
+        if replaced:
+            failed.append("shadowed")
+            shadow_notes.extend(
+                "%s: %s" % (name, store.replaced_note(a, paths.tilde(p)))
+                for a, p in replaced)
         if failed:
             failed_count += 1
         # `reasons`: why lint failed it, as `boost lint NAME` would say — a
@@ -2111,7 +2159,11 @@ def cmd_test(argv):
         except OSError as e:
             reasons = ["unreadable SKILL.md: %s" % e]
         results.append({"name": name, "ok": not failed, "failed": failed,
-                        "reasons": reasons})
+                        "reasons": reasons,
+                        # `verify`'s key and shape, only when there is one.
+                        **({"replaced_links": [
+                            {"agent": a, "path": paths.tilde(p)}
+                            for a, p in replaced]} if replaced else {})})
         rows.append((name,
                      out.role("FAIL", "danger") if failed else out.role("PASS", "success"),
                      out.role(", ".join(failed), "muted")))
@@ -2130,6 +2182,8 @@ def cmd_test(argv):
         return 0
     out.table(rows, headers=("SKILL", "RESULT", "FAILED CHECKS"),
               whole=("SKILL",))
+    for note in shadow_notes:
+        out.info(note, wrap=True)
     out.info("%d passed, %d failed" % (len(rows) - failed_count, failed_count))
     return 1 if failed_count else 0
 
@@ -2469,7 +2523,11 @@ def cmd_heal(argv):
         if unreached:
             out.info(_as_skill_note(unreached), wrap=True)
 
-    duplicates = store.duplicate_discovery()
+    # Without the flag, only the pairs a host warns about: one that settles
+    # them by precedence (Antigravity CLI) holds a link per installed skill
+    # on upgrade, which doctor says in one note and heal leaves unsaid.
+    duplicates = [d for d in store.duplicate_discovery()
+                  if args.prune_duplicates or d.warns]
     declined_duplicates = bool(duplicates) and not args.prune_duplicates
     for dup in duplicates:
         label = "%s → %s (%s)" % (_tilde(dup.path), _tilde(dup.target), dup.agent)

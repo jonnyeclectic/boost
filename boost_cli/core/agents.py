@@ -399,15 +399,16 @@ def linking_agents(*, known: dict[str, dict] | None = None) -> dict[str, Path]:
     """The enabled agents that need a skill *symlinked* into their own dir.
 
     Most agents do: they only look inside their own config directory, so a
-    skill is invisible until boost links it there. Gemini CLI and Codex are the
-    exceptions — both discover ``~/.agents/skills`` directly, which is exactly
-    :func:`paths.store_dir`. Linking for them would put the same skill in two of
-    their discovery tiers, and since the ``.agents`` alias out-ranks
-    ``.gemini/skills`` within Gemini's user tier, the copy boost linked could
-    never win — it would only make Gemini log a "Skill conflict detected" line
-    per skill, every session. Codex collapses the pair silently instead (see
-    :func:`dedupes_by_path`), so there the cost is redundant work rather than
-    noise; not linking is right either way.
+    skill is invisible until boost links it there. Gemini CLI, Antigravity CLI
+    and Codex are the exceptions — each discovers ``~/.agents/skills``
+    directly, which is exactly :func:`paths.store_dir`. Linking for them would
+    put the same skill in two of their discovery tiers, and since the
+    ``.agents`` alias out-ranks ``.gemini/skills`` within Gemini's user tier,
+    the copy boost linked could never win — it would only make Gemini log a
+    "Skill conflict detected" line per skill, every session. Codex collapses
+    the pair silently instead (see :func:`dedupes_by_path`) and Antigravity
+    loads one by precedence (:data:`PRECEDENCE_ONLY`), so there the cost is
+    redundant work rather than noise; not linking is right either way.
 
     So this is the set to iterate for anything symlink-shaped that *writes*
     (link, coverage checks); unlink and the stale-link sweeps take the wider
@@ -431,7 +432,11 @@ def unlinking_agents() -> dict[str, Path]:
     cursor was disabled left ``~/.cursor/skills/<name>`` dangling into the
     deleted store dir, where Cursor still read it and doctor never looked.
     A native-store agent (``links_skills: false``) stays out, for the reason
-    :func:`linking_agents` gives — boost never linked there.
+    :func:`linking_agents` gives — boost does not link there. Where it did
+    before the flag went false (Antigravity CLI until 1.5.16 read the store),
+    :func:`remembered_native_dirs` names the dir, and a removal takes only
+    the link to that skill's own store dir from it: other tools link into
+    the store from there too.
     """
     return {n: s["dir"] for n, s in known_agents().items() if s["links_skills"]}
 
@@ -480,12 +485,36 @@ def _remembered_link_dirs() -> dict[str, list[str]]:
             for a, ds in data.items() if isinstance(ds, list)}
 
 
+#: The dir a built-in row linked skills into by default, before its host
+#: read the canonical store and the row went ``links_skills: false``. Boost
+#: has recorded the dirs it links into (:func:`remember_link_dir`) only since
+#: 2026-10-20 and linked Antigravity CLI's from 2026-08-30, so a machine whose
+#: last link predates the record holds links there that no record names, and
+#: uninstall and quarantine left them dangling where nothing looked again.
+#: Read as recorded (:func:`_linked_dirs`); the readers' own guards decide
+#: what goes. Gemini CLI is not here: ``~/.gemini/skills`` is a dir other
+#: tools link into, and its flip predates this fact.
+FORMER_DEFAULT_LINK_DIRS = {"antigravity": "~/.gemini/antigravity-cli/skills"}
+
+
+def _linked_dirs() -> dict[str, list[str]]:
+    """:func:`_remembered_link_dirs` with :data:`FORMER_DEFAULT_LINK_DIRS`
+    added as if recorded. Kept apart from the record itself, which
+    :func:`remember_link_dir` writes back whole. A dir both recorded and
+    named here is listed twice; both readers key by dir, so it counts once."""
+    seen = _remembered_link_dirs()
+    for agent, d in FORMER_DEFAULT_LINK_DIRS.items():
+        seen.setdefault(agent, []).append(str(paths.expand(d)))
+    return seen
+
+
 def former_link_dirs() -> list[tuple[str, Path]]:
     """``(agent, dir)`` for skills dirs boost may have linked into before.
 
     The dirs :func:`remember_link_dir` recorded, and each linking agent's
-    default dir from ``config.DEFAULTS`` (links made before the record
-    existed), less every dir :func:`unlinking_agents` already walks. A dir
+    default dir from ``config.DEFAULTS`` or :data:`FORMER_DEFAULT_LINK_DIRS`
+    (links made before the record existed), less every dir
+    :func:`unlinking_agents` already walks. A dir
     that is now a native-store agent's is left out, for the reason
     :func:`linking_agents` gives: boost never links there, so what it holds
     belongs to someone else.
@@ -507,7 +536,7 @@ def former_link_dirs() -> list[tuple[str, Path]]:
     for agent, spec in defaults.items():
         if spec.get("links_skills", True) and spec.get("dir"):
             found.setdefault(str(paths.expand(spec["dir"])), agent)
-    for agent, dirs in _remembered_link_dirs().items():
+    for agent, dirs in _linked_dirs().items():
         for d in dirs:
             found.setdefault(d, agent)
     # A dir that is the store holds the store's own skills, never a link.
@@ -560,9 +589,12 @@ def remembered_native_dirs() -> list[tuple[str, Path]]:
     :func:`former_link_dirs` and :func:`unlinking_agents` leave native-store
     dirs out because boost never links there -- true of a dir boost never
     linked into, false of one :func:`remember_link_dir` recorded for that very
-    agent before its ``links_skills`` was flipped off. The links made then
-    stay: uninstall left ``~/.windsurf/skills/<name>`` dangling into the store
-    dir it had just deleted, and doctor called that "0 broken links".
+    agent before its ``links_skills`` was flipped off, or of the dir its
+    built-in row linked into by default before that
+    (:data:`FORMER_DEFAULT_LINK_DIRS`). The links made then stay: uninstall
+    left
+    ``~/.windsurf/skills/<name>`` dangling into the store dir it had just
+    deleted, and doctor called that "0 broken links".
 
     Kept apart from :func:`sweep_dirs` on purpose. A native dir is where other
     tools link into the store too (:func:`store.duplicate_discovery`), so the
@@ -573,7 +605,7 @@ def remembered_native_dirs() -> list[tuple[str, Path]]:
     # ``/private/tmp/...`` and read now as ``/tmp/...`` is one dir, and an
     # exact-string test left that agent's links dangling after uninstall.
     remembered = {n: {dir_identity(Path(d)) for d in dirs}
-                  for n, dirs in _remembered_link_dirs().items()}
+                  for n, dirs in _linked_dirs().items()}
     return [(n, s["dir"]) for n, s in known_agents().items()
             if not s["links_skills"]
             and dir_identity(s["dir"]) in remembered.get(n, set())
@@ -948,6 +980,22 @@ def dedupes_by_path() -> set[str]:
     """
     return {n for n, s in known_agents().items()
             if s["enabled"] and s["dedupes_by_path"]}
+
+
+#: Native-store agents whose host, shown one skill through two of its
+#: discovery tiers, loads one of them by a documented precedence rule and
+#: warns about neither. The pair is redundant, not noisy, so
+#: :func:`store.duplicate_discovery` still finds it (`boost heal
+#: --prune-duplicates` removes it) but `boost doctor` says it as a note rather
+#: than counting it. Between Gemini CLI, which warns every session, and Codex
+#: (:func:`dedupes_by_path`), which collapses the pair into one entry.
+#:
+#: Antigravity CLI 1.5.16 (2026-11-24, google-antigravity/antigravity-cli
+#: CHANGELOG.md): "Added discovery of user-global skills in `~/.agents/skills`
+#: ... with skills in `~/.gemini` taking precedence on name collisions."
+#: Named rather than read off the agent table, as
+#: :data:`store.AGENTS_DIR_READERS` is: a hand-added row is no measured host.
+PRECEDENCE_ONLY = frozenset({"antigravity"})
 
 
 def native_store_agents(*, known: dict[str, dict] | None = None,

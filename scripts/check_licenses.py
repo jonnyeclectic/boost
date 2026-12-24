@@ -76,6 +76,13 @@ UNDECLARED_OK = {
     # ranx -> fastparquet -> cramjam, so "drop the dependency" would mean
     # dropping the [eval] extra.
     "cramjam": "MIT upstream; wheel metadata omits it",
+    # https://github.com/huggingface/tokenizers — Apache-2.0 in the repo.
+    # Another regression: 0.22.1 carried the `License :: OSI Approved ::
+    # Apache Software License` classifier, and 1.0.0rc5 through 1.0.0
+    # (2026-12-16) publish no `License:`, no `License-Expression:` and no
+    # classifier. A direct dependency of the [rag] extra (core/localembed.py),
+    # so dropping it would mean dropping keyless embeddings.
+    "tokenizers": "Apache-2.0 upstream; wheel metadata omits it since 1.0",
 }
 
 _UNDECLARED = re.compile(r"^\s*(unknown|none|)\s*$", re.IGNORECASE)
