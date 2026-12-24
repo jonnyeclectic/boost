@@ -176,6 +176,86 @@ class TestTheNoteNamesTheTapNeverItsUrl:
         assert SECRET not in name
 
 
+class TestASilentInstallNeverLooksThePluginUp:
+    """``bundle install``, ``profile use``, ``cohort apply`` and ``replay
+    rollback`` install through ``store.install`` and print no note, so they
+    must not pay for the lookup either: an ``ls-files`` per skill, and on a
+    clone older than the plugin names a ``sparse-checkout add`` that
+    fetches. The lookup belongs to the report that says it."""
+
+    @pytest.fixture()
+    def watch(self, monkeypatch):
+        """Call to start recording every plugin lookup from here on."""
+        from boost_cli.core import agentplugin
+        seen: list = []
+
+        def start():
+            for owner, attr in ((store, "plugin_declared"),
+                                (gitutil, "complete_cone"),
+                                (agentplugin, "read")):
+                real = getattr(owner, attr)
+
+                def spy(*a, _real=real, _attr=attr, **k):
+                    seen.append(_attr)
+                    return _real(*a, **k)
+                monkeypatch.setattr(owner, attr, spy)
+            return seen
+        return start
+
+    @staticmethod
+    def _landed():
+        return (paths.store_dir() / "demo-skill" / "SKILL.md").is_file()
+
+    def test_bundle_install(self, boost, plugin_tap, sandbox, watch):
+        bf = sandbox / "Boostfile"
+        bf.write_text("skill %s:demo-skill\n" % plugin_tap.name,
+                      encoding="utf-8")
+        seen = watch()
+        res = boost("bundle", "install", bf)
+        assert self._landed()
+        assert seen == []
+        assert "Agent Plugins" not in res.out + res.err
+
+    def test_profile_use(self, boost, plugin_tap, watch):
+        boost("install", "demo-skill")
+        boost("profile", "save", "p")
+        boost("uninstall", "demo-skill")
+        seen = watch()
+        res = boost("profile", "use", "p")
+        assert self._landed()
+        assert seen == []
+        assert "Agent Plugins" not in res.out + res.err
+
+    def test_cohort_apply(self, boost, plugin_tap, watch):
+        boost("cohort", "create", "pilot", "--skills", "demo-skill",
+              "--percent", "100")
+        seen = watch()
+        res = boost("cohort", "apply", "pilot")
+        assert self._landed()
+        assert seen == []
+        assert "Agent Plugins" not in res.out + res.err
+
+    def test_replay_rollback(self, boost, plugin_tap, watch, monkeypatch):
+        from datetime import UTC, datetime, timedelta
+
+        from boost_cli.core import lockfile
+        tick = iter(range(1, 1000))
+        base = datetime.now(UTC) - timedelta(hours=1)
+        monkeypatch.setattr("boost_cli.core.util.now_iso", lambda: (
+            base + timedelta(seconds=next(tick))).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"))
+        boost("install", "demo-skill")
+        boost("install", "plain-skill")        # snapshot: {demo-skill}
+        boost("uninstall", "demo-skill")       # snapshot: {demo, plain}
+        snap = next(h["id"] for h in lockfile.history_list()
+                    if h["count"] == 2)
+        seen = watch()
+        res = boost("replay", "rollback", snap, "-y")
+        assert self._landed()
+        assert seen == []
+        assert "Agent Plugins" not in res.out + res.err
+
+
 class TestEveryOtherSkillReadsAsItDid:
     """The note is the only change, and only for a plugin that declares
     something: an install that has none prints byte for byte what it did."""
@@ -203,7 +283,7 @@ class TestEveryOtherSkillReadsAsItDid:
     def test_the_result_carries_no_plugin(self, plugin_tap):
         from boost_cli.core import catalog
         res = store.install(catalog.resolve_one("plain-skill"))
-        assert res.plugin is None
+        assert store.plugin_declared(res.plugin_entry) is None
         assert store.plugin_lines(res) == []
 
 

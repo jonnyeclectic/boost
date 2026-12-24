@@ -171,12 +171,14 @@ class InstallResult:
     # (:func:`unfetched_submodules`): boost never fetches one, so each landed
     # as an empty directory. The command warns; the lock row records them.
     submodules: list[str] = field(default_factory=list)
-    # The Agent Plugins plugin a tap skill ships in (:func:`plugin_declared`),
-    # whose MCP servers and hooks the copy does not carry and boost does not
-    # register. Left None by an update or reinstall (``REFRESH_VIAS``), whose
-    # reports never print it, so a refresh pays nothing for it; an install
-    # report says it through :func:`plugin_lines`.
-    plugin: agentplugin.Declared | None = None
+    # The catalog entry whose Agent Plugins plugin (:func:`plugin_declared`)
+    # an install report names through :func:`plugin_lines`, which looks it
+    # up only then: the servers and hooks the copy does not carry and boost
+    # does not register. Kept, never read, here, so an install whose caller
+    # prints no note (bundle, profile, cohort, replay) pays nothing for it.
+    # Left None by an update or reinstall (``REFRESH_VIAS``), whose reports
+    # never say it.
+    plugin_entry: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -912,9 +914,20 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
 
 
 def plugin_lines(res) -> list[str]:
-    """What :func:`plugin_declared` found, in the words both install
-    reports use; empty for every skill whose plugin declares nothing."""
-    return agentplugin.note_lines(res.name, getattr(res, "plugin", None))
+    """What the skill's plugin declares (:func:`plugin_declared`), in the
+    words both install reports use; empty for every skill whose plugin
+    declares nothing.
+
+    The lookup runs here, when a report is about to say it, and never in
+    :func:`install`: it costs an `ls-files`, and on a clone older than the
+    plugin names a fetch, and the installs whose callers print no note must
+    not pay for one. Being here, it also comes after every write the install
+    owns, so an interrupt during its fetch finds the install recorded.
+    """
+    entry = getattr(res, "plugin_entry", None)
+    if entry is None:
+        return []
+    return agentplugin.note_lines(res.name, plugin_declared(entry))
 
 
 def _materialize_link_targets(repo: Path, src: Path) -> None:
@@ -4418,10 +4431,9 @@ def install(entry: dict, force: bool = False,
     res.out_of_scope = out_of_scope_agents(
         name, lockfile.get_skill(name) or {}, agents.linking_agents())
     journal.log("install", name, tap=entry["tap"], version=entry.get("version"), via=via)
-    # Last, after every write the install owns: the lookup may fetch, and an
-    # interrupt there must not leave an install without its journal row.
+    # For the report to look up (`plugin_lines`), never here: see the field.
     if via not in REFRESH_VIAS:
-        res.plugin = plugin_declared(entry)
+        res.plugin_entry = entry
     return res
 
 
@@ -4668,11 +4680,11 @@ def _install_project_skill(entry: dict, force: bool = False,
     else:
         res.mcp_recorded, res.mcp_error = record_project_mcp(
             resolved_base, res.mcp_servers, name)
-    # Last, after the .mcp.json write the install owns, and never into
+    # For the report to look up (`plugin_lines`), and never into
     # mcp_servers: those are recorded there, and a plugin's commands run
     # from a plugin root this repository lacks.
     if via not in REFRESH_VIAS:
-        res.plugin = plugin_declared(entry)
+        res.plugin_entry = entry
     return res
 
 

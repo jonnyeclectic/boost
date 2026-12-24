@@ -3,10 +3,12 @@
 """Unit tests: ``store`` finds a tap skill's Agent Plugins plugin at install.
 
 :func:`store.plugin_declared` resolves the plugin root from the catalog's
-``rel_dir``, tops up an old clone's cone and reads the root; ``install``
-carries the result on ``InstallResult.plugin`` for the reports to word. The
-lookup is best-effort and comes after every write the install owns, and a
-refresh (``update``, ``reinstall``) skips it because its report never says it.
+``rel_dir``, tops up an old clone's cone and reads the root. ``install``
+reads none of it: it keeps the entry on ``InstallResult.plugin_entry``, and
+:func:`store.plugin_lines` looks the plugin up when a report is about to say
+it, so a caller that prints no note never pays for the lookup. It is
+best-effort, and a refresh (``update``, ``reinstall``) keeps no entry because
+its report never says it.
 """
 from __future__ import annotations
 
@@ -54,7 +56,6 @@ class TestInstallCarriesThePlugin:
     @pytest.mark.parametrize("scope", ["user", "project"])
     def test_a_plugin_skill(self, plugin_tap, project, scope):
         res = store.install(catalog.resolve_one("demo-skill"), scope=scope)
-        assert res.plugin == _demo(plugin_tap)
         assert store.plugin_lines(res) == agentplugin.note_lines(
             "demo-skill", _demo(plugin_tap))
         # Never offered or recorded as the skill's own servers.
@@ -70,9 +71,9 @@ class TestInstallCarriesThePlugin:
 
     def test_a_plugin_that_declares_nothing_is_still_found(self, plugin_tap):
         res = store.install(catalog.resolve_one("quiet-skill"))
-        assert res.plugin == Declared(plugin="quiet-plugin",
-                                      root="plugins/quiet", servers=(),
-                                      hooks=0, source=plugin_tap.name)
+        assert store.plugin_declared(res.plugin_entry) == Declared(
+            plugin="quiet-plugin", root="plugins/quiet", servers=(), hooks=0,
+            source=plugin_tap.name)
 
     def test_a_result_without_the_field_says_nothing(self):
         class Bare:
@@ -80,30 +81,29 @@ class TestInstallCarriesThePlugin:
         assert store.plugin_lines(Bare()) == []
 
     @pytest.mark.parametrize("scope", ["user", "project"])
-    def test_the_lookup_comes_after_every_write(self, plugin_tap, project,
-                                                monkeypatch, scope):
-        """It may fetch: an interrupt there must find the install recorded,
-        its journal row written and a project's .mcp.json already done."""
-        seen: dict = {}
-        recorded: list = []
-        real_record = store.record_project_mcp
+    def test_install_never_looks_it_up_the_report_does(
+            self, plugin_tap, project, monkeypatch, scope):
+        """The lookup costs an `ls-files`, and on an old clone a fetch: an
+        install whose caller prints no note must not pay it. Run by the
+        report, it also comes after every write the install owns, so an
+        interrupt during its fetch finds the journal row written."""
+        seen: list = []
+        real = store.plugin_declared
 
-        def record(*a, **k):
-            recorded.append(a[2])
-            return real_record(*a, **k)
+        def spy(entry):
+            seen.append([e["subject"] for e in
+                         journal.events(action="install")])
+            return real(entry)
+        monkeypatch.setattr(store, "plugin_declared", spy)
+        entry = catalog.resolve_one("demo-skill")
 
-        def at_lookup(entry):
-            seen["journal"] = [e["subject"] for e in
-                               journal.events(action="install")]
-            seen["recorded"] = list(recorded)
-            raise KeyboardInterrupt
-        monkeypatch.setattr(store, "record_project_mcp", record)
-        monkeypatch.setattr(store, "plugin_declared", at_lookup)
-        with pytest.raises(KeyboardInterrupt):
-            store.install(catalog.resolve_one("demo-skill"), scope=scope)
-        assert seen["journal"] == ["demo-skill"]
-        assert seen["recorded"] == (["demo-skill"] if scope == "project"
-                                    else [])
+        res = store.install(entry, scope=scope)
+
+        assert seen == []
+        assert res.plugin_entry is entry
+        assert store.plugin_lines(res) == agentplugin.note_lines(
+            "demo-skill", _demo(plugin_tap))
+        assert seen == [["demo-skill"]]
 
 
 class TestARefreshDoesNotLookItUp:
@@ -116,19 +116,21 @@ class TestARefreshDoesNotLookItUp:
     def test_no_lookup_on_a_refresh(self, plugin_tap, project, monkeypatch,
                                     via, scope):
         entry = catalog.resolve_one("demo-skill")
-        assert store.install(entry, scope=scope).plugin is not None
+        assert store.plugin_lines(store.install(entry, scope=scope))
 
         def looked(entry):
             raise AssertionError("a refresh looked the plugin up")
         monkeypatch.setattr(store, "plugin_declared", looked)
         res = store.install(entry, force=True, scope=scope, via=via)
-        assert res.plugin is None
+        assert res.plugin_entry is None
+        assert store.plugin_lines(res) == []
 
     @pytest.mark.parametrize("scope", ["user", "project"])
     def test_any_other_via_looks_it_up(self, plugin_tap, project, scope):
         res = store.install(catalog.resolve_one("demo-skill"), scope=scope,
                             via="protocol")
-        assert res.plugin == _demo(plugin_tap)
+        assert store.plugin_lines(res) == agentplugin.note_lines(
+            "demo-skill", _demo(plugin_tap))
 
 
 class TestPluginDeclared:
