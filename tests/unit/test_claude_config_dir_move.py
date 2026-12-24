@@ -503,7 +503,42 @@ class TestUnrecordedBlocksInBothFiles:
         _record(work)
         assert store.orphaned_rule_blocks({}) == [
             ("ghost", str(work / "CLAUDE.md")), ("ghost", str(default))]
-        assert store.orphaned_rule_blocks({"ghost": {}}) == []
+        assert store.orphaned_rule_blocks(
+            self._recorded(work / "CLAUDE.md", default)) == []
+
+    @staticmethod
+    def _recorded(*files):
+        return {"ghost": {"materializations": [
+            {"agent": "claude-code", "path": str(f)} for f in files]}}
+
+    def test_keyed_on_the_file_not_the_name(self, sandbox, work):
+        # A row of the rule in one file says nothing about its block in the
+        # other: the verifier's `boost install` after an uninstall left the
+        # edited block in ~/.claude/CLAUDE.md, and doctor called it healthy.
+        default = sandbox / ".claude" / "CLAUDE.md"
+        self._ghost(default)
+        self._ghost(work / "CLAUDE.md")
+        _record(work)
+        assert store.orphaned_rule_blocks(
+            self._recorded(work / "CLAUDE.md")) == [("ghost", str(default))]
+        assert store.orphaned_rule_blocks(self._recorded(default)) == [
+            ("ghost", str(work / "CLAUDE.md"))]
+        assert store.orphaned_rule_blocks({"ghost": {}}) == [
+            ("ghost", str(work / "CLAUDE.md")), ("ghost", str(default))]
+        # Another rule's row in that file records none of this one.
+        other = {"other": self._recorded(work / "CLAUDE.md", default)["ghost"]}
+        assert len(store.orphaned_rule_blocks(other)) == 2
+
+    @pytest.mark.skipif(os.name == "nt",
+                        reason="symlinked dirs need privileges on Windows")
+    def test_a_row_naming_the_file_by_another_path_records_it(self, sandbox,
+                                                              work):
+        self._ghost(work / "CLAUDE.md")
+        alias = sandbox / "alias"
+        alias.symlink_to(work, target_is_directory=True)
+        _record(work)
+        assert store.orphaned_rule_blocks(
+            self._recorded(alias / "CLAUDE.md")) == []
 
     def test_one_file_when_they_are_the_same(self, sandbox, monkeypatch):
         default = sandbox / ".claude" / "CLAUDE.md"

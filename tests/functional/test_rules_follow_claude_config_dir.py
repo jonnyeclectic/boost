@@ -638,6 +638,20 @@ class TestUnrecordedBlocks:
                 "which the lock does not record — no boost command removes "
                 "it until `boost install ghost` re-records it") in out
 
+    def test_a_block_the_installed_rule_does_not_record_is_named(
+            self, boost, ruletap, default_md, work, monkeypatch):
+        # Keyed on the name alone, any row of the rule hid every block of it,
+        # and doctor said healthy over one in a file no row names.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        default_md.write_text(rules.merge_block(MINE, RULE, "# mine"),
+                              encoding="utf-8")
+        assert store.orphaned_rule_blocks() == [(RULE, str(default_md))]
+        out = _flat(boost("doctor", expect=1).out)
+        assert ("~/.claude/CLAUDE.md carries the block of rule %s" % RULE) \
+            in out
+        assert "● healthy" not in out
+
     def test_unset_names_it_as_before(self, boost, sandbox):
         default = sandbox / ".claude" / "CLAUDE.md"
         self._ghost(default)

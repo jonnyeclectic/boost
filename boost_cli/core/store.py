@@ -7180,7 +7180,7 @@ def orphaned_rule_blocks(recorded: dict | None = None
                          ) -> list[tuple[str, str]]:
     """``(rule, context file)`` for each managed rule block in an enabled
     agent's user-scope context file (``~/.claude/CLAUDE.md`` and the like)
-    that no rule lock entry by that name records.
+    that no row of the rule's lock entry by that name records in that file.
 
     The marker is boost's own (:data:`rules.BLOCK_START`), so a block is
     evidence on disk the way a workflow's skill copy is
@@ -7190,14 +7190,23 @@ def orphaned_rule_blocks(recorded: dict | None = None
     rules half of the lock; a file drop into a rules dir carries no marker
     and is not looked for.
 
-    Claude Code's file beside its skills dir is read too while an absolute
+    Claude Code's file beside its skills dir is read too while a recorded
     ``CLAUDE_CONFIG_DIR`` points it at another (`rules.claude_config_dir`):
     boost writes there no longer, but a block it wrote is still on disk and
     still read by a session without the variable.
+
+    Keyed on the rule *and the file* (both resolved): keyed on the name
+    alone, a row of the rule in one file hid its block in every other, and
+    doctor said healthy over a block left in ``~/.claude/CLAUDE.md`` once
+    the rule was installed again into the config dir.
     """
     from . import rules
     if recorded is None:
         recorded = lockfile.installed_rules()
+    rows = {(n, _real_file(m["path"])) for n, e in recorded.items()
+            if isinstance(e, dict)
+            for m in e.get("materializations") or ()
+            if isinstance(m, dict) and m.get("path")}
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
     for agent, skills_dir in agents.enabled_agents().items():
@@ -7208,7 +7217,7 @@ def orphaned_rule_blocks(recorded: dict | None = None
             targets.append(rules.rule_target(agent, skills_dir, "x",
                                              follow_config_dir=False)[1])
         for target in targets:
-            key = os.path.realpath(target)
+            key = _real_file(target)
             if key in seen:
                 continue
             seen.add(key)
@@ -7217,8 +7226,13 @@ def orphaned_rule_blocks(recorded: dict | None = None
             except (OSError, UnicodeDecodeError):
                 continue
             found.extend((n, str(target)) for n in rules.block_names(text)
-                         if n not in recorded)
+                         if (n, key) not in rows)
     return found
+
+
+def _real_file(path) -> str:
+    """``path`` resolved through links, in the case the filesystem compares."""
+    return os.path.normcase(os.path.realpath(path))
 
 
 def _read_instead(path: Path) -> Path | None:

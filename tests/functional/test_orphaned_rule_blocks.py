@@ -68,7 +68,9 @@ class TestLostLock:
         assert sorted(plan["rule_blocks"]) == sorted(
             (RULE, str(p)) for p in _context_files())
         assert store.plan_issues(plan) == 3
-        assert store.orphaned_rule_blocks({RULE: {}}) == []
+        # Recorded means a row of the rule names that file.
+        assert store.orphaned_rule_blocks({RULE: {"materializations": [
+            {"path": str(p)} for p in _context_files()]}}) == []
 
     def test_doctor_is_not_healthy_over_it(self, boost, rule_tap):
         _lose_lock(boost)
