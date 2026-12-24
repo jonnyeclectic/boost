@@ -49,9 +49,9 @@ def _demo_lines(tap):
         "servers (validator, deploy-api) and 3 hooks; boost installed the "
         "skill alone and did not register them",
         "wiring them is the user's call: a host that loads Agent Plugins "
-        "does it when the whole plugin (%s) is installed there, since they "
-        "run from the plugin's root, not from this copy of the skill"
-        % tap.url]
+        "does it when the whole plugin (tap %s) is installed there, since "
+        "they run from the plugin's root, not from this copy of the skill"
+        % tap.name]
 
 
 def _call(tool, **args):
@@ -84,8 +84,8 @@ class TestTheCliNamesWhatThePluginDeclares:
         assert ("nested-skill: its Agent Plugins plugin nested-plugin "
                 "declares 1 MCP server (lookup); boost installed the skill "
                 "alone and did not register it") in flat
-        assert ("when the whole plugin (plugins/nested in %s) is installed"
-                % plugin_tap.url) in flat
+        assert ("when the whole plugin (plugins/nested in tap %s) is "
+                "installed" % plugin_tap.name) in flat
 
     def test_a_project_install_says_it_and_writes_no_mcp_json(
             self, boost, plugin_tap, tmp_path, monkeypatch):
@@ -117,6 +117,63 @@ class TestTheToolReplySaysTheSame:
         text, _ = _call("boost_install", name="demo-skill", scope="project")
         assert _demo_lines(plugin_tap)[0] in text.splitlines()
         assert not (repo / ".mcp.json").exists()
+
+
+#: A credential as a private tap's recorded URL carries it.
+SECRET = "ghp_SECRETTOKEN123"  # noqa: S105  (a fake, to be looked for)
+CREDENTIALED = "https://x-access-token:%s@github.com/o/plugin-tap.git" % SECRET
+
+
+class TestTheNoteNamesTheTapNeverItsUrl:
+    """The second line said where the plugin lives by the tap's recorded
+    URL, and `registry.parse_spec` records a URL's userinfo as given, so a
+    private tap's token reached the terminal and the agent reading
+    ``boost_install``. Every other surface names a tap by its name."""
+
+    @pytest.fixture()
+    def credentialed(self, plugin_tap):
+        """The tap recorded with a credentialed URL. A real clone of one
+        needs the network, so the URL is written where `boost tap` keeps
+        it; `test_parse_spec_keeps_the_userinfo` pins that it would."""
+        from boost_cli.core import config
+        cfg = config.load()
+        for row in cfg["taps"]:
+            if row["name"] == plugin_tap.name:
+                row["url"] = CREDENTIALED
+        config.save(cfg)
+        tap = registry.get(plugin_tap.name)
+        assert tap.url == CREDENTIALED
+        return tap
+
+    def test_the_token_is_nowhere_the_install_writes(self, boost,
+                                                     credentialed):
+        from boost_cli.core import logs
+        cli = boost("install", "demo-skill")
+        text, is_err = _call("boost_install", name="nested-skill")
+
+        assert "its Agent Plugins plugin demo-plugin" in _flat(cli.out)
+        assert "nested-skill: its Agent Plugins plugin" in text
+        assert is_err is False
+        assert SECRET not in cli.out
+        assert SECRET not in cli.err
+        assert SECRET not in text
+        logged = [f for f in paths.logs_dir().rglob("*") if f.is_file()]
+        assert logs.log_path() in logged
+        for f in logged:
+            assert SECRET not in f.read_text(encoding="utf-8",
+                                             errors="replace"), f
+
+    def test_it_says_the_tap_by_name(self, boost, credentialed):
+        flat = _flat(boost("install", "nested-skill").out)
+        assert ("when the whole plugin (plugins/nested in tap %s) is "
+                "installed there" % credentialed.name) in flat
+
+    def test_parse_spec_keeps_the_userinfo(self):
+        """Why the note may not print the URL: the tap's recorded URL is the
+        spec as typed, credential and all, and only its name is clean."""
+        name, url = registry.parse_spec(CREDENTIALED)
+        assert url == CREDENTIALED
+        assert SECRET not in name
 
 
 class TestEveryOtherSkillReadsAsItDid:

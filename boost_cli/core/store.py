@@ -905,7 +905,8 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
             gitutil.complete_cone(
                 tap.path, agentplugin.FILES,
                 PurePosixPath(root, agentplugin.MANIFEST).as_posix())
-        return agentplugin.read(tap.path, root, tap.url or tap.name)
+        # By name, never tap.url: a private tap's URL carries its token.
+        return agentplugin.read(tap.path, root, tap.name)
     except (BoostError, KeyError, OSError):
         return None
 

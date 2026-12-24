@@ -61,7 +61,7 @@ class Declared:
     root: str                   # repo-relative POSIX path, ``.`` for the root
     servers: tuple[str, ...]    # ``mcp.json`` server names, in file order
     hooks: int                  # ``hooks.json`` handlers, over every event
-    source: str                 # where the plugin comes from: the tap's URL
+    source: str                 # the tap holding the plugin, by name
 
 
 def root_of(rel_dir: str) -> str | None:
@@ -171,6 +171,10 @@ def note_lines(skill: str, found: Declared | None) -> list[str]:
     its commands with a host. No host command is printed: boost has verified
     no host's way of installing a plugin, and a guessed one is worse than
     none. Every name is tap text, so it is made plain.
+
+    The tap is named by its name (``found.source``), as every other surface
+    names one: its recorded URL is the spec as typed, and a private tap's
+    carries its credential (``registry.parse_spec`` keeps the userinfo).
     """
     if found is None or not (found.servers or found.hooks):
         return []
@@ -186,7 +190,7 @@ def note_lines(skill: str, found: Declared | None) -> list[str]:
         parts.append(_plural(found.hooks, "hook"))
     one = len(found.servers) + found.hooks == 1
     them, they = ("it", "it runs") if one else ("them", "they run")
-    where = output.plain(found.source)
+    where = "tap %s" % output.plain(found.source)
     if found.root != ".":
         where = "%s in %s" % (output.plain(found.root), where)
     return ["%s: its Agent Plugins plugin %s declares %s; boost installed the "

@@ -47,7 +47,7 @@ def project(tmp_path, monkeypatch):
 def _demo(tap):
     return Declared(plugin="demo-plugin", root=".",
                     servers=("validator", "deploy-api"), hooks=3,
-                    source=tap.url)
+                    source=tap.name)
 
 
 class TestInstallCarriesThePlugin:
@@ -72,7 +72,7 @@ class TestInstallCarriesThePlugin:
         res = store.install(catalog.resolve_one("quiet-skill"))
         assert res.plugin == Declared(plugin="quiet-plugin",
                                       root="plugins/quiet", servers=(),
-                                      hooks=0, source=plugin_tap.url)
+                                      hooks=0, source=plugin_tap.name)
 
     def test_a_result_without_the_field_says_nothing(self):
         class Bare:
@@ -137,7 +137,7 @@ class TestPluginDeclared:
             {"tap": plugin_tap.name, "rel_dir": "plugins/nested/skills/x"})
         assert found == Declared(plugin="nested-plugin", root="plugins/nested",
                                  servers=("lookup",), hooks=0,
-                                 source=plugin_tap.url)
+                                 source=plugin_tap.name)
 
     def test_a_skill_outside_a_skills_dir_is_not_looked_up(self, plugin_tap,
                                                            monkeypatch):
@@ -191,11 +191,14 @@ class TestPluginDeclared:
         assert store.plugin_declared(
             {"tap": plugin_tap.name, "rel_dir": "skills/demo-skill"}) is None
 
-    def test_a_tap_with_no_url_is_named(self, plugin_tap, monkeypatch):
+    @pytest.mark.parametrize("url", [
+        "", "https://x-access-token:ghp_SECRET@github.com/o/r.git"])
+    def test_the_tap_is_named_never_its_url(self, plugin_tap, monkeypatch,
+                                            url):
         seen = []
         monkeypatch.setattr(agentplugin, "read",
                             lambda repo, root, source: seen.append(source))
         monkeypatch.setattr(registry, "get", lambda name: type(
-            "T", (), {"path": plugin_tap.path, "url": "", "name": "named"})())
+            "T", (), {"path": plugin_tap.path, "url": url, "name": "named"})())
         store.plugin_declared({"tap": "x", "rel_dir": "skills/demo-skill"})
         assert seen == ["named"]

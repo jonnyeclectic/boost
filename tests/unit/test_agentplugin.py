@@ -130,10 +130,10 @@ class TestRead:
             "$schema": SCHEMA % "hooks",
             "hooks": {"SessionStart": [{"command": "./h"}],
                       "Stop": [{"command": "./i"}, {"command": "./j"}]}})
-        assert agentplugin.read(tmp_path, ".", "https://x.example/r") == \
+        assert agentplugin.read(tmp_path, ".", "o/r") == \
             Declared(plugin="demo-plugin", root=".",
                      servers=("validator", "deploy-api"), hooks=3,
-                     source="https://x.example/r")
+                     source="o/r")
 
     def test_a_nested_plugin_is_read_at_its_own_root(self, tmp_path):
         _plugin(tmp_path, mcp=_mcp("top"))
@@ -250,7 +250,7 @@ class TestRead:
 
 
 def _found(servers=(), hooks=0, root=".", plugin="demo-plugin",
-           source="https://github.com/o/r"):
+           source="o/r"):
     return Declared(plugin=plugin, root=root, servers=tuple(servers),
                     hooks=hooks, source=source)
 
@@ -263,9 +263,9 @@ class TestNoteLines:
             "servers (validator, deploy-api) and 3 hooks; boost installed "
             "the skill alone and did not register them",
             "wiring them is the user's call: a host that loads Agent Plugins "
-            "does it when the whole plugin (https://github.com/o/r) is "
-            "installed there, since they run from the plugin's root, not "
-            "from this copy of the skill"]
+            "does it when the whole plugin (tap o/r) is installed there, "
+            "since they run from the plugin's root, not from this copy of "
+            "the skill"]
 
     def test_one_server_alone_is_it(self):
         lines = agentplugin.note_lines(
@@ -275,9 +275,9 @@ class TestNoteLines:
             "(lookup); boost installed the skill alone and did not "
             "register it",
             "wiring it is the user's call: a host that loads Agent Plugins "
-            "does it when the whole plugin (plugins/nested in "
-            "https://github.com/o/r) is installed there, since it runs from "
-            "the plugin's root, not from this copy of the skill"]
+            "does it when the whole plugin (plugins/nested in tap o/r) is "
+            "installed there, since it runs from the plugin's root, not "
+            "from this copy of the skill"]
 
     def test_hooks_alone(self):
         assert agentplugin.note_lines("s", _found((), 1))[0] == (
