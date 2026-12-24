@@ -59,18 +59,18 @@ class TestDisabledAgentParity:
         boost("install", "commit-messages", "--local")
         # `+` names the agents that read a user-scope skill from the store.
         assert _row(boost("list").out, "tdd-workflow")[3] == \
-            "antigravity·claude·cursor·windsurf +codex·gemini"
+            "claude·cursor·windsurf +antigravity·codex·gemini"
         boost("config", "set", "agents.cursor.enabled", "false")
 
         listing = boost("list").out
         assert _row(listing, "tdd-workflow")[3] == \
-            "antigravity·claude·windsurf +codex·gemini"
+            "claude·windsurf +antigravity·codex·gemini"
         assert _row(listing, "dep-mgmt")[3] == "claude·codex·gemini·windsurf"
         # Project scope copies into its own set: gemini and codex stay.
         assert _row(listing, "commit-messages")[3] == \
             "claude·codex·gemini·windsurf"
 
-        skill = ("antigravity, claude-code, windsurf; codex, gemini (read "
+        skill = ("claude-code, windsurf; antigravity, codex, gemini (read "
                  "the store directly)")
         assert _kv(boost("info", "tdd-workflow").out, "agents") == skill
         assert _kv(boost("stats", "tdd-workflow").out, "agents") == skill

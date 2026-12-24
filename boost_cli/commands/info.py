@@ -1338,6 +1338,33 @@ def cmd_explain(argv):
         # sending it on to the catalog below labelled the item's own text as
         # the tap's "upstream" version.
         desc = catalog.describe(meta, body).strip()
+    # Fenced code is skipped: a shell `# comment` is not a heading, and a
+    # heredoc's `1. ...` line is not a rule.
+    prose = imperative.unwrapped_prose(body)
+    headings = [m.groups() for line, _whole in prose
+                if (m := re.match(r"(#{1,6})\s+(.*)$", line))]
+    # A rule is chosen by its own line and shown as its whole sentence: skill
+    # Markdown is hard-wrapped, and the line alone stopped mid-sentence.
+    rules, seen = [], set()
+    for line, whole in prose:
+        stripped = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", line).strip()
+        rule = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", whole).strip()
+        if not stripped or rule in seen:
+            continue
+        is_bullet = bool(re.match(r"^\s*(?:[-*]|\d+\.)\s", line))
+        if (imperative.RULE_RE.match(stripped)
+                or (is_bullet and re.search(r"(?i)\b(always|never)\b", stripped))):
+            seen.add(rule)
+            rules.append(rule)
+    if not (desc or headings or rules) and _lock is None and _cat:
+        # Not installed, and nothing above to show: this text IS the tap's
+        # file, so the catalogue row the scan wrote from it describes exactly
+        # this copy -- what `info` and `search` show. Without it a rule with a
+        # blank `description:` and no outline printed nothing at all. A row
+        # whose frontmatter never parsed carries its first line ("---"),
+        # which describes nothing.
+        cat_desc = str(_cat.get("description") or "").strip()
+        desc = cat_desc if re.search(r"\w", cat_desc) else ""
     upstream = ""
     if not desc and _lock:
         # A claude-mode block carries no frontmatter, so ask the lock row
@@ -1356,11 +1383,6 @@ def cmd_explain(argv):
     elif upstream:
         _print_wrapped("Upstream description (the tap's current version, "
                        "not the installed one): " + upstream)
-    # Fenced code is skipped: a shell `# comment` is not a heading, and a
-    # heredoc's `1. ...` line is not a rule.
-    prose = imperative.unwrapped_prose(body)
-    headings = [m.groups() for line, _whole in prose
-                if (m := re.match(r"(#{1,6})\s+(.*)$", line))]
     if headings:
         print()
         out.info(out.c("Outline:", out.BOLD))
@@ -1370,24 +1392,16 @@ def cmd_explain(argv):
             more = len(headings) - _OUTLINE_CAP
             out.info(out.role("  … and %d more heading%s"
                               % (more, "" if more == 1 else "s"), "muted"))
-    # A rule is chosen by its own line and shown as its whole sentence: skill
-    # Markdown is hard-wrapped, and the line alone stopped mid-sentence.
-    rules, seen = [], set()
-    for line, whole in prose:
-        stripped = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", line).strip()
-        rule = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", whole).strip()
-        if not stripped or rule in seen:
-            continue
-        is_bullet = bool(re.match(r"^\s*(?:[-*]|\d+\.)\s", line))
-        if (imperative.RULE_RE.match(stripped)
-                or (is_bullet and re.search(r"(?i)\b(always|never)\b", stripped))):
-            seen.add(rule)
-            rules.append(rule)
     if rules:
         print()
         out.info(out.c("Key rules:", out.BOLD))
         for rule in rules[:12]:
             out.info("  • " + out.plain(rule))
+    if not (desc or upstream or headings or rules):
+        # A fallback warning on stderr and then an empty stdout at exit 0
+        # reads as a broken command; say there is nothing to summarise.
+        out.info("nothing to summarise — read it with `boost cat %s`"
+                 % util.shell_arg(args.name), wrap=True)
     return 0
 
 
@@ -1606,10 +1620,18 @@ def cmd_home(argv):
     except BoostError:
         lock = store.resolve_lock_entry(args.name)[2]
         home = str((lock or {}).get("source_url") or "")
-        if not home:
+        if not home and tap_name == "local":
             out.info(_tilde(rel))   # local import — only a path to show
             return 0
-        # A URL import: the repo it was cloned from is its home.
+        if not home:
+            # A tap since untapped: its recorded URL or directory, or an
+            # error saying it is gone -- never `rel` alone, a path relative
+            # to nothing.
+            home = registry.untapped_home(_bare, lock or {}, kind, rel)
+            if not home.startswith(("http://", "https://")):
+                out.info(_tilde(home))
+                return 0
+        # A URL import's repo, or an untapped tap's page.
         out.info(home)
         if (home.startswith(("http://", "https://")) and not args.print_only
                 and sys.stdout.isatty()):

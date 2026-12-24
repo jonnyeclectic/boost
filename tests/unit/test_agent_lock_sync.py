@@ -32,15 +32,15 @@ class TestLockAgentsFollowLinks:
         _enable(boost, "cursor", False)
         boost("install", "brainstorming")
         assert lockfile.get_skill("brainstorming")["agents"] == [
-            "claude-code", "windsurf", "antigravity"]
+            "claude-code", "windsurf"]
         _enable(boost, "cursor", True)
         res = boost("sync")
         assert "linked brainstorming → cursor" in res.out
         assert lockfile.get_skill("brainstorming")["agents"] == [
-            "claude-code", "windsurf", "cursor", "antigravity"]
+            "claude-code", "windsurf", "cursor"]
         listed = json.loads(boost("list", "--json").out)
         assert listed["skills"]["brainstorming"]["agents"] == [
-            "claude-code", "windsurf", "cursor", "antigravity"]
+            "claude-code", "windsurf", "cursor"]
 
     def test_sync_leaves_untouched_rows_alone(self, boost, tapped, sandbox):
         boost("install", "brainstorming")
@@ -59,16 +59,16 @@ class TestLockAgentsFollowLinks:
         boost("reinstall", "brainstorming")
         assert (sandbox / ".claude" / "skills" / "brainstorming").is_symlink()
         assert lockfile.get_skill("brainstorming")["agents"] == [
-            "claude-code", "windsurf", "cursor", "antigravity"]
+            "claude-code", "windsurf", "cursor"]
 
     def test_linked_agents_counts_disabled_agents(self, boost, installed,
                                                   sandbox):
         _enable(boost, "cursor", False)
         assert store.linked_agents("brainstorming") == [
-            "claude-code", "windsurf", "cursor", "antigravity"]
+            "claude-code", "windsurf", "cursor"]
         (sandbox / ".cursor" / "skills" / "brainstorming").unlink()
         assert store.linked_agents("brainstorming") == [
-            "claude-code", "windsurf", "antigravity"]
+            "claude-code", "windsurf"]
 
 
 class TestDisabledAgentRefused:

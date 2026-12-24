@@ -25,7 +25,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from ..errors import BoostError
-from . import output
+from . import mcpera, output
 
 # A handler maps parsed arguments to (text, is_error). ``text is None`` means the
 # handler produced no result (treated by the server as an unknown/aborted tool).
@@ -1135,9 +1135,18 @@ def error_text(err: BoostError) -> str:
         "\nhint: %s" % one_line(err.hint) if err.hint else "")
 
 
-def handle_request(req: object, *, version: str,
-                   registry: Registry) -> dict | None:
+def handle_request(req: object, *, version: str, registry: Registry,
+                   protocol: str = mcpera.LEGACY) -> dict | None:
     """Map one parsed JSON-RPC message to its response dict.
+
+    ``protocol`` is the ``mcp_protocol`` mode (:mod:`mcpera`). Under
+    ``legacy`` every message gets the answer it always got. Under ``dual``
+    the requests :func:`mcpera.is_modern` picks out — ``server/discover``,
+    and any request declaring a protocol version in ``_meta`` — are served
+    by :func:`_modern_reply`; everything else, ``initialize`` first among
+    them, still takes the legacy path below, so a legacy client reads the
+    same bytes under either mode. The shape guards run first in both: a
+    message that is not a request has no era.
 
     Returns ``None`` for a notification (a message with no ``id``) — the caller
     sends nothing back. Handlers that raise during ``tools/call`` are turned into
@@ -1183,14 +1192,33 @@ def handle_request(req: object, *, version: str,
     # unguarded-shape assumption, reported as the wrong thing.
     if not isinstance(method, str):
         return _rpc_error(rid, -32600, 'invalid request: "method" must be a string')
+    if protocol == mcpera.DUAL and mcpera.is_modern(req, method):
+        return _modern_reply(req, rid, method, version=version,
+                             registry=registry)
+    return _legacy_reply(req, rid, method, version=version, registry=registry)
+
+
+def server_instructions() -> str:
+    """The ``instructions`` both eras send: the fixed text priced for this
+    machine, then the line naming its search engine. Asked once per
+    ``initialize`` or ``server/discover``; nothing here loads a catalogue."""
+    from . import ai
+    return instructions(ai_available=ai.available()) + engine_note()
+
+
+def _legacy_reply(req: dict, rid: object, method: str, *, version: str,
+                  registry: Registry) -> dict:
+    """The 2024-11-05 answer to one request — the server as it always was.
+
+    ``tests/unit/test_mcp_legacy_wire.py`` holds this path to the bytes it
+    wrote before the modern era existed.
+    """
     resp: dict = {"jsonrpc": "2.0", "id": rid}
     if method == "initialize":
-        from . import ai
-        instr = instructions(ai_available=ai.available()) + engine_note()
         resp["result"] = {"protocolVersion": PROTOCOL_VERSION,
                           "capabilities": {"tools": {}},
                           "serverInfo": {"name": "boost", "version": version},
-                          "instructions": instr}
+                          "instructions": server_instructions()}
     elif method == "ping":
         resp["result"] = {}
     elif method == "tools/list":
@@ -1239,6 +1267,67 @@ def handle_request(req: object, *, version: str,
             resp["result"] = result
     else:
         resp["error"] = {"code": -32601, "message": "method not found: %s" % method}
+    return resp
+
+
+def _discover(req: dict, rid: object, method: str, *, version: str,
+              registry: Registry) -> dict:
+    """``server/discover``: what ``initialize`` says, in the modern shape.
+
+    The same capabilities and the same instructions, at the same cost —
+    no catalogue, only :func:`server_instructions` — because a client
+    probing on stdio reads a slow answer as a legacy server.
+    ``serverInfo`` moves into ``_meta``, where :func:`mcpera.stamp` puts it
+    on every modern result.
+    """
+    return {"jsonrpc": "2.0", "id": rid,
+            "result": {"supportedVersions": list(mcpera.SUPPORTED_VERSIONS),
+                       "capabilities": {"tools": {}},
+                       "instructions": server_instructions()}}
+
+
+#: The methods a modern (2026-07-28) request may name, and who answers each.
+#: ``ping`` is gone from the revision but stays answered, as the design
+#: chose: a client that sends it is owed an answer, not an error. The tool
+#: methods are the legacy ones — a ``tools/call`` holds no session state, so
+#: the stateless model changes nothing about it but the envelope, which
+#: :func:`_modern_reply` adds. Phase 1 serves no skills and no resources:
+#: ``skills/*`` and ``resources/*`` are ``-32601`` until a capability for
+#: them is declared.
+MODERN_METHODS: dict[str, Callable[..., dict]] = {
+    mcpera.DISCOVER: _discover,
+    "ping": _legacy_reply,
+    "tools/list": _legacy_reply,
+    "tools/call": _legacy_reply,
+}
+
+
+def _modern_reply(req: dict, rid: object, method: str, *, version: str,
+                  registry: Registry) -> dict:
+    """Serve one request statelessly under 2026-07-28.
+
+    The request's own ``_meta`` is checked first (:func:`mcpera.refusal`);
+    then :data:`MODERN_METHODS` answers, and every result it produces goes
+    through :func:`mcpera.stamp` — the one place ``resultType``, the cache
+    hints and the server's identity are added. Errors are not stamped:
+    ``resultType`` belongs to results. A method the table does not hold is
+    ``-32601``, as in the legacy era; not-found for something a method
+    looks up (an unknown tool) is ``-32602`` in both, which is what
+    2026-07-28 made every not-found.
+    """
+    problem = mcpera.refusal(req)
+    if problem is not None:
+        code, message, data = problem
+        resp = _rpc_error(rid, code, message)
+        if data is not None:
+            resp["error"]["data"] = data
+        return resp
+    handler = MODERN_METHODS.get(method)
+    if handler is None:
+        return _rpc_error(rid, -32601, "method not found: %s" % method)
+    resp = handler(req, rid, method, version=version, registry=registry)
+    if "result" in resp:
+        resp["result"] = mcpera.stamp(method, resp["result"], version=version)
     return resp
 
 
@@ -1296,11 +1385,15 @@ def read_line(stream, *, limit: int = MAX_LINE_CHARS) -> tuple[str | None, bool]
 
 
 def serve_stdio(registry: Registry, *, version: str,
-                stdin=None, stdout=None) -> int:
+                stdin=None, stdout=None, protocol: str | None = None) -> int:
     """Newline-delimited JSON-RPC 2.0 MCP server on stdin/stdout.
 
     ``stdin``/``stdout`` default to the process streams but can be injected
     (e.g. ``io.StringIO``) so the loop is testable end to end.
+
+    ``protocol`` defaults to :func:`mcpera.mode` — ``BOOST_MCP_PROTOCOL``,
+    then the ``mcp_protocol`` config key — read once, before the first
+    message, so one server speaks one mode for its whole life.
 
     **Reading a line is its own failure surface**, and it runs before any of
     :func:`handle_request`'s shape guards. Two failures here killed the
@@ -1324,6 +1417,7 @@ def serve_stdio(registry: Registry, *, version: str,
     """
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
+    mode = protocol if protocol is not None else mcpera.mode()
 
     def send(msg: dict) -> bool:
         try:
@@ -1362,7 +1456,8 @@ def serve_stdio(registry: Registry, *, version: str,
             if not send(parse_error("JSON nested too deeply to decode")):
                 return 0
             continue
-        resp = handle_request(req, version=version, registry=registry)
+        resp = handle_request(req, version=version, registry=registry,
+                              protocol=mode)
         if resp is None:  # notification — nothing to send
             continue
         if not send(resp):

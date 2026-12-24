@@ -2028,11 +2028,35 @@ def replaced_links(name: str, entry: dict) -> list[tuple[str, Path]]:
             and not resolves_into_store(adir / name)]
 
 
+def shadowed_links(name: str, entry: dict) -> list[tuple[str, Path]]:
+    """:func:`replaced_links` for a skill boost means an agent to load.
+
+    None for one it unlinked on purpose -- quarantined, held aside, or
+    sidelined by focus, profile or context: doctor skips such a row and
+    `sync` will not relink it, so "move or delete it, then boost sync" only
+    deleted the user's own directory. `drift` and `test` ask this; `verify`
+    still asks :func:`replaced_links` itself.
+    """
+    if entry.get("quarantined") or entry.get("sidelined_by") or is_held(entry):
+        return []
+    return replaced_links(name, entry)
+
+
 def replaced_note(agent: str, where: str) -> str:
     """What `verify` and `attest --verify` say for one :func:`replaced_links`
     row, ``where`` already tilde'd; the remedy is `boost doctor`'s."""
     return ("replaced for %s — it loads %s, not the attested copy; move or "
             "delete it, then run `boost sync`" % (agent, where))
+
+
+def shadowed_hint(replaced: list[tuple[str, Path]]) -> str:
+    """`drift`'s HINT for a skill :func:`replaced_links` found shadowed.
+
+    The remedy :func:`replaced_note` names, for every entry in the way at
+    once, in the backtick-free form a HINT cell takes.
+    """
+    return "move or delete %s, then boost sync" % ", ".join(
+        paths.tilde(p) for _agent, p in replaced)
 
 
 def out_of_scope_agents(name: str, entry: dict,
@@ -2254,13 +2278,22 @@ def unwritten_materializations() -> list[tuple[str, str, str, str]]:
     # One agent-table read for every row (agents._table): asked per skill per
     # agent, it re-resolved every agent dir 80 times for 16 skills.
     known = agents.known_agents() if skills else None
+    # A user-scope skill reaches Antigravity CLI through the store, which it
+    # reads natively since its built-in row stopped linking. A row naming it
+    # was recorded while boost still linked it, and nothing rewrites that,
+    # but the skill is not unwritten there, and "`boost uninstall` the item"
+    # is no remedy. That agent's alone (agents.FORMER_DEFAULT_LINK_DIRS),
+    # and only while it is enabled and reads the store.
+    native = agents.native_store_agents(known=known) if skills else {}
     unlinked = [("skill", name, agent,
                  agents.materialization_skip_reason("skill", base, agent)
                  or agents.REASON_UNKNOWN)
                 for name, entry, base in skills
                 for agent in lockfile.agent_names("skill", entry)
-                if not agents.materialization_is_written("skill", base, agent,
-                                                         known=known)]
+                if not (base is None and agent in native
+                        and agent in agents.FORMER_DEFAULT_LINK_DIRS)
+                and not agents.materialization_is_written("skill", base, agent,
+                                                          known=known)]
     return unlinked + [(kind, name, m["agent"],
              agents.materialization_skip_reason(kind, entry.get("base"),
                                                 m["agent"])
@@ -6177,6 +6210,19 @@ def quarantine_skill(name: str, entry: dict) -> tuple[list[str], dict[str, Path]
                 blocked[agent] = refusing_dir(link.parent)
                 continue
             removed.append(agent)
+        # And a dir boost linked into before that agent's ``links_skills``
+        # went false, as :func:`unlink_agents` takes it: left, the link
+        # dangles once the copy moves below and doctor calls it broken. Only
+        # the link to this skill's own store dir. One that refuses is not
+        # blocked: the agent reads the store, and the hold withholds it.
+        for agent, adir in agents.remembered_native_dirs():
+            link = adir / name
+            if not (is_boost_link(link) and links_to_store_dir(link, name)):
+                continue
+            with contextlib.suppress(OSError):
+                link.unlink()
+                if agent not in removed:
+                    removed.append(agent)
         # Out of the store too: Gemini CLI and Codex read it with no link.
         held = hold_store_copy(name)
         if held:
@@ -7084,14 +7130,16 @@ def _install_workflow(entry: dict, force: bool = False,
 # with no second code path for any of them.
 #
 # It is linked into each linking agent that got no file of the workflow's
-# own: a ``skills_only`` agent (antigravity, a Claude Code profile added that
-# way) or one with no slash-command format (windsurf). Those agents got the
-# procedure in no form while the copy sat unlinked in the store. The agents
-# that hold the workflow's own file (claude-code, cursor) get no link, which
-# would show them the procedure twice. Gemini reads the store natively and
-# gets its own agent file too; nothing boost writes can hide a store dir from
-# it. The set is derived from the lock row each time, never recorded
-# (:func:`copy_link_targets`); see "Copy links" below.
+# own: a ``skills_only`` agent (a Claude Code profile added that way) or one
+# with no slash-command format (windsurf). Those agents got the procedure in
+# no form while the copy sat unlinked in the store. The agents that hold the
+# workflow's own file (claude-code, cursor) get no link, which would show
+# them the procedure twice. Gemini reads the store natively and gets its own
+# agent file too; nothing boost writes can hide a store dir from it.
+# Antigravity and Codex read the store natively and take no workflow file,
+# so the copy reaches them with no link. The set is derived from the lock
+# row each time, never recorded (:func:`copy_link_targets`); see "Copy
+# links" below.
 #
 # User scope only. Project scope has no canonical store — a project skill is
 # a real dir per agent (`_install_project_skill`) — so the equivalent would be
@@ -9118,12 +9166,15 @@ class DuplicateDiscovery:
 
     ``path`` is the entry inside the agent's own skills dir; ``target`` is
     where it really leads, inside the canonical store the agent already reads
-    natively.
+    natively. ``warns`` is whether the host complains about the pair; False
+    for one that settles it by precedence (:data:`agents.PRECEDENCE_ONLY`),
+    which `boost doctor` names as a note and never counts.
     """
     agent: str
     name: str
     path: Path
     target: Path
+    warns: bool = True
 
 
 def duplicate_discovery() -> list[DuplicateDiscovery]:
@@ -9136,7 +9187,10 @@ def duplicate_discovery() -> list[DuplicateDiscovery]:
 
     Not every such agent pays that cost: one that de-duplicates by resolved
     path collapses the two entries silently, so there is nothing to warn about
-    and it is skipped (:func:`agents.dedupes_by_path`).
+    and it is skipped (:func:`agents.dedupes_by_path`). One that loads one of
+    the pair by precedence and says nothing (:data:`agents.PRECEDENCE_ONLY`)
+    is still found, so `boost heal --prune-duplicates` can remove the spare,
+    and marked ``warns=False``.
 
     Boost does not create these: it stopped linking into a native-store agent,
     and `sync_plan` never asks for such a link. Another installer's copy is far
@@ -9170,7 +9224,8 @@ def duplicate_discovery() -> list[DuplicateDiscovery]:
             if target == store_root.resolve():
                 continue
             found.append(DuplicateDiscovery(
-                agent=agent, name=entry.name, path=entry, target=target))
+                agent=agent, name=entry.name, path=entry, target=target,
+                warns=agent not in agents.PRECEDENCE_ONLY))
     return sorted(found, key=lambda d: (d.agent, d.name))
 
 

@@ -2086,15 +2086,15 @@ class TestMcp:
         assert by_id[7]["error"]["code"] == -32602
 
         assert "installed brainstorming v1.4.0 from fixture-tap" in text(8)
-        # gemini and codex read the canonical store directly, so neither is
-        # ever symlinked — but the response MUST still say the skill reached
-        # them. An agent that sees only "linked agents: claude-code, windsurf,
+        # gemini, antigravity and codex read the canonical store directly, so
+        # none is ever symlinked — but the response MUST still say the skill
+        # reached them. An agent that sees only "linked agents: claude-code, windsurf,
         # cursor" concludes the install missed it and rebuilds the work by
         # hand, which is the one failure this tool exists to prevent.
         assert "linked agents: claude-code, windsurf, cursor" in text(8)
         assert "available without linking" in text(8)
-        assert ("directly): gemini, codex\nquality score: 95/100\n"
-                in text(8))
+        assert ("directly): gemini, antigravity, codex\nquality score: "
+                "95/100\n" in text(8))
         # ...and then where it landed, so the agent can tell the user.
         assert "\nscope: user — every project on this machine" in text(8)
         assert "quality score:" in text(8)

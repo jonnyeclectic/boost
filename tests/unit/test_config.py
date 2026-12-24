@@ -53,13 +53,13 @@ class TestLoadDefaults:
         assert cfg["agents"]["gemini"] == {"dir": "~/.gemini/skills",
                                            "enabled": True,
                                            "links_skills": False}
-        # Antigravity CLI is the opposite case in the same tree: it reads
-        # neither ~/.agents/skills nor the shared ~/.gemini/skills, so it takes
-        # a real link — into its own CLI tier, where Gemini cannot see it and
-        # log a conflict.
+        # Antigravity CLI shares the tree and, since 1.5.16, reads
+        # ~/.agents/skills too, so it takes no link either. Its dir is still
+        # its own CLI tier, where Gemini cannot see a link and log a conflict.
         assert cfg["agents"]["antigravity"] == {
             "dir": "~/.gemini/antigravity-cli/skills", "enabled": True,
-            "project_scope": False, "skills_only": True}
+            "links_skills": False, "project_scope": False,
+            "skills_only": True}
         # Codex CLI — and the ChatGPT desktop app, which ships the same binary
         # under bundle id com.openai.codex. Native-store like gemini
         # (~/.agents/skills is one of its skill roots), rules via AGENTS.md but

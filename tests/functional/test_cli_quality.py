@@ -654,10 +654,10 @@ class TestDoctor:
         shutil.rmtree(paths.store_dir() / "brainstorming")
         r = boost("doctor", expect=1)
         assert "skill brainstorming missing from store — run `boost heal`" in r.out
-        # every symlinked agent now dangles (gemini never had a link; it reads
-        # the canonical store natively)
-        assert "4 broken symlinks in agent dirs" in r.out
-        assert "1 skill installed · 1 tap synced · 4 broken links" in r.out
+        # every symlinked agent now dangles (gemini, antigravity and codex
+        # never had a link; they read the canonical store natively)
+        assert "3 broken symlinks in agent dirs" in r.out
+        assert "1 skill installed · 1 tap synced · 3 broken links" in r.out
         assert "2 issues need attention" in r.out  # plural verb: two bad() calls
 
     def test_missing_store_of_a_url_import_names_reinstall(
@@ -713,9 +713,9 @@ class TestDoctor:
         every live agent link with green ticks and exit 0. It must now be the
         repair doctor promises, and doctor must say so once, not twice."""
         links = [p for p in (paths.home() / d / "brainstorming" for d in (
-            ".claude/skills", ".cursor/skills", ".windsurf/skills",
-            ".gemini/antigravity-cli/skills")) if p.is_symlink()]
-        assert len(links) == 4
+            ".claude/skills", ".cursor/skills", ".windsurf/skills")
+            ) if p.is_symlink()]
+        assert len(links) == 3
         paths.lockfile_path().unlink()
         r = boost("doctor", expect=1)
         assert "run `boost sync` to re-record it" in r.out
@@ -801,7 +801,7 @@ class TestDoctor:
         boost("install", "brainstorming", "--force", "--agent", "cursor")
         r = boost("doctor", expect=1)
         assert ("skill brainstorming is linked for claude-code, windsurf, "
-                "antigravity, outside its declared scope (cursor) — run "
+                "outside its declared scope (cursor) — run "
                 "`boost sync --prune`"
                 in r.out)
         assert "1 issue needs attention" in r.out
@@ -2060,7 +2060,7 @@ class TestQuarantine:
 
         r = boost("quarantine", "--release", "brainstorming")
         assert ("released brainstorming "
-                "(linked: claude-code, windsurf, cursor, antigravity)") in r.out
+                "(linked: claude-code, windsurf, cursor)") in r.out
         link = paths.home() / ".claude" / "skills" / "brainstorming"
         assert link.is_symlink() and link.exists()
         assert (store / "SKILL.md").read_bytes() == before
@@ -2068,8 +2068,7 @@ class TestQuarantine:
         entry = _lock()["brainstorming"]
         assert "held_at" not in entry
         assert entry["quarantined"] is False
-        assert entry["agents"] == ["claude-code", "windsurf", "cursor",
-                                   "antigravity"]
+        assert entry["agents"] == ["claude-code", "windsurf", "cursor"]
 
     def test_focus_on_a_quarantined_skill_hints_a_command_that_runs(
             self, boost, installed):

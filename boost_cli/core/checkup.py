@@ -10,7 +10,7 @@ a tap whose clone lost its ``.git``, and a skill Gemini discovers twice, while
 ``boost doctor`` exited 1 naming each one. Five patches into the MCP handler
 would have been five more copies of the CLI's sentences to drift apart, so the
 checks live here once and both doctors call :func:`issues`, and
-:func:`notes` for the lines neither counts.
+:func:`notes` and :func:`agent_notes` for the lines neither counts.
 
 The CLI calls it a section at a time, at the position each check always held:
 its prose prints as the checks run, and a check run early would move every
@@ -363,16 +363,65 @@ def notes(dups: list[store.ProjectDuplicate] | None = None
           ) -> list[tuple[str, str]]:
     """``(check, message)`` for each line both doctors say and never count.
 
-    One kind so far: a project skill the repo's layout makes Gemini CLI or
-    Codex read from two of boost's copies (:func:`_layout_only`). The CLI
-    prints each as a note and the MCP tool as a ``note:`` line, as both
-    print the ones :func:`usage.listing_notes` answers. ``dups`` is the
+    The project section's: a project skill the repo's layout makes Gemini
+    CLI or Codex read from two of boost's copies (:func:`_layout_only`). The
+    agents section's are :func:`agent_notes`, which read the agent table.
+    The CLI prints each as a note and the MCP tool as a ``note:`` line, as
+    both print the ones :func:`usage.listing_notes` answers. ``dups`` is the
     :func:`project_duplicates` answer the caller handed :func:`issues`,
     asked here when None.
     """
     return [("project-duplicate", _layout_line(dup))
             for dup in (project_duplicates() if dups is None else dups)
             if _layout_only(dup)]
+
+
+#: How many skill names :func:`agent_notes` shows before "and N more": an
+#: upgrade leaves one link per installed skill, and the note is one line.
+_NOTE_NAMES = 4
+
+
+def agent_notes(agents_ok: bool = True) -> list[tuple[str, str]]:
+    """``(check, message)`` for the agents section's lines both doctors say
+    and never count: one per agent whose skills dir holds links into the
+    store it already reads, when its host settles the pair by precedence and
+    warns about neither (``warns`` False, :data:`agents.PRECEDENCE_ONLY`).
+
+    Antigravity CLI is the case. Boost linked every skill into
+    ``~/.gemini/antigravity-cli/skills`` until agy began reading the store
+    itself, so an upgrade leaves one such link per installed skill. They are
+    harmless, both entries lead to the same copy, so counting them would
+    turn every agy user's doctor to exit 1 over nothing; the note says so
+    once and names the one command that removes them. Nothing is asked
+    without the agents (``agents_ok`` False), whose dirs are what it reads.
+    """
+    if not agents_ok:
+        return []
+    quiet: dict[str, list[store.DuplicateDiscovery]] = {}
+    for dup in store.duplicate_discovery():
+        if not dup.warns:
+            quiet.setdefault(dup.agent, []).append(dup)
+    rows = []
+    for agent, dups in quiet.items():
+        host = agents.display_name(agent)
+        names = [d.name for d in dups[:_NOTE_NAMES]]
+        if len(dups) > _NOTE_NAMES:
+            names[-1] += " and %d more" % (len(dups) - _NOTE_NAMES)
+        one = len(dups) == 1
+        # The counted issue's check name, as :func:`notes` shares
+        # "project-duplicate" with its issue: `doctor --json` tells a note
+        # from an issue by its status, not a second name.
+        rows.append(("duplicate-discovery", (
+            "%s reads %s directly, and %s holds %s into it (%s): %s loads one "
+            "of each pair by precedence and warns about neither, and both "
+            "lead to the same copy, so %s harmless — `boost heal "
+            "--prune-duplicates` removes %s"
+            % (host, paths.tilde(paths.store_dir()),
+               paths.tilde(dups[0].path.parent),
+               "1 link" if one else "%d links" % len(dups),
+               ", ".join(names), host, "it is" if one else "they are",
+               "it" if one else "them"))))
+    return rows
 
 
 def _project(base: Path | None, skills: dict, agents_ok: bool,
@@ -470,14 +519,15 @@ def _agent_dirs(agents_ok: bool) -> list[Issue]:
         return []
     # A native-store agent holding its own entry for a skill the store
     # already carries. Boost did not put it there, but the agent loads it
-    # from two discovery tiers and says so on every session.
+    # from two discovery tiers and says so on every session. One that says
+    # nothing about the pair is :func:`agent_notes`'s, never counted.
     rows = [Issue("duplicate-discovery", "skill %s is discoverable twice by %s "
                   "— %s leads to %s, which it already reads natively; remove "
                   "the duplicate with `boost heal --prune-duplicates`"
                   % (dup.name, agents.display_name(dup.agent),
                      paths.tilde(dup.path), paths.tilde(dup.target)),
                   subject=dup.name)
-            for dup in store.duplicate_discovery()]
+            for dup in store.duplicate_discovery() if dup.warns]
     # Every dir boost writes into; not a native-store agent's skills dir,
     # which boost never writes and `boost sync` could not act on.
     skills_dirs = set(agents.linking_agents().values())
