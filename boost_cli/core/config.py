@@ -918,6 +918,11 @@ RANGES: dict[str, tuple[int, int]] = {"serve.port": (0, 65535)}
 
 def placeholder(dotted: str) -> str:
     """The ``<...>`` a hint shows for a key's value: its choices, range or type."""
+    # Lazy: rules imports this module. Typed "any" by DEFAULTS, but
+    # `check_value` takes only an absolute path there.
+    from . import rules
+    if dotted == rules.CLAUDE_CONFIG_KEY:
+        return "absolute dir"
     choices = _choices(dotted)
     if choices:
         return "|".join(choices)

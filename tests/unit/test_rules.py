@@ -883,6 +883,14 @@ class TestConfigSetRefusesARelativeDir:
             config.set_value("claude_config_dir", value)
         assert config.get("claude_config_dir") is None
 
+    def test_the_refusal_s_retry_names_an_absolute_dir(self, sandbox, boost):
+        res = boost("config", "set", "claude_config_dir", "work", expect=1)
+        flat = " ".join(res.err.split())
+        assert ("claude_config_dir expects an absolute path, as Claude Code "
+                "reads CLAUDE_CONFIG_DIR") in flat
+        assert ('got "work" — try `boost config set claude_config_dir '
+                '<absolute dir>`') in flat
+
     def test_an_absolute_value_is_stored_as_given(self, sandbox):
         from boost_cli.core import config
         config.set_value("claude_config_dir", WORK)
