@@ -7364,9 +7364,13 @@ def rule_block_lines(rows: list[tuple[str, str]],
     lines = []
     for n, p in rows:
         instead = _read_instead(Path(p))
+        entry = lockfile.get_rule(n)
         if instead is not None:
-            lines.append(_left_beside_line(n, Path(p), instead,
+            lines.append(_left_beside_line(n, Path(p), instead, entry,
                                            compare_tap))
+        elif entry is not None:
+            lines.append(_installed_block_line(n, Path(p), entry,
+                                               compare_tap))
         elif compare_tap and _block_differs_from_tap(n, Path(p)):
             lines.append(
                 "%s carries the block of rule %s, which the lock does not "
@@ -7384,34 +7388,85 @@ def rule_block_lines(rows: list[tuple[str, str]],
 
 
 def _left_beside_line(name: str, path: Path, instead: Path,
-                      compare_tap: bool = False) -> str:
+                      entry: dict | None, compare_tap: bool = False) -> str:
     """The :func:`rule_block_lines` line for an unrecorded block of rule
     ``name`` in ``path``, the ``CLAUDE.md`` beside Claude Code's skills dir,
     while boost writes its rules to ``instead`` (the recorded config dir).
 
     Its remedy is the install that takes it out (:func:`_take_out_unrecorded`):
-    `boost install` when the rule is not installed, `boost reinstall` when
-    it is, for Claude Code; for a rule installed without Claude Code, which
-    neither touches, hand deletion alone. ``compare_tap``: as for
-    :func:`rule_block_lines`, a block whose text the tap's would not write
-    (an edit `uninstall` kept) is said to be discarded.
+    `boost install` when the rule is not installed (``entry`` None), `boost
+    reinstall` when it is, if that writes Claude Code's rules
+    (:func:`install_reaches_block`); else hand deletion alone.
+    ``compare_tap``: as for :func:`rule_block_lines`, a block whose text the
+    tap's would not write (an edit `uninstall` kept) is said to be discarded.
     """
-    entry = lockfile.get_rule(name)
     head = ("%s carries the block of rule %s, which the lock does not record "
             "there, and boost writes Claude Code's rules to %s, the recorded "
             "claude_config_dir — " % (paths.tilde(path), name,
                                       paths.tilde(instead)))
-    if entry is None:
-        cmd = "boost install %s" % name
-    elif any(isinstance(m, dict) and m.get("agent") == "claude-code"
-             for m in entry.get("materializations") or ()):
-        cmd = "boost reinstall %s" % name
-    else:
+    if not install_reaches_block(name, path, entry):
         return head + "delete the block by hand"
+    cmd = ("boost install %s" if entry is None else "boost reinstall %s") % name
     lost = (", discarding its different text"
             if compare_tap and _block_differs_from_tap(name, path) else "")
     return head + ("`%s` writes the tap's text there and takes this block "
                    "out%s, or delete the block by hand" % (cmd, lost))
+
+
+def _installed_block_line(name: str, path: Path, entry: dict,
+                          compare_tap: bool = False) -> str:
+    """The :func:`rule_block_lines` line for an unrecorded block of rule
+    ``name`` in ``path`` while the rule is installed (``entry``) with no row
+    there -- installed without that file's agent, or a row the lock lost.
+
+    Keyed on the name alone, such a block was never reported, and the
+    not-installed line's `boost install` answers an installed rule "already
+    installed". `boost reinstall` writes the file when it reaches it
+    (:func:`install_reaches_block`), replacing the block and recording it;
+    otherwise only hand deletion takes it out. ``compare_tap``: as for
+    :func:`rule_block_lines`.
+    """
+    head = ("%s carries the block of rule %s, which the lock does not record "
+            "there" % (paths.tilde(path), name))
+    if not install_reaches_block(name, path, entry):
+        return head + (", and the rule as installed does not write that file "
+                       "— delete the block by hand")
+    lost = (", discarding its different text"
+            if compare_tap and _block_differs_from_tap(name, path) else "")
+    return head + (" — `boost reinstall %s` writes the tap's text there and "
+                   "records it%s, or delete the block by hand" % (name, lost))
+
+
+def install_reaches_block(name: str, path, entry: dict | None = None) -> bool:
+    """Whether a user-scope install of rule ``name`` replaces, or takes out,
+    its block in the context file ``path``: `boost install` when ``entry``
+    is None, else the `boost reinstall` of that lock entry, which keeps the
+    agents it was installed for (:func:`preserved_agent_scope`).
+
+    It reaches each file an agent it writes reads (:func:`rules.rule_target`)
+    and, for Claude Code, the ``CLAUDE.md`` beside its skills dir, which it
+    takes the block out of when it writes the recorded config dir's instead
+    (:func:`_take_out_unrecorded`). Nothing else: a file an old agent dir or
+    an old record named is left as it is.
+    """
+    from . import rules
+    here = _real_file(path)
+    try:
+        targets = narrow_materializing(
+            agents.materializing_agents(), preserved_agent_scope(None, entry),
+            name, "rule", explicit=False)
+        for agent, skills_dir in targets.items():
+            if agent not in rules.CONTEXT_FILES:
+                continue
+            reach = [rules.rule_target(agent, skills_dir, name)[1]]
+            if agent == "claude-code":
+                reach.append(rules.rule_target(agent, skills_dir, name,
+                                               follow_config_dir=False)[1])
+            if here in {_real_file(p) for p in reach}:
+                return True
+    except BoostError:
+        pass  # no agent left, or a name or table the install would refuse
+    return False
 
 
 def _block_differs_from_tap(name: str, path: Path) -> bool:

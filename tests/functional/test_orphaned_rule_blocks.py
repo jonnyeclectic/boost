@@ -8,6 +8,7 @@ With the lock gone, ``<!-- boost:rule:<name> start -->`` stays in
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 
@@ -117,6 +118,65 @@ class TestLostLock:
         paths.lockfile_path().write_text("{not json", encoding="utf-8")
         assert store.sort_unrecorded({})["rule_blocks"] == []
 
+
+
+def _keep_an_edited_block(boost):
+    """Install, edit the Claude Code block, uninstall: the edit stays, with
+    no row (`uninstall` keeps an edited block)."""
+    boost("install", RULE)
+    p = _claude_md()
+    p.write_text(p.read_text(encoding="utf-8").replace(
+        "Always type it.", "MY EDIT"), encoding="utf-8")
+    boost("uninstall", RULE)
+    assert "MY EDIT" in p.read_text(encoding="utf-8")
+
+
+def _issue_lines(boost):
+    res = boost("doctor", "--json", expect=1)
+    return [_flat(c["message"]) for c in json.loads(res.out)["checks"]
+            if c["status"] == "issue"]
+
+
+class TestAnInstalledRulesBlockNoRowRecords:
+    """Keyed on the rule *and the file*, doctor names a block of an
+    installed rule that no row records in that file, which the name-keyed
+    check never did. `boost install` answers an installed rule "already
+    installed", so the line names what does reach the block, or only the
+    hand deletion when nothing boost runs for that rule writes there."""
+
+    def test_a_rule_installed_without_that_agent(self, boost, rule_tap):
+        _keep_an_edited_block(boost)
+        boost("install", RULE, "--agent", "cursor")
+        lines = [ln for ln in _issue_lines(boost) if "carries" in ln]
+        assert lines == [
+            "~/.claude/CLAUDE.md carries the block of rule %s, which the lock "
+            "does not record there, and the rule as installed does not write "
+            "that file — delete the block by hand" % RULE]
+        # What it says is all there is: no boost command takes it out.
+        boost("reinstall", RULE)
+        boost("sync")
+        assert "MY EDIT" in _claude_md().read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("cmd", ["sync", "reinstall"])
+    def test_every_command_named_clears_it(self, boost, rule_tap, cmd):
+        _keep_an_edited_block(boost)
+        # Installed while Claude Code took no rules, then enabled again.
+        boost("config", "set", "agents.claude-code.enabled", "false")
+        boost("install", RULE)
+        boost("config", "set", "agents.claude-code.enabled", "true")
+        lines = _issue_lines(boost)
+        assert ("~/.claude/CLAUDE.md carries the block of rule %s, which the "
+                "lock does not record there — `boost reinstall %s` writes the "
+                "tap's text there and records it, discarding its different "
+                "text, or delete the block by hand" % (RULE, RULE)) in lines
+        assert any("`boost %s`" % cmd in ln or "`boost %s %s`" % (cmd, RULE)
+                   in ln for ln in lines)
+        assert not any("`boost install" in ln for ln in lines)
+        boost(*cmd.split(), *([RULE] if cmd == "reinstall" else []))
+        assert "● healthy" in _flat(boost("doctor").out)
+        text = _claude_md().read_text(encoding="utf-8")
+        assert rules.read_block(text, RULE) == "# %s\n\nAlways type it." % RULE
+        assert text.count("boost:rule:%s start" % RULE) == 1
 
 class TestBlockNames:
     def test_names_each_start_marker_once_in_order(self):

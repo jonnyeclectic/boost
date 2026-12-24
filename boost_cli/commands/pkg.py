@@ -1618,11 +1618,15 @@ def cmd_uninstall(argv: list[str]) -> int:
         for path in info.get("kept") or ():
             # A kept block stays in a file the agent reads every session,
             # with no row: say what is left to do, and that the obvious
-            # `install` would write over the edit (`store._install_rule`).
-            follow = (". boost no longer tracks rule %s's block there, so "
-                      "delete it by hand to remove it; %s would replace the "
-                      "edited text" % (name, reinstall)
-                      if path in blocks else "")
+            # `install` would write over the edit (`store._install_rule`) --
+            # only where it does: not a file an old agent dir or an old
+            # recorded claude_config_dir named.
+            follow = ""
+            if path in blocks:
+                follow = (". boost no longer tracks rule %s's block there, so "
+                          "delete it by hand to remove it" % name)
+                if is_project or store.install_reaches_block(name, path):
+                    follow += "; %s would replace the edited text" % reinstall
             out.warn("left %s in place: it was edited since boost wrote it%s"
                      % (_tilde(path), follow), wrap=True)
         if is_project:

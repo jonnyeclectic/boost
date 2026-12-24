@@ -180,6 +180,38 @@ class TestTheHints:
             (_work() / "CLAUDE.md").read_text(encoding="utf-8"), RULE) == (
             "# %s\n\n%s" % (RULE, BODY))
 
+    @pytest.mark.parametrize("change", ["set", "unset"])
+    def test_the_uninstall_hint_for_a_file_install_does_not_write(
+            self, boost, monkeypatch, tmp_path, tap_src, change):
+        # The block is in the recorded dir's file, and the record has moved
+        # on (`config set` another dir) or gone (`config unset`): a new
+        # install writes another file and leaves this one as it is.
+        home = tmp_path / "h"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude-work").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        _default().write_text(MINE, encoding="utf-8")
+        (_work() / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+        boost("tap", str(tap_src))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(_work()))
+        boost("install", RULE)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        work_md = _work() / "CLAUDE.md"
+        work_md.write_text(work_md.read_text(encoding="utf-8").replace(
+            BODY, EDIT), encoding="utf-8")
+        if change == "set":
+            boost("config", "set", "claude_config_dir",
+                  str(home / ".claude-other"))
+        else:
+            boost("config", "unset", "claude_config_dir")
+        out = " ".join(boost("uninstall", RULE).out.split())
+        assert ("left ~/.claude-work/CLAUDE.md in place: it was edited since "
+                "boost wrote it. boost no longer tracks rule %s's block "
+                "there, so delete it by hand to remove it" % RULE) in out
+        assert "would replace the edited text" not in out
+        boost("install", RULE)
+        assert EDIT in work_md.read_text(encoding="utf-8")
+
     def test_sync_leaves_an_edited_block_to_the_reinstall(
             self, boost, monkeypatch, tmp_path, tap_src):
         # It used to write the config dir's copy and keep the edited one,

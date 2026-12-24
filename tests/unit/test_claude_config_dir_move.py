@@ -867,3 +867,72 @@ class TestUnrecordedBlocksInBothFiles:
         _record(work)
         boost("config", "set", "agents.claude-code.enabled", "false")
         assert store._read_instead(default) is None
+
+
+class TestInstallReachesBlock:
+    """`store.install_reaches_block`: which context files a user-scope
+    install of a rule writes over, or takes a block out of -- what the
+    uninstall hint and doctor's unrecorded-block lines may promise."""
+
+    def test_the_file_each_context_agent_writes(self, sandbox):
+        assert store.install_reaches_block(RULE, sandbox / ".claude"
+                                           / "CLAUDE.md")
+        assert store.install_reaches_block(RULE, sandbox / ".gemini"
+                                           / "GEMINI.md")
+        assert store.install_reaches_block(RULE, sandbox / ".codex"
+                                           / "AGENTS.md")
+        assert not store.install_reaches_block(RULE, sandbox / ".claude-work"
+                                               / "CLAUDE.md")
+        # A rules-dir drop is not a context file.
+        assert not store.install_reaches_block(
+            RULE, sandbox / ".cursor" / "rules" / (RULE + ".mdc"))
+
+    def test_the_recorded_dir_and_the_file_it_takes_the_block_out_of(
+            self, sandbox, work):
+        _record(work)
+        assert store.install_reaches_block(RULE, work / "CLAUDE.md")
+        assert store.install_reaches_block(RULE, sandbox / ".claude"
+                                           / "CLAUDE.md")
+        # The dir an old record named is left as it is.
+        _record(sandbox / ".claude-other")
+        assert not store.install_reaches_block(RULE, work / "CLAUDE.md")
+
+    def test_a_reinstall_keeps_the_agents_it_was_installed_for(self, sandbox):
+        cursor_only = {"kind": "rule", "only_agents": ["cursor"],
+                       "materializations": []}
+        assert not store.install_reaches_block(
+            RULE, sandbox / ".claude" / "CLAUDE.md", cursor_only)
+        everyone = {"kind": "rule", "only_agents": None,
+                    "materializations": []}
+        assert store.install_reaches_block(
+            RULE, sandbox / ".claude" / "CLAUDE.md", everyone)
+
+    def test_a_disabled_agent_s_file_is_not_reached(self, sandbox, boost):
+        boost("config", "set", "agents.claude-code.enabled", "false")
+        assert not store.install_reaches_block(RULE, sandbox / ".claude"
+                                               / "CLAUDE.md")
+        assert store.install_reaches_block(RULE, sandbox / ".gemini"
+                                           / "GEMINI.md")
+
+    @pytest.mark.skipif(os.name == "nt",
+                        reason="symlinked dirs need privileges on Windows")
+    def test_by_another_path_to_the_same_file(self, sandbox):
+        (sandbox / ".claude").mkdir(exist_ok=True)
+        alias = sandbox / "alias"
+        alias.symlink_to(sandbox / ".claude", target_is_directory=True)
+        assert store.install_reaches_block(RULE, alias / "CLAUDE.md")
+
+    def test_the_line_for_an_installed_rule(self, sandbox):
+        default = sandbox / ".claude" / "CLAUDE.md"
+        head = ("~/.claude/CLAUDE.md carries the block of rule ghost, which "
+                "the lock does not record there")
+        lockfile.set_rule("ghost", {"kind": "rule", "only_agents": None,
+                                    "materializations": []})
+        assert store.rule_block_lines([("ghost", str(default))]) == [
+            head + " — `boost reinstall ghost` writes the tap's text there "
+            "and records it, or delete the block by hand"]
+        lockfile.set_rule("ghost", {"kind": "rule", "only_agents": ["cursor"],
+                                    "materializations": []})
+        assert store.rule_block_lines([("ghost", str(default))]) == [
+            head + ", and the rule as installed does not write that file — "
+            "delete the block by hand"]
