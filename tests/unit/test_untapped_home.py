@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from boost_cli.core import registry
+from boost_cli.core import paths, registry
 from boost_cli.errors import BoostError
 
 GH = "https://github.com/acme/widgets"
@@ -49,7 +49,7 @@ def test_a_local_tap_that_is_gone_says_so(tmp_path):
                                "skill", "skills/solo")
     assert e.value.message == (
         "solo comes from tap fix, which is no longer tapped, and %s no "
-        "longer exists" % (gone / "skills" / "solo"))
+        "longer exists" % paths.tilde(gone / "skills" / "solo"))
     assert e.value.hint == ("re-tap the registry from where it is now "
                             "(`boost tap <path>`), or see `boost info solo`")
 

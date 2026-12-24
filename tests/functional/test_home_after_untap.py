@@ -34,7 +34,7 @@ def test_a_tap_dir_that_is_gone_is_an_error(boost, tmp_path, fixture_tap_src):
     flat = " ".join(r.err.split())
     assert ("brainstorming comes from tap gone-tap, which is no longer "
             "tapped, and %s no longer exists"
-            % (tap / "skills" / "brainstorming")) in flat
+            % paths.tilde(tap / "skills" / "brainstorming")) in flat
     assert r.out == ""
 
 
