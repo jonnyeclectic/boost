@@ -143,7 +143,7 @@ def cmd_cohort(argv) -> int:
             # A second `create` over an existing cohort is a replacement, not
             # a new cohort — preserving `created` is what makes the "updated"
             # wording below honest instead of resetting a rollout's history.
-            "created": existing["created"] if existing else util.now_iso(),
+            "created": cohort.created_stamp(existing, util.now_iso()),
             "creator": user}
         _save_cohorts(cohorts)
         journal.log("cohort", args.name, op="create", percent=args.percent)

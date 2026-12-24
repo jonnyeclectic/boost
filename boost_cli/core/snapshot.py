@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..errors import BoostError
-from . import lockfile, util
+from . import lockfile, paths, util
 
 UNTOUCHED_HINT = ("the store was left untouched — "
                   "see `boost snapshot list` for other snapshots")
@@ -152,8 +152,9 @@ def archive(root: Path, tar_path: Path,
     back as a real copy); a dangling one is skipped. ``held`` maps a skill name
     to its held copy, archived under :data:`HELD_ARC`; one not on disk is
     skipped. Raises BoostError, and leaves no archive behind, when a member
-    would be refused on restore, or when the store's lock would
-    (:func:`check_save`).
+    would be refused on restore, when the store's lock would
+    (:func:`check_save`), or when reading a member is refused (it names that
+    member).
     """
     check_save(root)
     res = ArchiveResult()
@@ -183,6 +184,7 @@ def archive(root: Path, tar_path: Path,
                         hint="move it out of the store, then save again")
                 src = child
                 if child.is_symlink():
+                    _refuse_unreachable(child)
                     if not child.exists():
                         res.skipped.append(child.name)
                         continue
@@ -194,13 +196,39 @@ def archive(root: Path, tar_path: Path,
                     tf.add(str(hdir), arcname="%s/%s" % (HELD_ARC, name),
                            filter=_check)
                     res.held.append(name)
-    except BaseException:
+    except BaseException as e:
         with contextlib.suppress(OSError):
             tar_path.unlink()
+        if isinstance(e, PermissionError) and e.filename is not None \
+                and e.filename != str(tar_path):
+            # A member it may not read reached the CLI's catch-all raw: exit
+            # 70 and a crash report for a file permission. Any other OSError,
+            # and one on the archive being written, is left as it was.
+            raise BoostError("cannot snapshot %s: %s" % (
+                paths.tilde(e.filename), e.strerror)) from e
         raise
     finally:
         probe.cleanup()
     return res
+
+
+def _refuse_unreachable(link: Path) -> None:
+    """Raise, naming ``link``'s target, when following ``link`` is refused.
+
+    A target in a directory that lists but cannot be entered is there but out
+    of reach. ``Path.exists`` raised that refusal naming the link up to 3.13
+    — a path ``chmod`` cannot follow either — and swallows it from 3.14 on,
+    where the live skill was skipped as a dangling link and the save went on
+    without it. Whether any other failure means "dangling" stays
+    ``Path.exists``' call.
+    """
+    try:
+        os.stat(link)
+    except PermissionError as e:
+        raise PermissionError(e.errno, e.strerror,
+                              os.path.realpath(link)) from e
+    except OSError:
+        return
 
 
 def _swap_in(staging: Path, root: Path, scratch: Path) -> None:
