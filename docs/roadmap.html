@@ -143,7 +143,7 @@
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
       <div class="stat"><b>97</b><span>Planned</span></div>
-      <div class="stat"><b>601</b><span>Loop finds</span></div>
+      <div class="stat"><b>602</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -6788,6 +6788,18 @@ All of the above is pure logic in <code>core/browse.py</code> under unit tests a
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">--tap and --owner narrow the corpus before ranking, as MCP boost_search already did, so a tap's own copy of a mirrored skill is found and a narrowed dense search scores the scope exactly in one pass</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="recommend-score-sums-mirror-copies">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">CLI · Bug</span></div>
+        <h3>boost recommend scored a skill once per copy, so mirrors crowded out purpose-built skills</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/recommend-score-sums-mirror-copies.md">Write-up &middot; recommend-score-sums-mirror-copies.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>M</b></span>
+          <span class="m">Impact <b>Med</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">a skill mirrored N times scored N times; FastAPI's top 3 were copy counts, not matches</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->
