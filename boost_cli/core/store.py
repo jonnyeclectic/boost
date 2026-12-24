@@ -5748,8 +5748,11 @@ def _install_rule(entry: dict, force: bool = False,
         try:
             text = util.read_user_text(path)
         except OSError:
-            continue  # absent, or refused: the write loop handles both
-        rules.require_well_formed(text, name, path)
+            text = None  # absent, or refused: the write loop handles both
+        if text is not None:
+            rules.require_well_formed(text, name, path)
+        if agent == "claude-code" and resolved_base is None:
+            _require_beside_well_formed(name, skills_dir, path)
     # Every file this run writes, with what it held before: an interrupt
     # or a failed lock write puts them back, as a skill install removes
     # its copy, rather than leaving every agent's file with no row that
@@ -5903,6 +5906,30 @@ def _install_rule(entry: dict, force: bool = False,
 _TOOK_OUT_BLOCK = ("took the block out of %s, which boost had no record of: "
                    "it writes Claude Code's rules to %s, the recorded "
                    "claude_config_dir")
+
+
+def _require_beside_well_formed(name: str, skills_dir: Path,
+                                target: Path) -> None:
+    """Refuse, as for its own target, an install whose rule's block in the
+    ``CLAUDE.md`` beside Claude Code's skills dir is damaged, when it writes
+    the recorded config dir's ``target`` instead.
+
+    The install takes that block out afterwards (:func:`_retire_moved`,
+    :func:`_take_out_unrecorded`), and neither can guess where a damaged
+    block ends: it used to write the new copy, keep the damaged one, and
+    report success to `sync` on every run. Refused, `sync` names the damage
+    as it does for a block in place, and so does `boost reinstall`.
+    """
+    from . import rules
+    beside = rules.rule_target("claude-code", skills_dir, name,
+                               follow_config_dir=False)[1]
+    if _real_file(beside) == _real_file(target):
+        return
+    try:
+        text = util.read_user_text(beside)
+    except (OSError, NotUTF8Error):
+        return
+    rules.require_well_formed(text, name, beside)
 
 
 def _take_out_unrecorded(name: str, skills_dir: Path, written: Path,
@@ -10569,12 +10596,7 @@ def edited_left_behind(name: str, entry: dict, m: dict) -> bool:
     discards the edit there as it does in place (:func:`_retire_moved`).
     """
     from . import rules
-    if (rules.claude_config_dir() is None
-            or m.get("agent") != "claude-code"
-            or m.get("mode") != rules.MODE_CLAUDE or not m.get("sha256")
-            or m.get("unwritable") or m.get("stale")
-            or not materialization_is_written("rule", entry, m)
-            or agents.relocated_to("rule", name, entry, m) is None):
+    if not m.get("sha256") or not _left_behind(name, entry, m):
         return False
     path = Path(m.get("path", ""))
     try:
@@ -10585,6 +10607,38 @@ def edited_left_behind(name: str, entry: dict, m: dict) -> bool:
     body = rules.read_block(text, name)
     return (body is not None and len(rules.block_spans(text, name)) == 1
             and _text_sha(body) != m["sha256"])
+
+
+def damaged_left_behind(name: str, entry: dict, m: dict) -> bool:
+    """Whether row ``m`` of rule ``name`` is a Claude Code block left outside
+    the recorded ``CLAUDE_CONFIG_DIR`` whose markers are damaged (a start
+    with no end, or an end with no start). Read-only.
+
+    Doctor names the damage, as for a block in place, rather than the move:
+    `boost sync` cannot move a block whose end it would have to guess, and
+    it used to report the rule re-materialized and leave it, run after run.
+    """
+    from . import rules
+    if not _left_behind(name, entry, m):
+        return False
+    try:
+        text = util.read_user_text(Path(m.get("path", "")))
+    except (OSError, NotUTF8Error):
+        return False
+    return bool(rules.unclosed_block(text, name)
+                or rules.orphan_end(text, name))
+
+
+def _left_behind(name: str, entry: dict, m: dict) -> bool:
+    """Whether row ``m`` is a written user-scope Claude Code block that the
+    recorded ``CLAUDE_CONFIG_DIR`` moves elsewhere."""
+    from . import rules
+    return (rules.claude_config_dir() is not None
+            and m.get("agent") == "claude-code"
+            and m.get("mode") == rules.MODE_CLAUDE
+            and not m.get("unwritable") and not m.get("stale")
+            and materialization_is_written("rule", entry, m)
+            and agents.relocated_to("rule", name, entry, m) is not None)
 
 
 def edited_left_behind_line(name: str, m: dict, belongs: Path) -> str:

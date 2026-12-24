@@ -1107,6 +1107,9 @@ def cmd_doctor(argv):
                 if not store.materialization_is_written(kind, entry, m):
                     continue  # named once below, not reported as rot
                 belongs = agents.relocated_to(kind, name, entry, m)
+                if kind == "rule" and store.damaged_left_behind(name, entry,
+                                                                m):
+                    continue  # its damage is named below, as in place
                 if belongs is not None:
                     # Present or not, it is not where the agent now reads:
                     # its dir was repointed after the write.
@@ -1167,7 +1170,8 @@ def cmd_doctor(argv):
                 continue
             if not store.materialization_is_written("rule", entry, m):
                 continue
-            if agents.relocated_to("rule", name, entry, m) is not None:
+            if (agents.relocated_to("rule", name, entry, m) is not None
+                    and not store.damaged_left_behind(name, entry, m)):
                 continue  # named above, with the dir it belongs in
             if m.get("mode") == "claude":
                 try:

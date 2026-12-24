@@ -192,3 +192,38 @@ class TestTheHints:
         assert EDIT in _default().read_text(encoding="utf-8")
         assert (_work() / "CLAUDE.md").read_text(encoding="utf-8") \
             == WORK_NOTES
+
+    @pytest.mark.parametrize("fix", ["restore", "delete"])
+    def test_a_damaged_block_is_named_as_in_place(self, boost, monkeypatch,
+                                                  tmp_path, tap_src, fix):
+        # Named as the move, `boost sync` wrote the new copy, kept the
+        # damaged one, and said "re-materialized" on every run.
+        home = tmp_path / "h"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude-work").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        _default().write_text(MINE, encoding="utf-8")
+        boost("tap", str(tap_src))
+        boost("install", RULE)
+        _start, end = rules.markers(RULE)
+        whole = _default().read_text(encoding="utf-8")
+        _default().write_text(whole.replace(end, ""), encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(_work()))
+        out = " ".join(boost("doctor", expect=1).out.split())
+        assert ("rule %s's block in ~/.claude/CLAUDE.md has a start marker "
+                "and no end marker — restore its `%s` line or delete the "
+                "orphaned block, then run `boost reinstall %s`"
+                % (RULE, end, RULE)) in out
+        assert "`boost sync`" not in out
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        res = boost("sync", expect=1)
+        assert "has no matching end marker" in " ".join(res.out.split())
+        assert not (_work() / "CLAUDE.md").exists()
+        # The hand fix the line names, then the command it names.
+        _default().write_text(whole if fix == "restore" else MINE,
+                              encoding="utf-8")
+        boost("reinstall", RULE)
+        assert "● healthy" in boost("doctor").out
+        assert _default().read_text(encoding="utf-8") == MINE
+        assert rules.read_block((_work() / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == "# %s\n\n%s" % (RULE, BODY)

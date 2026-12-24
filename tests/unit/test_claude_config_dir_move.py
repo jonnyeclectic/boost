@@ -542,6 +542,71 @@ class TestEditedLeftBehind:
             "to keep it)")
 
 
+class TestDamagedLeftBehind:
+    """A block left outside the recorded dir with a marker missing: doctor
+    names the damage as in place, and the install refuses it by name."""
+
+    def _damage(self, left):
+        _start, end = rules.markers(RULE)
+        left.write_text(left.read_text(encoding="utf-8").replace(end, ""),
+                        encoding="utf-8")
+
+    def test_a_missing_end_marker(self, left):
+        self._damage(left)
+        entry = _entry()
+        assert store.damaged_left_behind(RULE, entry, _claude_row(entry))
+        assert not store.edited_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_a_missing_start_marker(self, left):
+        start, _end = rules.markers(RULE)
+        left.write_text(left.read_text(encoding="utf-8").replace(start, ""),
+                        encoding="utf-8")
+        entry = _entry()
+        assert store.damaged_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_a_clean_or_edited_block(self, left):
+        entry = _entry()
+        assert not store.damaged_left_behind(RULE, entry, _claude_row(entry))
+        _edit(left)
+        assert not store.damaged_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_while_nothing_is_recorded(self, left):
+        self._damage(left)
+        _forget()
+        entry = _entry()
+        assert not store.damaged_left_behind(RULE, entry, _claude_row(entry))
+
+    def test_not_a_file_that_is_not_utf8(self, left):
+        self._damage(left)
+        left.write_bytes(b"\xff\xfe" + left.read_bytes())
+        entry = _entry()
+        assert not store.damaged_left_behind(RULE, entry, _claude_row(entry))
+
+    @pytest.mark.parametrize("fields", [{"unwritable": True}, {"stale": True},
+                                        {"mode": rules.MODE_FILE},
+                                        {"agent": "gemini"}])
+    def test_not_a_row_it_cannot_judge(self, left, fields):
+        self._damage(left)
+        entry = _entry()
+        m = dict(_claude_row(entry), **fields)
+        assert not store.damaged_left_behind(RULE, entry, m)
+
+    def test_the_install_refuses_it_by_name(self, left, work):
+        self._damage(left)
+        with pytest.raises(BoostError, match=r"in ~/\.claude/CLAUDE\.md has "
+                           "no matching end marker"):
+            store.install(_cat_entry(), force=True, discard_edits=True)
+        assert not os.path.lexists(work / "CLAUDE.md")
+
+    def test_a_damaged_block_of_another_rule_is_no_refusal(self, left, work):
+        start, _end = rules.markers("other")
+        with left.open("a", encoding="utf-8") as fh:
+            fh.write("\n" + start + "\nhalf\n")
+        store.install(_cat_entry(), force=True)
+        assert rules.read_block((work / "CLAUDE.md").read_text(
+            encoding="utf-8"), RULE) == BODY
+
+
 class TestReinstallDiscardsTheEdit:
     """`store.install(..., discard_edits=True)` is `boost reinstall`'s: an
     edited block left outside the recorded dir comes out, as the edit of a
@@ -620,14 +685,17 @@ class TestTakeOutUnrecorded:
         assert rules.read_block(kept.read_text(encoding="utf-8"),
                                 RULE) == BODY
 
-    def test_a_damaged_block_is_left(self, left, boost, work):
+    def test_a_damaged_block_refuses_the_install(self, left, boost, work):
+        # As it did when the install wrote that file: where the block ends
+        # is not boost's to guess.
         boost("uninstall", RULE)
         start, _end = rules.markers(RULE)
         damaged = MINE + start + "\nMine now.\n"
         left.write_text(damaged, encoding="utf-8")
-        res = store.install(_cat_entry())
+        with pytest.raises(BoostError, match="no matching end marker"):
+            store.install(_cat_entry())
         assert left.read_text(encoding="utf-8") == damaged
-        assert not any("took the block out" in n for n in res.rule_notes)
+        assert not os.path.lexists(work / "CLAUDE.md")
 
     def test_a_lock_that_refuses_puts_it_back(self, kept, monkeypatch):
         before = kept.read_text(encoding="utf-8")
