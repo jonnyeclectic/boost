@@ -157,6 +157,22 @@ class TestAnInstalledRulesBlockNoRowRecords:
         boost("sync")
         assert "MY EDIT" in _claude_md().read_text(encoding="utf-8")
 
+    def test_a_rule_installed_in_a_repo(self, boost, rule_tap, monkeypatch):
+        # The reinstall of a project-scope entry rewrites the repo's
+        # CLAUDE.local.md, never ~/.claude/CLAUDE.md.
+        _keep_an_edited_block(boost)
+        proj = paths.home() / "code" / "proj"
+        (proj / ".git").mkdir(parents=True)
+        monkeypatch.chdir(proj)
+        boost("install", RULE, "--local")
+        lines = [ln for ln in _issue_lines(boost) if "carries" in ln]
+        assert lines == [
+            "~/.claude/CLAUDE.md carries the block of rule %s, which the lock "
+            "does not record there, and the rule as installed does not write "
+            "that file — delete the block by hand" % RULE]
+        boost("reinstall", RULE)
+        assert "MY EDIT" in _claude_md().read_text(encoding="utf-8")
+
     @pytest.mark.parametrize("cmd", ["sync", "reinstall"])
     def test_every_command_named_clears_it(self, boost, rule_tap, cmd):
         _keep_an_edited_block(boost)

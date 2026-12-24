@@ -936,6 +936,16 @@ class TestInstallReachesBlock:
         assert store.install_reaches_block(
             RULE, sandbox / ".claude" / "CLAUDE.md", everyone)
 
+    def test_a_project_scope_entry_reaches_no_user_file(self, sandbox):
+        in_repo = {"kind": "rule", "scope": "project",
+                   "base": str(sandbox / "repo"), "only_agents": None,
+                   "materializations": []}
+        assert not store.install_reaches_block(
+            RULE, sandbox / ".claude" / "CLAUDE.md", in_repo)
+        assert store.install_reaches_block(
+            RULE, sandbox / ".claude" / "CLAUDE.md",
+            dict(in_repo, scope="user"))
+
     def test_a_disabled_agent_s_file_is_not_reached(self, sandbox, boost):
         boost("config", "set", "agents.claude-code.enabled", "false")
         assert not store.install_reaches_block(RULE, sandbox / ".claude"

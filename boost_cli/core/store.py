@@ -7447,9 +7447,12 @@ def install_reaches_block(name: str, path, entry: dict | None = None) -> bool:
     and, for Claude Code, the ``CLAUDE.md`` beside its skills dir, which it
     takes the block out of when it writes the recorded config dir's instead
     (:func:`_take_out_unrecorded`). Nothing else: a file an old agent dir or
-    an old record named is left as it is.
+    an old record named is left as it is, and the reinstall of a
+    project-scope entry writes the repo's files, never a user one.
     """
     from . import rules
+    if entry is not None and entry.get("scope") == scopes.SCOPE_PROJECT:
+        return False
     here = _real_file(path)
     try:
         targets = narrow_materializing(
