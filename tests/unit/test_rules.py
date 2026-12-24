@@ -877,3 +877,66 @@ class TestConfigSetRefusesARelativeDir:
         config.set_value("claude_config_dir", WORK)
         assert config.get("claude_config_dir") == WORK
         assert rules.claude_config_dir() == Path(WORK)
+
+
+class TestARulesDirRowAtTheRecordedDir:
+    """Another enabled agent row that writes ``<dir>/rules/`` for the
+    recorded dir (a Claude profile added by hand) already puts each rule
+    where Claude Code reads it there; the claude-code row keeps the
+    ``CLAUDE.md`` beside its own skills dir, or every rule loads twice."""
+
+    def _row(self, d, **flags):
+        from boost_cli.core import config
+        spec = {"dir": str(Path(d) / "skills"), **flags}
+        config.mutate(lambda cfg: cfg.setdefault("agents", {}).__setitem__(
+            "claude-work", spec))
+
+    def test_such_a_row_keeps_the_default_file(self, sandbox):
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        self._row(work, skills_only=False)
+        assert rules.recorded_claude_config_dir() == work
+        assert rules.claude_config_dir() is None
+
+    def test_by_another_spelling_of_the_dir(self, sandbox):
+        work = sandbox / ".claude-work"
+        work.mkdir()
+        alias = sandbox / "alias"
+        alias.symlink_to(work, target_is_directory=True)
+        _record(str(work))
+        self._row(alias, skills_only=False)
+        assert rules.claude_config_dir() is None
+
+    @pytest.mark.parametrize("flags", [{"skills_only": True},
+                                       {"skills_only": False,
+                                        "enabled": False}])
+    def test_a_row_that_writes_no_rule_there_changes_nothing(self, sandbox,
+                                                             flags):
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        self._row(work, **flags)
+        assert rules.claude_config_dir() == work
+
+    def test_a_row_for_another_dir_changes_nothing(self, sandbox):
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        self._row(sandbox / ".claude-other", skills_only=False)
+        assert rules.claude_config_dir() == work
+
+    def test_a_context_file_agent_there_changes_nothing(self, sandbox):
+        # Its file is not one Claude Code reads (GEMINI.md, AGENTS.md).
+        from boost_cli.core import config
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        config.set_value("agents.gemini.dir", str(work / "skills"))
+        assert rules.claude_config_dir() == work
+
+    def test_an_agent_table_that_does_not_resolve_changes_nothing(
+            self, sandbox):
+        from boost_cli.core import config
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        self._row(work, skills_only=False)
+        config.mutate(lambda cfg: cfg["agents"].__setitem__(
+            "broken", {"dir": "relative/skills"}))
+        assert rules.claude_config_dir() == work

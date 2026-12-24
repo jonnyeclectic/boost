@@ -725,3 +725,60 @@ class TestOutsideHome:
         assert _block(far / "CLAUDE.md") == _want_block()
         assert default_md.read_text(encoding="utf-8") == MINE
         assert "● healthy" in boost("doctor").out
+
+
+class TestAClaudeProfileRowThere:
+    """A hand-added agent row for the profile in the recorded dir
+    (``agents.claude-work``, ``skills_only`` false) writes each rule into
+    ``<dir>/rules/``, which Claude Code reads there. Writing the
+    ``CLAUDE.md`` beside it as well loaded every rule twice under that
+    profile, with doctor healthy; on 803372d0 it was loaded once, the
+    claude-code row writing ``~/.claude/CLAUDE.md``. So that row keeps
+    ``~/.claude/CLAUDE.md`` while such a row reads the dir."""
+
+    @pytest.fixture()
+    def profile(self, boost, ruletap, sandbox, work):
+        (work / ".claude.json").write_text("{}", encoding="utf-8")
+        boost("config", "set", "agents.claude-work",
+              '{"dir": "%s", "skills_only": false}' % (work / "skills"))
+        return work
+
+    def _loaded_once(self, boost, default_md, work):
+        assert _block(default_md) == _want_block()
+        assert not os.path.lexists(work / "CLAUDE.md") or (
+            RULE not in rules.block_names(
+                (work / "CLAUDE.md").read_text(encoding="utf-8")))
+        assert (work / "rules" / (RULE + ".md")).is_file()
+        assert _claude_rows() == [str(default_md)]
+        assert "● healthy" in boost("doctor").out
+
+    def test_each_rule_is_loaded_once(self, boost, profile, default_md,
+                                      monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
+        boost("install", RULE)
+        assert rules.recorded_claude_config_dir() == profile
+        self._loaded_once(boost, default_md, profile)
+
+    def test_a_row_added_after_the_move_is_cleared_by_sync(
+            self, boost, ruletap, default_md, work, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+        (work / ".claude.json").write_text("{}", encoding="utf-8")
+        boost("config", "set", "agents.claude-work",
+              '{"dir": "%s", "skills_only": false}' % (work / "skills"))
+        out = _flat(boost("doctor", expect=1).out)
+        assert "run `boost sync`" in out
+        boost("sync")
+        self._loaded_once(boost, default_md, work)
+
+    def test_a_skills_only_row_takes_no_rule(self, boost, ruletap, default_md,
+                                             work, monkeypatch):
+        # It writes nothing into rules/, so the CLAUDE.md there is the one.
+        (work / ".claude.json").write_text("{}", encoding="utf-8")
+        boost("config", "set", "agents.claude-work",
+              '{"dir": "%s", "skills_only": true}' % (work / "skills"))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+        assert not os.path.lexists(work / "rules")

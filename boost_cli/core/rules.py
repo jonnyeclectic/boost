@@ -138,8 +138,31 @@ def claude_config_dir() -> Path | None:
     neither, and reading each run's own environment moved every block back
     and forth between the two files. :func:`record_claude_config_dir` makes
     the record.
+
+    None too while another enabled agent row writes rules into that dir's
+    ``rules/`` (:func:`_rules_dir_row_reads`) -- a Claude Code profile added
+    by hand, which Claude Code reads there: a second copy in the
+    ``CLAUDE.md`` beside it loaded every rule twice, where the row beside
+    the skills dir had loaded each once.
     """
-    return recorded_claude_config_dir()
+    recorded = recorded_claude_config_dir()
+    if recorded is None or _rules_dir_row_reads(recorded):
+        return None
+    return recorded
+
+
+def _rules_dir_row_reads(cfg: Path) -> bool:
+    """Whether an enabled agent row other than claude-code drops rule files
+    into ``cfg/rules/`` (no context file of its own, and its skills dir's
+    parent is ``cfg``). An agent table that does not resolve answers no:
+    the commands that need it refuse it by name."""
+    from . import agents
+    try:
+        rows = agents.materializing_agents()
+    except BoostError:
+        return False
+    return any(name != "claude-code" and name not in CONTEXT_FILES
+               and _same_dir(Path(d).parent, cfg) for name, d in rows.items())
 
 
 def record_claude_config_dir(env: Mapping[str, str] | None = None
