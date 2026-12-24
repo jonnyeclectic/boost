@@ -782,3 +782,28 @@ class TestAClaudeProfileRowThere:
         boost("install", RULE)
         assert _claude_rows() == [str(work / "CLAUDE.md")]
         assert not os.path.lexists(work / "rules")
+
+    def test_an_edited_block_moved_back_is_left_to_the_reinstall(
+            self, boost, ruletap, default_md, work, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        boost("install", RULE)
+        p = work / "CLAUDE.md"
+        p.write_text(p.read_text(encoding="utf-8").replace(BODY, "Mine now."),
+                     encoding="utf-8")
+        (work / ".claude.json").write_text("{}", encoding="utf-8")
+        boost("config", "set", "agents.claude-work",
+              '{"dir": "%s", "skills_only": false}' % (work / "skills"))
+        out = _flat(boost("doctor", expect=1).out)
+        assert "`boost reinstall %s`" % RULE in out
+        assert "discarding the edit" in out
+        assert "is at ~/.claude-work/CLAUDE.md, but Claude Code now reads " \
+            "~/.claude/CLAUDE.md" in out
+        assert "recorded claude_config_dir" not in out
+        # The new row's own line names `boost sync`, which writes its file
+        # and leaves the edit; the reinstall clears both.
+        boost("sync")
+        assert "discarding the edit" in _flat(boost("doctor", expect=1).out)
+        boost("reinstall", RULE)
+        # The file held only the block boost wrote there: it goes with it.
+        assert not os.path.lexists(p)
+        self._loaded_once(boost, default_md, work)

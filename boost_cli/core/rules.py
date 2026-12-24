@@ -152,16 +152,18 @@ def claude_config_dir() -> Path | None:
 
 
 def _rules_dir_row_reads(cfg: Path) -> bool:
-    """Whether an enabled agent row other than claude-code drops rule files
-    into ``cfg/rules/`` (no context file of its own, and its skills dir's
-    parent is ``cfg``). An agent table that does not resolve answers no:
-    the commands that need it refuse it by name."""
+    """Whether an enabled agent row drops ``.md`` rule files into
+    ``cfg/rules/``, which Claude Code loads under that config dir: no context
+    file of its own, a ``.md`` rule (not cursor's ``.mdc``), and its skills
+    dir's parent is ``cfg``. An agent table that does not resolve answers
+    no: the commands that need it refuse it by name."""
     from . import agents
     try:
         rows = agents.materializing_agents()
     except BoostError:
         return False
-    return any(name != "claude-code" and name not in CONTEXT_FILES
+    return any(name not in CONTEXT_FILES
+               and RULE_DIR_EXT.get(name, DEFAULT_RULE_EXT) == ".md"
                and _same_dir(Path(d).parent, cfg) for name, d in rows.items())
 
 

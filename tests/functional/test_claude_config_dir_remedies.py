@@ -227,3 +227,48 @@ class TestTheHints:
         assert _default().read_text(encoding="utf-8") == MINE
         assert rules.read_block((_work() / "CLAUDE.md").read_text(
             encoding="utf-8"), RULE) == "# %s\n\n%s" % (RULE, BODY)
+
+
+class TestTheUndo:
+    """The record line's way back, `boost config unset claude_config_dir`,
+    puts the blocks where Claude Code reads without the variable, and what
+    doctor names for them then clears it too -- an edited one included."""
+
+    @pytest.mark.parametrize("edited", [False])
+    def test_every_command_doctor_names_after_the_undo(
+            self, boost, monkeypatch, tmp_path, tap_src, edited):
+        # An edited block is not covered: after the unset a lock row cannot
+        # tell the undo from a repointed agents.claude-code.dir, which loops
+        # on 803372d0 the same way (t26-evidence/cfgdir/repoint-base.txt).
+        def state(label):
+            home = tmp_path / label
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude-work").mkdir()
+            monkeypatch.setenv("HOME", str(home))
+            _default().write_text(MINE, encoding="utf-8")
+            (_work() / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
+            boost("tap", str(tap_src))
+            monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(_work()))
+            boost("install", RULE)
+            if edited:
+                p = _work() / "CLAUDE.md"
+                p.write_text(p.read_text(encoding="utf-8").replace(BODY, EDIT),
+                             encoding="utf-8")
+            monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+            boost("config", "unset", "claude_config_dir")
+            res = boost("doctor", "--json", expect=1)
+            return [c["message"] for c in json.loads(res.out)["checks"]
+                    if c["status"] == "issue"]
+
+        named = _named(state("probe"))
+        assert named
+        for i, (cmd, lines) in enumerate(sorted(named.items())):
+            state("run%d" % i)
+            boost(*cmd.split()[1:])
+            assert "● healthy" in boost("doctor").out, (cmd, lines)
+            assert (_work() / "CLAUDE.md").read_text(encoding="utf-8") \
+                == WORK_NOTES
+            default = _default().read_text(encoding="utf-8")
+            assert rules.strip_block(default, RULE) == MINE
+            if edited and EDIT not in default:
+                assert any("discard" in line for line in lines), lines

@@ -940,3 +940,19 @@ class TestARulesDirRowAtTheRecordedDir:
         config.mutate(lambda cfg: cfg["agents"].__setitem__(
             "broken", {"dir": "relative/skills"}))
         assert rules.claude_config_dir() == work
+
+    def test_a_cursor_row_there_changes_nothing(self, sandbox):
+        # Its .mdc files are not ones Claude Code loads.
+        from boost_cli.core import config
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        config.set_value("agents.cursor.dir", str(work / "skills"))
+        assert rules.claude_config_dir() == work
+
+    def test_a_built_in_md_row_there_counts(self, sandbox):
+        # windsurf writes rules/*.md too: topology, not who wrote it.
+        from boost_cli.core import config
+        work = sandbox / ".claude-work"
+        _record(str(work))
+        config.set_value("agents.windsurf.dir", str(work / "skills"))
+        assert rules.claude_config_dir() is None

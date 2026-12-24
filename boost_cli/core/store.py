@@ -5752,7 +5752,7 @@ def _install_rule(entry: dict, force: bool = False,
         if text is not None:
             rules.require_well_formed(text, name, path)
         if agent == "claude-code" and resolved_base is None:
-            _require_beside_well_formed(name, skills_dir, path)
+            _require_moved_well_formed(name, skills_dir, path, prior)
     # Every file this run writes, with what it held before: an interrupt
     # or a failed lock write puts them back, as a skill install removes
     # its copy, rather than leaving every agent's file with no row that
@@ -5908,11 +5908,11 @@ _TOOK_OUT_BLOCK = ("took the block out of %s, which boost had no record of: "
                    "claude_config_dir")
 
 
-def _require_beside_well_formed(name: str, skills_dir: Path,
-                                target: Path) -> None:
-    """Refuse, as for its own target, an install whose rule's block in the
-    ``CLAUDE.md`` beside Claude Code's skills dir is damaged, when it writes
-    the recorded config dir's ``target`` instead.
+def _require_moved_well_formed(name: str, skills_dir: Path, target: Path,
+                               prior: dict) -> None:
+    """Refuse, as for its own target, an install whose rule's Claude Code
+    block is damaged in a ``CLAUDE.md`` it writes ``target`` instead of: the
+    one beside the skills dir, or one a row of the rule records.
 
     The install takes that block out afterwards (:func:`_retire_moved`,
     :func:`_take_out_unrecorded`), and neither can guess where a damaged
@@ -5921,15 +5921,23 @@ def _require_beside_well_formed(name: str, skills_dir: Path,
     as it does for a block in place, and so does `boost reinstall`.
     """
     from . import rules
+    if rules.recorded_claude_config_dir() is None:
+        return  # as on 803372d0: only the file it writes is checked
     beside = rules.rule_target("claude-code", skills_dir, name,
                                follow_config_dir=False)[1]
-    if _real_file(beside) == _real_file(target):
-        return
-    try:
-        text = util.read_user_text(beside)
-    except (OSError, NotUTF8Error):
-        return
-    rules.require_well_formed(text, name, beside)
+    olds = [beside, *(Path(p) for p, m in prior.items()
+                      if p and m.get("agent") == "claude-code"
+                      and m.get("mode") == rules.MODE_CLAUDE)]
+    seen = {_real_file(target)}
+    for old in olds:
+        if _real_file(old) in seen:
+            continue
+        seen.add(_real_file(old))
+        try:
+            text = util.read_user_text(old)
+        except (OSError, NotUTF8Error):
+            continue
+        rules.require_well_formed(text, name, old)
 
 
 def _take_out_unrecorded(name: str, skills_dir: Path, written: Path,
@@ -6844,13 +6852,13 @@ def _retire_moved(name: str, existing: dict | None, linked: list[str],
     so its old command survives a refused new write.
 
     ``discard_edits`` (`boost reinstall`) takes an edited Claude Code block
-    out too when the move is to the recorded ``CLAUDE_CONFIG_DIR``
+    out too while a ``CLAUDE_CONFIG_DIR`` is recorded
     (:func:`edited_left_behind`): that is the edit doctor names the reinstall
     for, saying it is discarded, as an edit of a block in place always was.
     Every other move keeps an edited file, as before.
     """
     from . import rules
-    edits = discard_edits and rules.claude_config_dir() is not None
+    edits = discard_edits and rules.recorded_claude_config_dir() is not None
     new_paths = {m["path"] for m in materializations}
     # Resolved too: two agents' dirs can lead to one file, and the old row of
     # one is then the new row of the other.
@@ -10585,10 +10593,10 @@ def _block_as_written(name: str, path: Path, sha: str) -> str | None:
 
 
 def edited_left_behind(name: str, entry: dict, m: dict) -> bool:
-    """Whether row ``m`` of rule ``name`` is a Claude Code block left outside
-    the recorded ``CLAUDE_CONFIG_DIR`` (:func:`rules.claude_config_dir`) and
-    edited since boost wrote it: well formed, once, hashing to something
-    other than the row's ``sha256``. Read-only.
+    """Whether row ``m`` of rule ``name`` is a Claude Code block left where
+    Claude Code no longer reads it (:func:`_left_behind`) and edited since
+    boost wrote it: well formed, once, hashing to something other than the
+    row's ``sha256``. Read-only.
 
     `sync` cannot move it as it is (:func:`movable_blocks` moves only what
     boost wrote) and must not drop the edit, so it leaves it alone, as it
@@ -10610,9 +10618,9 @@ def edited_left_behind(name: str, entry: dict, m: dict) -> bool:
 
 
 def damaged_left_behind(name: str, entry: dict, m: dict) -> bool:
-    """Whether row ``m`` of rule ``name`` is a Claude Code block left outside
-    the recorded ``CLAUDE_CONFIG_DIR`` whose markers are damaged (a start
-    with no end, or an end with no start). Read-only.
+    """Whether row ``m`` of rule ``name`` is a Claude Code block left where
+    Claude Code no longer reads it (:func:`_left_behind`) whose markers are
+    damaged (a start with no end, or an end with no start). Read-only.
 
     Doctor names the damage, as for a block in place, rather than the move:
     `boost sync` cannot move a block whose end it would have to guess, and
@@ -10630,10 +10638,13 @@ def damaged_left_behind(name: str, entry: dict, m: dict) -> bool:
 
 
 def _left_behind(name: str, entry: dict, m: dict) -> bool:
-    """Whether row ``m`` is a written user-scope Claude Code block that the
-    recorded ``CLAUDE_CONFIG_DIR`` moves elsewhere."""
+    """Whether row ``m`` is a written user-scope Claude Code block in a
+    ``CLAUDE.md`` boost no longer writes, while a ``CLAUDE_CONFIG_DIR`` is
+    recorded: moved by the record, or back by a Claude profile row there
+    (:func:`rules.claude_config_dir`). Without a record nothing changes: a
+    repointed ``agents.claude-code.dir`` is handled as on 803372d0."""
     from . import rules
-    return (rules.claude_config_dir() is not None
+    return (rules.recorded_claude_config_dir() is not None
             and m.get("agent") == "claude-code"
             and m.get("mode") == rules.MODE_CLAUDE
             and not m.get("unwritable") and not m.get("stale")
