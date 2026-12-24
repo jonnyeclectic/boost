@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -582,8 +581,7 @@ def remembered_native_dirs() -> list[tuple[str, Path]]:
 
 
 def materialization_target(kind: str, name: str, entry: dict, m: dict,
-                           env: Mapping[str, str] | None = None
-                           ) -> Path | None:
+                           follow_config_dir: bool = True) -> Path | None:
     """Where the agent's *current* dir puts row ``m`` of rule/workflow
     ``name``, or None when there is no such place to compare against.
 
@@ -591,8 +589,9 @@ def materialization_target(kind: str, name: str, entry: dict, m: dict,
     after that (``agents.cursor.dir``). None for a row of an agent boost no
     longer writes (:func:`materialization_is_written` names those), a
     project-scope row, a workflow's store copy, a workflow row with no
-    ``slot``, and a name the target functions refuse. ``env`` is where a
-    rule's target reads ``CLAUDE_CONFIG_DIR`` (`rules.rule_target`).
+    ``slot``, and a name the target functions refuse. ``follow_config_dir``
+    False leaves out the recorded ``CLAUDE_CONFIG_DIR`` a Claude Code rule
+    otherwise goes to (`rules.rule_target`).
     """
     from . import rules, workflows
     agent = m.get("agent")
@@ -612,23 +611,24 @@ def materialization_target(kind: str, name: str, entry: dict, m: dict,
                 return None
             return workflows.workflow_target(skills_dir, m["slot"], name,
                                              agent=agent)
-        return rules.rule_target(agent, skills_dir, name, env=env)[1]
+        return rules.rule_target(agent, skills_dir, name,
+                                 follow_config_dir=follow_config_dir)[1]
     except BoostError:
         return None
 
 
 def relocated_to(kind: str, name: str, entry: dict, m: dict,
-                 env: Mapping[str, str] | None = None) -> Path | None:
+                 follow_config_dir: bool = True) -> Path | None:
     """The path row ``m`` now belongs at, when the agent's dir moved away
     from where it was written; None when it is where the agent reads.
 
     Every check that read the rows asked only whether the recorded file was
     there, and after a repointed ``agents.cursor.dir`` it was -- in the dir
     Cursor no longer reads. doctor called the rule fully materialized, verify
-    said ok and sync moved nothing. ``env``: see
+    said ok and sync moved nothing. ``follow_config_dir``: see
     :func:`materialization_target`.
     """
-    want = materialization_target(kind, name, entry, m, env)
+    want = materialization_target(kind, name, entry, m, follow_config_dir)
     if want is None or not m.get("path"):
         return None
     have = os.path.normcase(os.path.normpath(str(m["path"])))

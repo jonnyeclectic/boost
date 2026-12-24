@@ -1,6 +1,6 @@
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""A user-scope Claude Code rule follows an absolute ``CLAUDE_CONFIG_DIR``.
+"""A user-scope Claude Code rule goes where ``CLAUDE_CONFIG_DIR`` points.
 
 Claude Code 2.1.347 (2026-12-14): "when it's set, ``~/.claude`` instructions
 stop loading" -- the user's ``CLAUDE.md`` is ``$CLAUDE_CONFIG_DIR/CLAUDE.md``
@@ -11,6 +11,10 @@ block Claude Code never loads.
 Measured on 803372d0 with ``CLAUDE_CONFIG_DIR=$HOME/.claude-work``:
 ``boost install tdd-first`` wrote ``~/.claude/CLAUDE.md`` and left
 ``~/.claude-work`` empty, and verify, doctor and sync all reported nothing.
+
+boost records the dir once, in config.json (``claude_config_dir``), the
+first time a command that touches these rules runs with the variable set,
+and every run after that writes by the record, whatever its own shell says.
 
 The move itself is the relocation boost already makes for a repointed agent
 dir (``agents.relocated_to``): doctor counts the row and names
@@ -72,6 +76,12 @@ def work(sandbox):
 def _claude_rows(name=RULE):
     return [m["path"] for m in lockfile.get_rule(name)["materializations"]
             if m.get("agent") == "claude-code"]
+
+
+def _record(d):
+    """Record ``d`` as the Claude config dir, as `boost config set` does."""
+    from boost_cli.core import config
+    config.set_value(rules.CLAUDE_CONFIG_KEY, str(d))
 
 
 def _flat(text):
@@ -432,31 +442,128 @@ class TestUninstall:
         assert not os.path.lexists(work / "CLAUDE.md")
 
 
-class TestUnsetAgain:
-    """The variable is read from boost's own environment, so a shell without
-    it puts the block back: what a plain terminal and a Claude session that
-    exports it disagree on is where the block goes."""
+class TestTheRecordHolds:
+    """boost records the dir once (``claude_config_dir`` in config.json) and
+    every later run writes there, whatever its own shell says. It used to
+    read the variable from each run's environment, so a plain terminal
+    without it moved every block back to ``~/.claude/CLAUDE.md`` and a
+    Claude session that exported it moved them out again."""
 
-    def test_unsetting_it_moves_the_block_back(self, boost, ruletap,
-                                               default_md, work, monkeypatch):
+    NOTE_TAIL = (", but boost keeps Claude Code's user-scope rules for the "
+                 "recorded claude_config_dir, ~/.claude-work — change it with "
+                 "`boost config set claude_config_dir <dir>`, or drop it with "
+                 "`boost config unset claude_config_dir`")
+
+    @pytest.fixture()
+    def installed(self, boost, ruletap, default_md, work, monkeypatch):
+        (work / "CLAUDE.md").write_text(WORK_NOTES, encoding="utf-8")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
         boost("install", RULE)
+        assert _claude_rows() == [str(work / "CLAUDE.md")]
+        return work / "CLAUDE.md"
+
+    def _nothing_moved(self, boost, installed, default_md):
+        assert "● healthy" in boost("doctor").out
+        again = boost("sync").out
+        assert "re-materialized" not in again
+        assert "moved rule" not in again
+        assert _block(installed) == _want_block()
+        assert rules.strip_block(installed.read_text(encoding="utf-8"),
+                                 RULE) == WORK_NOTES
+        assert default_md.read_text(encoding="utf-8") == MINE
+        assert _claude_rows() == [str(installed)]
+
+    def test_a_shell_without_the_variable_moves_nothing(
+            self, boost, installed, default_md, monkeypatch):
         monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        out = _flat(boost("doctor").out)
+        # A note, not an issue: the exit code and the verdict are unmoved.
+        assert ("this shell does not set CLAUDE_CONFIG_DIR"
+                + self.NOTE_TAIL) in out
+        self._nothing_moved(boost, installed, default_md)
+        assert _flat(boost("verify").out).startswith("%s ok rule" % RULE)
+
+    def test_a_shell_with_another_value_moves_nothing(
+            self, boost, installed, default_md, sandbox, monkeypatch):
+        other = sandbox / ".claude-other"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+        out = _flat(boost("doctor").out)
+        assert ("this shell sets CLAUDE_CONFIG_DIR to %s" % other
+                + self.NOTE_TAIL) in out
+        self._nothing_moved(boost, installed, default_md)
+        assert not os.path.lexists(other)
+
+    def test_the_first_command_records_it_once_and_says_so(
+            self, boost, ruletap, work, monkeypatch):
+        import json
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        res = boost("doctor", "--json")
+        json.loads(res.out)          # stdout stays the report
+        assert _flat(res.err) == (
+            "recorded claude_config_dir = ~/.claude-work, from "
+            "CLAUDE_CONFIG_DIR: boost now keeps Claude Code's user-scope "
+            "rules for that dir, whatever a later shell sets — undo it with "
+            "`boost config unset claude_config_dir` from a shell without the "
+            "variable")
+        assert boost("config", "get", "claude_config_dir").out == (
+            "%s\n" % work)
+        assert "recorded" not in boost("doctor", "--json").err
+        assert "this shell" not in boost("doctor").out
+
+    @pytest.mark.parametrize("argv", [
+        ("install", RULE), ("uninstall", RULE), ("reinstall", RULE),
+        ("sync",), ("heal",), ("doctor",)])
+    def test_each_command_that_touches_these_rules_records_it(
+            self, boost, ruletap, work, monkeypatch, argv):
+        if argv[0] in ("uninstall", "reinstall"):
+            boost("install", RULE)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert "recorded claude_config_dir" in boost(*argv, expect=None).err
+        assert rules.recorded_claude_config_dir() == work
+
+    @pytest.mark.parametrize("argv", [("verify",), ("list",), ("update",)])
+    def test_other_commands_only_read_it(self, boost, ruletap, work,
+                                         monkeypatch, argv):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        assert "recorded" not in boost(*argv, expect=None).err
+        assert rules.recorded_claude_config_dir() is None
+
+    def test_the_undo_it_names_puts_the_block_back(self, boost, installed,
+                                                   default_md, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        boost("config", "unset", "claude_config_dir")
         out = _flat(boost("doctor", expect=1).out)
         assert ("rule %s for claude-code is at ~/.claude-work/CLAUDE.md, but "
-                "Claude Code now reads ~/.claude/CLAUDE.md" % RULE) in out
+                "Claude Code now reads ~/.claude/CLAUDE.md — run `boost sync` "
+                "to move it" % RULE) in out
         boost("sync")
+        assert "● healthy" in boost("doctor").out
         assert _block(default_md) == _want_block()
         assert rules.strip_block(default_md.read_text(encoding="utf-8"),
                                  RULE) == MINE
-        assert not os.path.lexists(work / "CLAUDE.md")
+        assert installed.read_text(encoding="utf-8") == WORK_NOTES
+
+    def test_config_set_moves_it_and_refuses_a_relative_dir(
+            self, boost, installed, sandbox, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        res = boost("config", "set", "claude_config_dir", "work", expect=1)
+        assert "absolute" in res.err
+        assert rules.recorded_claude_config_dir() == installed.parent
+        other = sandbox / ".claude-other"
+        boost("config", "set", "claude_config_dir", str(other))
+        assert "run `boost sync` to move it" in _flat(
+            boost("doctor", expect=1).out)
+        boost("sync")
+        assert "● healthy" in boost("doctor").out
+        assert _block(other / "CLAUDE.md") == _want_block()
+        assert installed.read_text(encoding="utf-8") == WORK_NOTES
 
 
 class TestScheduledUpdate:
     """launchd and cron run `boost update` with only what
-    `configuration._schedule_env` hands them. Handed no variable, the job's
-    refresh of a changed rule put the block back in ``~/.claude/CLAUDE.md``
-    and emptied ``$CLAUDE_CONFIG_DIR/CLAUDE.md``."""
+    `configuration._schedule_env` hands them, which carries no
+    ``CLAUDE_CONFIG_DIR``. The record is what places the block, so the job's
+    refresh of a changed rule rewrites it where it is."""
 
     def test_the_job_refreshes_the_block_where_it_is(self, boost, ruletap,
                                                      default_md, work,
@@ -465,15 +572,12 @@ class TestScheduledUpdate:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
         boost("install", RULE)
         job_env = configuration._schedule_env()
+        assert "CLAUDE_CONFIG_DIR" not in job_env
         # The job's environment, not the shell's.
         monkeypatch.delenv("CLAUDE_CONFIG_DIR")
         for k, v in job_env.items():
             monkeypatch.setenv(k, v)
-        (ruletap / "rules" / (RULE + ".mdc")).write_text(
-            "---\ndescription: Write the test first.\nalwaysApply: true\n"
-            "---\nNew words.\n", encoding="utf-8")
-        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
-                        "commit", "-qam", "v2"], cwd=ruletap, check=True)
+        _advance(ruletap)
         assert "refreshed rule %s" % RULE in boost("update").out
         assert _block(work / "CLAUDE.md") == "# %s\n\nNew words." % RULE
         assert default_md.read_text(encoding="utf-8") == MINE
@@ -505,7 +609,7 @@ class TestUnrecordedBlocks:
 
     def test_one_in_the_config_dir_is_found(self, boost, sandbox, work,
                                             monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         self._ghost(work / "CLAUDE.md")
         assert store.orphaned_rule_blocks({}) == [
             ("ghost", str(work / "CLAUDE.md"))]
@@ -514,7 +618,7 @@ class TestUnrecordedBlocks:
                                                          work, monkeypatch):
         default = sandbox / ".claude" / "CLAUDE.md"
         self._ghost(default)
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
         out = _flat(boost("doctor", expect=1).out)
         assert self.LEFT in out
@@ -525,7 +629,7 @@ class TestUnrecordedBlocks:
         default = sandbox / ".claude" / "CLAUDE.md"
         self._ghost(default)
         self._ghost(work / "CLAUDE.md")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         assert store.orphaned_rule_blocks({}) == [
             ("ghost", str(work / "CLAUDE.md")), ("ghost", str(default))]
         out = _flat(boost("doctor", expect=1).out)
@@ -579,16 +683,16 @@ class TestOutsideHome:
 
     def test_a_snapshot_restores_without_the_variable(
             self, boost, ruletap, default_md, far, monkeypatch):
-        # Refused whole before the sidecar recorded the variable: "rule
-        # tdd-first records files outside this home that boost cannot place
-        # in it". 803372d0 restored it, its row being in ~/.claude.
+        # Refused whole before the sidecar recorded the dir: "rule tdd-first
+        # records files outside this home that boost cannot place in it".
+        # The record outlives the shell, so the row stays where it is.
         from boost_cli.core import paths
         boost("install", RULE)
         boost("snapshot", "save", "s1")
         snap = next(paths.snapshots_dir().glob("snap-*.tar.gz")).name
         monkeypatch.delenv("CLAUDE_CONFIG_DIR")
         boost("snapshot", "restore", snap[:-len(".tar.gz")], "-y")
-        assert _claude_rows() == [str(default_md)]
-        assert _block(default_md) == _want_block()
-        assert not os.path.lexists(far / "CLAUDE.md")
-        assert "fully materialized" in boost("doctor").out
+        assert _claude_rows() == [str(far / "CLAUDE.md")]
+        assert _block(far / "CLAUDE.md") == _want_block()
+        assert default_md.read_text(encoding="utf-8") == MINE
+        assert "● healthy" in boost("doctor").out

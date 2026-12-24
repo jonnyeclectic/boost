@@ -60,6 +60,7 @@ from ._common import (
     _iter_installed_rows,
     _require_lock_integrity,
     _s,
+    record_claude_config_dir,
     row_dir,
 )
 
@@ -607,6 +608,7 @@ def cmd_doctor(argv):
         prog="boost doctor", description="Check installation health & report issues")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
+    record_claude_config_dir()
     # Every check routes through the collector so one run can speak prose or
     # JSON without the message existing in two spellings — see core/report.py.
     rep = report.Report(as_json=args.json)
@@ -690,6 +692,11 @@ def cmd_doctor(argv):
         for aname in agents.claude_profile_rows():
             rep.note("agent-config", agents.claude_profile_note(aname),
                      wrap=True)
+    # A note, not an issue: boost writes by the recorded dir on purpose, and
+    # a shell that sets another (or none) is a normal place to run it from.
+    cfg_note = rule_blocks.config_dir_note()
+    if cfg_note:
+        rep.note("claude-config-dir", cfg_note, wrap=True)
     for aname, err in agent_errs:
         key = "agents.%s.dir" % aname
         bad("agent-config", "%s: %s — %s, or set a path with `boost config set "
@@ -2279,6 +2286,7 @@ def cmd_heal(argv):
                     help="give installed workflows their copy in the skill "
                          "store, for agents that read only skills")
     args = ap.parse_args(argv)
+    record_claude_config_dir()
     dry = args.dry_run
     actions: list[str] = []
 

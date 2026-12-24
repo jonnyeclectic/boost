@@ -479,8 +479,9 @@ class TestTheOfferFollowsClaudeConfigDir:
 
     def test_claude_is_offered_the_file_claude_code_reads(self, offering,
                                                           monkeypatch):
+        from boost_cli.core import config
         work = offering / ".claude-work"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        config.set_value(rules.CLAUDE_CONFIG_KEY, str(work))
         assert configuration._boost_first_targets(["claude"]) == [
             str(work / "CLAUDE.md")]
         configuration._offer_boost_first(["claude"], yes=True)

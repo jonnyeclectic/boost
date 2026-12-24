@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import sys
 from collections.abc import Callable
 from copy import deepcopy
@@ -932,9 +933,19 @@ def check_value(dotted: str, value: Any, raw: Any = None) -> Any:
     :class:`typedvalue.ValueTypeError` naming what is allowed; ``raw`` is
     what the user typed (or what was stored), for the error, defaulting to
     ``value``. Used by `set_value` and by readers of a stored value. An
-    ``agents.<name>.dir`` must not be relative (:func:`agents.check_dir`).
+    ``agents.<name>.dir`` must not be relative (:func:`agents.check_dir`),
+    and neither may ``claude_config_dir`` (:func:`rules.claude_config_dir`),
+    which every reader would ignore as Claude Code refuses it.
     """
     shown = value if raw is None else raw
+    # Lazy: rules imports this module.
+    from . import rules
+    if dotted == rules.CLAUDE_CONFIG_KEY and not (
+            isinstance(value, str) and os.path.isabs(value)):
+        raise typedvalue.ValueTypeError(
+            dotted, shown, spec_for(dotted),
+            expected="an absolute path, as Claude Code reads %s"
+            % rules.CLAUDE_CONFIG_ENV)
     parts = dotted.split(".")
     if len(parts) == 3 and parts[0] == "agents" and parts[2] == "dir":
         # Lazy: agents imports this module.

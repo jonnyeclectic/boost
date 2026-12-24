@@ -7206,7 +7206,7 @@ def orphaned_rule_blocks(recorded: dict | None = None
         targets = [rules.rule_target(agent, skills_dir, "x")[1]]
         if agent == "claude-code":
             targets.append(rules.rule_target(agent, skills_dir, "x",
-                                             env={})[1])
+                                             follow_config_dir=False)[1])
         for target in targets:
             key = os.path.realpath(target)
             if key in seen:
@@ -7230,7 +7230,8 @@ def _read_instead(path: Path) -> Path | None:
     if skills_dir is None:
         return None
     reads = rules.rule_target("claude-code", skills_dir, "x")[1]
-    beside = rules.rule_target("claude-code", skills_dir, "x", env={})[1]
+    beside = rules.rule_target("claude-code", skills_dir, "x",
+                               follow_config_dir=False)[1]
     here = os.path.realpath(path)
     if here != os.path.realpath(beside) or here == os.path.realpath(reads):
         return None

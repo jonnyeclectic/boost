@@ -1395,19 +1395,9 @@ def _schedule_env() -> dict[str, str]:
     these the job updated ``~/.boost`` while its log went to the
     ``$BOOST_HOME`` the user enabled it from — and, without
     ``BOOST_AGENTS_STORE``, updated a lock and store the user does not use.
-
-    An absolute ``CLAUDE_CONFIG_DIR`` rides along for the same reason: the
-    job re-renders a rule whose source changed, and without it put a
-    user-scope Claude Code block back in ``~/.claude/CLAUDE.md``, which
-    Claude Code does not load while the variable is set
-    (`rules.claude_config_dir`). Here and not in `paths.override_env`,
-    whose other readers are MCP server entries an agent launches with its
-    own environment.
     """
-    cfg = rules.claude_config_dir()
     return ({"BOOST_HOME": str(paths.boost_home()), "HOME": str(paths.home())}
-            | paths.override_env()
-            | ({rules.CLAUDE_CONFIG_ENV: str(cfg)} if cfg is not None else {}))
+            | paths.override_env())
 
 
 def _plist_body(shim: Path, seconds: int) -> str:

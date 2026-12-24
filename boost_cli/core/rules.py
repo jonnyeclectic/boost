@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ..errors import BoostError
-from . import paths, util
+from . import config, paths, util
 
 # Name-scoped managed-block markers for CLAUDE.md. Stable + per-rule so install
 # is idempotent (a re-install replaces the block) and uninstall strips exactly
@@ -84,29 +84,124 @@ MODE_FILE = "file"
 #: The variable Claude Code reads its configuration home from.
 CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 
+#: The config.json key boost records that dir under (:func:`claude_config_dir`).
+CLAUDE_CONFIG_KEY = "claude_config_dir"
 
-def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
-    """The dir an absolute ``CLAUDE_CONFIG_DIR`` names, or None.
+#: The line the run that records it prints (:func:`record_claude_config_dir`).
+_RECORDED = ("recorded %s = %s, from %s: boost now keeps Claude Code's "
+             "user-scope rules for that dir, whatever a later shell sets — "
+             "undo it with `boost config unset %s` from a shell without the "
+             "variable")
 
-    Claude Code 2.1.347 (2026-12-14) stopped loading ``~/.claude``
-    instructions when the variable is set: the user's ``CLAUDE.md`` is then
-    the one in that dir (code.claude.com/docs/en/changelog and
-    /docs/en/memory). So a user-scope claude-code rule written beside the
-    row's skills dir was reported installed and never loaded.
 
-    Only an absolute value counts, read raw with :func:`os.path.isabs` as
-    :func:`mcphost.config_home` reads it -- never through
-    :func:`paths.expand` or ``expanduser``, so ``~/x`` stays relative.
-    Claude Code 2.1.283 refuses a relative value outright ("the
-    configuration home (CLAUDE_CONFIG_DIR) is not an absolute path",
-    measured). The 2.1.352 changelog says a ``~`` value "isn't expanded, so
-    each project gets its own config folder", which reads as a newer build
-    resolving it against the working directory instead; that is unmeasured
-    here, and ignoring the value is right either way: a dir that differs per
-    project is no single user-scope file boost could write.
+def shell_claude_config_dir(env: Mapping[str, str] | None = None
+                            ) -> Path | None:
+    """The dir an absolute ``CLAUDE_CONFIG_DIR`` in ``env`` names, or None.
+
+    ``env`` is the process environment by default. Only an absolute value
+    counts, read raw with :func:`os.path.isabs` as :func:`mcphost.config_home`
+    reads it -- never through :func:`paths.expand` or ``expanduser``, so
+    ``~/x`` stays relative. Claude Code 2.1.283 refuses a relative value
+    outright ("the configuration home (CLAUDE_CONFIG_DIR) is not an absolute
+    path", measured). The 2.1.352 changelog says a ``~`` value "isn't
+    expanded, so each project gets its own config folder", which reads as a
+    newer build resolving it against the working directory instead; that is
+    unmeasured here, and ignoring the value is right either way: a dir that
+    differs per project is no single user-scope file boost could write.
     """
     value = (os.environ if env is None else env).get(CLAUDE_CONFIG_ENV)
     return Path(value) if value and os.path.isabs(value) else None
+
+
+def recorded_claude_config_dir() -> Path | None:
+    """The absolute dir config.json records under :data:`CLAUDE_CONFIG_KEY`,
+    or None: nothing recorded, or a hand-edited value that is not an
+    absolute path (``boost config set`` refuses one)."""
+    value = config.get(CLAUDE_CONFIG_KEY)
+    return Path(value) if isinstance(value, str) and os.path.isabs(value) \
+        else None
+
+
+def claude_config_dir() -> Path | None:
+    """The dir a user-scope claude-code rule's ``CLAUDE.md`` goes in, when
+    it is not the one beside the row's skills dir; else None.
+
+    Claude Code 2.1.347 (2026-12-14) stopped loading ``~/.claude``
+    instructions when ``CLAUDE_CONFIG_DIR`` is set: the user's ``CLAUDE.md``
+    is then the one in that dir (code.claude.com/docs/en/changelog and
+    /docs/en/memory). So a rule written beside the row's skills dir was
+    reported installed and never loaded.
+
+    It is the dir boost *recorded* (:func:`recorded_claude_config_dir`),
+    never the running shell's: boost runs from terminals that export the
+    variable and from ones that do not, and from launchd and cron with
+    neither, and reading each run's own environment moved every block back
+    and forth between the two files. :func:`record_claude_config_dir` makes
+    the record.
+    """
+    return recorded_claude_config_dir()
+
+
+def record_claude_config_dir(env: Mapping[str, str] | None = None
+                             ) -> str | None:
+    """Record this shell's absolute ``CLAUDE_CONFIG_DIR`` when config.json
+    holds nothing under :data:`CLAUDE_CONFIG_KEY`; the line saying so, or
+    None when nothing was written.
+
+    The commands that write, move, check or remove user-scope Claude Code
+    rules call it first (install, uninstall, reinstall, sync, heal, doctor).
+    A record is never replaced, not even an unusable hand-edited one: that
+    is the user's to change with ``boost config set``. A config.json that
+    does not parse is left alone too -- saving over it would replace every
+    setting in it with this one -- and one that cannot be written records
+    nothing: the run goes on with the file beside the skills dir, as before.
+    """
+    found = shell_claude_config_dir(env)
+    if found is None or config.check() is not None:
+        return None
+
+    def put(cfg: dict) -> bool:
+        if CLAUDE_CONFIG_KEY in cfg:
+            return False
+        cfg[CLAUDE_CONFIG_KEY] = str(found)
+        return True
+    try:
+        if not config.mutate(put):
+            return None
+    except (OSError, BoostError):
+        return None
+    return _RECORDED % (CLAUDE_CONFIG_KEY, paths.tilde(found),
+                        CLAUDE_CONFIG_ENV, CLAUDE_CONFIG_KEY)
+
+
+def config_dir_note(env: Mapping[str, str] | None = None) -> str | None:
+    """`boost doctor`'s note when this shell's ``CLAUDE_CONFIG_DIR`` is not
+    the recorded dir (unset included), or None.
+
+    A note, not an issue: the record is what boost writes by, on purpose, and
+    a shell without the variable is a normal place to run boost from. It
+    names the recorded dir and the commands that change or drop it.
+    """
+    recorded = recorded_claude_config_dir()
+    if recorded is None:
+        return None
+    raw = (os.environ if env is None else env).get(CLAUDE_CONFIG_ENV) or ""
+    if os.path.isabs(raw) and _same_dir(raw, recorded):
+        return None
+    shell = ("this shell sets %s to %s" % (CLAUDE_CONFIG_ENV, raw) if raw
+             else "this shell does not set %s" % CLAUDE_CONFIG_ENV)
+    return ("%s, but boost keeps Claude Code's user-scope rules for the "
+            "recorded %s, %s — change it with `boost config set %s <dir>`, "
+            "or drop it with `boost config unset %s`"
+            % (shell, CLAUDE_CONFIG_KEY, paths.tilde(recorded),
+               CLAUDE_CONFIG_KEY, CLAUDE_CONFIG_KEY))
+
+
+def _same_dir(a, b) -> bool:
+    """Whether ``a`` and ``b`` name one dir, through links and trailing
+    separators."""
+    return (os.path.normcase(os.path.realpath(a))
+            == os.path.normcase(os.path.realpath(b)))
 
 
 def markers(name: str) -> tuple[str, str]:
@@ -117,7 +212,7 @@ def markers(name: str) -> tuple[str, str]:
 def rule_target(agent: str, skills_dir: Path, name: str,
                 base: Path | None = None,
                 dotdir: str | None = None,
-                env: Mapping[str, str] | None = None) -> tuple[str, Path]:
+                follow_config_dir: bool = True) -> tuple[str, Path]:
     """Where rule ``name`` materializes for ``agent``.
 
     Returns ``(mode, path)``: ``MODE_CLAUDE`` writes/merges the agent's context
@@ -127,10 +222,9 @@ def rule_target(agent: str, skills_dir: Path, name: str,
       * ``None`` (user scope) — the agent's user config: the parent of its
         configured skills dir (``~/.cursor/skills`` -> ``~/.cursor``), and
         ``~/.claude/CLAUDE.md`` / ``~/.gemini/GEMINI.md`` for the context-file
-        agents — except that claude-code's ``CLAUDE.md`` is in the dir an
-        absolute ``CLAUDE_CONFIG_DIR`` names when one is set
-        (:func:`claude_config_dir`, read from ``env``, the process
-        environment by default).
+        agents — except that claude-code's ``CLAUDE.md`` is in the dir
+        boost recorded for ``CLAUDE_CONFIG_DIR`` (:func:`claude_config_dir`),
+        unless ``follow_config_dir`` is False.
       * a directory (project scope) — that repo: ``<base>/.cursor/rules/…`` and,
         since those agents read per-repo memory from the root,
         ``<base>/CLAUDE.local.md`` or ``<base>/GEMINI.md`` (see
@@ -157,7 +251,8 @@ def rule_target(agent: str, skills_dir: Path, name: str,
             return MODE_CLAUDE, Path(base) / project_name
         # Instructions only: the skills dir, and so every link, stays where
         # the row says (`foreign.claude_home` says why the row wins there).
-        home = claude_config_dir(env) if agent == "claude-code" else None
+        home = (claude_config_dir()
+                if agent == "claude-code" and follow_config_dir else None)
         if home is not None:
             return MODE_CLAUDE, home / user_name
         return MODE_CLAUDE, Path(skills_dir).parent / user_name

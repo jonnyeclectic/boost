@@ -1218,9 +1218,10 @@ class TestBrowseInstallTargetLines:
 
     def test_the_rule_line_follows_claude_config_dir(self, sandbox,
                                                      monkeypatch):
-        # The install writes where Claude Code 2.1.347+ reads with the
-        # variable set (`rules.claude_config_dir`); the pane names that file.
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude-work"))
+        # The install writes to the recorded dir Claude Code 2.1.347+ reads
+        # (`rules.claude_config_dir`); the pane names that file.
+        from boost_cli.core import config, rules
+        config.set_value(rules.CLAUDE_CONFIG_KEY, str(sandbox / ".claude-work"))
         line = self._targets(sandbox)["rule"]
         assert "~/.claude-work/CLAUDE.md" in line
         assert "~/.claude/CLAUDE.md" not in line

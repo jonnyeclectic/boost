@@ -1,7 +1,7 @@
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""`boost sync` moves a Claude Code block an absolute ``CLAUDE_CONFIG_DIR``
-left behind as it is (`store.movable_blocks`, `store.move_blocks`).
+"""`boost sync` moves a Claude Code block left behind when boost recorded a
+``CLAUDE_CONFIG_DIR`` as it is (`store.movable_blocks`, `store.move_blocks`).
 
 Claude Code 2.1.347 reads ``$CLAUDE_CONFIG_DIR/CLAUDE.md`` instead of
 ``~/.claude/CLAUDE.md`` while the variable is set. Doctor counts a block
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -62,11 +61,23 @@ def work(sandbox):
     return d
 
 
+def _record(d):
+    """Record ``d`` as the Claude config dir, as `boost config set` does."""
+    from boost_cli.core import config
+    config.set_value(rules.CLAUDE_CONFIG_KEY, str(d))
+
+
+def _forget():
+    """Drop the record, as `boost config unset` does."""
+    from boost_cli.core import config
+    config.unset(rules.CLAUDE_CONFIG_KEY)
+
+
 @pytest.fixture()
 def left(boost, ruletap, default_md, work, monkeypatch):
-    """Installed before the variable named ``work``."""
+    """Installed before boost recorded ``work`` as the config dir."""
     boost("install", RULE)
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+    _record(work)
     return default_md
 
 
@@ -94,22 +105,22 @@ class TestMovableBlocks:
             _claude_row(entry), work / "CLAUDE.md", BODY)]
 
     def test_none_while_the_variable_is_unset(self, left, monkeypatch):
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        _forget()
         assert store.movable_blocks(RULE, _entry()) == []
 
     def test_none_for_the_move_back(self, boost, ruletap, default_md, work,
                                     monkeypatch):
         # Relocated, but re-installed as every other relocation is.
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         boost("install", RULE)
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        _forget()
         entry = _entry()
         assert agents.relocated_to("rule", RULE, entry, _claude_row(entry))
         assert store.movable_blocks(RULE, entry) == []
 
     def test_none_for_a_row_already_there(self, boost, ruletap, work,
                                           monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         boost("install", RULE)
         assert store.movable_blocks(RULE, _entry()) == []
 
@@ -181,7 +192,7 @@ class TestMovableBlocks:
     def test_none_where_a_file_is_in_the_way(self, left, sandbox,
                                              monkeypatch):
         (sandbox / "w").write_text("x\n", encoding="utf-8")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / "w"))
+        _record(sandbox / "w")
         assert store.movable_blocks(RULE, _entry()) == []
 
     @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
@@ -244,7 +255,7 @@ class TestMoveBlocks:
                                                       monkeypatch):
         boost("install", RULE)
         made = sandbox / ".claude" / "CLAUDE.md"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         store.move_blocks(RULE)
         assert not made.exists()
         assert rules.read_block((work / "CLAUDE.md").read_text(
@@ -252,13 +263,13 @@ class TestMoveBlocks:
 
     def test_the_config_dir_is_made(self, left, sandbox, monkeypatch):
         far = sandbox / "not" / "yet"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(far))
+        _record(far)
         store.move_blocks(RULE)
         assert rules.read_block((far / "CLAUDE.md").read_text(
             encoding="utf-8"), RULE) == BODY
 
     def test_nothing_to_move_writes_nothing(self, left, monkeypatch):
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        _forget()
         before = _entry()
         assert store.move_blocks(RULE) == []
         assert _entry() == before
@@ -275,7 +286,7 @@ class TestMoveBlocks:
         boost("install", RULE)
         made = sandbox / ".claude" / "CLAUDE.md"
         old = made.read_text(encoding="utf-8")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         before = _entry()
 
         def refuse(name, entry):
@@ -345,7 +356,7 @@ class TestMoveBlocks:
         # Asked before the first write, as an install asks: otherwise the
         # config dir was made, written, and left behind empty by the undo.
         far = sandbox / "not-yet"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(far))
+        _record(far)
         store_dir = paths.store_dir()
         store_dir.chmod(0o555)
         request.addfinalizer(lambda: store_dir.chmod(0o755))
@@ -433,46 +444,46 @@ class TestVerifyReadsItWhereItIs:
 
     def test_relocated_without_the_variable_is_missing(self, left, boost,
                                                        monkeypatch):
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        _forget()
         boost("config", "set", "agents.cursor.dir", "~/.cursor2/skills")
         assert integrity.materialized_status(RULE, _entry(), "rule") \
             == integrity.STATUS_MISSING
 
     def test_the_move_back_is_missing(self, boost, ruletap, default_md, work,
                                       monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         boost("install", RULE)
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        _forget()
         assert integrity.materialized_status(RULE, _entry(), "rule") \
             == integrity.STATUS_MISSING
 
 
-class TestRelocatedToReadsTheGivenEnvironment:
-    def test_left_out_the_variable_names_no_move(self, left, work):
+class TestRelocatedToCanLeaveTheRecordOut:
+    def test_left_out_the_record_names_no_move(self, left, work):
         entry = _entry()
         m = _claude_row(entry)
         assert agents.relocated_to("rule", RULE, entry, m) == (
             work / "CLAUDE.md")
-        assert agents.relocated_to("rule", RULE, entry, m, env={}) is None
+        assert agents.relocated_to("rule", RULE, entry, m,
+                                   follow_config_dir=False) is None
 
-    def test_an_environment_naming_another_dir(self, left, sandbox):
+    def test_the_shell_is_not_asked(self, left, work, sandbox, monkeypatch):
         entry = _entry()
-        other = sandbox / "other"
-        assert agents.relocated_to(
-            "rule", RULE, entry, _claude_row(entry),
-            env={"CLAUDE_CONFIG_DIR": str(other)}) == other / "CLAUDE.md"
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / "other"))
+        assert agents.relocated_to("rule", RULE, entry, _claude_row(entry)) \
+            == work / "CLAUDE.md"
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        assert agents.relocated_to("rule", RULE, entry, _claude_row(entry)) \
+            == work / "CLAUDE.md"
 
     def test_rule_target_takes_it_too(self, sandbox):
         skills = paths.home() / ".claude" / "skills"
-        assert rules.rule_target(
-            "claude-code", skills, RULE,
-            env={"CLAUDE_CONFIG_DIR": str(sandbox / "w")})[1] == (
-                sandbox / "w" / "CLAUDE.md")
-        assert rules.rule_target("claude-code", skills, RULE, env={})[1] == (
+        _record(sandbox / "w")
+        assert rules.rule_target("claude-code", skills, RULE)[1] == (
+            sandbox / "w" / "CLAUDE.md")
+        assert rules.rule_target("claude-code", skills, RULE,
+                                 follow_config_dir=False)[1] == (
             skills.parent / "CLAUDE.md")
-        assert Path(rules.rule_target("claude-code", skills, RULE,
-                                      env={"CLAUDE_CONFIG_DIR": "rel"})[1]) \
-            == skills.parent / "CLAUDE.md"
 
 
 class TestUnrecordedBlocksInBothFiles:
@@ -489,7 +500,7 @@ class TestUnrecordedBlocksInBothFiles:
         default = sandbox / ".claude" / "CLAUDE.md"
         self._ghost(default)
         self._ghost(work / "CLAUDE.md")
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         assert store.orphaned_rule_blocks({}) == [
             ("ghost", str(work / "CLAUDE.md")), ("ghost", str(default))]
         assert store.orphaned_rule_blocks({"ghost": {}}) == []
@@ -498,13 +509,13 @@ class TestUnrecordedBlocksInBothFiles:
         default = sandbox / ".claude" / "CLAUDE.md"
         self._ghost(default)
         assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude"))
+        _record(sandbox / ".claude")
         assert store.orphaned_rule_blocks({}) == [("ghost", str(default))]
 
     def test_the_line_names_the_file_read_instead(self, sandbox, work,
                                                   monkeypatch):
         default = sandbox / ".claude" / "CLAUDE.md"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         assert store.rule_block_lines([("ghost", str(default))]) == [
             "~/.claude/CLAUDE.md carries the block of rule ghost, which the "
             "lock does not record, and Claude Code reads "
@@ -519,12 +530,12 @@ class TestUnrecordedBlocksInBothFiles:
     def test_read_instead(self, sandbox, work, monkeypatch, boost):
         default = sandbox / ".claude" / "CLAUDE.md"
         assert store._read_instead(default) is None
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         assert store._read_instead(default) == work / "CLAUDE.md"
         assert store._read_instead(work / "CLAUDE.md") is None
         assert store._read_instead(sandbox / ".gemini" / "GEMINI.md") is None
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(sandbox / ".claude"))
+        _record(sandbox / ".claude")
         assert store._read_instead(default) is None
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
+        _record(work)
         boost("config", "set", "agents.claude-code.enabled", "false")
         assert store._read_instead(default) is None

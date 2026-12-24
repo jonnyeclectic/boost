@@ -630,12 +630,15 @@ class TestBlockLineOffset:
 WORK = os.path.abspath(os.path.join(os.sep, "h", "work"))
 
 
-class TestClaudeConfigDir:
-    """Claude Code 2.1.347 (2026-12-14) stopped loading ``~/.claude/CLAUDE.md``
-    when ``CLAUDE_CONFIG_DIR`` is set: its user instructions are
-    ``$CLAUDE_CONFIG_DIR/CLAUDE.md`` then. So a user-scope claude-code rule
-    lands there, and nothing else moves -- not project scope, not another
-    agent, not the skills dir the row names."""
+def _record(value) -> None:
+    """Write ``claude_config_dir`` into config.json as a hand edit would."""
+    from boost_cli.core import config
+    config.mutate(lambda cfg: cfg.__setitem__(rules.CLAUDE_CONFIG_KEY, value))
+
+
+class TestShellClaudeConfigDir:
+    """What this shell's ``CLAUDE_CONFIG_DIR`` names: only an absolute value
+    counts, because Claude Code refuses a relative one."""
 
     @pytest.mark.parametrize("value", [
         "",                 # unset in all but name
@@ -644,46 +647,80 @@ class TestClaudeConfigDir:
         "~/.claude-work",   # `~` is not expanded: still relative
     ])
     def test_a_value_that_is_not_absolute_names_no_dir(self, value):
-        assert rules.claude_config_dir({"CLAUDE_CONFIG_DIR": value}) is None
+        assert rules.shell_claude_config_dir(
+            {"CLAUDE_CONFIG_DIR": value}) is None
 
     def test_an_unset_variable_names_no_dir(self):
-        assert rules.claude_config_dir({}) is None
-        assert rules.claude_config_dir({"CODEX_HOME": "/h/codex"}) is None
+        assert rules.shell_claude_config_dir({}) is None
+        assert rules.shell_claude_config_dir({"CODEX_HOME": "/h/codex"}) is None
 
     def test_an_absolute_value_is_the_dir_itself(self):
-        assert (rules.claude_config_dir({"CLAUDE_CONFIG_DIR": WORK})
+        assert (rules.shell_claude_config_dir({"CLAUDE_CONFIG_DIR": WORK})
                 == Path(WORK))
 
     def test_the_process_environment_is_the_default(self, monkeypatch):
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
-        assert rules.claude_config_dir() == Path(WORK)
+        assert rules.shell_claude_config_dir() == Path(WORK)
         monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        assert rules.shell_claude_config_dir() is None
+
+
+class TestClaudeConfigDir:
+    """Claude Code 2.1.347 (2026-12-14) stopped loading ``~/.claude/CLAUDE.md``
+    when ``CLAUDE_CONFIG_DIR`` is set: its user instructions are
+    ``$CLAUDE_CONFIG_DIR/CLAUDE.md`` then. boost records that dir once, in
+    config.json, and every run writes a user-scope claude-code rule there --
+    whatever the shell it runs in says. Nothing else moves: not project
+    scope, not another agent, not the skills dir the row names."""
+
+    def test_nothing_recorded_names_no_dir(self, sandbox, monkeypatch):
+        # The shell alone moves nothing: only the record does.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        assert rules.recorded_claude_config_dir() is None
+        assert rules.claude_config_dir() is None
+        _m, path = rules.rule_target("claude-code",
+                                     Path("/h/.claude/skills"), "r")
+        assert path == Path("/h/.claude/CLAUDE.md")
+
+    def test_the_record_is_the_dir_whatever_the_shell_says(self, sandbox,
+                                                           monkeypatch):
+        _record(WORK)
+        assert rules.recorded_claude_config_dir() == Path(WORK)
+        assert rules.claude_config_dir() == Path(WORK)
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR",
+                           os.path.abspath(os.path.join(os.sep, "h", "other")))
+        assert rules.claude_config_dir() == Path(WORK)
+
+    @pytest.mark.parametrize("value", ["", "work", "~/.claude-work", 7, None,
+                                       ["/h/work"]])
+    def test_a_record_that_is_not_an_absolute_path_is_ignored(self, sandbox,
+                                                              value):
+        _record(value)
+        assert rules.recorded_claude_config_dir() is None
         assert rules.claude_config_dir() is None
 
-    def test_a_user_rule_follows_an_absolute_value(self, monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+    def test_a_user_rule_follows_the_record(self, sandbox):
+        _record(WORK)
         mode, path = rules.rule_target("claude-code",
                                        Path("/h/.claude/skills"), "r")
         assert mode == rules.MODE_CLAUDE
         assert path == Path(WORK) / "CLAUDE.md"
 
-    def test_it_follows_the_value_over_a_repointed_row(self, monkeypatch):
-        # The variable is what Claude Code reads, whatever dir the row says.
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+    def test_it_follows_the_record_over_a_repointed_row(self, sandbox):
+        _record(WORK)
         _m, path = rules.rule_target("claude-code",
                                      Path("/opt/claude/skills"), "r")
         assert path == Path(WORK) / "CLAUDE.md"
 
-    @pytest.mark.parametrize("value", ["", "work", "~/.claude-work"])
-    def test_a_value_that_names_no_dir_keeps_the_row_parent(self, monkeypatch,
-                                                            value):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", value)
+    def test_asked_not_to_follow_it_names_the_row_parent(self, sandbox):
+        _record(WORK)
         _m, path = rules.rule_target("claude-code",
-                                     Path("/h/.claude/skills"), "r")
+                                     Path("/h/.claude/skills"), "r",
+                                     follow_config_dir=False)
         assert path == Path("/h/.claude/CLAUDE.md")
 
-    def test_project_scope_does_not_follow_it(self, monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+    def test_project_scope_does_not_follow_it(self, sandbox):
+        _record(WORK)
         mode, path = rules.rule_target("claude-code",
                                        Path("/h/.claude/skills"), "r",
                                        base=Path("/repo"))
@@ -695,13 +732,148 @@ class TestClaudeConfigDir:
         ("codex", "/h/.codex/skills", "/h/.codex/AGENTS.md"),
         ("cursor", "/h/.cursor/skills", "/h/.cursor/rules/r.mdc"),
     ])
-    def test_no_other_agent_follows_it(self, monkeypatch, agent, skills, want):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+    def test_no_other_agent_follows_it(self, sandbox, agent, skills, want):
+        _record(WORK)
         _m, path = rules.rule_target(agent, Path(skills), "r")
         assert path == Path(want)
 
-    def test_the_name_is_still_refused_first(self, monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+    def test_the_name_is_still_refused_first(self, sandbox):
+        _record(WORK)
         with pytest.raises(BoostError, match="invalid rule name"):
             rules.rule_target("claude-code", Path("/h/.claude/skills"),
                               "../../evil")
+
+
+class TestRecordClaudeConfigDir:
+    """The first install, uninstall, reinstall, sync, heal or doctor run with
+    an absolute ``CLAUDE_CONFIG_DIR`` and nothing recorded writes it into
+    config.json, once, and says so with the way back."""
+
+    def test_an_absolute_value_is_recorded_once(self, sandbox):
+        from boost_cli.core import config
+        line = rules.record_claude_config_dir({"CLAUDE_CONFIG_DIR": WORK})
+        assert config.get("claude_config_dir") == WORK
+        assert line == (
+            "recorded claude_config_dir = %s, from CLAUDE_CONFIG_DIR: boost "
+            "now keeps Claude Code's user-scope rules for that dir, whatever "
+            "a later shell sets — undo it with `boost config unset "
+            "claude_config_dir` from a shell without the variable" % WORK)
+        assert rules.record_claude_config_dir(
+            {"CLAUDE_CONFIG_DIR": WORK}) is None
+
+    def test_a_record_is_never_replaced(self, sandbox):
+        from boost_cli.core import config
+        _record(WORK)
+        other = os.path.abspath(os.path.join(os.sep, "h", "other"))
+        assert rules.record_claude_config_dir(
+            {"CLAUDE_CONFIG_DIR": other}) is None
+        assert config.get("claude_config_dir") == WORK
+
+    def test_a_hand_edited_record_is_not_replaced_either(self, sandbox):
+        # Present but unusable is still the user's: boost reads nothing from
+        # it and writes nothing over it.
+        from boost_cli.core import config
+        _record("work")
+        assert rules.record_claude_config_dir(
+            {"CLAUDE_CONFIG_DIR": WORK}) is None
+        assert config.get("claude_config_dir") == "work"
+
+    @pytest.mark.parametrize("env", [{}, {"CLAUDE_CONFIG_DIR": ""},
+                                     {"CLAUDE_CONFIG_DIR": "work"},
+                                     {"CLAUDE_CONFIG_DIR": "~/.claude-work"}])
+    def test_nothing_absolute_records_nothing(self, sandbox, env):
+        assert rules.record_claude_config_dir(env) is None
+        assert not (sandbox / ".boost" / "config.json").exists()
+
+    def test_a_corrupt_config_is_neither_read_nor_overwritten(self, sandbox):
+        cfg = sandbox / ".boost" / "config.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text("{not json", encoding="utf-8")
+        assert rules.record_claude_config_dir(
+            {"CLAUDE_CONFIG_DIR": WORK}) is None
+        assert cfg.read_text(encoding="utf-8") == "{not json"
+
+    def test_a_config_that_cannot_be_written_records_nothing(self, sandbox,
+                                                             monkeypatch):
+        from boost_cli.core import config
+
+        def refuse(_cfg):
+            raise PermissionError(13, "Permission denied")
+        monkeypatch.setattr(config, "save", refuse)
+        assert rules.record_claude_config_dir(
+            {"CLAUDE_CONFIG_DIR": WORK}) is None
+
+    def test_the_process_environment_is_the_default(self, sandbox,
+                                                    monkeypatch):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        assert rules.record_claude_config_dir() is not None
+        assert rules.recorded_claude_config_dir() == Path(WORK)
+
+
+class TestConfigDirNote:
+    """`boost doctor`'s note when this shell's ``CLAUDE_CONFIG_DIR`` is not
+    the recorded dir: the rules stay with the record, and the note says
+    which dir that is and how to change it."""
+
+    TAIL = (", but boost keeps Claude Code's user-scope rules for the "
+            "recorded claude_config_dir, %s — change it with `boost config "
+            "set claude_config_dir <dir>`, or drop it with `boost config "
+            "unset claude_config_dir`" % WORK)
+
+    def test_nothing_recorded_is_no_note(self, sandbox):
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": WORK}) is None
+        assert rules.config_dir_note({}) is None
+
+    def test_the_recorded_value_is_no_note(self, sandbox):
+        _record(WORK)
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": WORK}) is None
+        assert rules.config_dir_note(
+            {"CLAUDE_CONFIG_DIR": WORK + os.sep}) is None
+
+    def test_the_recorded_dir_by_another_name_is_no_note(self, sandbox):
+        real = sandbox / "real"
+        real.mkdir()
+        alias = sandbox / "alias"
+        alias.symlink_to(real)
+        _record(str(real))
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": str(alias)}) is None
+
+    def test_an_unset_shell_is_named(self, sandbox):
+        _record(WORK)
+        assert rules.config_dir_note({}) == (
+            "this shell does not set CLAUDE_CONFIG_DIR" + self.TAIL)
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": ""}) == (
+            "this shell does not set CLAUDE_CONFIG_DIR" + self.TAIL)
+
+    @pytest.mark.parametrize("value", [
+        os.path.abspath(os.path.join(os.sep, "h", "other")), "work"])
+    def test_another_value_is_named(self, sandbox, value):
+        _record(WORK)
+        assert rules.config_dir_note({"CLAUDE_CONFIG_DIR": value}) == (
+            "this shell sets CLAUDE_CONFIG_DIR to %s" % value + self.TAIL)
+
+    def test_the_process_environment_is_the_default(self, sandbox,
+                                                    monkeypatch):
+        _record(WORK)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        assert rules.config_dir_note() is not None
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", WORK)
+        assert rules.config_dir_note() is None
+
+
+class TestConfigSetRefusesARelativeDir:
+    """`boost config set claude_config_dir work` would store a value every
+    reader ignores, behind a check mark; refuse it as Claude Code does."""
+
+    @pytest.mark.parametrize("value", ["work", "./work", "~/.claude-work"])
+    def test_a_relative_value_is_refused(self, sandbox, value):
+        from boost_cli.core import config, typedvalue
+        with pytest.raises(typedvalue.ValueTypeError, match="absolute"):
+            config.set_value("claude_config_dir", value)
+        assert config.get("claude_config_dir") is None
+
+    def test_an_absolute_value_is_stored_as_given(self, sandbox):
+        from boost_cli.core import config
+        config.set_value("claude_config_dir", WORK)
+        assert config.get("claude_config_dir") == WORK
+        assert rules.claude_config_dir() == Path(WORK)

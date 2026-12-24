@@ -26,6 +26,12 @@ def homes(tmp_path):
     return old, new, dirs
 
 
+def _record(d):
+    """Record ``d`` as this machine's Claude config dir."""
+    from boost_cli.core import config, rules
+    config.set_value(rules.CLAUDE_CONFIG_KEY, str(d))
+
+
 def _rule(*rows, **extra):
     return {"rules": {"r": {"materializations": list(rows), **extra}},
             "workflows": {}, "skills": {}}
@@ -205,34 +211,39 @@ class TestClaudeConfigDir:
     "rule tdd-first records files outside this home that boost cannot place
     in it" -- though the row named the very file Claude Code reads here."""
 
+    @pytest.fixture(autouse=True)
+    def _home(self, sandbox):
+        """config.json, where the dir is recorded, lives under it."""
+
     def test_a_row_in_this_machines_config_dir_belongs_here(
             self, homes, tmp_path, monkeypatch):
         old, new, dirs = homes
         cfg = tmp_path / "elsewhere"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+        _record(cfg)
         lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
         before = repr(lock)
         assert lockfile.rehome(lock, new, str(old), dirs) == ([], [])
         assert repr(lock) == before
 
-    def test_only_while_it_is_set(self, homes, tmp_path, monkeypatch):
+    def test_only_while_it_is_recorded(self, homes, tmp_path, monkeypatch):
         old, new, dirs = homes
         cfg = tmp_path / "elsewhere"
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+        # The shell is not asked: only the record says where Claude reads.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
         lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
         assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])
 
     def test_only_for_claude_code_rows(self, homes, tmp_path, monkeypatch):
         old, new, dirs = homes
         cfg = tmp_path / "elsewhere"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+        _record(cfg)
         lock = _rule(_m("cursor", cfg / "rules" / "r.mdc"))
         assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])
 
     def test_a_sibling_of_the_config_dir_is_not_inside_it(
             self, homes, tmp_path, monkeypatch):
         old, new, dirs = homes
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "elsewhere"))
+        _record(tmp_path / "elsewhere")
         lock = _rule(_m("claude-code", tmp_path / "elsewhere2" / "CLAUDE.md"))
         assert lockfile.rehome(lock, new, str(old), dirs) == ([], ["rule r"])
 
@@ -245,6 +256,10 @@ class TestTheSnapshotsConfigDir:
     restored without it -- "rule alpha-rule records files outside this
     home that boost cannot place in it" -- where 803372d0, whose row sat in
     ``~/.claude``, restored it."""
+
+    @pytest.fixture(autouse=True)
+    def _home(self, sandbox):
+        """config.json, where this machine's dir is recorded, lives under it."""
 
     @pytest.fixture()
     def cfg(self, tmp_path, monkeypatch):
@@ -269,7 +284,7 @@ class TestTheSnapshotsConfigDir:
         assert lock["rules"]["r"]["materializations"][0]["path"] == str(
             new / ".claude" / "CLAUDE.md")
         here = tmp_path / "here"
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(here))
+        _record(here)
         lock = _rule(_m("claude-code", cfg / "CLAUDE.md"))
         assert lockfile.rehome(lock, new, str(old), dirs,
                                claude_config_dir=str(cfg)) == (["rule r"], [])

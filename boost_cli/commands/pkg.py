@@ -50,7 +50,7 @@ from ..core import (
 )
 from ..core import output as out
 from ..errors import AlreadyInstalled, BoostError
-from ._common import _shadowed_kinds
+from ._common import _shadowed_kinds, record_claude_config_dir
 
 _tilde = paths.tilde
 
@@ -1050,6 +1050,7 @@ def cmd_install(argv: list[str]) -> int:
                          help="don't put a workflow in the skill store; "
                               "remembered")
     args = ap.parse_args(argv)
+    record_claude_config_dir()
     args.scope = args.scope or scopes.SCOPE_USER
     args.names = [installplan.normalize_spec(n) for n in args.names]
     _tap_named_repos(args)
@@ -1528,6 +1529,7 @@ def cmd_uninstall(argv: list[str]) -> int:
     ap.add_argument("-y", "--yes", action="store_true",
                     help="skip the confirmation prompt")
     args = ap.parse_args(argv)
+    record_claude_config_dir()
     args.names = [store.installed_name(n, args.scope) for n in args.names]
     if (args.kind not in (None, "skill")
             and args.scope == scopes.SCOPE_PROJECT):
@@ -1783,6 +1785,7 @@ def cmd_sync(argv: list[str]) -> int:
                     help="set an unreadable lock file aside (its bytes are "
                          "kept) and re-record the store into a new one")
     args = ap.parse_args(argv)
+    record_claude_config_dir()
     if args.rebuild_lock:
         if args.diff:
             ap.error("--rebuild-lock replaces the lock file; drop --diff")
@@ -3181,6 +3184,7 @@ def cmd_reinstall(argv: list[str]) -> int:
         local_help="what is installed in this repo (= --scope project)",
         global_help="what is installed in your user config (= --scope user)")
     args = ap.parse_args(argv)
+    record_claude_config_dir()
     args.names = [store.installed_name(n, args.scope) for n in args.names]
     pbase = None
     if args.scope == scopes.SCOPE_PROJECT:

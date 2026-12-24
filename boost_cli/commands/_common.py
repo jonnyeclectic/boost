@@ -9,15 +9,27 @@ place lets the modules split without either importing back into the other.
 from __future__ import annotations
 
 import difflib
+import sys
 from itertools import chain
 
-from ..core import integrity, lockfile, store
+from ..core import integrity, lockfile, rules, store
+from ..core import output as out
 from ..errors import BoostError
 
 
 def _s(n: int) -> str:
     """Plural suffix: "" for one, "s" otherwise."""
     return "" if n == 1 else "s"
+
+
+def record_claude_config_dir() -> None:
+    """Record this shell's ``CLAUDE_CONFIG_DIR`` if nothing is recorded yet
+    (`rules.record_claude_config_dir`), and say so on stderr, where a
+    ``--json`` run's stdout stays the report. The commands that write, move,
+    check or remove user-scope Claude Code rules call it first."""
+    line = rules.record_claude_config_dir()
+    if line:
+        out.info(line, stream=sys.stderr, wrap=True)
 
 
 def _not_installed_hint(missing: list[str], candidates: list[str]) -> str:
