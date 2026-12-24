@@ -2028,11 +2028,35 @@ def replaced_links(name: str, entry: dict) -> list[tuple[str, Path]]:
             and not resolves_into_store(adir / name)]
 
 
+def shadowed_links(name: str, entry: dict) -> list[tuple[str, Path]]:
+    """:func:`replaced_links` for a skill boost means an agent to load.
+
+    None for one it unlinked on purpose -- quarantined, held aside, or
+    sidelined by focus, profile or context: doctor skips such a row and
+    `sync` will not relink it, so "move or delete it, then boost sync" only
+    deleted the user's own directory. `drift` and `test` ask this; `verify`
+    still asks :func:`replaced_links` itself.
+    """
+    if entry.get("quarantined") or entry.get("sidelined_by") or is_held(entry):
+        return []
+    return replaced_links(name, entry)
+
+
 def replaced_note(agent: str, where: str) -> str:
     """What `verify` and `attest --verify` say for one :func:`replaced_links`
     row, ``where`` already tilde'd; the remedy is `boost doctor`'s."""
     return ("replaced for %s — it loads %s, not the attested copy; move or "
             "delete it, then run `boost sync`" % (agent, where))
+
+
+def shadowed_hint(replaced: list[tuple[str, Path]]) -> str:
+    """`drift`'s HINT for a skill :func:`replaced_links` found shadowed.
+
+    The remedy :func:`replaced_note` names, for every entry in the way at
+    once, in the backtick-free form a HINT cell takes.
+    """
+    return "move or delete %s, then boost sync" % ", ".join(
+        paths.tilde(p) for _agent, p in replaced)
 
 
 def out_of_scope_agents(name: str, entry: dict,

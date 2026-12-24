@@ -172,7 +172,9 @@ class TestDriftVocabularyIsCovered:
     #: `staleness.drift_state` owns the skill half.
     WORDS: ClassVar[set[str]] = {
         "in-sync", "local-edits", "upstream-moved", "source-missing",
-        "store-missing", "n/a", "quarantined", "unreachable"}
+        "store-missing", "n/a", "quarantined", "unreachable",
+        # cmd_drift's overlay for an agent loading the user's own copy.
+        "shadowed"}
 
     def test_every_drift_word_has_a_role(self):
         assert set(quality._DRIFT_ROLE) >= self.WORDS

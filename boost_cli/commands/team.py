@@ -26,6 +26,7 @@ from ..core import (
     lockfile,
     paths,
     registry,
+    scopes,
     store,
     util,
 )
@@ -416,7 +417,7 @@ def _at(row: dict) -> str:
 
 
 def _profile_diff(profile: dict):
-    """-> (missing, extras, changed, other_kind): profile vs installed.
+    """-> (missing, extras, changed, other_kind, sidelined): profile vs installed.
 
     ``other_kind`` maps a profile name to the kind it is installed as when
     that kind is not "skill" — reporting those as missing would tell the user
@@ -426,6 +427,10 @@ def _profile_diff(profile: dict):
     skills out (``split_sidelined``) and `profile use` sidelines extras, so
     counting a sidelined one as an extra made `diff` report a mismatch right
     after either — and made every repeat `use` sideline it again.
+
+    ``sidelined`` is the other side of the same definition: a member that is
+    installed but set aside is not in the setup (:func:`profiles.
+    sidelined_members`), and counting it as present read "matches".
     """
     current = lockfile.installed()
     active, _ = lockfile.split_sidelined(current)
@@ -442,7 +447,8 @@ def _profile_diff(profile: dict):
     extras = sorted(n for n in active if n not in want)
     changed = sorted(n for n in want
                      if n in current and _row_differs(want[n], current[n]))
-    return missing, extras, changed, other_kind
+    return (missing, extras, changed, other_kind,
+            profile_rules.sidelined_members(want, current))
 
 
 def cmd_profile(argv) -> int:
@@ -566,13 +572,15 @@ def cmd_profile(argv) -> int:
 
     if args.action == "diff":
         profile = _load_profile(args.name)
-        missing, extras, changed, other_kind = _profile_diff(profile)
+        missing, extras, changed, other_kind, set_aside = _profile_diff(
+            profile)
         if args.json:
             print(json.dumps({"missing": missing, "extras": extras,
-                              "changed": changed, "other_kind": other_kind},
+                              "changed": changed, "other_kind": other_kind,
+                              "sidelined": set_aside},
                              indent=2))
             return 0
-        if not (missing or extras or changed or other_kind):
+        if not (missing or extras or changed or other_kind or set_aside):
             out.ok("current setup matches profile %s" % args.name)
             return 0
         for n in missing:
@@ -588,6 +596,11 @@ def cmd_profile(argv) -> int:
             out.info(out.role("~ %s" % n, "warn")
                      + out.role("  (in profile, installed as a %s — profiles "
                                 "carry skills only)" % kind, "muted"))
+        for n in set_aside:
+            out.info(out.role("~ %s" % n, "warn")
+                     + out.role("  (in profile, installed but sidelined by "
+                                "%s — unlinked)"
+                                % current[n].get("sidelined_by"), "muted"))
         return 0
 
     if args.action == "delete":
@@ -614,7 +627,7 @@ def cmd_profile(argv) -> int:
 
     # use
     profile = _load_profile(args.name)
-    missing, extras, changed, other_kind = _profile_diff(profile)
+    missing, extras, changed, other_kind, set_aside = _profile_diff(profile)
     want = profile.get("skills", {})
     for n, kind in sorted(other_kind.items()):
         # Installing it as a skill would shadow the rule/workflow of the same
@@ -676,14 +689,24 @@ def cmd_profile(argv) -> int:
         if not args.json:
             out.warn("%s (%s)" % (n, _row_differs(
                 want[n], lockfile.get_skill(n) or {})))
+    # The loop below relinks every member; only the ones it brought back from
+    # a sideline are a change, and `use` reported none of them -- the one
+    # restore `focus --clear` and `context disable` already count. Named only
+    # where a link was made: with every agent's slot refused, none was.
+    relinked: list[str] = []
     for n in sorted(want):
         if lockfile.get_skill(n) and not (lockfile.get_skill(n) or {}).get("quarantined"):
             # unsideline, not link_agents: a skill this profile wants may have
             # been sidelined by an earlier `profile use` (or by `focus` /
             # `context`), and relinking without clearing `sidelined_by` left
             # `list`/`doctor` still calling it set aside.
-            _warn_unwritable(store.unsideline(n),
-                             stream=sys.stderr if args.json else None)
+            res = store.unsideline(n)
+            _warn_unwritable(res, stream=sys.stderr if args.json else None)
+            if n in set_aside and res.linked:
+                relinked.append(n)
+    if relinked and not args.json:
+        out.info("relinked %d sidelined skill%s the profile names: %s"
+                 % (len(relinked), _s(len(relinked)), ", ".join(relinked)))
     uninstalled: list[str] = []
     sidelined: list[str] = []
     kept_extras = False
@@ -754,6 +777,7 @@ def cmd_profile(argv) -> int:
                           **({"reason": out.decline_reason()} if kept_extras
                              else {}),
                           "other_kind": other_kind, "differs": sorted(changed),
+                          "relinked": relinked,
                           **({"only_copies": only} if only else {}),
                           **({"left_linked": left_linked} if left_linked
                              else {})}, indent=2))
@@ -1404,6 +1428,19 @@ def cmd_who(argv) -> int:
     args = p.parse_args(argv)
 
     events = journal.events(subject=args.skill) if args.skill else journal.events()
+    # Both locks: a skill installed `--local` is in the repo's own lock, and
+    # "not installed" beside `list`/`info` showing it in the same repo read
+    # as data loss. By the name as typed, as the journal filter above reads
+    # it: a tap-qualified name is not split here.
+    found: tuple[str, dict, Any] | None = None
+    if args.skill:
+        hit = lockfile.find_any(args.skill)
+        if hit is not None:
+            found = (hit[0], hit[1], None)
+        else:
+            pbase, pskills = integrity.project_skills()
+            if args.skill in pskills:
+                found = ("skill", pskills[args.skill], pbase)
     # #780 made the empty state filter-aware; #804 made it honor --json.
     # Both are wanted: a --json caller falls through to the emitter below
     # rather than getting prose on stdout.
@@ -1415,18 +1452,20 @@ def cmd_who(argv) -> int:
             known = sorted({e.get("subject", "") for e in all_events
                            if e.get("subject")})
             msg = journal.who_empty_state(
-                args.skill, all_events, lockfile.find_any(args.skill) is not None,
-                known)
+                args.skill, all_events, found is not None, known,
+                project=found is not None and found[2] is not None)
         else:
             msg = journal.who_empty_state(None, [], False)
         print(out.empty_state(msg, wrap=True))
         return 0
 
     if args.skill:
-        # find_any: "installed: false" for a rule the journal clearly shows
-        # being installed would contradict `boost list`.
-        found = lockfile.find_any(args.skill)
-        kind, lk = found if found is not None else (None, None)
+        # Every kind, both scopes: "installed: false" for a rule the journal
+        # clearly shows being installed would contradict `boost list`.
+        kind, lk, pbase = found if found is not None else (None, None, None)
+        scope = (None if lk is None else scopes.SCOPE_PROJECT
+                 if pbase is not None
+                 else str(lk.get("scope") or scopes.SCOPE_USER))
         rows = [(util.rel_time(e.get("ts", "")), e.get("user", "?"),
                  e.get("action", "?"))
                 for e in events if journal.is_expertise_event(e)] or \
@@ -1434,13 +1473,16 @@ def cmd_who(argv) -> int:
                  e.get("action", "?")) for e in events]
         if args.json:
             print(json.dumps({"skill": args.skill, "installed": lk is not None,
-                              "kind": kind, "events": events}, indent=2))
+                              "kind": kind, "scope": scope, "events": events},
+                             indent=2))
             return 0
         out.heading(args.skill)
         if lk:
             installed_s = "v%s from %s" % (lk.get("version"), lk.get("tap"))
             if kind != "skill":
                 installed_s += " (%s)" % kind
+            if pbase is not None:
+                installed_s += " (in this project)"
             out.kv("installed", installed_s)
         out.table(rows[:20], headers=("WHEN", "USER", "ACTION"))
         print()

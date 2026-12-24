@@ -600,7 +600,7 @@ class TestProfile:
         r = boost("profile", "diff", "daily", "--json")
         assert json.loads(r.out) == {"missing": ["tdd-workflow"],
                                      "extras": [], "changed": [],
-                                     "other_kind": {}}
+                                     "other_kind": {}, "sidelined": []}
 
         r = boost("profile", "use", "daily")
         assert "installed tdd-workflow → claude-code · windsurf · cursor" in r.out
@@ -718,7 +718,7 @@ class TestProfile:
         r = boost("profile", "diff", "pin", "--json")
         assert json.loads(r.out) == {"missing": [], "extras": [],
                                      "changed": ["brainstorming"],
-                                     "other_kind": {}}
+                                     "other_kind": {}, "sidelined": []}
 
     def test_use_warns_about_version_drift(self, boost, installed):
         # `diff` reported this drift; `use` used to discard it and switch
@@ -761,7 +761,8 @@ class TestProfile:
         assert "(in profile, not installed)" not in r.out
         r = boost("profile", "diff", "daily", "--json")
         assert json.loads(r.out) == {"missing": [], "extras": [], "changed": [],
-                                     "other_kind": {"brainstorming": "rule"}}
+                                     "other_kind": {"brainstorming": "rule"},
+                                     "sidelined": []}
         r = boost("profile", "use", "daily")
         assert ("brainstorming is installed as a rule — profiles carry skills "
                 "only, leaving it as-is") in r.out
@@ -860,7 +861,8 @@ class TestProfile:
         assert r == {"name": "solo", "installed": [], "not_found": [],
                      "failed": [],
                      "uninstalled": [], "sidelined": ["cowboy-coding"],
-                     "kept_extras": False, "other_kind": {}, "differs": []}
+                     "kept_extras": False, "other_kind": {}, "differs": [],
+                     "relinked": []}
 
         # cowboy-coding stays in the lock (sidelined, not uninstalled), so a
         # second `use --prune` still sees it as an extra to remove.
@@ -1086,11 +1088,13 @@ class TestProfileDiffIgnoresSidelined:
         assert ("sidelined 2 skills not in the profile (unlinked, still "
                 "installed): commit-messages, jira-integration") in r.out
         assert json.loads(boost("profile", "diff", "p1", "--json").out) == {
-            "missing": [], "extras": [], "changed": [], "other_kind": {}}
+            "missing": [], "extras": [], "changed": [], "other_kind": {},
+            "sidelined": []}
 
         boost("profile", "save", "p2")
         assert json.loads(boost("profile", "diff", "p2", "--json").out) == {
-            "missing": [], "extras": [], "changed": [], "other_kind": {}}
+            "missing": [], "extras": [], "changed": [], "other_kind": {},
+            "sidelined": []}
         r = boost("profile", "diff", "p2")
         assert "current setup matches profile p2" in r.out
         for _ in range(2):
@@ -2315,7 +2319,7 @@ class TestWho:
     def test_empty_journal_per_skill_json(self, boost, sandbox):
         r = json.loads(boost("who", "ghost-skill", "--json").out)
         assert r == {"skill": "ghost-skill", "installed": False,
-                     "kind": None, "events": []}
+                     "kind": None, "scope": None, "events": []}
 
     def test_empty_journal_fits_a_narrow_pane(self, boost, sandbox,
                                               monkeypatch):
