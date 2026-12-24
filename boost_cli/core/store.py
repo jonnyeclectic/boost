@@ -3997,8 +3997,7 @@ def _workflow_spelling(name: str) -> str:
 
 
 def _refuse_unrecorded(name: str, existing: dict | None, force: bool,
-                       retry: str | None = None,
-                       src_dir: Path | None = None) -> str | None:
+                       retry: str | None = None) -> str | None:
     """Refuse to copy over a store dir the lock file does not record.
 
     Such a dir is a skill the user put in the store by hand, another tool's
@@ -4007,12 +4006,6 @@ def _refuse_unrecorded(name: str, existing: dict | None, force: bool,
     installs knew to look: ``existing`` is ``None`` for every one of them,
     which reads exactly like a fresh install. ``force`` is the user saying
     to replace it anyway, and ``retry`` names the command that does.
-
-    ``src_dir`` is the dir a local import copies from. A store dir that
-    already holds exactly what it would write (:func:`holds_import`) is an
-    import cut short before its lock row — by a boost that did not roll
-    one back, or a kill nothing can — and is redone: replacing it loses
-    nothing, and refusing it left a rerun that could never finish.
 
     Returns the workflow whose skill copy a forced install is taking over,
     for the caller to disown with :func:`_drop_skill_copy_row` once every
@@ -4039,8 +4032,6 @@ def _refuse_unrecorded(name: str, existing: dict | None, force: bool,
         return None
     dest = skill_store_dir(name)
     if not os.path.lexists(dest):
-        return None
-    if src_dir is not None and holds_import(name, src_dir):
         return None
     integ = lockfile.check()
     if integ.problem in ("corrupt", "unreadable", "schema"):
@@ -8489,27 +8480,7 @@ def slugged_rename(entry: dict) -> str | None:
     return entry["name"] if entry.get("original_name") else None
 
 
-def holds_import(name: str, src_dir: Path) -> bool:
-    """Whether skill ``name``'s store dir already holds what importing
-    ``src_dir`` would write there.
-
-    The same files (:func:`foreign.same_content`, the hash the lock records)
-    with the same exec bits, in a real directory holding no git metadata:
-    the hash does not see ``.git`` and a copy would not carry it, and a
-    symlink is a second path to a skill kept elsewhere, not a copy. A rename
-    the import would stamp into the copy's frontmatter makes the two differ,
-    so such a copy is not one of these.
-    """
-    sdir = skill_store_dir(name)
-    src_dir = Path(src_dir)
-    return (sdir.is_dir() and not sdir.is_symlink()
-            and not foreign.holds_repo(sdir)
-            and foreign.same_content(sdir, src_dir)
-            and util.exec_bits(sdir) == util.exec_bits(src_dir))
-
-
-def replaces_only_copy(name: str, src_dir: Path, *,
-                       package: bool = False) -> bool:
+def replaces_only_copy(name: str, src_dir: Path) -> bool:
     """Whether installing ``src_dir`` as ``name`` overwrites the only copy of it.
 
     A skill :func:`only_copy` describes has nowhere to be put back from, so
@@ -8517,22 +8488,10 @@ def replaces_only_copy(name: str, src_dir: Path, *,
     loses it as surely as uninstalling it does, and gets the same question
     first. ``src_dir`` being that store dir replaces nothing:
     :func:`install_from_path` refuses it on its own.
-
-    Nor does a dir holding exactly what a skill kept in the store holds
-    (:func:`integrity.self_sourced` and :func:`holds_import`): the import
-    loses no byte, and afterwards the row names ``src_dir``, so the store is
-    no longer the only copy. That is the import a cut-short run left for
-    `boost sync` to record — the remedy `boost doctor` names — and asking
-    there cancelled it off a terminal. ``package`` says ``src_dir`` is a
-    skill package extracted to a dir deleted when the import returns: the
-    store is the only copy again afterwards, so the question stands.
     """
     entry = lockfile.get_skill(name)
-    if (entry is None or not only_copy(name, entry)
-            or foreign.same_dir(Path(src_dir), skill_store_dir(name))):
-        return False
-    return (package or not integrity.self_sourced(name, entry)
-            or not holds_import(name, src_dir))
+    return (entry is not None and only_copy(name, entry)
+            and not foreign.same_dir(Path(src_dir), skill_store_dir(name)))
 
 
 def _rename_frontmatter(skill_md: Path, name: str, meta: dict) -> bool:
@@ -8617,7 +8576,7 @@ def install_from_path(src_dir: Path, name: str | None = None,
         raise refusal
     if existing and existing.get("pinned") and not force:
         raise BoostError("%s is pinned" % name, hint="`boost unpin %s` first" % name)
-    disowned = _refuse_unrecorded(name, existing, force, src_dir=src_dir)
+    disowned = _refuse_unrecorded(name, existing, force)
     violations = policy.check_install(
         _path_policy_entry(name, meta, tap_label),
         # Re-importing a skill that is already counted must not trip max_skills.
@@ -8663,8 +8622,8 @@ def install_from_path(src_dir: Path, name: str | None = None,
         # The row is the last step: a Ctrl-C while the copy was scored or
         # hashed left a complete, linked skill with no row, which doctor
         # called "added outside boost". SIGTERM and SIGHUP arrive as one too
-        # (interrupt.Terminated). Any other error leaves the copy, as it
-        # always did, for the rerun to redo (holds_import).
+        # (interrupt.Terminated). Any other error leaves the copy unrecorded,
+        # as it always did.
         _drop_unrecorded_copy(name, dest, fresh)
         raise
     journal.log("import", name, source=remote.url if remote

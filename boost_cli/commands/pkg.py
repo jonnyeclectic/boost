@@ -4096,8 +4096,7 @@ def _import_root(root: Path, name: str | None, do_all: bool,
     def replacing(dirs: list[tuple[Path, str | None]]) -> bool:
         """Ask before an import overwrites a skill that has no other copy."""
         only_copies = [n for d, r in dirs
-                       if store.replaces_only_copy(n := store.import_name(d, r),
-                                                   d, package=package is not None)]
+                       if store.replaces_only_copy(n := store.import_name(d, r), d)]
         if not only_copies or yes:
             return True
         what = ("the store holds the only copy of %s, and importing replaces "

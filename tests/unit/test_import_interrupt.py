@@ -36,6 +36,10 @@ def _boom(*_a, **_k):
     raise KeyboardInterrupt
 
 
+REFUSED = ("^s007 is already in the store at ~/.agents/skills/s007, and the "
+           "lock file does not record it$")
+
+
 # Every step between the links and the lock row, by the module it is read
 # from in install_from_path.
 AFTER_THE_LINKS = pytest.mark.parametrize("where,step", [
@@ -89,11 +93,11 @@ class TestInterruptedImport:
         assert store.linked_agents("s007") == links
 
     @AFTER_THE_LINKS
-    def test_another_error_after_the_links_leaves_the_copy_for_the_rerun(
+    def test_another_error_after_the_links_leaves_the_copy_as_it_did(
             self, sandbox, tmp_path, monkeypatch, where, step):
-        # Past the links only an interrupt is rolled back, which is what a
-        # rerun could not get past. Any other error leaves the copy as it
-        # always did, and the rerun redoes it (TestAnOrphanAlreadyOnDisk).
+        # Past the links only an interrupt is rolled back. Any other error
+        # leaves the copy unrecorded, as it always did, and the rerun refuses
+        # it as it always did (TestAnOrphanAlreadyOnDisk).
         src = _skill(tmp_path)
         real = getattr(where, step)
 
@@ -103,13 +107,31 @@ class TestInterruptedImport:
         with pytest.raises(OSError, match="Input/output"):
             store.install_from_path(src)
         monkeypatch.setattr(where, step, real)
-        assert (store.skill_store_dir("s007") / "SKILL.md").is_file()
+        md = store.skill_store_dir("s007") / "SKILL.md"
+        ino = md.stat().st_ino
         assert lockfile.get_skill("s007") is None
-        store.install_from_path(src)
-        row = lockfile.get_skill("s007")
-        assert row is not None
-        assert row["version"] == "1.0.7"
-        assert row["source_dir"] == str(src.absolute())
+        with pytest.raises(BoostError, match=REFUSED):
+            store.install_from_path(src)
+        assert md.stat().st_ino == ino
+        assert lockfile.get_skill("s007") is None
+
+    @AFTER_THE_LINKS
+    def test_an_interrupted_forced_import_keeps_a_copy_it_did_not_create(
+            self, sandbox, tmp_path, monkeypatch, where, step):
+        # --force over an unrecorded store dir: the dir was there before the
+        # import began, so it is not this import's to delete.
+        src = _skill(tmp_path)
+        dest = store.skill_store_dir("s007")
+        dest.mkdir(parents=True)
+        (dest / "SKILL.md").write_text("# put here by hand\n",
+                                       encoding="utf-8")
+        real = getattr(where, step)
+        monkeypatch.setattr(where, step, _boom)
+        with pytest.raises(KeyboardInterrupt):
+            store.install_from_path(src, force=True)
+        monkeypatch.setattr(where, step, real)
+        assert (dest / "SKILL.md").is_file()
+        assert lockfile.get_skill("s007") is None
 
     def test_a_row_written_before_the_interrupt_keeps_the_import(
             self, sandbox, tmp_path, monkeypatch):
@@ -139,18 +161,20 @@ def _orphan(src, name: str = "s007"):
 
 class TestAnOrphanAlreadyOnDisk:
     # Left by boost <= 1.2.275, a SIGKILL or a power cut: the rollback above
-    # never ran. The rerun refused it ("the lock file does not record it")
-    # however many times it was asked, and -y could not get past that.
-    def test_an_identical_copy_is_redone_and_recorded(self, sandbox, tmp_path):
+    # never ran. A copy the lock does not record is refused, whatever it
+    # holds, as it always was: boost cannot tell it from one a user placed
+    # there by hand. `boost sync` then `boost import -y` is the way out
+    # (tests/functional/test_import_orphan_rerun.py).
+    def test_an_identical_copy_is_refused_and_left(self, sandbox, tmp_path):
         src = _skill(tmp_path)
-        _orphan(src)
-        store.install_from_path(src)
-        row = lockfile.get_skill("s007")
-        assert row is not None
-        assert row["version"] == "1.0.7"
-        assert row["source_dir"] == str(src.absolute())
-        assert row["sha256"] == util.sha256_dir(src)
-        assert row["agents"] == store.linked_agents("s007")
+        dest = _orphan(src)
+        links = store.linked_agents("s007")
+        inodes = (dest.stat().st_ino, (dest / "SKILL.md").stat().st_ino)
+        with pytest.raises(BoostError, match=REFUSED):
+            store.install_from_path(src)
+        assert (dest.stat().st_ino, (dest / "SKILL.md").stat().st_ino) == inodes
+        assert store.linked_agents("s007") == links
+        assert lockfile.get_skill("s007") is None
 
     def test_a_copy_that_differs_is_still_refused(self, sandbox, tmp_path):
         src = _skill(tmp_path)
@@ -197,7 +221,7 @@ class TestAnOrphanAlreadyOnDisk:
     @pytest.mark.skipif(os.name == "nt", reason="symlinks")
     def test_a_link_to_an_identical_dir_is_still_refused(self, sandbox,
                                                          tmp_path):
-        # A second path to a skill kept elsewhere is not a copy to redo.
+        # A second path to a skill kept elsewhere: the link is left alone.
         src = _skill(tmp_path)
         elsewhere = tmp_path / "kept" / "s007"
         shutil.copytree(src, elsewhere)
@@ -211,9 +235,9 @@ class TestAnOrphanAlreadyOnDisk:
 
 class TestAfterSyncRecordedIt:
     # `boost doctor` names `boost sync` for such a copy, and sync records it
-    # as kept in the store. The import after that asked "the store holds the
-    # only copy ... replaces it for good", and off a terminal that is a
-    # cancel, though the dir being imported held the same bytes.
+    # as kept in the store. The import after that asks "the store holds the
+    # only copy ... replaces it for good", as it always did, whatever the
+    # dir being imported holds; -y answers it.
     @pytest.fixture()
     def adopted(self, sandbox, tmp_path):
         src = _skill(tmp_path)
@@ -223,17 +247,12 @@ class TestAfterSyncRecordedIt:
         assert store.only_copy("s007", lockfile.get_skill("s007"))
         return src
 
-    def test_an_identical_dir_does_not_replace_the_only_copy(self, adopted):
-        assert not store.replaces_only_copy("s007", adopted)
+    def test_an_identical_dir_replaces_the_only_copy(self, adopted):
+        assert store.replaces_only_copy("s007", adopted)
 
     def test_a_dir_that_differs_does(self, adopted):
         (adopted / "SKILL.md").write_text("# changed\n", encoding="utf-8")
         assert store.replaces_only_copy("s007", adopted)
-
-    def test_a_package_does(self, adopted):
-        # A package is extracted to a dir deleted when the import returns,
-        # so the store is the only copy again afterwards.
-        assert store.replaces_only_copy("s007", adopted, package=True)
 
     def test_a_store_copy_holding_a_repo_does(self, adopted):
         (store.skill_store_dir("s007") / ".git").mkdir()
