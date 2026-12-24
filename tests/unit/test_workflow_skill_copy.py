@@ -19,6 +19,16 @@ from boost_cli.core import config, lockfile, paths, store, util
 ROW = {"agent": None, "slot": "skill", "path": "", "sha256": ""}
 
 
+@pytest.fixture(autouse=True)
+def _antigravity_links(monkeypatch):
+    """Antigravity as an agy older than 1.5.16 needs it, `links_skills: true`:
+    the one built-in skills-only agent that takes a link, which is the case
+    these tests are written around. By default it reads the store and takes
+    no link (tests/unit/test_antigravity_native_store.py)."""
+    monkeypatch.setitem(config.DEFAULTS["agents"]["antigravity"],
+                        "links_skills", True)
+
+
 def _sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

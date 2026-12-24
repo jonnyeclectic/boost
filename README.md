@@ -351,7 +351,6 @@ GitHub registries  ──boost update──▶  ~/.boost/repos/    (blobless spa
                    ──boost install─▶  ~/.agents/skills/ (canonical store)
                                      .skill-lock.json  (v3 lock file)
                    ────symlinks───▶  ~/.claude/skills/  ~/.windsurf/skills/  ~/.cursor/skills/
-                                     ~/.gemini/antigravity-cli/skills/
 ```
 
 A tap clone holds only the files boost indexes: `SKILL.md`, workflow Markdown
@@ -389,16 +388,22 @@ boost list --kind rule                # just the rules, and where they landed
 boost list --kind workflow            # and which slot each one fills
 ```
 
-Antigravity CLI (`agy`) takes real symlinks, into
-`~/.gemini/antigravity-cli/skills`. Gemini CLI and Codex are the two agents
-that need no symlink; Codex here means both the `codex` CLI and the ChatGPT
-desktop app, which ships the same `codex` binary. Both discover
-`~/.agents/skills` directly — Gemini CLI through the
-[Agent Skills](https://agentskills.io) standard, Codex as one of its five skill
-roots — so linking into their own skills directories as well would put the same
+Gemini CLI, Antigravity CLI (`agy`) and Codex are the three agents that need
+no symlink; Codex here means both the `codex` CLI and the ChatGPT desktop app,
+which ships the same `codex` binary. All three discover `~/.agents/skills`
+directly — Gemini CLI through the [Agent Skills](https://agentskills.io)
+standard, Antigravity CLI since 1.5.16, Codex as one of its five skill roots —
+so linking into their own skills directories as well would put the same skill
 in two of their discovery tiers. Gemini CLI says so out loud, one "Skill
-conflict detected" line per skill per session; Codex collapses the pair
-silently. Rules still materialize under `~/.gemini/` and `$CODEX_HOME/`.
+conflict detected" line per skill per session; Antigravity CLI picks one by
+precedence; Codex collapses the pair silently. Rules still materialize under
+`~/.gemini/` and `$CODEX_HOME/`.
+
+Earlier releases linked every skill into `~/.gemini/antigravity-cli/skills`.
+Those links are harmless, and `boost doctor` mentions them without counting
+them as a problem; `boost heal --prune-duplicates` removes them. On an
+Antigravity CLI older than 1.5.16, which reads only that dir,
+`boost config set agents.antigravity.links_skills true` restores the links.
 
 ## User scope vs project scope
 

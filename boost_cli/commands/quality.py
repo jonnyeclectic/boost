@@ -1546,6 +1546,10 @@ def cmd_doctor(argv):
     # entry for a skill that store already carries; then every dir boost
     # writes into that something blocks or that refuses the write.
     emit(checkup.issues("agents", agents_ok=agents_ok))
+    # The same entries for a host that settles the pair by precedence and
+    # warns about neither (Antigravity CLI): said once, never counted.
+    for check, message in checkup.agent_notes(agents_ok):
+        rep.note(check, message, wrap=True)
 
     feed_err = journal.read_error()
     if feed_err:
@@ -2500,7 +2504,11 @@ def cmd_heal(argv):
         if unreached:
             out.info(_as_skill_note(unreached), wrap=True)
 
-    duplicates = store.duplicate_discovery()
+    # Without the flag, only the pairs a host warns about: one that settles
+    # them by precedence (Antigravity CLI) holds a link per installed skill
+    # on upgrade, which doctor says in one note and heal leaves unsaid.
+    duplicates = [d for d in store.duplicate_discovery()
+                  if args.prune_duplicates or d.warns]
     declined_duplicates = bool(duplicates) and not args.prune_duplicates
     for dup in duplicates:
         label = "%s → %s (%s)" % (_tilde(dup.path), _tilde(dup.target), dup.agent)

@@ -139,7 +139,7 @@ def test_list_shows_every_agent_name_whole_while_flags_is_empty(
     head, row = out.splitlines()[1:3]
     assert head.startswith("NAME")
     assert "FLAGS" not in head
-    assert "antigravity·claude·cursor·windsurf" in row
+    assert "claude·cursor·windsurf" in row
 
 
 def test_list_keeps_every_agent_name_and_the_skill_name_at_80(
@@ -150,5 +150,5 @@ def test_list_keeps_every_agent_name_and_the_skill_name_at_80(
     monkeypatch.setenv("COLUMNS", "80")
     head, row = boost("list").out.splitlines()[1:3]
     assert head.split()[0] == "NAME" and row.startswith("brainstorming")
-    assert "antigravity·claude·cursor·windsurf +codex·gemini" in row
+    assert "claude·cursor·windsurf +antigravity·codex·gemini" in row
     assert "…" not in row

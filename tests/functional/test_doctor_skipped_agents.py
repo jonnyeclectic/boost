@@ -141,10 +141,11 @@ def test_a_profile_sharing_claude_codes_skills_dir_converges(shared_profile):
     link = paths.home() / ".claude" / "skills" / WORKFLOW
     # The dry run and the run name the same agents.
     dry = _flat(duo("install", WORKFLOW, "--dry-run").out)
-    assert "linked → windsurf · antigravity" in dry
+    # Antigravity CLI reads the copy in the store, so windsurf is the one.
+    assert "linked → windsurf dry run" in dry
     assert "claude-personal" not in dry.split("linked →", 1)[1].split("✓")[0]
     out = _flat(duo("install", WORKFLOW).out)
-    assert "linked → windsurf · antigravity ✓" in out
+    assert "linked → windsurf ✓" in out
     assert "unlinked" not in out
     assert ("claude-personal: takes skills only "
             "(agents.claude-personal.skills_only) — not written") in out

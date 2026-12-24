@@ -2651,7 +2651,7 @@ def _install_lines(res: store.InstallResult, entry: dict) -> list[str]:
              % (res.name, entry.get("version", "?"), entry["tap"], res.dest),
              *_reach_lines(res)]
     # Without this an agent that reads the canonical store — Gemini CLI — sees
-    # only "linked agents: claude-code, windsurf, cursor, antigravity",
+    # only "linked agents: claude-code, windsurf, cursor",
     # concludes the skill did not reach *it*, and goes back to reconstructing
     # the work by hand.
     # That is the exact failure this tool exists to prevent, so the line says
@@ -2935,6 +2935,10 @@ def _doctor_reply():
         unmet = ""
     if unmet:
         lines.append("note: " + unmet)
+    # `boost doctor`'s agents-section notes, last as there: links a host that
+    # settles the pair by precedence reads twice. Not without the agents.
+    lines.extend("note: " + message for _, message
+                 in checkup.agent_notes(agents_ok=not agent_errs))
     if total == 0:
         if tapped:
             lines.append(DOCTOR_CLEAN)
@@ -3273,8 +3277,8 @@ REGISTRY.register(
     "boost_install",
     "Turn a skill you found with boost_search into permanent capability: copied "
     "into the canonical store and wired into every agent you have enabled, in "
-    "one step — Claude Code, Cursor, Windsurf and Antigravity CLI by "
-    "symlink, Gemini CLI and Codex by reading that same store directly. "
+    "one step — Claude Code, Cursor and Windsurf by symlink, Gemini CLI, "
+    "Antigravity CLI and Codex by reading that same store directly. "
     "Prefer it to pasting instructions into a prompt, which lasts one "
     "session and helps nobody else: an installed skill is version-tracked, "
     "survives restarts, updates cleanly, and your team can install the "
@@ -3340,7 +3344,8 @@ REGISTRY.register(
     "Gemini CLI discovers twice; and an agent dir boost cannot write. It "
     "notes, uncounted and with no fix because none is needed, a project "
     "skill the repo's layout makes Gemini CLI or Codex read from two dirs "
-    "boost writes. A clean reply says "
+    "boost writes, and links into the store a host such as Antigravity CLI "
+    "reads twice. A clean reply says "
     "what it checked; `boost doctor` runs the full check. Worth a call when a "
     "skill does not seem to be loading, or before "
     "you rely on one for something that matters.",
@@ -3704,8 +3709,8 @@ def _offer_boost_skill(yes: bool = False) -> None:
         return
     out.info("")
     # The install also symlinks the directory into every agent that does not
-    # read the store itself (Claude Code, Cursor, Windsurf, Antigravity on a
-    # default config), so "one directory" alone undersold a default-yes write.
+    # read the store itself (Claude Code, Cursor and Windsurf on a default
+    # config), so "one directory" alone undersold a default-yes write.
     out.info("boost can also install its own skill, `%s`, which tells your "
              "agents when and how to search, read and install from boost "
              "(one directory under %s, linked into each agent that does not "

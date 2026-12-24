@@ -40,7 +40,7 @@ posix_modes = pytest.mark.skipif(
     sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX permission bits, as a user other than root")
 
-LINKED = ["claude-code", "windsurf", "cursor", "antigravity"]
+LINKED = ["claude-code", "windsurf", "cursor"]
 REST = [a for a in LINKED if a != "claude-code"]
 EMPTY = {"adoptable_store": [], "older_copies": [], "foreign_store": [],
          "not_skill_store": [], "unreadable_store": []}
@@ -1183,7 +1183,7 @@ class TestAdoption:
         monkeypatch.setattr(store, "link_agents", lambda *a, **k: pytest.fail("linked"))
         lines = store.adopt_unrecorded("pr-me")
         assert lines[0] == "recorded pr-me as a local skill"
-        assert len(lines) == 5 and all(store.is_unrepaired(ln) for ln in lines[1:])
+        assert len(lines) == 4 and all(store.is_unrepaired(ln) for ln in lines[1:])
         assert lockfile.get_skill("pr-me")["agents"] == []
 
     @posix_modes

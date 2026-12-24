@@ -43,19 +43,26 @@ DEFAULTS = {
         "gemini": {"dir": "~/.gemini/skills", "enabled": True,
                    "links_skills": False},
         # Antigravity CLI (`agy`) is Gemini CLI's successor and shares its
-        # `~/.gemini` tree, but it does **not** implement the Agent Skills
-        # standard: it reads neither `~/.agents/skills` nor, for CLI scope,
-        # anything outside `~/.gemini/antigravity-cli/`. So unlike gemini it
-        # needs real symlinks — `links_skills` defaults true and stays true.
+        # `~/.gemini` tree. Since 1.5.16 (2026-11-24) it also reads the
+        # canonical store: the CHANGELOG.md of
+        # google-antigravity/antigravity-cli says "Added discovery of
+        # user-global skills in `~/.agents/skills` ... with skills in
+        # `~/.gemini` taking precedence on name collisions", and 1.6.1
+        # (2026-12-18) still lists `~/.gemini/antigravity-cli/skills` as a
+        # skill root. So, like gemini, it needs no symlink — `links_skills:
+        # false` — and a link there would be the same skill in a second tier.
+        # Unlike gemini that costs no warning: the documented answer is
+        # precedence, and both entries lead to the same store copy. The links
+        # boost made before this are named by `boost doctor` as a note, never
+        # an issue, and removed by `boost heal --prune-duplicates`
+        # (agents.PRECEDENCE_ONLY). An agy older than 1.5.16 reads only its own
+        # dir: set links_skills true to link again.
         #
-        # Why the CLI-scoped dir and not the shared `~/.gemini/skills`: that
-        # shared dir is one of *Gemini CLI's* user-tier discovery paths, and
-        # Gemini already reads the same skills through the `~/.agents/skills`
-        # alias. Linking there would put one skill in two of Gemini's tiers and
-        # cost a "Skill conflict detected" line per skill per session — the
-        # exact failure `links_skills: false` exists to avoid. Linking into
-        # `antigravity-cli/skills` is invisible to Gemini and is the tier the
-        # CLI itself reads.
+        # The dir is the CLI-scoped one rather than the shared
+        # `~/.gemini/skills`, which is one of *Gemini CLI's* user-tier paths:
+        # it is where boost's earlier links live and the tier an older agy
+        # reads, and a link in the shared dir would cost Gemini a "Skill
+        # conflict detected" line per skill per session.
         # `project_scope: false` — its skills dir is two levels under the
         # dotdir, so the repo-local derivation would make a dotless
         # `<repo>/antigravity-cli/` nothing reads. See agents.project_agents.
@@ -63,8 +70,8 @@ DEFAULTS = {
         # rule reaches it anyway through the `gemini` entry above, which writes
         # the ~/.gemini/GEMINI.md Antigravity reads.
         "antigravity": {"dir": "~/.gemini/antigravity-cli/skills",
-                        "enabled": True, "project_scope": False,
-                        "skills_only": True},
+                        "enabled": True, "links_skills": False,
+                        "project_scope": False, "skills_only": True},
         # Codex CLI (`codex`) — and the ChatGPT desktop app, which is the same
         # target: /Applications/ChatGPT.app carries bundle id `com.openai.codex`,
         # ships its own `codex` binary and launches it with CODEX_HOME.

@@ -322,8 +322,8 @@ class TestTheCrossTapExampleResolves:
 
 
 class TestNarrowingSaysWhatItLeft:
-    LINE = ("! 3 links outside the declared scope: brainstorming → windsurf, "
-            "brainstorming → cursor, brainstorming → antigravity — remove with "
+    LINE = ("! 2 links outside the declared scope: brainstorming → windsurf, "
+            "brainstorming → cursor — remove with "
             "`boost sync --prune`, or widen the scope with `boost install "
             "<skill> --force` naming every `--agent`")
 
@@ -364,8 +364,7 @@ class TestNarrowingSaysWhatItLeft:
         assert "outside the declared scope" not in r.out
         boost("install", "brainstorming", "--force", "--agent", "claude-code")
         r = boost("install", "brainstorming", "--force", "--agent", "claude-code",
-                  "--agent", "windsurf", "--agent", "cursor",
-                  "--agent", "antigravity")
+                  "--agent", "windsurf", "--agent", "cursor")
         assert "outside the declared scope" not in r.out
 
     def test_project_scope_keeps_its_copies_recorded(self, boost, tapped,
