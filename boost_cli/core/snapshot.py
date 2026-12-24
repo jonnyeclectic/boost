@@ -223,7 +223,7 @@ def _refuse_unreachable(link: Path) -> None:
     ``Path.exists``' call.
     """
     try:
-        os.stat(link)
+        link.stat()
     except PermissionError as e:
         raise PermissionError(e.errno, e.strerror,
                               os.path.realpath(link)) from e

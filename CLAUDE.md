@@ -627,7 +627,7 @@ nothing. Consequences for code you write:
   doctor to exit 1 on upgrade), and `boost heal --prune-duplicates` removes
   them. Its old dir is named in `agents.FORMER_DEFAULT_LINK_DIRS`, read as if
   `link-dirs.json` recorded it: boost linked agy from 2026-08-30 but has
-  recorded the dirs it links into only since 2026-10-20, and without the
+  recorded the directories it links into only since 2026-10-20, and without the
   fact uninstall and quarantine left an unrecorded link dangling where no
   sweep looked. A lock row that still names `antigravity` is not "unwritten"
   either: `store.unwritten_materializations` skips it at user scope while

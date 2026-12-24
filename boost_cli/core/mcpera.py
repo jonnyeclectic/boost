@@ -222,7 +222,7 @@ def stamp(method: str, result: dict, *, version: str) -> dict:
 
     Returns a new dict; ``result`` is not changed.
     """
-    out = {"resultType": "complete", **result}
+    out = {"resultType": "complete"} | result
     if out["resultType"] == "complete" and requires_cache_hints(method):
         out["ttlMs"] = TTL_MS
         out["cacheScope"] = CACHE_SCOPE
