@@ -1,12 +1,14 @@
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests: `core.recommend.rank` scores each distinct skill once.
+"""Unit tests: `core.recommend.rank` scores each skill once, from its best copy.
 
-A distinct skill is one content digest (``entry["content"]``); a row without
-one is only ever itself (CLAUDE.md, "two identities"). Everything else is
-what recommend always did: one row per name, scored as the sum of the
-distinct skills under that name, shown as the first row search returned for
-it, with every keyword any of its rows matched.
+One result per (kind, name). Its score is the score of its single strongest
+copy (a copy scores what one row always scored: the sum of its keyword
+matches, plus the curated bonus), so mirrors, vendored bundles and
+translations under one name can no longer add up. The row shown — and the
+install line printed for it — is that copy, and ``because`` is what that copy
+matched. Equal copies keep the row recommend always showed: the first one
+search returned.
 """
 from __future__ import annotations
 
@@ -74,44 +76,54 @@ class TestDigestless:
         assert sorted(r["entry"]["name"] for r in ranked) == ["alpha", "beta"]
         assert ranked[0]["score"] == ranked[1]["score"] > 0
 
-    def test_same_name_without_digests_is_two_skills_and_both_count(self):
+    def test_same_name_without_digests_scores_once(self):
+        # No digest to compare, and none needed: one name is one result,
+        # scored by its best copy.
         a = _e("gen", "python advice", rel="x/gen")
         b = _e("gen", "python advice", rel="y/gen")
         alone = recommend.rank(["python"], [a])[0]["score"]
-        ranked = recommend.rank(["python"], [a, b])
         assert alone > 0
-        assert _scores(ranked) == [("gen", 2 * alone)]
+        assert _scores(recommend.rank(["python"], [a, b])) == [("gen", alone)]
 
-    def test_a_missing_digest_does_not_join_a_present_one(self):
-        # Two absences never match, and an absence never matches a digest:
-        # the row with none stays its own skill, and counts as one.
+    def test_a_row_with_and_one_without_a_digest_score_once(self):
         a = _e("gen", "python advice", rel="x/gen", content="d1")
         b = _e("gen", "python advice", rel="y/gen")
         alone = recommend.rank(["python"], [a])[0]["score"]
-        assert _scores(recommend.rank(["python"], [a, b])) \
-            == [("gen", 2 * alone)]
+        assert _scores(recommend.rank(["python"], [a, b])) == [("gen", alone)]
 
 
 class TestOneRowPerName:
-    def test_different_skills_sharing_a_name_add_up(self):
-        # Three different skills under one name (translations, say) are
-        # three skills: only copies of one collapse.
+    def test_different_skills_sharing_a_name_do_not_add_up(self):
+        # Translations differ in digest and share a name: the name scores
+        # what its best one scores, however many languages it ships in.
         rows = [_e("py", "python advice %s" % lang, rel="docs/%s/py" % lang,
                    content="d-%s" % lang) for lang in ("en", "es", "ja")]
         each = [recommend.rank(["python"], [r])[0]["score"] for r in rows]
         assert min(each) > 0
-        assert _scores(recommend.rank(["python"], rows)) == [("py", sum(each))]
+        assert _scores(recommend.rank(["python"], rows)) == [("py", max(each))]
 
-    def test_because_is_every_keyword_any_row_of_the_name_matched(self):
+    def test_the_strongest_copy_is_scored_shown_and_explained(self):
         strong = _e("tool", "fastapi and pytest", rel="a/tool", content="d1")
         other = _e("tool", "python only", rel="b/tool", content="d2")
         kws = ["fastapi", "pytest", "python"]
-        ranked = recommend.rank(kws, [strong, other])
+        alone = recommend.rank(kws, [strong])[0]["score"]
+        ranked = recommend.rank(kws, [other, strong])
         assert len(ranked) == 1
         assert ranked[0]["entry"] is strong
-        assert ranked[0]["because"] == {"fastapi", "pytest", "python"}
-        assert ranked[0]["score"] == (recommend.rank(kws, [strong])[0]["score"]
-                                      + recommend.rank(kws, [other])[0]["score"])
+        assert ranked[0]["score"] == alone
+        # What the shown copy matched, not what a copy it outscored did.
+        assert ranked[0]["because"] == {"fastapi", "pytest"}
+
+    def test_many_weak_copies_do_not_outrank_one_strong_skill(self):
+        weak = [_e("gen", "python advice %d" % i, rel="v%d/gen" % i,
+                   content="w%d" % i) for i in range(6)]
+        strong = _e("fit", "fastapi with pytest in python", tap="t/b",
+                    content="s1")
+        ranked = recommend.rank(["fastapi", "pytest", "python"],
+                                [*weak, strong])
+        assert [r["entry"]["name"] for r in ranked] == ["fit", "gen"]
+        assert ranked[1]["score"] == recommend.rank(
+            ["fastapi", "pytest", "python"], weak[:1])[0]["score"]
 
     def test_scores_sum_across_keywords(self):
         e = _e("tool", "fastapi and pytest", content="d1")
@@ -159,7 +171,8 @@ class TestOrderAndBonus:
 
 
 class TestRepresentative:
-    """The row shown (and its JSON tap/rel_dir) is the one recommend always
+    """The row shown (and its JSON tap/rel_dir, and its install line) is the
+    strongest copy; among equally strong copies, the one recommend always
     showed: the first row catalog.search returned for the name."""
 
     def test_the_first_copy_search_returns_is_shown(self):
@@ -175,22 +188,61 @@ class TestRepresentative:
         rows.append(_e("gen", "python", tap="m/m", content="d1", curated=True))
         assert recommend.rank(["python"], rows)[0]["entry"] is rows[2]
 
-    def test_the_first_keyword_to_match_the_name_picks_its_row(self):
-        # Not the name's best skill: `late` scores more, on two keywords,
-        # but `first` is what the first keyword's search returned.
+    def test_the_strongest_copy_wins_over_the_first_keywords_row(self):
+        # `first` is what the first keyword's search returned; `late` scores
+        # more, on two keywords, so `late` is the copy shown and installed.
         first = _e("tool", "fastapi", rel="a/tool", content="d1")
         late = _e("tool", "pytest and python", rel="b/tool", content="d2")
         kws = ["fastapi", "pytest", "python"]
         assert (recommend.rank(kws, [late])[0]["score"]
                 > recommend.rank(kws, [first])[0]["score"])
-        assert recommend.rank(kws, [late, first])[0]["entry"] is first
+        assert recommend.rank(kws, [late, first])[0]["entry"] is late
+        assert recommend.rank(kws, [first, late])[0]["entry"] is late
 
-    def test_kinds_with_one_digest_stay_two_items(self):
-        # A skill and a workflow saying the same thing install as two kinds
-        # (catalog.one_content); one name still shows one row.
+    def test_equal_copies_keep_the_row_search_returned_first(self):
+        # Equally strong copies: the one search returned first is shown, as
+        # recommend always showed it, so the order the catalogue holds them
+        # in decides, not anything about the copies.
+        a = _e("tool", "fastapi pytest", rel="a/tool", content="d1")
+        b = _e("tool", "fastapi pytest", rel="b/tool", content="d1")
+        ranked = recommend.rank(["fastapi", "pytest"], [b, a])
+        assert ranked[0]["entry"] is b
+        assert recommend.rank(["fastapi", "pytest"], [a, b])[0]["entry"] is a
+
+    def test_a_curated_copy_outscores_its_plain_twin(self):
+        # The bonus is part of a copy's score, so the curated copy is the
+        # strongest one: shown, and scored with the bonus once.
+        plain = _e("gen", "python", tap="a/a", content="d1")
+        cur = _e("gen", "python", tap="z/z", content="d1", curated=True)
+        ranked = recommend.rank(["python"], [plain, cur])
+        assert ranked[0]["entry"] is cur
+        assert ranked[0]["score"] == recommend.rank(["python"],
+                                                    [cur])[0]["score"]
+
+    def test_a_skill_and_a_workflow_of_one_name_are_two_results(self):
+        # One result per (kind, name): they install as two items in two
+        # places (catalog.one_content), so neither stands in for the other.
         s = _e("gen", "python", kind="skill", content="d1")
         w = _e("gen", "python", kind="workflow", rel="agents", content="d1")
         ranked = recommend.rank(["python"], [w, s])
+        assert sorted(r["entry"]["kind"] for r in ranked) == ["skill",
+                                                              "workflow"]
+        assert ranked[0]["score"] == ranked[1]["score"] > 0
+
+    def test_equal_kinds_of_one_name_sort_by_kind(self):
+        s = _e("gen", "python", kind="skill", content="d1")
+        w = _e("gen", "python", kind="workflow", rel="agents", content="d1")
+        r = _e("gen", "python", kind="rule", rel="rules", content="d1")
+        for order in ([w, s, r], [r, w, s], [s, r, w]):
+            assert [x["entry"]["kind"]
+                    for x in recommend.rank(["python"], order)] == [
+                "rule", "skill", "workflow"]
+
+    def test_a_row_without_a_kind_is_a_skill(self):
+        s = _e("gen", "python", kind="skill", content="d1")
+        bare = _e("gen", "python advice for all", content="d2")
+        del bare["kind"]
+        ranked = recommend.rank(["python"], [s, bare])
         assert len(ranked) == 1
 
 
@@ -274,41 +326,37 @@ class TestInstallArgs:
 
 
 class TestWhatOneSkillIs:
-    """Pins that copies are collapsed by digest (and kind), not merely
-    out-voted by the name: one skill's copies pool their keyword matches."""
+    """Pins that a result is one copy, not a pool of them."""
 
-    def test_copies_of_one_digest_pool_what_their_frontmatter_matched(self):
+    def test_copies_do_not_pool_what_their_frontmatter_matched(self):
         # Same name, description and body (one digest); frontmatter differs,
-        # so each copy's searchable text matches a different keyword.
+        # so each copy matches a different keyword. Neither copy matched
+        # both, so the name scores one copy's match, not the two together.
         a = _e("tool", "general advice", rel="a/tool", content="d1",
                meta={"tags": ["fastapi"]})
         b = _e("tool", "general advice", rel="b/tool", content="d1",
                meta={"tags": ["pytest"]})
-        each = [recommend.rank([kw], [a, b])[0]["score"]
-                for kw in ("fastapi", "pytest")]
+        each = {kw: recommend.rank([kw], [a, b])[0]["score"]
+                for kw in ("fastapi", "pytest")}
+        assert min(each.values()) > 0
         ranked = recommend.rank(["fastapi", "pytest"], [a, b])
-        assert ranked[0]["score"] == sum(each)
-        assert ranked[0]["because"] == {"fastapi", "pytest"}
+        assert ranked[0]["score"] == max(each.values())
+        assert ranked[0]["because"] in ({"fastapi"}, {"pytest"})
 
-    def test_a_skill_and_a_workflow_of_one_digest_stay_two_items(self):
+    def test_a_skill_and_a_workflow_each_score_their_own_match(self):
         s = _e("tool", "general advice", content="d1",
                meta={"tags": ["fastapi"]})
         w = _e("tool", "general advice", kind="workflow", rel="agents",
-               content="d1", meta={"tags": ["pytest"]})
-        each = (recommend.rank(["fastapi"], [s])[0]["score"]
-                + recommend.rank(["pytest"], [w])[0]["score"])
-        ranked = recommend.rank(["fastapi", "pytest"], [s, w])
-        assert [r["score"] for r in ranked] == [each]
-        assert ranked[0]["because"] == {"fastapi", "pytest"}
-
-    def test_one_digest_as_a_skill_and_a_workflow_counts_twice_per_keyword(
-            self):
-        s = _e("tool", "python advice", content="d1")
-        w = _e("tool", "python advice", kind="workflow", rel="agents",
-               content="d1")
-        one = recommend.rank(["python"], [s])[0]["score"]
-        assert one > 0
-        assert recommend.rank(["python"], [s, w])[0]["score"] == 2 * one
+               content="d1", meta={"tags": ["pytest", "python"]})
+        ranked = recommend.rank(["fastapi", "pytest", "python"], [s, w])
+        got = {r["entry"]["kind"]: (r["score"], r["because"]) for r in ranked}
+        assert got == {
+            "skill": (recommend.rank(["fastapi"], [s])[0]["score"],
+                      {"fastapi"}),
+            "workflow": (recommend.rank(["pytest", "python"],
+                                        [w])[0]["score"],
+                         {"pytest", "python"})}
+        assert [r["entry"]["kind"] for r in ranked] == ["workflow", "skill"]
 
     def test_a_row_that_does_not_mention_the_keyword_does_not_end_the_scan(
             self):

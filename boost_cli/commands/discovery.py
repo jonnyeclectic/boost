@@ -1743,8 +1743,9 @@ def cmd_recommend(argv):
     with contextlib.suppress(Exception):
         have = prereq.installed_names(
             scopes.resolve_base(scopes.SCOPE_PROJECT, start=target))
-    # Each distinct skill scored once, one row per name: summed per catalogue
-    # row, a skill a registry vendors five times scored five times.
+    # One row per (kind, name), scored by its strongest copy: summed per
+    # catalogue row, a skill vendored five times or translated into six
+    # languages scored five or six times.
     ranked = recommend.rank(stack["keywords"], entries, exclude=have)
     # The shown set (curated fallback included) is computed once, before the
     # --json/text split, so both modes report the same recommendations — the

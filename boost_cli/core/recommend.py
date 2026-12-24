@@ -2,19 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rank catalogue entries for a detected stack: the engine behind `boost recommend`.
 
-:func:`rank` scores each distinct skill once. It used to add a name's score up
-once per catalogue *row*, and registries vendor one skill into several
-directories — `skills/x` plus a `plugins/<bundle>/skills/x` per bundle — so a
-skill scored once per copy. On the 20-repo eval corpus that ranked
-``fastapi-pro`` at 840 for a FastAPI project: five identical copies of a
-168-point match.
+:func:`rank` scores each skill once, from its single strongest copy. It used
+to add a name's score up once per catalogue *row*, and one name is often many
+rows: registries vendor a skill into several directories (`skills/x` plus a
+`plugins/<bundle>/skills/x` per bundle), ship it once per agent dotdir and
+once per translation, and two taps can ship it too. On the 20-repo eval
+corpus that ranked ``fastapi-pro`` at 840 for a FastAPI project — five
+identical copies of a 168-point match — and ``python-patterns`` first at
+1560, from twelve rows in seven translations of a match it makes only on
+"python". Collapsing identical copies by content digest was not enough: a
+translation has its own digest, so the translations still added up.
 
-Copies of one skill share a content digest (``entry["content"]``, see
-CLAUDE.md "two identities"), and count once per keyword. A row with no digest
-is only ever itself — two absences never match. Nothing else changed: one row
-per name, scored as the sum of the distinct skills under that name, shown as
-the first row search returned for it, ``because`` every keyword any of its
-rows matched.
+So one result is one (kind, name), scored as its best copy: a copy scores what
+a lone row always did — the sum of its keyword matches, plus
+:data:`CURATED_BONUS` when it is curated — and the name takes the highest.
+That copy is the row shown, and so the one the install line names; among
+equally strong copies it is the one recommend always showed, the first row
+search returned. ``because`` is what that copy matched.
 """
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ from collections.abc import Iterable
 from . import catalog
 from .util import shell_arg
 
-#: Added once to a name whose shown row comes from a curated tap.
+#: Added once to a copy that comes from a curated tap.
 CURATED_BONUS = 10
 
 
@@ -34,55 +38,55 @@ def _row_key(entry: dict) -> tuple:
     return (entry.get("tap"), entry.get("skill_md"))
 
 
-def _unit_key(entry: dict) -> tuple:
-    """What counts as one skill: its kind and content digest, else the row.
+def _result_key(entry: dict) -> tuple[str, str]:
+    """What one result stands for: ``(kind, name)``.
 
-    Kind too, because a skill and a workflow saying the same thing install as
-    two items in two places (:func:`catalog.one_content`). The two shapes
-    cannot meet: a digest is hex, a ``skill_md`` a path to a Markdown file.
+    Kind too, because a skill and a workflow of one name install as two
+    items in two places (:func:`catalog.one_content`): neither stands in for
+    the other.
     """
-    digest = entry.get("content")
-    if digest:
-        return (entry.get("kind") or catalog.KIND_SKILL, digest)
-    return _row_key(entry)
+    return (entry.get("kind") or catalog.KIND_SKILL, entry["name"])
 
 
 def rank(keywords: Iterable[str], entries: list[dict],
          exclude: frozenset[str] = frozenset()) -> list[dict]:
     """Score ``entries`` against the stack ``keywords``, best first.
 
-    Each result is ``{"entry", "score", "because"}``, one per name: ``entry``
-    is the first row :func:`catalog.search` returned for that name,
-    ``because`` every keyword any of its rows matched, and ``score`` the sum
-    of each match — except that a copy of a skill (:func:`_unit_key`) already
-    counted for a keyword adds nothing for it. Search returns its best rows
-    first, so the copy that counted scored highest. A curated shown row adds
-    :data:`CURATED_BONUS`. Names in ``exclude`` (already installed) are left
-    out; ties sort by name.
+    Each result is ``{"entry", "score", "because"}``, one per (kind, name):
+    ``entry`` is that name's strongest copy, ``score`` that copy's score — the
+    sum of what :func:`catalog.search` scored it for each keyword, plus
+    :data:`CURATED_BONUS` when it is curated — and ``because`` the keywords
+    it matched. Among equally strong copies the first row search returned
+    wins. Names in ``exclude`` (already installed) are left out; ties sort by
+    name, then kind.
 
     A keyword counts only where :func:`catalog.mentions_keyword` agrees the
     row is about it: `catalog.search` ranks substrings, which is right for a
     search box and wrong for a `because:` column (`ci` in re*ci*pes).
     """
-    agg: dict[str, dict] = {}
-    counted: set[tuple] = set()
+    copies: dict[tuple, dict] = {}
     for kw in keywords:
         for e, s in catalog.search(kw, entries):
             if not catalog.mentions_keyword(catalog.entry_text(e), kw):
                 continue
-            rec = agg.setdefault(e["name"], {"entry": e, "score": 0,
-                                             "because": set()})
-            rec["because"].add(kw)
-            unit = (kw, _unit_key(e))
-            if unit not in counted:
-                counted.add(unit)
-                rec["score"] += s
-    for rec in agg.values():
-        if rec["entry"].get("curated"):
-            rec["score"] += CURATED_BONUS
-    return sorted((r for r in agg.values()
+            copy = copies.setdefault(_row_key(e), {"entry": e, "score": 0,
+                                                   "because": set()})
+            if kw not in copy["because"]:
+                copy["because"].add(kw)
+                copy["score"] += s
+    best: dict[tuple, dict] = {}
+    # Dicts keep insertion order, so this visits copies in the order search
+    # first returned them, and a later copy must beat — not tie — the best.
+    for copy in copies.values():
+        if copy["entry"].get("curated"):
+            copy["score"] += CURATED_BONUS
+        key = _result_key(copy["entry"])
+        if key not in best or copy["score"] > best[key]["score"]:
+            best[key] = copy
+    return sorted((r for r in best.values()
                    if r["entry"]["name"] not in exclude),
-                  key=lambda r: (-r["score"], r["entry"]["name"]))
+                  key=lambda r: (-r["score"], r["entry"]["name"],
+                                 _result_key(r["entry"])[0]))
 
 
 def _picks(rows: list[dict], entry: dict) -> bool:

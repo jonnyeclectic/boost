@@ -8,6 +8,8 @@ score up once per catalogue row. On the 20-repo eval corpus that put
 ``fastapi-pro`` at 840 for a FastAPI project — five identical copies of a
 168-point match — and pushed the purpose-built ``python-fastapi-ddd-*`` skills
 to ranks 27-31, outside the eight rows shown and the AI shortlist alike.
+Translations under one name (each its own digest) added up the same way, so
+a name now scores its strongest copy, and that copy is the row installed.
 """
 from __future__ import annotations
 
@@ -103,6 +105,58 @@ class TestCopiesScoreOnce:
         # The row shown is the one recommend always showed: the first copy
         # search returned. Only the score changed.
         assert many[0]["rel_dir"] == "plugins/bundle-a/skills/generic-python"
+
+
+class TestOneNameScoresItsBestCopy:
+    """Copies under one name with different digests — a registry's
+    translations, one name in two taps — score as the best of them."""
+
+    def test_translations_score_what_the_best_one_scores(
+            self, boost, tmp_path, fastapi_project):
+        descs = ("General Python coding advice",
+                 "Consejos generales de Python",
+                 "Allgemeine Python-Ratschlaege",
+                 "Conseils generaux pour Python")
+        one = tmp_path / "one"
+        _skill(one, "skills/generic-python", "generic-python", descs[0])
+        boost("tap", _commit(one))
+        single = json.loads(boost("recommend", "--path", fastapi_project,
+                                  "--json").out)["recommendations"]
+        boost("untap", "one")
+        many = tmp_path / "many"
+        for i, desc in enumerate(descs):
+            _skill(many, "docs/l%d/skills/generic-python" % i,
+                   "generic-python", desc)
+        boost("tap", _commit(many))
+        recs = json.loads(boost("recommend", "--path", fastapi_project,
+                                "--json").out)["recommendations"]
+        assert [r["name"] for r in recs] == ["generic-python"]
+        assert recs[0]["score"] == single[0]["score"] > 0
+
+    def test_the_row_shown_and_installed_is_the_strongest_copy(
+            self, boost, tmp_path, fastapi_project):
+        # Both copies score alike on "fastapi", the first stack keyword, and
+        # `aweak` is tapped first, so its copy is the one search returns
+        # first: the row recommend used to show, and install, whatever the
+        # other copy matched.
+        weak = tmp_path / "aweak"
+        _skill(weak, "skills/py-tool", "py-tool", "FastAPI helpers")
+        boost("tap", _commit(weak))
+        strong = tmp_path / "zstrong"
+        _skill(strong, "skills/py-tool", "py-tool",
+               "FastAPI services tested with pytest, in Python")
+        boost("tap", _commit(strong))
+        recs = json.loads(boost("recommend", "--path", fastapi_project,
+                                "--json").out)["recommendations"]
+        assert [(r["name"], r["tap"]) for r in recs] == [("py-tool",
+                                                         "zstrong")]
+        assert recs[0]["install"] == "boost install zstrong:py-tool"
+        assert set(recs[0]["because"]) == {"fastapi", "pytest", "python"}
+        text = boost("recommend", "--path", fastapi_project).out
+        assert "    boost install zstrong:py-tool" in text.splitlines()
+        boost("install", "zstrong:py-tool")
+        from boost_cli.core import lockfile
+        assert lockfile.read()["skills"]["py-tool"]["tap"] == "zstrong"
 
 
 def _spec(line_or_cmd):

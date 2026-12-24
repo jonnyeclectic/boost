@@ -70,9 +70,9 @@ def load_golden(path: Path) -> list[dict]:
 def candidates(stack: dict, entries, n: int = SHORTLIST) -> list[dict]:
     """cmd_recommend's heuristic shortlist for a stack (top-n entries).
 
-    The ranking itself, not a copy of it: :func:`recommend.rank` scores each
-    distinct skill once and shows one row per name. A copy of the old loop
-    here summed per catalogue row, which is the defect recommend shipped.
+    The ranking itself, not a copy of it: :func:`recommend.rank` gives one
+    row per (kind, name), scored by its strongest copy. A copy of the old
+    loop here summed per catalogue row, which is the defect recommend shipped.
     """
     return [r["entry"] for r in recommend.rank(stack["keywords"], entries)[:n]]
 
