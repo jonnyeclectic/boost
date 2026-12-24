@@ -25,6 +25,16 @@ import pytest
 from boost_cli.core import config, lockfile, paths, policy, registry, store
 from boost_cli.errors import BoostError
 
+
+@pytest.fixture(autouse=True)
+def _antigravity_links(monkeypatch):
+    """Antigravity as an agy older than 1.5.16 needs it, `links_skills: true`:
+    the one built-in skills-only agent that takes a link, which is the case
+    these tests are written around. By default it reads the store and takes
+    no link (tests/unit/test_antigravity_native_store.py)."""
+    monkeypatch.setitem(config.DEFAULTS["agents"]["antigravity"],
+                        "links_skills", True)
+
 AGENT = ("---\nname: reviewer\nversion: 1.0.0\n"
          "description: Reviews a diff for bugs\n"
          "tools: Read, Grep\nmodel: sonnet\ncolor: blue\n---\n\n"

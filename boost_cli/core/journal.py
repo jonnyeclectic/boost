@@ -218,7 +218,8 @@ def pulse_empty_state(action: str | None, all_events: Sequence[dict]) -> str:
 
 
 def who_empty_state(skill: str | None, all_events: Sequence[dict],
-                    is_installed: bool, known_subjects: Sequence[str] = ()) -> str:
+                    is_installed: bool, known_subjects: Sequence[str] = (),
+                    *, project: bool = False) -> str:
     """The empty-state line for ``boost who SKILL`` with no matching events.
 
     Distinguishes three cases the old single message collapsed into one:
@@ -227,14 +228,20 @@ def who_empty_state(skill: str | None, all_events: Sequence[dict],
     and a skill that is not installed at all, where a name one typo away
     from something that actually appears in the journal is worth a guess
     rather than a flat "no activity".
+
+    ``project``: the install is the current repo's (its own lock), which is
+    the common way to hold a skill this machine never journaled -- a repo
+    cloned with its skills committed -- so the line says where it is.
     """
     if not skill or not all_events:
         return WHO_EMPTY
     total = len(all_events)
     plural = "" if total == 1 else "s"
     if is_installed:
-        return ("%r is installed but has no journal activity "
-                "(%d event%s in the journal)" % (skill, total, plural))
+        return ("%r is installed%s but has no journal activity "
+                "(%d event%s in the journal)"
+                % (skill, " in this project" if project else "", total,
+                   plural))
     close = difflib.get_close_matches(skill, sorted(set(known_subjects)), n=1)
     if close:
         return "%r is not installed — did you mean %r?" % (skill, close[0])

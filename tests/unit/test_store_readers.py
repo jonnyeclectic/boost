@@ -19,7 +19,7 @@ from boost_cli.commands import configuration, info
 from boost_cli.core import builtin, config, integrity
 
 SKILL = builtin.BUILTIN_SKILLS[0]
-NATIVE = "codex, gemini (read the store directly)"
+NATIVE = "antigravity, codex, gemini (read the store directly)"
 
 
 def _user_row(**extra):
@@ -29,11 +29,12 @@ def _user_row(**extra):
 class TestStoreReaderNames:
     def test_a_user_scope_skill(self, sandbox):
         assert integrity.store_reader_names("skill", _user_row()) == [
-            "codex", "gemini"]
+            "antigravity", "codex", "gemini"]
 
     def test_a_row_without_a_kind_is_a_skill(self, sandbox):
         row = {"agents": ["claude-code"]}
-        assert integrity.store_reader_names(None, row) == ["codex", "gemini"]
+        assert integrity.store_reader_names(None, row) == [
+            "antigravity", "codex", "gemini"]
 
     def test_a_project_scope_row(self, sandbox):
         assert integrity.store_reader_names(
@@ -63,13 +64,14 @@ class TestStoreReaderNames:
         assert integrity.store_reader_names("skill", _user_row(), "x") == []
         (paths.store_dir() / "x").mkdir(parents=True)
         assert integrity.store_reader_names("skill", _user_row(), "x") == [
-            "codex", "gemini"]
+            "antigravity", "codex", "gemini"]
 
     def test_a_disabled_reader_is_not_named(self, sandbox):
         cfg = config.load()
         cfg["agents"]["gemini"]["enabled"] = False
         config.save(cfg)
-        assert integrity.store_reader_names("skill", _user_row()) == ["codex"]
+        assert integrity.store_reader_names("skill", _user_row()) == [
+            "antigravity", "codex"]
 
 
 class TestReachLine:
@@ -110,7 +112,7 @@ class TestTheSurfacesAgreeWithBoostInstall:
         r = boost("list")
         row = next(line for line in r.out.splitlines()
                    if line.startswith(SKILL))
-        assert "+codex·gemini" in row
+        assert "+antigravity·codex·gemini" in row
         assert "+agents read ~/.agents/skills directly, with no link" in r.out
 
     def test_the_list_column_for_a_project_row_has_no_plus(self, sandbox):
@@ -122,11 +124,11 @@ class TestTheSurfacesAgreeWithBoostInstall:
 
     def test_the_list_column_for_a_user_row(self, sandbox):
         assert info._materialized_agents("skill", _user_row()) == (
-            "claude·cursor +codex·gemini")
+            "claude·cursor +antigravity·codex·gemini")
 
     def test_the_list_column_when_nothing_is_linked(self, sandbox):
         assert info._materialized_agents(
-            "skill", _user_row(agents=[])) == "+codex·gemini"
+            "skill", _user_row(agents=[])) == "+antigravity·codex·gemini"
 
     def test_the_list_column_for_a_rule(self, sandbox):
         assert info._materialized_agents("rule", {"kind": "rule"}) == ""

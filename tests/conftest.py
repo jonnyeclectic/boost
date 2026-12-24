@@ -906,6 +906,10 @@ def _sandbox_home(tmp_path, monkeypatch):
     monkeypatch.delenv("BOOST_DEBUG", raising=False)
     monkeypatch.delenv("BOOST_LOG_LEVEL", raising=False)
     monkeypatch.delenv("BOOST_NO_LOG", raising=False)
+    # Which MCP era `boost mcp --stdio` speaks (core/mcpera.py). Exported by
+    # a developer dogfooding `dual`, it would move every server test off the
+    # legacy wire the default promises; tests that mean dual set it.
+    monkeypatch.delenv("BOOST_MCP_PROTOCOL", raising=False)
     # The codex agent dir is `${CODEX_HOME:-~/.codex}/skills`, so a developer
     # (or runner) with CODEX_HOME exported would move it out of the sandbox and
     # fail agent/store assertions for reasons nothing in the test says. It is

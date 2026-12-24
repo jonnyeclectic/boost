@@ -105,7 +105,7 @@ class TestList:
         # agents are (`integrity.written_agent_names`), then `+` and the
         # agents that read the canonical store with no link. Leaving those
         # out told a Gemini or Codex user the skill had not reached them.
-        assert "antigravity·claude·cursor·windsurf +codex·gemini" in r.out
+        assert "claude·cursor·windsurf +antigravity·codex·gemini" in r.out
         assert "+agents read ~/.agents/skills directly, with no link" in r.out
         assert "2 skills" in r.out
 
@@ -121,10 +121,9 @@ class TestList:
         e = data["skills"]["brainstorming"]
         assert e["version"] == "1.4.0"
         assert e["tap"] == "fixture-tap"
-        # the lock records real symlinks only, so gemini (which reads the
-        # canonical store directly) is absent by design
-        assert e["agents"] == ["claude-code", "windsurf", "cursor",
-                               "antigravity"]
+        # the lock records real symlinks only, so gemini, antigravity and
+        # codex (which read the canonical store directly) are absent by design
+        assert e["agents"] == ["claude-code", "windsurf", "cursor"]
         assert e["pinned"] is False
 
     def test_tag_filter(self, boost, tapped):
@@ -265,7 +264,7 @@ class TestList:
         r = boost("list")
         rows = self._rows(r.out)
         for name in ("brainstorming", "tdd-workflow"):
-            assert "antigravity·claude·cursor·windsurf +codex·gemini" in \
+            assert "claude·cursor·windsurf +antigravity·codex·gemini" in \
                 rows[name]
         assert "claude·codex·cursor·gemini·windsurf" in rows["commit-messages"]
         assert "+" not in rows["commit-messages"]
@@ -285,7 +284,7 @@ class TestList:
         rows = self._rows(boost("list").out)
         # The second list saw the edit: a table memoised for the process
         # would still name cursor here.
-        assert "antigravity·claude·windsurf +codex·gemini" in \
+        assert "claude·windsurf +antigravity·codex·gemini" in \
             rows["brainstorming"]
         assert "cursor" not in rows["team-rules"]
         assert len(reads) == 1
@@ -371,9 +370,9 @@ class TestInfo:
         assert re.search(r"tap\s+fixture-tap", r.out)
         assert "~/.agents/skills/brainstorming" in r.out   # ~-contracted store
         assert re.search(r"quality\s+95/100", r.out)
-        # The linked agents, then the two that read the store with no link,
-        # in boost_install's words.
-        assert re.search(r"agents\s+antigravity, claude-code, cursor, windsurf; "
+        # The linked agents, then the three that read the store with no
+        # link, in boost_install's words.
+        assert re.search(r"agents\s+claude-code, cursor, windsurf; antigravity, "
                          r"codex, gemini \(read the store directly\)$",
                          r.out, re.M)
         assert re.search(r"pinned\s+no", r.out)
@@ -1704,9 +1703,15 @@ class TestMaterializedKinds:
         assert "house comes from tap some-tap, which is no longer tapped" in r.err
 
     def test_home_resolves_an_installed_rule(self, boost, sandbox):
+        # Resolved from the lock, not "no skill named 'house'". Its tap,
+        # `some-tap`, is not configured and the row records no URL, so the
+        # answer is that, not the bare `rules/house.mdc` it used to print
+        # with exit 0 (tests/functional/test_home_after_untap.py).
         self._seed_claude_rule()
-        r = boost("home", "house", "--print")
-        assert "rules/house.mdc" in r.out
+        r = boost("home", "house", "--print", expect=1)
+        assert ("house comes from tap some-tap, which is no longer tapped "
+                "(it was rules/house.mdc there)") in " ".join(r.err.split())
+        assert r.out == ""
 
     def test_deps_counts_an_installed_rule_as_installed(self, boost, tapped):
         # jira-integration requires commit-messages; a rule of that name is

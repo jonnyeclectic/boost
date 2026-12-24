@@ -291,6 +291,12 @@ check_untyped_defs = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -p no:cacheprovider"
+# Keep only the last run's tmp_path dirs, and only for tests that failed. The
+# default keeps three runs of every test's dirs under $TMPDIR/pytest-of-<user>,
+# which piles up when several worktrees run the suite; a passing test's files
+# are never read again.
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"
 filterwarnings = ["error::DeprecationWarning:boost_cli.*"]
 # Registered so an unknown-mark warning cannot become an error here. The mark
 # only selects; the actual guard is the BOOST_ONNX_E2E env gate on the module,

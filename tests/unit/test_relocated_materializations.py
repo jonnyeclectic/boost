@@ -246,15 +246,21 @@ class TestLinksLeftAfterLinksSkillsOff:
         os.symlink(real, alias)
         f = agents.link_dirs_path()
         f.write_text(json.dumps({"windsurf": [str(alias)]}), encoding="utf-8")
-        assert agents.remembered_native_dirs() == [("windsurf", real)]
+
+        def windsurf():
+            # Antigravity's default dir is always read as remembered
+            # (agents.FORMER_DEFAULT_LINK_DIRS); this is about windsurf's.
+            return [r for r in agents.remembered_native_dirs()
+                    if r[0] == "windsurf"]
+        assert windsurf() == [("windsurf", real)]
         # Another agent's record of the same dir is not windsurf's.
         f.write_text(json.dumps({"cursor": [str(alias)]}), encoding="utf-8")
-        assert agents.remembered_native_dirs() == []
+        assert windsurf() == []
         # And an unrelated dir is not this one.
         (tmp_path / "elsewhere").mkdir()
         f.write_text(json.dumps({"windsurf": [str(tmp_path / "elsewhere")]}),
                      encoding="utf-8")
-        assert agents.remembered_native_dirs() == []
+        assert windsurf() == []
 
     def test_a_native_dir_boost_never_linked_into_is_not_remembered(
             self, boost, mixed):

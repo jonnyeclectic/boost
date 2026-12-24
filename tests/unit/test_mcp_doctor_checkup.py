@@ -451,6 +451,8 @@ CHECKUP_LINES = (
      "one Gemini CLI or Codex also reads from another copy in .agents/skills"),
     ("skill %s is discoverable twice by %s",
      "a skill an agent such as Gemini CLI discovers twice"),
+    ("holds %s into it (%s)",
+     "links into the store a host such as Antigravity CLI reads twice"),
     ("%s — %s, then `boost sync` %s what it missed",
      "an agent dir boost cannot write"),
     ("agent dir %s — %s, then `boost sync` writes what it missed",
@@ -462,6 +464,8 @@ NOT_A_LINE = (
     "no doctor section %r (one of %s)",              # a caller's ValueError
     " once %s is %s",                                # the no-cache line's tail
     " %s, through a symlink",                        # a layout note's via
+    " and %d more",                                  # an agent note's cap
+    "%d links",                                      # an agent note's count
     "`git -C %s checkout -- %s` restores the committed cop%s, or ",
 )
 

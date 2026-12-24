@@ -151,6 +151,13 @@ class TestUndeclaredLicences:
         assert mod.violations(rows(("cramjam", "UNKNOWN"))) == []
         assert "cramjam" in mod.UNDECLARED_OK
 
+    def test_tokenizers_is_exempt(self, mod):
+        # tokenizers is Apache-2.0 upstream. 0.22.1 carried the Apache
+        # classifier; 1.0.0 publishes no licence metadata at all. It is a
+        # direct dependency of [rag], so the alternative is no keyless embeds.
+        assert mod.violations(rows(("tokenizers", "UNKNOWN"))) == []
+        assert "tokenizers" in mod.UNDECLARED_OK
+
     def test_every_exception_names_the_upstream_licence(self, mod):
         # An allowlist entry with no reason is indistinguishable from silence.
         for pkg, reason in mod.UNDECLARED_OK.items():
