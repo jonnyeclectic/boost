@@ -71,7 +71,9 @@ def test_a_pane_narrower_than_the_kept_columns_keeps_the_letter_column(
     assert _row(lines, "brainstorming").split()[-1] == "Q#"
     assert _row(lines, "commit-messages").split()[-1] == "MP"
     # The healthy row ends with its AGENTS cell: no letter for no flag.
-    assert _row(lines, "tdd-workflow").split()[-1] == "+codex·gemini"
+    # (Antigravity reads the shared store since train 25, so it is named.)
+    assert _row(lines, "tdd-workflow").split()[-1] == \
+        "+antigravity·codex·gemini"
     assert _legend(lines) == ["M modified", "P pinned", "Q quarantined",
                               "# tagged"]
     assert not [ln for ln in lines if ln.startswith("  flagged:")]
