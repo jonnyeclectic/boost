@@ -254,3 +254,23 @@ class TestEveryRowNamesAnInstallThatWorks:
             "boost install nothing-stacky"]
         r = boost("recommend", "--path", proj)
         assert "    boost install nothing-stacky" in r.out.splitlines()
+
+    def test_a_category_slice_still_names_the_tap_install_needs(
+            self, boost, tmp_path, fastapi_project):
+        # Only `webcat`'s copy is filed under `web`, so the --category slice
+        # holds one `py-api`; install resolves against every tap, where the
+        # name is ambiguous, so the command must still name the tap.
+        a = tmp_path / "webcat"
+        _skill(a, "skills/py-api", "py-api", "FastAPI services in Python",
+               "category: web\n")
+        boost("tap", _commit(a))
+        b = tmp_path / "othercat"
+        _skill(b, "skills/py-api", "py-api", "Python API helpers",
+               "category: docs\n")
+        boost("tap", _commit(b))
+        recs = json.loads(boost("recommend", "--path", fastapi_project,
+                                "--category", "web",
+                                "--json").out)["recommendations"]
+        assert [(r["name"], r["tap"]) for r in recs] == [("py-api", "webcat")]
+        assert recs[0]["install"] == "boost install webcat:py-api"
+        boost("install", "py-api", expect=1)
