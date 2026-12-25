@@ -119,9 +119,12 @@ class TestNetworkAnswers:
         port = srv.getsockname()[1]
         srv.close()
         t0 = time.monotonic()
+        # Windows retries a refused SYN and reports it after ~2 s, so the
+        # bound is wide and the check is only that the refusal, not the
+        # bound, ended the wait.
         assert discovery.network_answers(
-            5, _env(HTTPS_PROXY="http://127.0.0.1:%d" % port)) is True
-        assert time.monotonic() - t0 < 2
+            10, _env(HTTPS_PROXY="http://127.0.0.1:%d" % port)) is True
+        assert time.monotonic() - t0 < 5
 
     def test_a_proxy_without_a_scheme_is_http(self, listener):
         port, got = listener()
