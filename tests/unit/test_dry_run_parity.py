@@ -433,6 +433,33 @@ class TestReclonePredictsTheRecloneItWillDo:
 
         assert plan.freight == TRACKED_ASSET + TRACKED_VENDOR + UNTRACKED_JUNK
 
+    @pytest.mark.parametrize(("cone", "freight"), [
+        (None, 2 + 3),                    # pre-sparse: the six it always got
+        ("*.md\n", 2 + 3),                # pre-change: the names were not in it
+        ("*.md\nplugin.json\n", 3),       # each name judged on its own
+        ("\n".join(gitutil.SPARSE_PATTERNS) + "\n", 0),
+    ], ids=["no-cone-file", "old-cone", "one-name", "every-name"])
+    def test_reclone_judges_by_the_cone_the_new_clone_gets(
+            self, tmp_path, cone, freight):
+        """`--reclone` gives the new clone the old one's own cone
+        (`gitutil.cone_patterns`), so a plugin file a pre-change clone holds
+        on disk is freight the re-clone does not bring back."""
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "SKILL.md").write_text("x\n", encoding="utf-8")
+        (src / "plugin.json").write_text("{}", encoding="utf-8")
+        (src / "mcp.json").write_text("{ }", encoding="utf-8")
+        _git(src, "init", "-q", "-b", "main")
+        _git(src, "add", "-A")
+        _git(src, "commit", "-qm", "plugin files")
+        clone = _fat_clone(src, tmp_path / "c")
+        if cone is not None:
+            (clone / ".git" / "info").mkdir(exist_ok=True)
+            (clone / ".git" / "info" / "sparse-checkout").write_text(
+                cone, encoding="utf-8")
+
+        assert _compact().plan(clone, [], reclone=True).freight == freight
+
     def test_a_plain_plan_does_not_touch_the_git_dir(self, tmp_path):
         clone = _fat_clone(_repo(tmp_path / "src"), tmp_path / "c")
 

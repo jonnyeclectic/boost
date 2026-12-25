@@ -468,8 +468,11 @@ def cmd_compact(argv) -> int:
             continue
         try:
             if args.reclone:
+                # The old clone's own cone, read before it goes: a clone made
+                # before a pattern joined the cone is not given it here.
+                cone = gitutil.cone_patterns(tap.path)
                 util.remove_path(tap.path)
-                gitutil.clone_shallow(tap.url, tap.path)
+                gitutil.clone_shallow(tap.url, tap.path, patterns=cone)
                 if tap.pin:
                     # A pinned tap re-clones at the default branch like any
                     # other — nothing about `--reclone` consults the pin — so

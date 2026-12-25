@@ -538,9 +538,10 @@ _UNSAFE_TRANSPORTS = ("ext::", "file::", "fd::")
 # They joined after clones already existed, so a clone made before them holds
 # none of their blobs, and nothing adds them to its cone: an install reads a
 # plugin's own files from the object store there (`store.plugin_declared`).
-# Anything that `set`s the cone on an existing clone takes :func:`cone_patterns`,
-# never this tuple whole: a `set` naming them fetches, and offline it fails
-# after it has already emptied the clone.
+# Anything that `set`s the cone on an existing clone, or re-clones one, takes
+# :func:`cone_patterns`, never this tuple whole: a `set` naming them fetches,
+# and offline it fails after it has already emptied the clone, and a re-clone
+# given them fetches files the old clone never had.
 PLUGIN_PATTERNS = ("plugin.json", "mcp.json", "hooks.json")
 SPARSE_PATTERNS = ("*.md", "*.mdc",
                    ".cursorrules", ".windsurfrules", ".clinerules",
@@ -553,14 +554,17 @@ SPARSE_PATTERNS = ("*.md", "*.mdc",
 _NO_SUCH_OPTION = ("unknown option", "unrecognized option", "unknown switch")
 
 
-def clone_shallow(url: str, dest: Path, sparse: bool = True) -> None:
+def clone_shallow(url: str, dest: Path, sparse: bool = True,
+                  patterns=SPARSE_PATTERNS) -> None:
     """Shallow-clone (`--depth 1`) `url` into `dest`, creating parent dirs.
 
     By default the clone is *blobless and sparse*: only the Markdown boost
     indexes is fetched and checked out (:data:`SPARSE_PATTERNS`), and anything
     else is left in the promisor remote until :func:`materialize` asks for it.
     Pass ``sparse=False`` for a full working tree — `boost import`, which reads
-    a repo's whole contents rather than its catalog.
+    a repo's whole contents rather than its catalog. ``patterns`` is the cone:
+    `boost compact --reclone` gives a re-clone the old clone's own
+    (:func:`cone_patterns`).
 
     Raises BoostError for unsafe remote-helper transports like `ext::`.
     """
@@ -581,7 +585,7 @@ def clone_shallow(url: str, dest: Path, sparse: bool = True) -> None:
     tail = ["--", url, str(dest)]
     existed = dest.exists()
     try:
-        _clone(base, tail, url, dest, sparse)
+        _clone(base, tail, url, dest, sparse, patterns)
     except BaseException:
         # A clone that failed or timed out part-way leaves `dest/.git` behind:
         # not a tap (nothing recorded it), yet a directory under repos/ that
@@ -596,7 +600,7 @@ def clone_shallow(url: str, dest: Path, sparse: bool = True) -> None:
 
 
 def _clone(base: list[str], tail: list[str], url: str, dest: Path,
-           sparse: bool) -> None:
+           sparse: bool, patterns) -> None:
     """The body of :func:`clone_shallow`, which owns cleanup on failure."""
     if not sparse:
         _clone_or_translate([*base, *tail], url)
@@ -613,7 +617,7 @@ def _clone(base: list[str], tail: list[str], url: str, dest: Path,
         shutil.rmtree(dest, ignore_errors=True)
         _clone_or_translate([*base, *tail], url)
     else:
-        set_sparse_cone(dest)
+        set_sparse_cone(dest, patterns)
     _refuse_empty(dest, url)
 
 

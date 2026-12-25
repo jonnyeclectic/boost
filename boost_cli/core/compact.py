@@ -231,9 +231,11 @@ def worktree_freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
     `--reclone` is `util.remove_path` followed by a fresh clone, so whether git
     knows about a file has no bearing on whether it survives. This is the count
     the default path used to use, and it was right only for this mode. What
-    comes back is a fresh clone's cone, all of `gitutil.SPARSE_PATTERNS`.
+    comes back is the old clone's own cone, `gitutil.cone_patterns`, which
+    the re-clone is given: a clone older than a pattern does not gain it.
     """
-    return sum(size for _rel, size in _off_cone_files(repo, keep_dirs))
+    return sum(size for _rel, size in _off_cone_files(
+        repo, keep_dirs, gitutil.cone_patterns(repo)))
 
 
 def plan(repo: Path, keep_dirs: list[str], reclone: bool = False) -> Plan:

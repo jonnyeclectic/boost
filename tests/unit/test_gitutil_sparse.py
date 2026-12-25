@@ -903,6 +903,21 @@ class TestConePatternsNeverNameWhatAClonesLacks:
     def test_the_late_names_are_the_agent_plugins_files(self):
         assert gitutil.PLUGIN_PATTERNS == agentplugin.FILES
 
+    def test_a_clone_takes_the_cone_it_is_given(self, tmp_path):
+        """`compact --reclone` hands an old clone's own cone to the new
+        one; any other clone gets every pattern."""
+        src = _plugin_repo(tmp_path / "src")
+        gitutil.clone_shallow(str(src), tmp_path / "old",
+                              patterns=_CONE_BEFORE_PLUGINS)
+        gitutil.clone_shallow(str(src), tmp_path / "new")
+        assert gitutil._sparse_list(tmp_path / "old") == set(
+            _CONE_BEFORE_PLUGINS)
+        assert not (tmp_path / "old" / "plugin.json").exists()
+        assert gitutil._sparse_list(tmp_path / "new") == set(
+            gitutil.SPARSE_PATTERNS)
+        assert (tmp_path / "new" / "plugin.json").is_file()
+        assert gitutil.SPARSE_PATTERNS[-3:] == gitutil.PLUGIN_PATTERNS
+
     def test_a_clone_with_no_cone_file_gets_what_it_always_got(self,
                                                                tmp_path):
         assert gitutil.cone_patterns(self._cone(tmp_path)) == \

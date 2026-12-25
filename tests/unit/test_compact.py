@@ -678,3 +678,44 @@ class TestAnOlderCloneCompactsAsItDid:
         assert (old_tap.path / "plugins" / "p" / "mcp.json").is_file()
         assert (old_tap.path / "skills" / "demo" / "scripts"
                 / "run.js").is_file()
+
+    def test_a_reclone_keeps_the_cone_it_had(self, boost, old_tap):
+        """`--reclone` is a fresh clone of an old tap, and it comes back
+        with the cone the old one had: the plugin names a pre-change clone
+        never fetched are not added by a compact, and none of their files
+        lands."""
+        res = boost("compact", old_tap.name, "--reclone")
+
+        assert "could not compact" not in res.out + res.err
+        assert gitutil._sparse_list(old_tap.path) == {
+            *_CONE_BEFORE_PLUGINS, "/skills/demo/*"}
+        assert not (old_tap.path / "plugins" / "p" / "plugin.json").exists()
+        assert (old_tap.path / "skills" / "demo" / "scripts"
+                / "run.js").is_file()
+
+    def test_the_reclone_dry_run_predicts_the_reclone(self, boost, old_tap):
+        """File by file, as for the default run: the preview judged the
+        working tree by every name in SPARSE_PATTERNS, so it promised the
+        freight's plugin.json as kept, which a clone with the old cone does
+        not bring back."""
+        before = _worktree(old_tap.path)
+
+        dry = json.loads(boost("compact", old_tap.name, "--reclone",
+                               "--dry-run", "--json").out)
+        boost("compact", old_tap.name, "--reclone")
+
+        gone = {rel: size for rel, size in before.items()
+                if rel not in _worktree(old_tap.path)}
+        assert sorted(gone) == ["skills/gone/.claude-plugin/plugin.json",
+                                "skills/gone/scripts/x.js"]
+        assert [row["bytes"] for row in dry["taps"]] == [sum(gone.values())]
+
+    def test_a_reclone_of_a_clone_with_the_names_keeps_them(self, boost,
+                                                            old_tap):
+        gitutil.run(["-C", str(old_tap.path), "sparse-checkout", "add",
+                     *_PLUGIN_NAMES])
+
+        boost("compact", old_tap.name, "--reclone")
+
+        assert set(_PLUGIN_NAMES) <= gitutil._sparse_list(old_tap.path)
+        assert (old_tap.path / "plugins" / "p" / "mcp.json").is_file()
