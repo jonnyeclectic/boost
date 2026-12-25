@@ -29,17 +29,16 @@ held only the <code>SKILL.md</code> files, and <code>boost install demo-skill</c
 agent reading either reported success over a skill whose server was never wired.
 
 <b>Shipped.</b> The three names join <code>gitutil.SPARSE_PATTERNS</code> as bare names, so a
-plugin at any depth is fetched. A clone made before that gets them at install through
-<code>gitutil.complete_cone</code>. It runs <code>sparse-checkout add</code>, never
-<code>set</code>, is a file read once the cone is complete, and leaves a full clone full. It adds
-the three names and nothing else the cone lacks, so an older clone's <code>/.boost/*</code> and
-the signature status it decides stay as they were. It runs only when the clone's index lists the
-skill's root <code>plugin.json</code>, a local lookup, so installing any other skill under a
-<code>skills/</code> fetches nothing and an offline install stays offline. <code>boost
-compact</code> never <code>set</code>s a name an older clone lacks: it narrows each clone to its
-own cone (<code>gitutil.cone_patterns</code>), so on a clone made before the names joined it
-stays offline, fetches nothing, keeps every installed skill's files and previews exactly what it
-does, as it did before. When the
+plugin at any depth is fetched by every new clone. A clone made before that never gains them:
+the install reads a file its working tree lacks from the clone's HEAD in git's object store
+(<code>gitutil.read_blob</code>), the root's <code>plugin.json</code> first and the two configs
+only once that is an Agent Plugins manifest. On a blobless clone that is a fetch of one to three
+small blobs, the plugin's own; another tool's <code>plugin.json</code> costs one, and its cone
+and working tree read as they did. Each read waits at most 30 seconds, and offline the note is
+not said. <code>boost compact</code> never gives an older clone a name it lacks: it narrows each
+clone to its own cone (<code>gitutil.cone_patterns</code>) and <code>--reclone</code> re-clones
+with that cone, so on a clone made before the names joined it stays offline, fetches nothing,
+keeps every installed skill's files and previews exactly what it does, as it did before. When the
 catalog's <code>rel_dir</code> is <code>&lt;root&gt;/skills/&lt;name&gt;</code> and the root's
 <code>plugin.json</code> carries an agent-plugins.org <code>$schema</code>,
 <code>boost install</code> and <code>boost_install</code> both print the same two lines. For a
