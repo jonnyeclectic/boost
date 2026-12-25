@@ -536,10 +536,11 @@ _UNSAFE_TRANSPORTS = ("ext::", "file::", "fd::")
 # and hooks its plugin declares, because the files never reached the disk.
 #
 # They joined after clones already existed, so a clone made before them holds
-# none of their blobs and gains them only through `sparse-checkout add`
-# (:func:`complete_cone`). Anything that `set`s the cone on an existing clone
-# takes :func:`cone_patterns`, never this tuple whole: a `set` naming them
-# fetches, and offline it fails after it has already emptied the clone.
+# none of their blobs, and nothing adds them to its cone: an install reads a
+# plugin's own files from the object store there (`store.plugin_declared`).
+# Anything that `set`s the cone on an existing clone takes :func:`cone_patterns`,
+# never this tuple whole: a `set` naming them fetches, and offline it fails
+# after it has already emptied the clone.
 PLUGIN_PATTERNS = ("plugin.json", "mcp.json", "hooks.json")
 SPARSE_PATTERNS = ("*.md", "*.mdc",
                    ".cursorrules", ".windsurfrules", ".clinerules",
@@ -896,37 +897,6 @@ def materialize(repo: Path, rel_dir: str) -> None:
         return
     _sparse_add(Path(repo), patterns, rel)
     _require_checked_out(Path(repo), rel)
-
-
-def complete_cone(repo: Path, patterns, wanted: str) -> list[str]:
-    """Add whichever of ``patterns`` a sparse clone's cone lacks, when the
-    clone tracks ``wanted``; return what was added.
-
-    For a clone made before a pattern joined :data:`SPARSE_PATTERNS` — the
-    Agent Plugins files, which an install reads beside a plugin's skill.
-    Uses `add`, never `set`: `set` replaces the list, and un-fetches every
-    skill materialized since the clone was made.
-
-    ``wanted`` is the file the caller is about to read. The add fetches
-    every file the patterns match from the promisor remote, so it runs only
-    when the clone's index lists that file (:func:`tracks`, which reads no
-    network): a tap with nothing there to read pays no fetch, and an
-    offline install of its skill stays offline.
-
-    A file read when nothing is missing. A clone with no cone file is left
-    as it is, and so is one git does not call sparse: `sparse-checkout add`
-    on a full clone gives it a cone holding only the added names, and the
-    rest of its working tree goes.
-    """
-    have = _sparse_list(repo)
-    if have is None:
-        return []
-    missing = [p for p in patterns if p not in have]
-    if (not missing or not is_sparse(Path(repo))
-            or not tracks(Path(repo), wanted)):
-        return []
-    _sparse_add(Path(repo), missing, ", ".join(missing))
-    return missing
 
 
 def _dir_patterns(rel_dir: str) -> tuple[str, list[str]]:
@@ -1453,7 +1423,8 @@ def follow_default_branch(repo: Path) -> tuple[str, str, bool]:
     return branch, sha, tracked
 
 
-def read_blob(repo: Path, rev: str, path: str) -> bytes | None:
+def read_blob(repo: Path, rev: str, path: str,
+              timeout: float = 300) -> bytes | None:
     """The exact bytes of ``path`` at commit ``rev``, or ``None`` if absent.
 
     Read from the object store, not the working tree, so a fetched commit can
@@ -1461,11 +1432,13 @@ def read_blob(repo: Path, rev: str, path: str) -> bytes | None:
     covers the manifest's bytes, and text mode would translate its newlines.
     A blobless clone fetches the blob on demand; a blob it cannot fetch reads
     as absent, which a signature check treats as unsigned — failing closed.
+    So does one not fetched within ``timeout`` seconds. git's stderr, which
+    names the remote, is never read.
     """
     require_git()
     try:
         proc = _exec(["git", "-C", str(repo), "cat-file", "blob",
-                      "%s:%s" % (rev, path)], cwd=None, timeout=300,
+                      "%s:%s" % (rev, path)], cwd=None, timeout=timeout,
                      env=git_env(), text=False)
     except subprocess.TimeoutExpired:
         return None

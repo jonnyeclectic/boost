@@ -3,7 +3,8 @@
 """Unit tests: ``store`` finds a tap skill's Agent Plugins plugin at install.
 
 :func:`store.plugin_declared` resolves the plugin root from the catalog's
-``rel_dir``, tops up an old clone's cone and reads the root. ``install``
+``rel_dir`` and reads the root: from disk, or for a file an older clone's
+cone left out, from the clone's HEAD in git's object store. ``install``
 reads none of it: it keeps the entry on ``InstallResult.plugin_entry``, and
 :func:`store.plugin_lines` looks the plugin up when a report is about to say
 it, so a caller that prints no note never pays for the lookup. It is
@@ -145,7 +146,7 @@ class TestPluginDeclared:
                                                            monkeypatch):
         def looked(*a):
             raise AssertionError("read a plugin for a skill with no root")
-        monkeypatch.setattr(gitutil, "complete_cone", looked)
+        monkeypatch.setattr(gitutil, "read_blob", looked)
         monkeypatch.setattr(agentplugin, "read", looked)
         assert store.plugin_declared(
             {"tap": plugin_tap.name, "rel_dir": "plugins/x"}) is None
@@ -158,36 +159,68 @@ class TestPluginDeclared:
         assert store.plugin_declared(
             {"tap": "no-such-tap", "rel_dir": "skills/x"}) is None
 
-    def test_a_failed_top_up_still_reads_what_is_on_disk(self, plugin_tap,
-                                                         monkeypatch):
-        def offline(repo, patterns, wanted):
-            raise BoostError("could not fetch plugin.json from the tap")
-        monkeypatch.setattr(gitutil, "complete_cone", offline)
+    def test_a_file_on_disk_is_never_asked_of_git(self, plugin_tap,
+                                                  monkeypatch):
+        def asked(*a, **k):
+            raise BoostError("git was asked for a file on disk")
+        monkeypatch.setattr(gitutil, "read_blob", asked)
         assert store.plugin_declared(
             {"tap": plugin_tap.name, "rel_dir": "skills/demo-skill"}) == \
             _demo(plugin_tap)
 
-    @pytest.mark.parametrize(("rel_dir", "wanted"), [
-        ("skills/demo-skill", "plugin.json"),
-        ("plugins/nested/skills/nested-skill", "plugins/nested/plugin.json"),
+    OLD_CONE = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules",
+                ".clinerules", "/.boost/*")
+
+    @pytest.mark.parametrize(("rel_dir", "asked"), [
+        ("skills/demo-skill", ["plugin.json", "mcp.json", "hooks.json"]),
+        ("plugins/nested/skills/nested-skill",
+         ["plugins/nested/plugin.json", "plugins/nested/mcp.json",
+          "plugins/nested/hooks.json"]),
     ])
-    def test_the_top_up_asks_for_the_plugin_files_at_that_root(
-            self, plugin_tap, monkeypatch, rel_dir, wanted):
-        """Only the three Agent Plugins names, never the rest of
-        SPARSE_PATTERNS (``/.boost/*`` decides what a signature check
-        reports), and only worth a fetch when the clone tracks that root's
-        manifest."""
+    def test_an_older_clone_is_read_from_its_head(
+            self, plugin_tap, monkeypatch, rel_dir, asked):
+        """A clone whose cone lacks the names: each file is read from the
+        clone's HEAD in git's object store, within READ_TIMEOUT seconds,
+        and the cone is not touched."""
+        gitutil.set_sparse_cone(plugin_tap.path, self.OLD_CONE)
+        cone = (plugin_tap.path / ".git" / "info"
+                / "sparse-checkout").read_bytes()
         seen = []
-        monkeypatch.setattr(gitutil, "complete_cone",
-                            lambda *a: seen.append(a))
-        store.plugin_declared({"tap": plugin_tap.name, "rel_dir": rel_dir})
-        assert seen == [(plugin_tap.path,
-                         ("plugin.json", "mcp.json", "hooks.json"), wanted)]
+        real = gitutil.read_blob
+
+        def spy(repo, rev, path, **k):
+            seen.append((repo, rev, path, k))
+            return real(repo, rev, path, **k)
+        monkeypatch.setattr(gitutil, "read_blob", spy)
+
+        found = store.plugin_declared(
+            {"tap": plugin_tap.name, "rel_dir": rel_dir})
+
+        assert found is not None and found.source == plugin_tap.name
+        assert seen == [(plugin_tap.path, "HEAD", p,
+                         {"timeout": agentplugin.READ_TIMEOUT})
+                        for p in asked]
+        assert (plugin_tap.path / ".git" / "info"
+                / "sparse-checkout").read_bytes() == cone
+
+    def test_the_wait_is_bounded_well_under_gits_own(self):
+        """A stalled remote holds an install that has already succeeded:
+        30 s per blob, not read_blob's 300 s default."""
+        assert agentplugin.READ_TIMEOUT == 30
+
+    def test_a_failed_git_read_is_no_plugin(self, plugin_tap, monkeypatch):
+        gitutil.set_sparse_cone(plugin_tap.path, self.OLD_CONE)
+
+        def no_git(*a, **k):
+            raise BoostError("git is not installed")
+        monkeypatch.setattr(gitutil, "read_blob", no_git)
+        assert store.plugin_declared(
+            {"tap": plugin_tap.name, "rel_dir": "skills/demo-skill"}) is None
 
     @pytest.mark.parametrize("exc", [OSError("denied"), BoostError("bad"),
                                      KeyError("tap")])
     def test_a_failed_read_is_no_plugin(self, plugin_tap, monkeypatch, exc):
-        def broken(repo, root, source):
+        def broken(repo, root, source, blob=None):
             raise exc
         monkeypatch.setattr(agentplugin, "read", broken)
         assert store.plugin_declared(
@@ -199,7 +232,8 @@ class TestPluginDeclared:
                                             url):
         seen = []
         monkeypatch.setattr(agentplugin, "read",
-                            lambda repo, root, source: seen.append(source))
+                            lambda repo, root, source, blob=None:
+                            seen.append(source))
         monkeypatch.setattr(registry, "get", lambda name: type(
             "T", (), {"path": plugin_tap.path, "url": url, "name": "named"})())
         store.plugin_declared({"tap": "x", "rel_dir": "skills/demo-skill"})

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -52,6 +53,12 @@ NAMES_SHOWN = 5
 #: A config larger than this is not read. The three are a few hundred bytes
 #: in practice; a tap's file is not a reason to load megabytes at install.
 MAX_BYTES = 1 << 20
+
+#: Seconds the store gives git to read one of the three from a clone's
+#: object store (:func:`read`'s ``blob``). On a blobless clone that read is a
+#: fetch, and it runs after an install that has already succeeded, so a
+#: stalled remote must not hold that install for git's own 300 s.
+READ_TIMEOUT = 30
 
 
 @dataclass(frozen=True)
@@ -117,10 +124,29 @@ def hook_count(doc: object) -> int:
                for handler in handlers if isinstance(handler, dict))
 
 
-def _load(repo: Path, path: Path) -> object:
+def _parse(data: bytes | None) -> object:
+    """:func:`_load`'s answer for bytes read from git rather than the disk:
+    None for no bytes, more than :data:`MAX_BYTES`, not UTF-8, not JSON, or
+    nested deeper than the decoder recurses. A blob is not a path, so there
+    is no link to follow and no FIFO to open."""
+    if data is None or len(data) > MAX_BYTES:
+        return None
+    try:
+        return json.loads(data.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _load(repo: Path, path: Path, rel: str = "",
+          blob: Callable[[str], bytes | None] | None = None) -> object:
     """The JSON at ``path``, or None: absent, not a regular file, leading out
     of ``repo``, larger than :data:`MAX_BYTES`, unreadable, not JSON, or
     nested deeper than the decoder recurses.
+
+    Nothing at all at ``path`` (not even a dangling link) and a ``blob``
+    given: the file is ``blob(rel)``, ``rel`` being its repo-relative POSIX
+    path, through :func:`_parse`. Anything on disk is the clone's answer,
+    and a file refused there is not asked of git.
 
     Never raises. The note is a report on an install that has already
     succeeded, and a tap's broken file is not a reason to fail it. The depth
@@ -129,6 +155,8 @@ def _load(repo: Path, path: Path) -> object:
     written its lock row with status 70.
     """
     try:
+        if blob is not None and not os.path.lexists(path):
+            return _parse(blob(rel))
         real = Path(os.path.realpath(path))
         if not real.is_relative_to(os.path.realpath(repo)):
             return None
@@ -140,20 +168,32 @@ def _load(repo: Path, path: Path) -> object:
         return None
 
 
-def read(repo: Path, root: str, source: str) -> Declared | None:
+def read(repo: Path, root: str, source: str,
+         blob: Callable[[str], bytes | None] | None = None
+         ) -> Declared | None:
     """What the plugin at ``root`` inside the clone ``repo`` declares, or
     None when ``root`` holds no Agent Plugins manifest.
 
     Each config is read on its own: a broken ``mcp.json`` does not hide the
     hooks, as a client disables one component and loads the rest.
+
+    ``blob`` reads a file the working tree does not hold, by its
+    repo-relative POSIX path: a clone made before the cone held the three
+    names has none of them on disk (``gitutil.cone_patterns``). The two
+    configs are asked for only once the manifest is an Agent Plugins one,
+    so another tool's ``plugin.json`` costs one read.
     """
     base = Path(repo) / root
-    manifest = _load(repo, base / MANIFEST)
+
+    def load(name: str) -> object:
+        return _load(repo, base / name,
+                     PurePosixPath(root, name).as_posix(), blob)
+    manifest = load(MANIFEST)
     if not isinstance(manifest, dict) or not is_manifest(manifest):
         return None
     return Declared(plugin=manifest["name"], root=root,
-                    servers=server_names(_load(repo, base / MCP_CONFIG)),
-                    hooks=hook_count(_load(repo, base / HOOKS_CONFIG)),
+                    servers=server_names(load(MCP_CONFIG)),
+                    hooks=hook_count(load(HOOKS_CONFIG)),
                     source=source)
 
 

@@ -664,10 +664,11 @@ class TestAnOlderCloneCompactsAsItDid:
 
     def test_a_cone_already_holding_the_names_keeps_them_offline(
             self, boost, old_tap, tmp_path):
-        """A clone an install topped up (``gitutil.complete_cone``) has the
-        three names' blobs, so narrowing keeps them and fetches nothing."""
-        gitutil.complete_cone(old_tap.path, _PLUGIN_NAMES,
-                              "plugins/p/plugin.json")
+        """A clone whose cone lists the three names (every clone made from
+        now on) has their blobs, so narrowing keeps them and fetches
+        nothing."""
+        gitutil.run(["-C", str(old_tap.path), "sparse-checkout", "add",
+                     *_PLUGIN_NAMES])
         self._offline(old_tap, tmp_path)
 
         res = boost("compact", old_tap.name)

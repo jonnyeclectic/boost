@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from boost_cli.commands import configuration
-from boost_cli.core import gitutil, mcp, paths, registry, store
+from boost_cli.core import gitutil, mcp, paths, registry, store, util
 
 
 def plugin_tap_repo(dest):
@@ -179,9 +179,9 @@ class TestTheNoteNamesTheTapNeverItsUrl:
 class TestASilentInstallNeverLooksThePluginUp:
     """``bundle install``, ``profile use``, ``cohort apply`` and ``replay
     rollback`` install through ``store.install`` and print no note, so they
-    must not pay for the lookup either: an ``ls-files`` per skill, and on a
-    clone older than the plugin names a ``sparse-checkout add`` that
-    fetches. The lookup belongs to the report that says it."""
+    must not pay for the lookup either: a ``cat-file`` per skill, and on a
+    clone older than the plugin names a blob fetch. The lookup belongs to
+    the report that says it."""
 
     @pytest.fixture()
     def watch(self, monkeypatch):
@@ -191,7 +191,7 @@ class TestASilentInstallNeverLooksThePluginUp:
 
         def start():
             for owner, attr in ((store, "plugin_declared"),
-                                (gitutil, "complete_cone"),
+                                (gitutil, "read_blob"),
                                 (agentplugin, "read")):
                 real = getattr(owner, attr)
 
@@ -330,104 +330,207 @@ class TestADeeplyNestedConfigLeavesTheInstallAlone:
             "demo-skill", "nested-skill", "plain-skill", "quiet-skill"]
 
 
-class TestAnOlderCloneGetsTheFiles:
+#: The cone a tap was given before the Agent Plugins names joined it.
+OLD_CONE = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules", ".clinerules",
+            "/.boost/*")
+PLUGIN_NAMES = ("plugin.json", "mcp.json", "hooks.json")
+
+
+def _old_clone(boost, src):
+    """``src`` tapped, its clone then made again as a clone from before the
+    three names joined the cone: blobless over ``file://`` (a path clone
+    ignores ``--filter``), so a blob it never fetched is really missing."""
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"],
+                   cwd=src, check=True, capture_output=True)
+    boost("tap", src)
+    tap = registry.get(src.name)
+    util.rmtree(tap.path)
+    gitutil.run(["clone", "--depth", "1", "--quiet", "--filter=blob:none",
+                 "--sparse", "--no-checkout", src.as_uri(), str(tap.path)])
+    gitutil.set_sparse_cone(tap.path, OLD_CONE)
+    gitutil.run(["-C", str(tap.path), "checkout", "-q", "main"])
+    return tap
+
+
+def _missing(clone) -> set[str]:
+    """The objects a partial clone has not downloaded."""
+    out = gitutil.run(["-C", str(clone), "rev-list", "--objects",
+                       "--missing=print", "--all"]).stdout
+    return {line[1:] for line in out.splitlines() if line.startswith("?")}
+
+
+def _plugin_blobs(clone) -> dict[str, str]:
+    """``{blob: path}`` of every tracked Agent Plugins file at HEAD."""
+    out = gitutil.run(["-C", str(clone), "ls-tree", "-r", "HEAD"]).stdout
+    return {line.split()[2]: line.split("\t", 1)[1]
+            for line in out.splitlines()
+            if line.split("\t", 1)[1].rsplit("/", 1)[-1] in PLUGIN_NAMES}
+
+
+def _on_disk(clone) -> list[str]:
+    return sorted(f.relative_to(clone).as_posix() for f in clone.rglob("*")
+                  if f.name in PLUGIN_NAMES and ".git" not in f.parts)
+
+
+class TestAnOlderCloneIsReadNotWidened:
     """A tap cloned before the cone held the Agent Plugins files has none of
-    them on disk. The install tops its cone up with `sparse-checkout add`,
-    so the note is said there too and nothing already fetched is lost."""
+    them on disk. The install used to top the cone up with a repo-wide
+    ``sparse-checkout add`` of the three names: it fetched every such file
+    in the tap, wrote them into the clone and widened its cone, for a
+    manifest of any schema. It reads the plugin's own files from git's
+    object store instead: the manifest, and the two configs only once that
+    is an Agent Plugins manifest. The cone and the working tree read as
+    they did before the install."""
 
-    old_cone = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules",
-                ".clinerules", "/.boost/*")
+    @pytest.fixture()
+    def old_tap(self, boost, sandbox, tmp_path):
+        return _old_clone(boost, plugin_tap_repo(tmp_path / "plugin-tap"))
 
-    def test_the_install_fetches_them_and_says_the_note(self, boost,
-                                                        plugin_tap):
-        clone = plugin_tap.path
-        gitutil.set_sparse_cone(clone, self.old_cone)
-        gitutil.materialize(clone, "other/skills/plain-skill")
-        assert not (clone / "plugin.json").exists()
+    def test_the_note_is_said_and_the_clone_is_left_alone(self, boost,
+                                                          old_tap):
+        clone = old_tap.path
+        blobs = _plugin_blobs(clone)
+        missing = _missing(clone)
+        assert set(blobs) <= missing, "the clone is not blobless"
 
         flat = _flat(boost("install", "demo-skill").out)
 
-        assert _demo_lines(plugin_tap)[0] in flat
-        for name in ("plugin.json", "mcp.json", "hooks.json"):
-            assert (clone / name).is_file()
-        cone = gitutil._sparse_list(clone)
-        assert {"/other/skills/plain-skill/*", *self.old_cone} <= cone
+        assert _demo_lines(old_tap)[0] in flat
+        assert gitutil._sparse_list(clone) == {*OLD_CONE,
+                                               "/skills/demo-skill/*"}
+        assert _on_disk(clone) == []
+        fetched = sorted(blobs[b] for b in missing - _missing(clone)
+                         if b in blobs)
+        assert fetched == ["hooks.json", "mcp.json", "plugin.json"]
 
-    def test_a_skill_with_no_plugin_at_its_root_leaves_the_cone_alone(
-            self, boost, plugin_tap, monkeypatch):
+    def test_a_nested_plugin_reads_only_its_own_files(self, boost, old_tap):
+        clone = old_tap.path
+        blobs = _plugin_blobs(clone)
+        missing = _missing(clone)
+
+        flat = _flat(boost("install", "nested-skill").out)
+
+        assert "nested-skill: its Agent Plugins plugin nested-plugin" in flat
+        fetched = sorted(blobs[b] for b in missing - _missing(clone)
+                         if b in blobs)
+        # A 1.0.0 plugin has no hooks.json: asked for, and not there.
+        assert fetched == ["plugins/nested/mcp.json",
+                           "plugins/nested/plugin.json"]
+        assert _on_disk(clone) == []
+
+    def test_another_tools_manifest_costs_one_blob(self, boost, sandbox,
+                                                   tmp_path):
+        """NeoLabHQ/context-engineering-kit's shape: a root plugin.json of
+        another schema, beside configs at the root and deeper. Only the
+        manifest is read, nothing is said, nothing lands in the clone."""
+        src = tmp_path / "other-tap"
+        files = {"plugin.json": '{"name": "antigravity-style"}',
+                 "mcp.json": '{"mcpServers": {"a": {"command": "a"}}}',
+                 "hooks.json": '{"hooks": {"Stop": [{"command": "x"}]}}',
+                 "plugins/p/plugin.json": '{"name": "p"}',
+                 "plugins/p/mcp.json": '{"mcpServers": {}}',
+                 "skills/brainstorm/SKILL.md":
+                     "---\nname: brainstorm\ndescription: d\n---\n\nBody.\n"}
+        for rel, text in files.items():
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            (src / rel).write_text(text, encoding="utf-8")
+        for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                     ["-c", "user.email=t@t", "-c", "user.name=t", "commit",
+                      "-qm", "other"]):
+            subprocess.run(["git", *argv], cwd=src, check=True,
+                           capture_output=True)
+        tap = _old_clone(boost, src)
+        blobs = _plugin_blobs(tap.path)
+        missing = _missing(tap.path)
+        assert set(blobs) <= missing, "the clone is not blobless"
+
+        res = boost("install", "brainstorm")
+
+        assert "Agent Plugins" not in res.out + res.err
+        fetched = [blobs[b] for b in missing - _missing(tap.path)
+                   if b in blobs]
+        assert fetched == ["plugin.json"]
+        assert not set(PLUGIN_NAMES) & gitutil._sparse_list(tap.path)
+        assert _on_disk(tap.path) == []
+
+    def test_a_skill_with_no_plugin_at_its_root_reads_nothing(self, boost,
+                                                              old_tap):
         """``other/skills/plain-skill``: under a skills/ whose root has no
-        plugin.json. Its install fetches nothing and adds no pattern, so an
-        old clone's cone reads as it did and an offline install stays one."""
-        clone = plugin_tap.path
-        gitutil.set_sparse_cone(clone, self.old_cone)
-        gitutil.materialize(clone, "other/skills/plain-skill")
-        cone_file = clone / ".git" / "info" / "sparse-checkout"
-        before = cone_file.read_bytes()
-        adds: list = []
-        real_add = gitutil._sparse_add
-
-        def spy(repo, patterns, what):
-            adds.append(list(patterns))
-            return real_add(repo, patterns, what)
-        monkeypatch.setattr(gitutil, "_sparse_add", spy)
+        plugin.json. Its install fetches no plugin file and adds no
+        pattern, so an offline install of it stays one."""
+        clone = old_tap.path
+        missing = _missing(clone)
 
         res = boost("install", "plain-skill")
 
-        assert adds == []
-        assert cone_file.read_bytes() == before
-        assert not (clone / "plugin.json").exists()
         assert "Agent Plugins" not in res.out
+        assert not set(_plugin_blobs(clone)) & (missing - _missing(clone))
+        assert gitutil._sparse_list(clone) == {
+            *OLD_CONE, "/other/skills/plain-skill/*"}
 
-    def test_a_cone_without_the_provenance_files_does_not_gain_them(
-            self, boost, plugin_tap):
-        """The top-up adds the three Agent Plugins names and nothing else of
-        SPARSE_PATTERNS: ``/.boost/*`` changes what a tap's signature check
-        reports, and that is not an install note's to change."""
-        clone = plugin_tap.path
-        older = tuple(p for p in self.old_cone if p != "/.boost/*")
-        gitutil.set_sparse_cone(clone, older)
-
-        flat = _flat(boost("install", "demo-skill").out)
-
-        assert _demo_lines(plugin_tap)[0] in flat
-        cone = gitutil._sparse_list(clone)
-        assert "/.boost/*" not in cone
-        assert {"plugin.json", "mcp.json", "hooks.json", *older} <= cone
-
-    def test_a_failed_top_up_still_reads_what_is_on_disk(self, boost,
-                                                         plugin_tap,
-                                                         monkeypatch):
-        from boost_cli.errors import BoostError
-
-        def offline(repo, patterns, wanted):
-            raise BoostError("could not fetch plugin.json from the tap")
-        monkeypatch.setattr(gitutil, "complete_cone", offline)
-
-        flat = _flat(boost("install", "demo-skill").out)
-
-        assert _demo_lines(plugin_tap)[0] in flat
-
-    def test_a_failed_top_up_leaves_the_install_alone(self, boost,
-                                                      plugin_tap,
-                                                      monkeypatch):
-        from boost_cli.errors import BoostError
-
-        def offline(repo, patterns, wanted):
-            raise BoostError("could not fetch plugin.json from the tap")
-        monkeypatch.setattr(gitutil, "complete_cone", offline)
-        gitutil.set_sparse_cone(plugin_tap.path, self.old_cone)
+    def test_offline_the_install_succeeds_without_the_note(self, boost,
+                                                           old_tap,
+                                                           tmp_path):
+        gitutil.run(["-C", str(old_tap.path), "remote", "set-url", "origin",
+                     (tmp_path / "unreachable").as_uri()])
 
         res = boost("install", "demo-skill")
 
-        assert "Agent Plugins" not in res.out
+        assert "Agent Plugins" not in res.out + res.err
         assert (paths.store_dir() / "demo-skill" / "SKILL.md").is_file()
+        assert _on_disk(old_tap.path) == []
+
+    def test_a_credentialed_origin_stays_out_of_every_surface(
+            self, boost, old_tap):
+        """The read that fails here is git's own lazy fetch, whose error
+        names the remote: the token must not ride it into the output, the
+        tool reply or the log."""
+        from boost_cli.core import config, logs
+        gitutil.run(["-C", str(old_tap.path), "remote", "set-url", "origin",
+                     "https://x-access-token:%s@127.0.0.1:9/o/r.git"
+                     % SECRET])
+        cfg = config.load()
+        for row in cfg["taps"]:
+            if row["name"] == old_tap.name:
+                row["url"] = CREDENTIALED
+        config.save(cfg)
+
+        cli = boost("install", "demo-skill")
+        text, is_err = _call("boost_install", name="nested-skill")
+
+        assert is_err is False
+        for said in (cli.out, cli.err, text):
+            assert SECRET not in said
+        logged = [f for f in paths.logs_dir().rglob("*") if f.is_file()]
+        assert logs.log_path() in logged
+        for f in logged:
+            assert SECRET not in f.read_text(encoding="utf-8",
+                                             errors="replace"), f
+
+    def test_a_file_on_disk_is_never_read_from_git(self, boost, plugin_tap,
+                                                   monkeypatch):
+        """A clone whose cone holds the names has the files checked out,
+        and git is never asked for them."""
+        asked: list = []
+        real = gitutil.read_blob
+
+        def spy(repo, rev, path, *a, **k):
+            asked.append(path)
+            return real(repo, rev, path, *a, **k)
+        monkeypatch.setattr(gitutil, "read_blob", spy)
+
+        flat = _flat(boost("install", "demo-skill").out)
+
+        assert _demo_lines(plugin_tap)[0] in flat
+        assert [p for p in asked
+                if p.rsplit("/", 1)[-1] in PLUGIN_NAMES] == []
 
     def test_an_unreadable_plugin_leaves_the_install_alone(self, boost,
                                                            plugin_tap,
                                                            monkeypatch):
         from boost_cli.core import agentplugin
 
-        def unreadable(repo, root, source):
+        def unreadable(*a, **k):
             raise OSError("permission denied")
         monkeypatch.setattr(agentplugin, "read", unreadable)
 

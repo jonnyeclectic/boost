@@ -249,6 +249,134 @@ class TestRead:
         assert agentplugin.read(tap, ".", "src").servers == ("ok",)
 
 
+#: A hooks.json with two handlers, for the reads from git.
+_HOOKS = {"$schema": SCHEMA % "hooks",
+          "hooks": {"Stop": [{"command": "./a"}, {"command": "./b"}]}}
+
+
+class TestReadFromGit:
+    """A clone made before the cone held the three names has none of them on
+    disk. ``read`` asks ``blob`` (in boost, the clone's HEAD in git's object
+    store) for a file that is not there, rather than the install widening
+    the clone's cone: the manifest first, and the two configs only once it
+    is an Agent Plugins manifest, so another tool's ``plugin.json`` costs
+    one blob."""
+
+    @staticmethod
+    def _git(files):
+        """A ``blob`` serving ``files`` ({repo-relative path: doc}), and the
+        paths it was asked for, in order."""
+        asked: list[str] = []
+
+        def blob(rel):
+            asked.append(rel)
+            doc = files.get(rel)
+            if doc is None or isinstance(doc, bytes):
+                return doc
+            return (doc if isinstance(doc, str)
+                    else json.dumps(doc)).encode("utf-8")
+        return blob, asked
+
+    def _manifest(self, name="demo-plugin"):
+        return {"$schema": SCHEMA % "plugin", "name": name}
+
+    def test_a_file_not_on_disk_is_read_from_git(self, tmp_path):
+        blob, asked = self._git({"plugin.json": self._manifest(),
+                                 "mcp.json": _mcp("validator", "deploy-api"),
+                                 "hooks.json": _HOOKS})
+        assert agentplugin.read(tmp_path, ".", "src", blob) == Declared(
+            plugin="demo-plugin", root=".", servers=("validator",
+                                                     "deploy-api"),
+            hooks=2, source="src")
+        assert asked == ["plugin.json", "mcp.json", "hooks.json"]
+
+    def test_a_nested_root_asks_for_its_own_paths(self, tmp_path):
+        blob, asked = self._git({
+            "plugins/n/plugin.json": self._manifest("n"),
+            "plugins/n/mcp.json": _mcp("inner"),
+            "plugin.json": self._manifest("top"), "mcp.json": _mcp("top")})
+        found = agentplugin.read(tmp_path, "plugins/n", "src", blob)
+        assert (found.plugin, found.servers) == ("n", ("inner",))
+        assert asked == ["plugins/n/plugin.json", "plugins/n/mcp.json",
+                         "plugins/n/hooks.json"]
+
+    def test_another_tools_manifest_costs_one_blob(self, tmp_path):
+        blob, asked = self._git({"plugin.json": {"name": "antigravity"},
+                                 "mcp.json": _mcp("a"),
+                                 "hooks.json": _HOOKS})
+        assert agentplugin.read(tmp_path, ".", "src", blob) is None
+        assert asked == ["plugin.json"]
+
+    def test_no_manifest_in_git_is_no_plugin(self, tmp_path):
+        blob, asked = self._git({"mcp.json": _mcp("a")})
+        assert agentplugin.read(tmp_path, ".", "src", blob) is None
+        assert asked == ["plugin.json"]
+
+    def test_a_file_on_disk_is_never_asked_of_git(self, tmp_path):
+        _plugin(tmp_path, mcp=_mcp("disk"), hooks=_HOOKS)
+        blob, asked = self._git({"plugin.json": self._manifest("git"),
+                                 "mcp.json": _mcp("git")})
+        found = agentplugin.read(tmp_path, ".", "src", blob)
+        assert (found.plugin, found.servers, found.hooks) == (
+            "demo-plugin", ("disk",), 2)
+        assert asked == []
+
+    def test_disk_and_git_mix_file_by_file(self, tmp_path):
+        """The manifest on disk, the configs not: each file is looked for on
+        disk first, and only a missing one is asked of git."""
+        _plugin(tmp_path)
+        blob, asked = self._git({"mcp.json": _mcp("a"),
+                                 "hooks.json": _HOOKS})
+        found = agentplugin.read(tmp_path, ".", "src", blob)
+        assert (found.servers, found.hooks) == (("a",), 2)
+        assert asked == ["mcp.json", "hooks.json"]
+
+    def test_a_file_on_disk_that_is_refused_is_not_asked_of_git(
+            self, tmp_path):
+        """The disk is the clone's answer when it holds the path: a directory
+        where ``mcp.json`` goes reads as no config, as it does without git."""
+        _plugin(tmp_path, hooks=_HOOKS)
+        (tmp_path / "mcp.json").mkdir()
+        blob, asked = self._git({"mcp.json": _mcp("git")})
+        found = agentplugin.read(tmp_path, ".", "src", blob)
+        assert (found.servers, found.hooks) == ((), 2)
+        assert asked == []
+
+    @pytest.mark.parametrize("data", [
+        b"{not json",
+        b"\xff\xfe not utf-8",
+        ("[" * 100_000).encode(),
+    ], ids=["not-json", "not-utf8", "too-deep"])
+    def test_a_bad_blob_is_no_config(self, tmp_path, data):
+        blob, _ = self._git({"plugin.json": self._manifest(),
+                             "mcp.json": data, "hooks.json": _HOOKS})
+        found = agentplugin.read(tmp_path, ".", "src", blob)
+        assert (found.servers, found.hooks) == ((), 2)
+
+    def test_a_bad_manifest_blob_is_no_plugin(self, tmp_path):
+        blob, asked = self._git({"plugin.json": b"{not json",
+                                 "mcp.json": _mcp("a")})
+        assert agentplugin.read(tmp_path, ".", "src", blob) is None
+        assert asked == ["plugin.json"]
+
+    def test_an_oversized_blob_is_not_read(self, tmp_path, monkeypatch):
+        doc = json.dumps(_mcp("a")).encode()
+        blob, _ = self._git({"plugin.json": self._manifest(), "mcp.json": doc})
+        monkeypatch.setattr(agentplugin, "MAX_BYTES", len(doc))
+        assert agentplugin.read(tmp_path, ".", "src", blob).servers == ("a",)
+        monkeypatch.setattr(agentplugin, "MAX_BYTES", len(doc) - 1)
+        assert agentplugin.read(tmp_path, ".", "src", blob).servers == ()
+
+    def test_a_byte_order_mark_in_a_blob_is_not_corruption(self, tmp_path):
+        blob, _ = self._git({
+            "plugin.json": self._manifest(),
+            "mcp.json": b"\xef\xbb\xbf" + json.dumps(_mcp("a")).encode()})
+        assert agentplugin.read(tmp_path, ".", "src", blob).servers == ("a",)
+
+    def test_without_git_a_missing_file_is_absent(self, tmp_path):
+        assert agentplugin.read(tmp_path, ".", "src") is None
+
+
 def _found(servers=(), hooks=0, root=".", plugin="demo-plugin",
            source="o/r"):
     return Declared(plugin=plugin, root=root, servers=tuple(servers),

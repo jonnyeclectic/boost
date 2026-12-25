@@ -891,10 +891,12 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
 
     Found from the catalog's ``rel_dir`` (``<root>/skills/<name>``), never
     from the installed copy, whose parent is the store. A clone made before
-    the cone held the plugin files gets them first (``complete_cone``, an
-    `add` of the three names and nothing else the cone lacks), and only when
-    its index lists the root's ``plugin.json``: any other skill under a
-    ``skills/`` fetches nothing. The add may need the network, so a failure
+    the cone held the plugin files has none of them on disk, and a file not
+    there is read from the clone's HEAD in git's object store
+    (``gitutil.read_blob``): on a blobless clone a fetch of that one blob,
+    the root's manifest and, only for an Agent Plugins one, its two configs.
+    The cone and the working tree are never touched, so a `compact` of that
+    clone reads as it did. The fetch may need the network, so a failure
     there only means the note is not said. Best-effort throughout: the
     install has already succeeded, and nothing here may undo it.
     """
@@ -903,12 +905,12 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
         return None
     try:
         tap = registry.get(entry["tap"])
-        with contextlib.suppress(BoostError):
-            gitutil.complete_cone(
-                tap.path, agentplugin.FILES,
-                PurePosixPath(root, agentplugin.MANIFEST).as_posix())
+
+        def blob(rel: str) -> bytes | None:
+            return gitutil.read_blob(tap.path, "HEAD", rel,
+                                     timeout=agentplugin.READ_TIMEOUT)
         # By name, never tap.url: a private tap's URL carries its token.
-        return agentplugin.read(tap.path, root, tap.name)
+        return agentplugin.read(tap.path, root, tap.name, blob)
     except (BoostError, KeyError, OSError):
         return None
 
@@ -919,7 +921,7 @@ def plugin_lines(res) -> list[str]:
     declares nothing.
 
     The lookup runs here, when a report is about to say it, and never in
-    :func:`install`: it costs an `ls-files`, and on a clone older than the
+    :func:`install`: it costs a `cat-file`, and on a clone older than the
     plugin names a fetch, and the installs whose callers print no note must
     not pay for one. Being here, it also comes after every write the install
     owns, so an interrupt during its fetch finds the install recorded.
