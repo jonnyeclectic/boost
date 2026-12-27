@@ -26,6 +26,7 @@ import subprocess
 import pytest
 
 from boost_cli.core import gitutil, paths, registry, util
+from boost_cli.errors import BoostError
 
 
 def _fat_clone(src, dest):
@@ -221,20 +222,15 @@ class TestRecloneHonoursThePin:
         assert "already compact" not in res.out.lower()
         assert "freed" in res.out.lower()
 
-    def test_a_pin_it_cannot_reach_leaves_no_clone_at_all(
+    def test_a_pin_it_cannot_reach_keeps_the_clone_on_its_pin(
             self, boost, sandbox, tmp_path, monkeypatch):
-        """`--reclone` deletes the clone before it makes a new one, so an
-        unreachable pin has already destroyed the only copy of the pinned
-        tree. Warning and moving on leaves a clone sitting on HEAD with the
-        old pin still recorded beside it — and the next `update` reads
-        `is_cloned` true plus a pin and answers "pinned at <sha> (skipped)"
-        forever, for a tree that is not on that commit. `registry.update`
-        already removes the half-made clone in exactly this case; this is the
-        same rule on the path that gets there first.
-
-        Not cloned is a state `doctor` names and `update` repairs.
-        Cloned-but-lying is neither. (`boost taps` still shows such a tap as
-        if it were fine, from its stale cache — its own item, not this one.)
+        """What must never happen is a clone sitting on HEAD with the old pin
+        still recorded beside it: the next `update` reads `is_cloned` true
+        plus a pin and answers "pinned at <sha> (skipped)" forever, for a tree
+        that is not on that commit. The re-clone is staged beside the tap, so
+        an unreachable pin discards the staged copy and leaves the old clone,
+        which *is* on the pin. (`--reclone` used to delete the old clone first
+        and so could only avoid the lie by leaving no clone at all.)
         """
         from boost_cli.core import gitutil, registry
         from boost_cli.errors import BoostError
@@ -243,6 +239,10 @@ class TestRecloneHonoursThePin:
         pin_sha = gitutil.head_commit(src)
         boost("tap", "--at", pin_sha, str(src))
         clone = registry.list_taps()[0].path
+        # Upstream moves on, so a clone left on HEAD is not on the pin.
+        _advance(src)
+        assert gitutil.head_commit(src) != pin_sha
+        before = _worktree(clone)
 
         def unreachable(repo, sha):
             raise BoostError("could not check out %s" % sha[:7])
@@ -252,20 +252,129 @@ class TestRecloneHonoursThePin:
         # The only tap failed, so the sweep failed — `boost update`'s rule.
         res = boost("compact", "--reclone", expect=1)
 
-        assert not clone.exists()
-        # The re-raise is what makes the diagnostic name the *pin*. Without it
-        # the flow falls through to `catalog.rebuild_tap`, which raises about
-        # the clone this command just removed, and the user is told "tap src is
-        # not cloned" — a symptom, pointing at the wrong remedy.
-        assert "could not compact" in res.out.lower()
-        assert "could not check out" in res.out
-        assert "is not cloned" not in res.out
-        # The pin survives in config.json: it is the target `update` needs to
-        # put the tap back. Dropping it here would turn an unreachable pin
-        # into an unpinned tap, which is the silent move by another route.
+        assert gitutil.head_commit(clone) == pin_sha
+        assert _worktree(clone) == before
+        assert not (clone / "NEW.md").exists()
+        assert _no_staging(clone)
+        # The diagnostic names the *pin* and says the clone is still there.
+        out = " ".join(res.out.split())
+        assert ("could not compact src (existing clone kept): "
+                "could not check out %s" % pin_sha[:7]) in out
+        assert "is not cloned" not in out
         tap = registry.list_taps()[0]
         assert tap.pin == pin_sha
-        assert not tap.is_cloned
+        assert tap.is_cloned
+
+
+def _advance(src):
+    """One more commit upstream, adding a file the cone checks out."""
+    (src / "NEW.md").write_text("new\n", encoding="utf-8")
+    for argv in (["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t",
+                                 "commit", "-qm", "second"]):
+        subprocess.run(["git", *argv], cwd=src, check=True,
+                       capture_output=True)
+
+
+def _no_staging(clone) -> bool:
+    return not clone.with_name(clone.name + registry.RECLONE_SUFFIX).exists()
+
+
+class TestAFailedRecloneKeepsTheClone:
+    """`--reclone` deleted each clone before it downloaded the replacement,
+    so one offline run removed every tap, and for an upstream that was gone
+    for good it removed the only copy."""
+
+    @pytest.fixture()
+    def two_offline(self, boost, sandbox, tmp_path):
+        srcs = [_repo(tmp_path / n) for n in ("one", "two")]
+        for src in srcs:
+            boost("tap", str(src))
+        for src in srcs:
+            src.rename(src.with_name(src.name + ".off"))
+        return {t.name: t.path for t in registry.list_taps()}
+
+    def test_offline_every_clone_survives(self, boost, two_offline):
+        trees = {n: _worktree(p) for n, p in two_offline.items()}
+
+        res = boost("compact", "--reclone", expect=1)
+
+        out = " ".join(res.out.split())
+        for name, clone in two_offline.items():
+            assert ("could not compact %s (existing clone kept): git clone "
+                    "failed" % name) in out
+            assert _worktree(clone) == trees[name]
+            assert gitutil.head_commit(clone)
+            assert _no_staging(clone)
+        # ...and still serves: nothing here needs the remote.
+        boost("cat", "one:demo")
+
+    def test_a_plain_failure_claims_nothing_about_a_kept_clone(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        boost("tap", str(_repo(tmp_path / "src")))
+
+        def refuse(*_a, **_k):
+            raise BoostError("sparse-checkout failed")
+
+        monkeypatch.setattr(gitutil, "narrow", refuse)
+        res = boost("compact", expect=1)
+        assert "could not compact src: sparse-checkout failed" in res.out
+        assert "existing clone kept" not in res.out
+
+    def test_a_failure_after_the_swap_claims_nothing_either(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        """The new clone is in place by then, so no old one was kept."""
+        from boost_cli.core import catalog
+        boost("tap", str(_repo(tmp_path / "src")))
+
+        def refuse(_tap):
+            raise BoostError("cache is unwritable")
+
+        monkeypatch.setattr(catalog, "rebuild_tap", refuse)
+        res = boost("compact", "--reclone", expect=1)
+        assert "could not compact src: cache is unwritable" in res.out
+        assert "existing clone kept" not in res.out
+
+    def test_a_clone_lost_in_the_swap_is_not_called_kept(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        boost("tap", str(_repo(tmp_path / "src")))
+        clone = registry.list_taps()[0].path
+
+        def refuse(_src, _dst):
+            raise OSError("no")
+
+        monkeypatch.setattr(registry.os, "replace", refuse)
+        res = boost("compact", "--reclone", expect=1)
+        assert not clone.exists()
+        assert "could not move the new clone into" in res.out
+        assert "existing clone kept" not in res.out
+
+    def test_the_dry_run_says_the_old_clone_goes_last(self, boost, sandbox,
+                                                      tmp_path):
+        boost("tap", str(_repo(tmp_path / "src")))
+        out = " ".join(boost("compact", "--reclone", "--dry-run").out.split())
+        assert ("would re-clone src — downloads a blobless clone (size set by "
+                "the remote), then removes the old one: ") in out
+        assert " of git objects" in out
+        assert "1 tap(s) would be re-cloned · " in out
+        assert " removed once each new clone is ready" in out
+        assert "removed first" not in out
+
+    def test_a_reclone_in_one_process_keeps_an_installed_skill_whole(
+            self, boost, sandbox, tmp_path):
+        """The is-sparse answer is memoised per path. The old clone was full;
+        the one swapped in is sparse, and a stale "full" skipped the installed
+        skill's assets."""
+        boost("tap", str(_repo(tmp_path / "src")))
+        boost("install", "demo")
+        clone = registry.list_taps()[0].path
+        gitutil.run(["-C", str(clone), "sparse-checkout", "disable"])
+        gitutil._SPARSE.clear()
+        assert gitutil.is_sparse(clone) is False
+
+        boost("compact", "--reclone")
+
+        assert (clone / "skills" / "demo" / "assets" / "blob.bin").is_file()
+        assert not (clone / "node_modules").exists()
 
 
 def os_utime(pth):

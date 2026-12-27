@@ -818,6 +818,12 @@ def _clean(repo: Path) -> None:
 _SPARSE: dict[str, bool] = {}
 
 
+def forget_sparse(repo: Path) -> None:
+    """Drop the remembered is-sparse answer for ``repo``: another clone was
+    moved into its place, and the answer was about the old one."""
+    _SPARSE.pop(str(repo), None)
+
+
 def _sparse_list(repo: Path) -> set[str] | None:
     """Patterns in `repo`'s sparse-checkout file, or None if it has none.
 

@@ -422,7 +422,7 @@ def cmd_compact(argv) -> int:
     keep = compactplan.keep_dirs()
 
     freed = 0
-    removed = 0                 # bytes deleted before any re-download (reclone)
+    removed = 0                 # bytes of the old clones deleted (reclone)
     changed = 0
     broken = 0                  # cloned taps this run failed on
     for tap in taps:
@@ -457,57 +457,27 @@ def cmd_compact(argv) -> int:
                              "after": None if plan.reclone
                                       else before - plan.freight})
                 if not args.json and plan.reclone:
-                    out.info("would re-clone %s — removes %s of freight and "
-                             "%s of git objects, then re-downloads a blobless "
-                             "clone (final size set by the remote)"
+                    out.info("would re-clone %s — downloads a blobless clone "
+                             "(size set by the remote), then removes the old "
+                             "one: %s of freight and %s of git objects"
                              % (tap.name, util.human_size(plan.freight),
                                 util.human_size(plan.git_bytes)), wrap=True)
                 elif not args.json:
                     out.info("would free %s from %s"
                              % (util.human_size(plan.freight), tap.name))
             continue
+        swapped = False         # a re-clone has replaced the old clone
         try:
             if args.reclone:
                 # The old clone's own cone, read before it goes: a clone made
-                # before a pattern joined the cone is not given it here.
-                cone = gitutil.cone_patterns(tap.path)
-                util.remove_path(tap.path)
-                gitutil.clone_shallow(tap.url, tap.path, patterns=cone)
-                if tap.pin:
-                    # A pinned tap re-clones at the default branch like any
-                    # other — nothing about `--reclone` consults the pin — so
-                    # without this the clone silently lands on HEAD while
-                    # config.json, the catalog cache and `boost taps` keep
-                    # naming the old commit.
-                    try:
-                        gitutil.checkout_commit(tap.path, tap.pin)
-                    except BoostError:
-                        # `--reclone` removed the clone before making this
-                        # one, so the pinned tree is already gone and there is
-                        # nothing to fall back to. Letting the `except` below
-                        # warn and carry on would leave a clone sitting on
-                        # HEAD with the old pin still recorded beside it, and
-                        # the next `update` reads `is_cloned` true plus a pin
-                        # and answers "pinned at <sha> (skipped)" — forever,
-                        # for a tree that is not on that commit. Remove it
-                        # instead: `doctor` names a tap with no clone (`! tap
-                        # <x> not cloned`, exit 1) and `update` re-clones it
-                        # back onto its pin, so the tap ends in a state
-                        # something reports and something repairs.
-                        # `registry.update` takes the same exit on the same
-                        # failure; this is the path that gets there first.
-                        util.rmtree(tap.path)
-                        raise
-                try:
-                    # A re-clone is a fresh download, so it gets the
-                    # provenance gate `boost tap` and `boost update` apply.
-                    # The old clone is already gone; removing the unverified
-                    # one leaves a tap `doctor` names and `update` re-clones
-                    # through the same gate.
-                    registry.require_signed_clone(tap.name, tap.path)
-                except BoostError:
-                    util.rmtree(tap.path)
-                    raise
+                # before a pattern joined the cone is not given it here. The
+                # pin and the provenance gate are `_reclone`'s, and it swaps
+                # the new clone in only once it is complete, so an offline
+                # run, an unreachable pin or an unsigned upstream leaves the
+                # clone as it was.
+                registry._reclone(tap, tap.pin or None,
+                                  patterns=gitutil.cone_patterns(tap.path))
+                swapped = True
                 # The re-clone can change what's on disk even when the byte
                 # count doesn't (a pinned tap's tree is identical, but the
                 # cache's recorded commit and mtime are now stale either way).
@@ -519,8 +489,13 @@ def cmd_compact(argv) -> int:
         except BoostError as e:
             broken += 1
             rows.append({"tap": tap.name, "error": str(e)})
-            out.warn("could not compact %s: %s%s"
-                     % (tap.name, e, " — %s" % e.hint if e.hint else ""),
+            # Measured, not assumed: a failure inside the swap itself can
+            # leave the old clone gone.
+            kept = (args.reclone and not swapped
+                    and util.dir_size(tap.path) == before)
+            out.warn("could not compact %s%s: %s%s"
+                     % (tap.name, " (existing clone kept)" if kept else "", e,
+                        " — %s" % e.hint if e.hint else ""),
                      stream=sys.stderr if args.json else None, wrap=True)
             continue
         after = util.dir_size(tap.path)
@@ -550,7 +525,8 @@ def cmd_compact(argv) -> int:
         if args.reclone:
             # Deliberately not "would be freed": under `--reclone` that number
             # is `removed` minus a re-download boost has not made yet.
-            out.dim("  %d tap(s) would be re-cloned · %s removed first"
+            out.dim("  %d tap(s) would be re-cloned · %s removed once "
+                    "each new clone is ready"
                     % (changed, util.human_size(removed)))
         else:
             out.dim("  %d tap(s) · %s would be freed"

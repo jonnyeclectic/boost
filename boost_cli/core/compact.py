@@ -11,8 +11,8 @@ reason this module exists rather than one `rglob` in the command layer:
   bytes the run could not free: a 1 MiB untracked `scripts/junk.bin` made
   `compact --dry-run` print "would free 1.0MB" and the live run print
   "every tap is already compact", with the file still on disk.
-* `--reclone` is `remove_path` + a fresh blobless clone, so it removes the untracked
-  freight *and* the clone's whole `.git` — and then re-downloads a `.git` whose
+* `--reclone` swaps in a fresh blobless clone, so it removes the untracked
+  freight *and* the old clone's whole `.git` — in exchange for a `.git` whose
   size only the remote decides. So it frees strictly more than the default and
   its net figure is unknowable; see :class:`Plan`.
 
@@ -55,7 +55,7 @@ class Plan:
 
     @property
     def removes(self) -> int:
-        """Bytes this run deletes, before anything is downloaded back."""
+        """Bytes this run deletes, not counting what a reclone downloads."""
         return self.freight + self.git_bytes
 
 
@@ -228,7 +228,7 @@ def modified_files(repo: Path) -> set[str]:
 def worktree_freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
     """Bytes a `--reclone` removes from the working tree — tracked or not.
 
-    `--reclone` is `util.remove_path` followed by a fresh clone, so whether git
+    `--reclone` replaces the whole clone with a fresh one, so whether git
     knows about a file has no bearing on whether it survives. This is the count
     the default path used to use, and it was right only for this mode. What
     comes back is the old clone's own cone, `gitutil.cone_patterns`, which

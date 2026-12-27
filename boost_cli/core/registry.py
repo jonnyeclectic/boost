@@ -1167,9 +1167,8 @@ def require_signed_clone(name: str, clone: Path) -> None:
     """Raise :func:`_signing_refused` when the working tree at ``clone``
     fails ``require_signed_taps``; a no-op when the policy is off.
 
-    For a caller that downloads a tap afresh outside this module —
-    `boost compact --reclone` — so a fresh download is gated the way
-    `boost tap` gates the first one.
+    For a caller that downloads a tap afresh outside this module, so a fresh
+    download is gated the way `boost tap` gates the first one.
     """
     problems, result = policy.tap_signing_verdict(clone)
     if problems:
@@ -1399,7 +1398,8 @@ def _clear_path(path) -> None:
                  "by hand, then retry") from exc
 
 
-def _reclone(tap: Tap, pin: str | None) -> None:
+def _reclone(tap: Tap, pin: str | None, *,
+             patterns: tuple[str, ...] | None = None) -> None:
     """Clone ``tap`` afresh (checked out at ``pin`` if given), replacing
     whatever is at ``tap.path`` **only once the new clone is complete**.
 
@@ -1411,11 +1411,17 @@ def _reclone(tap: Tap, pin: str | None) -> None:
     an unhonourable pin now leaves ``tap.path`` exactly as it was. (A pin that
     cannot be checked out still never lands as a tree on HEAD with a stale pin
     beside it: the staging copy is discarded with it.)
+
+    ``patterns`` is the new clone's cone, `gitutil.SPARSE_PATTERNS` when not
+    given: `boost compact --reclone` passes the old clone's own.
     """
     staging = tap.path.with_name(tap.path.name + RECLONE_SUFFIX)
     _clear_path(staging)
     try:
-        gitutil.clone_shallow(tap.url, staging)
+        if patterns is None:
+            gitutil.clone_shallow(tap.url, staging)
+        else:
+            gitutil.clone_shallow(tap.url, staging, patterns=patterns)
         if pin:
             try:
                 gitutil.checkout_commit(staging, pin)
@@ -1445,6 +1451,7 @@ def _reclone(tap: Tap, pin: str | None) -> None:
         raise BoostError(
             "could not move the new clone into %s" % paths.tilde(tap.path),
             hint="retry `boost update %s`" % util.shell_arg(tap.name)) from exc
+    gitutil.forget_sparse(tap.path)
 
 
 def ensure_cloned(tap: Tap) -> bool:
