@@ -461,7 +461,7 @@ class TestANamedTapIsAnsweredAboutThatTap:
         src = _repo(tmp_path / "src")
         boost("tap", str(src))
 
-        def refuse(path):
+        def refuse(path, **_keep):
             raise BoostError("sparse-checkout failed")
 
         monkeypatch.setattr(gitutil, "narrow", refuse)
@@ -479,10 +479,10 @@ class TestANamedTapIsAnsweredAboutThatTap:
             boost("tap", str(_repo(tmp_path / name)))
         real = gitutil.narrow
 
-        def refuse_bad(path):
+        def refuse_bad(path, **keep):
             if path.name == "bad":
                 raise BoostError("sparse-checkout failed")
-            return real(path)
+            return real(path, **keep)
 
         monkeypatch.setattr(gitutil, "narrow", refuse_bad)
         res = boost("compact")                   # one tap got through: rc 0
@@ -1100,3 +1100,234 @@ class TestLinkClosure:
             (d / "a.py").symlink_to("../../shared/a.py")
         assert compact.link_targets(tmp_path, ["skills/s", "/skills/t/"]) == [
             "shared/a.py"]
+
+
+def _git_calls(monkeypatch) -> list[str]:
+    """Every git subcommand run from here on, in order."""
+    names = ("ls-files", "set", "add", "reapply", "update-index", "rev-parse",
+             "config")
+    calls: list[str] = []
+    real = gitutil._exec
+
+    def spy(argv, **kwargs):
+        calls.append(next((a for a in argv if a in names), argv[-1]))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(gitutil, "_exec", spy)
+    return calls
+
+
+def _many(src):
+    """Six skills with scripts, an accented one and a globbing one among
+    them, a link target, and freight."""
+    for name in ("s0", "s1", "s2", "s3", "caf\u00e9", "glob[1]"):
+        _write(src, {"skills/%s/SKILL.md" % name:
+                     "---\nname: %s\ndescription: d\n---\n" % name,
+                     "skills/%s/scripts/r.js" % name: name * 50})
+    _write(src, {"shared/h.py": "h" * 100, "shared/no.py": "n" * 100,
+                 "node_modules/p.js": "p" * 5_000})
+    return _commit_all(src)
+
+
+_MANY_KEEP = ["skills/s0", "skills/s1", "skills/caf\u00e9", "skills/glob[1]"]
+
+
+class TestOneSparseCheckoutPerTap:
+    """compact reset the cone without the installed skills, then added each
+    one back with its own `sparse-checkout add` and its own `ls-files`: 894
+    git calls, 17 s, to say 100 compact taps were compact."""
+
+    @pytest.fixture()
+    def installed(self, boost, sandbox, tmp_path):
+        boost("tap", str(_many(tmp_path / "src")))
+        for name in ("s0", "s1", "s2"):
+            boost("install", name)
+        return registry.list_taps()[0].path
+
+    def test_the_run_makes_four_git_calls_however_many_are_installed(
+            self, boost, installed, monkeypatch):
+        calls = _git_calls(monkeypatch)
+        assert "every tap is already compact" in boost("compact").out
+        assert calls == ["update-index", "set", "reapply", "ls-files"]
+        for name in ("s0", "s1", "s2"):
+            assert (installed / "skills" / name / "scripts" / "r.js").is_file()
+        assert not (installed / "skills" / "s3" / "scripts").exists()
+
+    def test_a_dry_run_with_nothing_to_free_asks_git_once(
+            self, boost, installed, monkeypatch):
+        calls = _git_calls(monkeypatch)
+        assert "0 tap(s) · 0B would be freed" in boost("compact",
+                                                       "--dry-run").out
+        assert calls == ["ls-files"]
+
+    def test_a_reclone_widens_the_new_clone_once(self, boost, installed,
+                                                 monkeypatch):
+        calls = _git_calls(monkeypatch)
+        boost("compact", "--reclone")
+        assert calls.count("add") == 1
+        for name in ("s0", "s1", "s2"):
+            assert (installed / "skills" / name / "scripts" / "r.js").is_file()
+
+    def test_the_files_left_are_the_ones_the_old_sequence_left(
+            self, sandbox, tmp_path):
+        """The sequence compact used to run, over a clone with real freight,
+        against the single `set`."""
+        src = _many(tmp_path / "src")
+        old = _fat_clone(src, tmp_path / "old")
+        new = _fat_clone(src, tmp_path / "new")
+        gitutil.narrow(old)
+        for rel in _MANY_KEEP:
+            gitutil.materialize(old, rel)
+        gitutil.materialize_paths(old, ["shared/h.py"])
+
+        gitutil.narrow(new, keep=_MANY_KEEP, links=["shared/h.py"])
+
+        assert _worktree(new) == _worktree(old)
+        assert gitutil._sparse_list(new) == gitutil._sparse_list(old)
+        left = _worktree(new)
+        for rel in _MANY_KEEP:
+            assert "%s/scripts/r.js" % rel in left
+        assert "shared/h.py" in left
+        assert not {"shared/no.py", "node_modules/p.js",
+                    "skills/s2/scripts/r.js"} & set(left)
+
+    def test_a_kept_file_git_did_not_check_out_is_still_refused(
+            self, sandbox, tmp_path, monkeypatch):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        real = gitutil.set_sparse_cone
+        monkeypatch.setattr(gitutil, "set_sparse_cone", lambda repo, pats: real(
+            repo, [p for p in pats if "s1" not in p]))
+        with pytest.raises(BoostError) as err:
+            gitutil.narrow(clone, keep=["skills/s0", "skills/s1"])
+        assert "could not check out 1 file of skills/s1 from the c tap" in (
+            err.value.message)
+        gitutil.narrow(clone, keep=["skills/s0"])
+
+    def test_a_link_target_git_did_not_check_out_is_refused_too(
+            self, sandbox, tmp_path, monkeypatch):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        real = gitutil.set_sparse_cone
+        monkeypatch.setattr(gitutil, "set_sparse_cone", lambda repo, pats: real(
+            repo, [p for p in pats if "shared" not in p]))
+        with pytest.raises(BoostError) as err:
+            gitutil.narrow(clone, links=["shared/h.py"])
+        assert "could not check out 1 file of shared/h.py from the c tap" in (
+            err.value.message)
+
+    def test_a_root_skill_keeps_everything(self, sandbox, tmp_path):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        before = _worktree(clone)
+        gitutil.narrow(clone, keep=["."])
+        assert _worktree(clone) == before
+
+    def test_more_patterns_than_one_command_line_holds(
+            self, sandbox, tmp_path, monkeypatch):
+        """Windows caps a command line at 32,767 characters."""
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        monkeypatch.setattr(gitutil, "_ARGV_CHARS", 60)
+        calls = _git_calls(monkeypatch)
+        gitutil.narrow(clone, keep=_MANY_KEEP)
+        assert calls.count("set") == 1 and calls.count("add") > 1
+        for rel in _MANY_KEEP:
+            assert (clone / rel / "scripts" / "r.js").is_file()
+        assert not (clone / "node_modules").exists()
+
+    def test_argv_batches_split_on_length_and_drop_nothing(self, monkeypatch):
+        monkeypatch.setattr(gitutil, "_ARGV_CHARS", 10)
+        # Each costs its length and the space before it.
+        assert gitutil._argv_batches(["aaaa", "bbbb", "c"]) == [
+            ["aaaa", "bbbb"], ["c"]]
+        assert gitutil._argv_batches(["x" * 50, "y"]) == [["x" * 50], ["y"]]
+        assert gitutil._argv_batches([]) == [[]]
+
+
+class TestAKeptFileThatCannotBeFetched:
+    """The old sequence emptied every installed skill first and stopped at
+    the one it could not fetch, so those after it stayed empty too."""
+
+    @pytest.fixture()
+    def lost(self, boost, sandbox, tmp_path):
+        """A blobless clone holding ``s0`` whole; ``s1`` was never fetched."""
+        from boost_cli.core import lockfile
+        src = _many(tmp_path / "src")
+        boost("tap", str(src))
+        tap = registry.list_taps()[0]
+        util.rmtree(tap.path)
+        gitutil.clone_shallow(src.as_uri(), tap.path)
+        gitutil.materialize(tap.path, "skills/s0")
+        for n in ("s0", "s1"):
+            lockfile.set_skill(n, {"tap": "src", "source_dir": "skills/" + n})
+        src.rename(tmp_path / "src.off")
+        return tap.path
+
+    def test_the_installed_skills_it_holds_keep_their_files(
+            self, boost, lost, tmp_path):
+        # Freight too, which git removes before it tries to fetch.
+        (tmp_path / "src.off").rename(tmp_path / "src")
+        gitutil.materialize(lost, "skills/s3")
+        gitutil.materialize(lost, "skills/s2")
+        (tmp_path / "src").rename(tmp_path / "src.off")
+        from boost_cli.core import lockfile
+        lockfile.set_skill("s2", {"tap": "src", "source_dir": "skills/s2"})
+
+        res = boost("compact", expect=1)
+
+        out = " ".join(res.out.split())
+        assert ("could not compact src: could not fetch skills/s0, skills/s1, "
+                "skills/s2 from the src tap: ") in out
+        for name in ("s0", "s2"):
+            assert (lost / "skills" / name / "scripts" / "r.js").is_file()
+
+        # Back online the same command finishes the job.
+        (tmp_path / "src.off").rename(tmp_path / "src")
+        boost("compact")
+        for name in ("s0", "s1", "s2"):
+            assert (lost / "skills" / name / "scripts" / "r.js").is_file()
+        assert not (lost / "skills" / "s3" / "scripts").exists()
+
+    def test_a_network_failure_says_so(self, sandbox, tmp_path, monkeypatch):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+
+        def refuse(_repo, _patterns):
+            raise BoostError("fatal: unable to access 'https://x/'")
+
+        monkeypatch.setattr(gitutil, "set_sparse_cone", refuse)
+        many = ["skills/%d" % i for i in range(7)]
+        with pytest.raises(BoostError) as err:
+            gitutil.narrow(clone, keep=many)
+        assert err.value.message == (
+            "could not fetch skills/0, skills/1, skills/2, skills/3, skills/4 "
+            "and 2 more from the c tap: fatal: unable to access 'https://x/'")
+        assert err.value.hint == gitutil.NETWORK_HINT
+        # With nothing to fetch there is nothing to blame on the network.
+        with pytest.raises(BoostError) as err:
+            gitutil.narrow(clone)
+        assert err.value.message == "fatal: unable to access 'https://x/'"
+        assert err.value.hint is None
+
+    def test_a_lock_is_reported_as_the_lock(self, sandbox, tmp_path):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        gitutil.narrow(clone)
+        (clone / ".git" / "info" / "sparse-checkout.lock").write_text("")
+        with pytest.raises(BoostError) as err:
+            gitutil.narrow(clone, keep=["skills/s0"])
+        assert "could not fetch" not in err.value.message
+        assert "sparse-checkout.lock" in err.value.message
+
+    @pytest.mark.parametrize("held", [False, True])
+    def test_a_timed_out_set_drops_only_its_own_index_lock(
+            self, sandbox, tmp_path, monkeypatch, held):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        lock = clone / ".git" / "index.lock"
+        if held:
+            lock.write_text("")
+
+        def stall(args, **_k):
+            lock.write_text("")
+            raise gitutil.GitTimeout("git sparse-checkout timed out",
+                                     subcommand="sparse-checkout")
+
+        monkeypatch.setattr(gitutil, "run", stall)
+        with pytest.raises(gitutil.GitTimeout):
+            gitutil.set_sparse_cone(clone, ("*.md",))
+        assert lock.exists() is held

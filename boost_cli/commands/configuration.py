@@ -487,7 +487,7 @@ def cmd_compact(argv) -> int:
                 # cache's recorded commit and mtime are now stale either way).
                 catalog.rebuild_tap(tap)
             else:
-                gitutil.narrow(tap.path)
+                gitutil.narrow(tap.path, keep=kept_dirs, links=links)
             compactplan.restore(tap.path, kept_dirs, links)
         except BoostError as e:
             broken += 1

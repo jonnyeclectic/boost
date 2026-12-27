@@ -175,10 +175,9 @@ def link_targets(repo: Path, keep_dirs: list[str]) -> list[str]:
 def restore(repo: Path, keep_dirs: list[str], links: list[str]) -> None:
     """Put back what `compact` keeps once ``repo`` holds only the cone:
     ``keep_dirs``, ``links`` (:func:`link_targets` of the tree before it was
-    narrowed), and whatever those turn out to link to in a re-cloned tree."""
-    for rel in keep_dirs:
-        gitutil.materialize(repo, rel)
-    gitutil.materialize_paths(repo, links)
+    narrowed), and whatever those turn out to link to in a re-cloned tree.
+    Costs no git call when `gitutil.narrow` was given both."""
+    gitutil.widen(repo, keep_dirs, links)
     done = set(links)
     while new := [t for t in link_targets(repo, keep_dirs) if t not in done]:
         gitutil.materialize_paths(repo, new)
@@ -209,7 +208,7 @@ def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
     links = link_targets(repo, keep_dirs)
     kept = _kept_prefixes([*keep_dirs, *links])
     files = set(links)      # a link leads to a file as readily as to a dir
-    fold = folds_case(repo)
+    fold: bool | None = None
     for f in Path(repo).rglob("*"):
         if not f.is_file() or f.is_symlink():
             continue
@@ -220,8 +219,14 @@ def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
         if ".git" in rel.parts:
             continue
         posix = rel.as_posix()
-        if in_cone(posix, fold, patterns) or posix in files \
-                or posix.startswith(kept):
+        if (in_cone(posix, False, patterns) or posix in files
+                or posix.startswith(kept)):
+            continue
+        # Folding case only ever keeps more, so git is asked how this clone
+        # folds once a file turns on the answer, and most clones have none.
+        if fold is None:
+            fold = folds_case(repo)
+        if fold and in_cone(posix, True, patterns):
             continue
         yield posix, f.stat().st_size
 
@@ -242,12 +247,16 @@ def freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
     `gitutil.cone_patterns`: a clone older than a pattern is not given it, so
     a file only that pattern would keep is freight here, as it is in the run.
     """
+    # First, whatever the walk finds: it is what reports a clone git cannot
+    # read. The other two questions wait for a file they could be about.
     tracked = tracked_files(repo)
+    off_cone = list(_off_cone_files(repo, keep_dirs,
+                                    gitutil.cone_patterns(repo)))
+    if not off_cone:
+        return 0
     if not gitutil.owned_clone(repo):
         tracked -= modified_files(repo)
-    return sum(size for rel, size in _off_cone_files(
-                   repo, keep_dirs, gitutil.cone_patterns(repo))
-               if rel in tracked)
+    return sum(size for rel, size in off_cone if rel in tracked)
 
 
 def modified_files(repo: Path) -> set[str]:
