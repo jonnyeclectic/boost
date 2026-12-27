@@ -226,7 +226,7 @@ def staged_output(dest: Path) -> Iterator[Path]:
         util.replace(tmp, str(target))
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(tmp)
+            Path(tmp).unlink()
         raise
 
 
