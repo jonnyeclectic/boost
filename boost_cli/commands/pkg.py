@@ -4,14 +4,11 @@
 reinstall, bundle, import, pin, unpin, snapshot, export."""
 from __future__ import annotations
 
-import io
 import itertools
 import json
 import os
 import shutil
 import sys
-import tarfile
-import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple, cast
@@ -4756,28 +4753,7 @@ def cmd_export(argv: list[str]) -> int:
                              "different -o path")
     manifest = _boostfile_text(chosen, via="boost export",
                                project=chosen_project)
-    try:
-        if use_zip:
-            with zipfile.ZipFile(str(dest), "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr(archive.boostfile_zipinfo(
-                    datetime.now(UTC).timetuple()[:6]), manifest)
-                for name, sdir in sources.items():
-                    for f in sorted(p for p in sdir.rglob("*") if p.is_file()):
-                        zf.write(str(f), arcname="%s/%s" % (name, f.relative_to(sdir).as_posix()))
-        else:
-            with tarfile.open(str(dest), "w:gz") as tf:
-                data = manifest.encode()
-                ti = tarfile.TarInfo("Boostfile")
-                ti.size = len(data)
-                ti.mtime = int(datetime.now(UTC).timestamp())
-                ti.mode = 0o644
-                tf.addfile(archive.normalize_tar_member(ti), io.BytesIO(data))
-                for name, sdir in sources.items():
-                    tf.add(str(sdir), arcname=name,
-                          filter=archive.normalize_tar_member)
-    except OSError as e:
-        raise BoostError("cannot write %s: %s" % (_tilde(dest), e.strerror or e),
-                        hint="check the output path exists and is writable") from e
+    archive.write_export(dest, manifest, sources, use_zip)
     out.ok("exported %s → %s (%s)" % (_plural(len(sources), "skill"),
                                       _tilde(dest.resolve()),
                                       util.human_size(dest.stat().st_size)))

@@ -41,6 +41,7 @@ from ..core import (
     paths,
     prereq,
     rag,
+    recommend,
     registry,
     rules,
     scopes,
@@ -1193,24 +1194,35 @@ def cmd_index(argv):
         spin.progress(page, pages, "searching GitHub for SKILL.md")
         if page > 1:
             time.sleep(1)  # stay under the code-search rate limit
+        proc: subprocess.CompletedProcess[str] | None
+        silent_for: float = 0
         try:
-            proc = subprocess.run(
+            # Bounded on silence, not on length (discovery_core.run_gh).
+            proc = discovery_core.run_gh(
                 util.resolve_exe(
                     ["gh", "api", "-H", "Accept: application/vnd.github+json",
                      "search/code?q=%s&per_page=100&page=%d"
                      % (urllib.parse.quote(q, safe=":"), page)]),
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=120)
-        except (subprocess.TimeoutExpired, OSError) as e:
+                timeout=discovery_core.GH_SEARCH_TIMEOUT)
+        except subprocess.TimeoutExpired as e:
+            # Handled as gh failing the page, which is what its own 60 s
+            # deadline did before this bound came under it: the same
+            # headline, and a later page keeps what the earlier ones fetched.
+            # Only the hint differs — gh's Go error named no cause.
+            proc, silent_for = None, float(e.timeout)
+        except OSError as e:
             spin.progress_clear()
             raise BoostError("gh api timed out on page %d" % page, hint=str(e)) from e
-        if proc.returncode != 0:
+        if proc is None or proc.returncode != 0:
             spin.progress_clear()
             if not items:
                 raise BoostError("GitHub code search failed",
-                                hint=discovery_core.gh_failure_hint(
-                                    proc.stderr or proc.stdout or "",
-                                    proc.returncode))
+                                 hint=discovery_core.gh_timeout_hint(
+                                     silent_for)
+                                 if proc is None
+                                 else discovery_core.gh_failure_hint(
+                                     proc.stderr or proc.stdout or "",
+                                     proc.returncode))
             out.warn("page %d failed — keeping the %d items fetched so far"
                      % (page, len(items)))
             break
@@ -1277,6 +1289,9 @@ _last_failure = ""
 # Its exit status, when `gh` ran and failed: 4 is "not logged in" whatever
 # words a gh release prints with it.
 _last_returncode: int | None = None
+# The bound, in seconds, when the last search ran out of it rather than fail:
+# GitHub said nothing at all, and the hint says so instead of quoting Python.
+_last_timed_out: float | None = None
 
 
 def github_skill_search_error() -> str:
@@ -1292,7 +1307,14 @@ def github_skill_search_error() -> str:
 
 def github_skill_search_hint() -> str:
     """:func:`github_skill_search_error`, worded as the one-line next step."""
+    if _last_timed_out is not None:
+        return discovery_core.gh_timeout_hint(_last_timed_out)
     return discovery_core.gh_failure_hint(_last_failure, _last_returncode)
+
+
+def github_skill_search_timed_out() -> float | None:
+    """The bound the last :func:`github_skill_search` ran out of, else None."""
+    return _last_timed_out
 
 
 def github_skill_search(query="", limit=20):
@@ -1310,8 +1332,8 @@ def github_skill_search(query="", limit=20):
     non-empty one, raw, or ``""``: :func:`discovery_core.clean_fragment`
     decides what of it may be shown.
     """
-    global _last_failure, _last_returncode
-    _last_failure, _last_returncode = "", None
+    global _last_failure, _last_returncode, _last_timed_out
+    _last_failure, _last_returncode, _last_timed_out = "", None, None
     if not shutil.which("gh"):
         return None
     q = "filename:SKILL.md"
@@ -1319,15 +1341,20 @@ def github_skill_search(query="", limit=20):
         q += " " + query.strip()
     per_page = max(1, min(int(limit), 100))
     try:
-        proc = subprocess.run(
+        # Bounded on silence, not on length (discovery_core.run_gh); the
+        # bound is read at call time, one constant in core for every path.
+        proc = discovery_core.run_gh(
             util.resolve_exe(
                 ["gh", "api", "-H",
                  "Accept: application/vnd.github.text-match+json",
                  "search/code?q=%s&per_page=%d&page=1"
                  % (urllib.parse.quote(q, safe=":"), per_page)]),
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=120)
-    except (subprocess.TimeoutExpired, OSError) as e:
+            timeout=discovery_core.GH_SEARCH_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        _last_timed_out = float(e.timeout)
+        _last_failure = discovery_core.gh_timeout_hint(_last_timed_out)
+        return None
+    except OSError as e:
         _last_failure = str(e)
         return None
     if proc.returncode != 0:
@@ -1599,6 +1626,13 @@ def cmd_discover(argv):
     if failure_hint is not None:
         if not items:
             _search_failed(failure_hint)
+        bound = github_skill_search_timed_out()
+        if bound is not None:
+            # These rows are exactly what `--local` shows, at once; a retry
+            # would wait out the bound again. Only here: with no index, or
+            # nothing in it for these terms, `--local` answers nothing.
+            failure_hint = discovery_core.gh_timeout_hint(bound,
+                                                          local_terms=tokens)
         # Announced only now: with nothing to fall back on, the notice
         # promised a second answer that never came.
         _fall_back(_SEARCH_FAILED, failure_hint)
@@ -1690,7 +1724,7 @@ def cmd_recommend(argv):
     target = paths.expand(args.path).resolve()
     if not target.is_dir():
         raise BoostError("no such directory: %s" % args.path)
-    entries = catalog.all_entries()
+    entries = everything = catalog.all_entries()
     if args.category:
         entries = catalog.filter_by_category(entries, args.category,
                                              _tap_categories())
@@ -1701,23 +1735,6 @@ def cmd_recommend(argv):
         raise BoostError("no skills in any tap to recommend from",
                         hint=registry.empty_state_hint())
     stack = detect_stack(target)
-    agg: dict[str, dict[str, Any]] = {}
-    for kw in stack["keywords"]:
-        for e, s in catalog.search(kw, entries):
-            # `search` ranks substrings, which is right for a search box and
-            # wrong for the `because:` column below — that column is a causal
-            # claim, and `ci` matching re*ci*pes made it a false one. Filtering
-            # here rather than inside `search` leaves the shared (and
-            # eval-gated) ranker exactly as it is; see catalog.mentions_keyword.
-            if not catalog.mentions_keyword(catalog.entry_text(e), kw):
-                continue
-            rec = agg.setdefault(e["name"], {"entry": e, "score": 0,
-                                             "because": set()})
-            rec["score"] += s
-            rec["because"].add(kw)
-    for rec in agg.values():
-        if rec["entry"].get("curated"):
-            rec["score"] += 10
     # What is already installed is not a suggestion, and leaving it in spent
     # --limit slots on it: excluded by name across every kind and both scopes
     # (the project being the one --path names), the match search's installed
@@ -1726,8 +1743,10 @@ def cmd_recommend(argv):
     with contextlib.suppress(Exception):
         have = prereq.installed_names(
             scopes.resolve_base(scopes.SCOPE_PROJECT, start=target))
-    ranked = sorted((r for r in agg.values() if r["entry"]["name"] not in have),
-                    key=lambda r: (-r["score"], r["entry"]["name"]))
+    # One row per (kind, name), scored by its strongest copy: summed per
+    # catalogue row, a skill vendored five times or translated into six
+    # languages scored five or six times.
+    ranked = recommend.rank(stack["keywords"], entries, exclude=have)
     # The shown set (curated fallback included) is computed once, before the
     # --json/text split, so both modes report the same recommendations — the
     # bug this replaced returned `[]` from --json whenever the fallback below
@@ -1742,11 +1761,20 @@ def cmd_recommend(argv):
             {"entry": e, "score": 0, "because": {"curated"}}
             for e in catalog.curated_entries(entries) if e["name"] not in have]
         shown = curated[:args.limit]
+    # A command per row that installs that row: the bare name was refused for
+    # 7 of the 8 rows a FastAPI project got on the 20-repo eval corpus (copies
+    # under one tap, or one name in two). Ambiguity is a question about the
+    # whole catalogue, so the pool is never the --category slice.
+    names = {r["entry"]["name"] for r in shown}
+    pool = [e for e in everything if e.get("name") in names]
+    installs = ["boost install " + recommend.install_args(r["entry"], pool)
+                for r in shown]
     if args.as_json:
         print(json.dumps({"stack": stack, "recommendations": [
             catalog.public_entry(r["entry"]) | {"score": r["score"],
-                                                "because": sorted(r["because"])}
-            for r in shown]}))
+                                                "because": sorted(r["because"]),
+                                                "install": cmd}
+            for r, cmd in zip(shown, installs, strict=True)]}))
         return 0
     line = "stack: " + (", ".join(stack["languages"]) or "unknown")
     if stack["frameworks"]:
@@ -1769,12 +1797,14 @@ def cmd_recommend(argv):
     # between rows (34-54 at COLUMNS=100) and neither column lined up.
     desc_w = max(out.term_width() - 2 - width - 2
                  - (max(map(len, reasons)) + 2), 8)
-    for r, because in zip(shown, reasons, strict=True):
+    for r, because, cmd in zip(shown, reasons, installs, strict=True):
         e = r["entry"]
         name_cell = out.role(out.truncate(e["name"], width).ljust(width), "accent")
         desc = out.truncate(e["description"] or "", desc_w)
         out.info(name_cell + "  " + desc + " " * (desc_w - out.visible_len(desc))
                  + "  " + out.role(because, "muted"))
+        # A command is data: whole, never clipped to the pane or wrapped.
+        out.info("  " + out.role(cmd, "muted"))
     if ai.available():
         # A spinner, as search --smart has: the table above already looks
         # finished, and a hung CLI otherwise sat silent until the timeout.

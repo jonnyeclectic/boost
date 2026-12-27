@@ -19,6 +19,7 @@ import textwrap
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from . import typedvalue
 
@@ -446,6 +447,35 @@ def plain(text: object) -> str:
     remote sent, and coercing here beats a TypeError at render time.
     """
     return _CONTROL_RE.sub("", _FOLD_RE.sub(" ", str(text)))
+
+
+def visible(text: object, fold: bool = False) -> str:
+    """Show each control in tap text as its escape, for a reader inspecting it.
+
+    :func:`plain`'s sibling for the commands whose job is to show a file as
+    it is — ``boost cat`` and ``boost preview`` on a terminal, the read
+    before an install. Dropping the control byte there would hide exactly
+    what the reader is looking for, so each control in :func:`plain`'s set
+    is spelled out instead: ``\\x1b`` for a C0 or C1 control or DEL,
+    ``\\u202e`` for a bidi or directional mark. Every sequence then reads as
+    inert text (``\\x1b]0;PWNED\\x07``) and nothing reaches the terminal to
+    retitle the window, hide a line or erase one.
+
+    Tab and newline stay, since a file's lines and indentation are its
+    content; ``fold`` turns them into a space instead, as :func:`plain`
+    does, for a field printed inside one line. Apply it before coloring,
+    wrapping or padding, as with :func:`plain`.
+    """
+    s = str(text)
+    if fold:
+        s = _FOLD_RE.sub(" ", s)
+    return _CONTROL_RE.sub(_spelled, s)
+
+
+def _spelled(m: re.Match) -> str:
+    """The escape that :func:`visible` prints for one control character."""
+    code = ord(m.group())
+    return "\\x%02x" % code if code < 0x100 else "\\u%04x" % code
 
 
 def plain_fields(value):
@@ -1391,8 +1421,21 @@ def _keep_indexes(keep, headers, ncols) -> set[int]:
     return out_idx
 
 
+class Compacted(NamedTuple):
+    """What :func:`table` did with its ``compact`` columns.
+
+    ``narrowed``: printed in their narrow cells, in place. ``folded``: not
+    printed, because even the narrow cells had no room beside the columns
+    the table would have shown without them — the caller says what they
+    hold under the table instead. Both empty when every compact column fit
+    whole, was empty, or there was no pane to fit.
+    """
+    narrowed: frozenset[int] = frozenset()
+    folded: frozenset[int] = frozenset()
+
+
 def table(rows, headers=None, stream=None, keep=(), text=(),
-          whole=()) -> None:
+          whole=(), compact=None) -> Compacted:
     """Print an aligned table. rows: list of tuples of strings.
 
     Column widths are measured by visible width (ignoring ANSI color codes),
@@ -1443,12 +1486,36 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
     minisign fingerprint or a purely numeric version string is an identifier,
     not a count, and :func:`_numeric_col`'s content sniff cannot tell the two
     apart on its own.
+
+    ``compact`` maps a column (same resolution) to a narrower rendering of it,
+    one cell per row, for a column that is state rather than chrome. `boost
+    list`'s FLAGS is the case (:mod:`listflags`): dropped at 80 columns, a
+    pinned or quarantined skill read as a healthy one. It is shown whole when
+    it fits, and never clipped. Where it would be clipped or dropped, the
+    table is first fitted as if the column were not there, and the narrow
+    cells take its place only if they fit beside every column that fit
+    showed — shrinking the shrinkable ones, never dropping one — so the
+    narrow form costs no column and no width the table did not already
+    have. Where they do not fit, the column is *folded*: the table prints
+    as it would without it, and the caller says what it held. The one
+    exception is a pane narrower than the ``keep`` columns alone, which
+    overflows whatever is dropped: there the narrow cells are added anyway,
+    in the row. A compact column with nothing in it still goes, as any empty
+    column does. Returns a :class:`Compacted` naming the columns printed
+    narrow and the ones folded.
     """
     rows = [[str(x) for x in r] for r in rows]
+    for key, cells in (compact or {}).items():
+        if len(cells) != len(rows):
+            raise ValueError("compact %r has %d cells for %d rows"
+                             % (key, len(cells), len(rows)))
     all_rows = ([list(map(str, headers))] if headers else []) + rows
     if not all_rows:
-        return
+        return Compacted()
     ncols = max(len(r) for r in all_rows)
+    narrow = {i: [str(c) for c in cells]
+              for key, cells in (compact or {}).items()
+              for i in _keep_indexes((key,), headers, ncols)}
     widths = [max(visible_len(r[i]) for r in all_rows if i < len(r))
               for i in range(ncols)]
     forced_text = _keep_indexes(text, headers, ncols)
@@ -1460,16 +1527,48 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
         sep, sep_w = "  ", 2
     avail = pane_width(stream)
     show = list(range(ncols))
+    narrowed: frozenset[int] = frozenset()
+    folded: frozenset[int] = frozenset()
     if avail is not None:
-        show, fitted = _fit_columns(widths, numeric, avail, sep=sep_w,
-                                    protected=_keep_indexes(keep, headers,
-                                                            ncols),
-                                    whole=_keep_indexes(whole, headers,
-                                                        ncols),
-                                    blank=[i for i in range(ncols)
-                                           if rows and not any(
-                                               i < len(r) and r[i].strip()
-                                               for r in rows)])
+        protected = _keep_indexes(keep, headers, ncols)
+        # A compact column is shown whole or narrow, never clipped.
+        whole_idx = _keep_indexes(whole, headers, ncols) | set(narrow)
+
+        def has_data(i: int) -> bool:
+            return any(i < len(r) and r[i].strip() for r in rows)
+
+        def fit():
+            return _fit_columns(widths, numeric, avail, sep=sep_w,
+                                protected=protected, whole=whole_idx,
+                                blank=[i for i in range(ncols)
+                                       if rows and not has_data(i)])
+
+        show, fitted = fit()
+        missing = frozenset(i for i in narrow
+                            if i not in show and has_data(i))
+        if missing:
+            # Alignment stays the full column's: the letters stand for it.
+            for i in missing:
+                for j, r in enumerate(rows):
+                    if i < len(r):
+                        r[i] = narrow[i][j]
+                widths[i] = max(visible_len(r[i]) for r in all_rows
+                                if i < len(r))
+            beside = sorted(set(show) | missing)
+            unshrinkable = protected | whole_idx
+            room = _fit_widths([widths[i] for i in beside],
+                               [numeric[i] for i in beside], avail,
+                               sep=sep_w, floor=_MIN_COL,
+                               protected=[j for j, i in enumerate(beside)
+                                          if i in unshrinkable])
+            if sum(room) + sep_w * (len(room) - 1) <= avail:
+                show, fitted, narrowed = beside, room, missing
+            elif sum(fitted) + sep_w * (len(fitted) - 1) <= avail:
+                folded = missing
+            else:
+                protected |= missing
+                show, fitted = fit()
+                narrowed = missing
         for i, w in zip(show, fitted, strict=True):
             widths[i] = w
 
@@ -1487,6 +1586,7 @@ def table(rows, headers=None, stream=None, keep=(), text=(),
     for r in rows:
         print(sep.join(fmt(r[i], i) for i in show if i < len(r)).rstrip(),
               file=stream)
+    return Compacted(narrowed, folded)
 
 
 _CONFIRM_BYPASS_HINT = "pass -y or set BOOST_ASSUME_YES=1 to skip this prompt"

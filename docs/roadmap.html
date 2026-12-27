@@ -142,8 +142,8 @@
       <!-- ROADMAP:stats -->
       <div class="stat"><b>28</b><span>Shipped</span></div>
       <div class="stat"><b>1</b><span>Next up</span></div>
-      <div class="stat"><b>98</b><span>Planned</span></div>
-      <div class="stat"><b>603</b><span>Loop finds</span></div>
+      <div class="stat"><b>100</b><span>Planned</span></div>
+      <div class="stat"><b>606</b><span>Loop finds</span></div>
       <!-- /ROADMAP:stats -->
     </div>
   </section>
@@ -2126,6 +2126,43 @@ are kept outside the repo; ask the maintainers.</p>
           <span class="m">Impact <b>Low</b></span>
           <span class="m">Wow <b class="wow">★</b></span>
           <span class="m">four independent verifies rejected excusing "routine" credential commands; the narrowed version changed 0 of 9,435 corpus files and still leaked secrets</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="mutation-planner-prices-methods-unit-at-zero">
+        <div class="head"><span class="pill planned">Planned</span><span class="cat">CI speed · Bug</span></div>
+        <h3>The mutation planner prices a split file's class methods at 2 ms</h3>
+        <p>When <code>scripts/mutation_shards.py</code> splits a file, it gives the file one extra unit, <code>ǁ</code> (<code>METHODS</code>), for every method of every class in it. <code>unit_weight</code> prices each unit by its share of the recorded per-function times in <code>millis_by_symbol</code>. That table never holds a method: <code>cmd_weights</code> builds each key by stripping <code>__mutmut_&lt;n&gt;</code> and requiring an <code>x_</code> prefix, and mutmut names a method's mutants <code>xǁ&lt;Class&gt;ǁ&lt;method&gt;__mutmut_&lt;n&gt;</code>. So the <code>ǁ</code> unit falls through to <code>unmeasured_share</code> and comes out at the 1&nbsp;ms floor, rounded up to <b>2&nbsp;ms in all 22 class-bearing files</b> of <code>boost_cli/core</code>. The methods' real time is spread over the file's functions instead, so the units still sum to the file. One unit is under-priced and its siblings over-priced.
+
+<b>Measured</b> on main <code>84f65c92</code> plus #1510's weights: the file weight minus the sum of its function records, which is an upper bound on its method time, is <b>6,665,158&nbsp;ms in <code>hostview.py</code></b> (44% of its 15.2M), 1.1M in <code>logs.py</code>, 322k in <code>injectscan.py</code> and 113k in <code>registry.py</code>. Across the 22 files it is 8.49M&nbsp;ms. At <code>--shards 18</code> only <code>gitutil.py</code>, <code>registry.py</code> and <code>catalog.py</code> split besides <code>store.py</code>, which has no methods. Their <code>ǁ</code> units all land in shard 14 and add up to about two minutes, so today's plan is not hurt. The cost arrives when <code>hostview.py</code> is split: about 111 minutes of mutant time would be packed as 2&nbsp;ms.
+
+<b>Fix:</b> have <code>cmd_weights</code> also record method time under the <code>ǁ</code> key (sum every <code>xǁ…ǁ…__mutmut_*</code> mutant of the file) and keep <code>load_durations</code>' top-level-only guard for the other keys. Pin it with a test where a class-bearing file's <code>ǁ</code> unit is priced at its recorded time, not 2&nbsp;ms.</p>
+        <div class="meta">
+          <span class="m">Complexity <b>S</b></span>
+          <span class="m">Impact <b>Low</b></span>
+          <span class="m">Wow <b class="wow">★</b></span>
+          <span class="m">harmless at 18 shards (the three split files' methods are small); bites the day hostview.py is split</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="rules-follow-claude-config-dir">
+        <div class="head"><span class="pill planned">Planned</span><span class="cat">CLI · Bug</span></div>
+        <h3>User-scope rules land in a CLAUDE.md that Claude Code no longer reads when CLAUDE_CONFIG_DIR is set</h3>
+        <p>Claude Code 2.1.347 (Dec 14) stopped loading <code>~/.claude/CLAUDE.md</code> when <code>CLAUDE_CONFIG_DIR</code> is set. It loads <code>$CLAUDE_CONFIG_DIR/CLAUDE.md</code> instead. boost still writes user-scope rule blocks to <code>~/.claude/CLAUDE.md</code>, so on such a machine <code>boost install &lt;rule&gt;</code> reports success and Claude Code never loads the rule.
+
+<b>Owner design ("record it once").</b> boost records the config dir in <code>config.json</code> (<code>claude_config_dir</code>) the first time a command that touches user-scope claude-code rules runs with the variable set. Every later run uses the recorded value, whatever the shell says, including scheduled runs. doctor prints a note when the shell's value differs from the recorded one. Project scope and skills are unchanged.
+
+<b>Branch <code>fix/rules-follow-claude-config-dir</code> @ <code>6f3b3eed</code></b> builds this design. Its round-5 independent verify (2026-12-26) found two blocking bugs. (1) <b>sync and heal print a stale warning after their own repair.</b> They print the <code>rule_block_lines</code> computed <em>before</em> the repair. Rule blocks are now keyed by (name, file), so the warning names blocks the repair has just written. Repro without the variable: a rule installed while claude-code was disabled, plus an edited block of it in <code>~/.claude/CLAUDE.md</code>. <code>boost heal</code> then prints "carries the block of rule … which the lock does not record there" and exits <b>1</b>, where main exits 0. doctor reports healthy straight after. <code>heal --dry-run</code> also exits 1, and sync prints the same false line.
+(2) <b>The undo path never clears.</b> boost's record line says "undo it with <code>boost config unset claude_config_dir</code>". If a block in the recorded dir was edited, doctor afterwards names <code>boost sync</code>. sync reports success every time and doctor stays at rc 1. <code>reinstall</code> doesn't clear it either. Only uninstall plus install does, and doctor never names that.
+The verify also listed output changes beyond the approval, for the owner's ruling before any merge: dry runs (<code>install --dry-run</code>, <code>heal --dry-run</code>, <code>sync --diff</code>) and skill-only or <code>--local</code> installs record the dir and print the record line &middot; a plain <code>doctor</code> in an empty HOME now creates <code>~/.boost/config.json</code> &middot; a stray block of a rule installed with <code>--agent cursor</code> or <code>--local</code> becomes a doctor issue &middot; edited blocks left in a previously recorded dir are no longer scanned &middot; the snapshot sidecar gains a key, and <code>list --json</code>/<code>info</code> show the dir &middot; doctor's note prints the raw value without <code>~</code>. A value equal to <code>~/.claude</code> (a trailing slash or a symlink) gets recorded, and the note then repeats on every doctor run from a shell without the variable.
+Evidence: <code>t26-evidence/cfgdir/r4verify1/</code> in the session scratchpad. The full report is in workflow run <code>wf_c0c53f9f-171</code>.
+
+<b>Next step if picked up:</b> fix 1 by computing the post-repair rule-block lines after the repair runs. Fix 2 by having <code>config unset</code> move the recorded blocks back, or by making doctor name a remedy that clears the state. Then ask the owner about the beyond-approval list before the branch is verified again.</p>
+        <div class="meta">
+          <span class="m">Complexity <b>L</b></span>
+          <span class="m hi">Impact <b>High</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">built and verified on fix/rules-follow-claude-config-dir (6f3b3eed); not ready, 2 blocking; parked by the owner's one-verify rule</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->
@@ -6859,6 +6896,18 @@ All of the above is pure logic in <code>core/browse.py</code> under unit tests a
           <span class="m hi">Impact <b>High</b></span>
           <span class="m">Wow <b class="wow">★★★</b></span>
           <span class="m">--tap and --owner narrow the corpus before ranking, as MCP boost_search already did, so a tap's own copy of a mirrored skill is found and a narrowed dense search scores the scope exactly in one pass</span>
+        </div>
+      </article>
+
+      <article class="cap rcard" id="recommend-score-sums-mirror-copies">
+        <div class="head"><span class="pill shipped">Shipped</span><span class="cat">CLI · Bug</span></div>
+        <h3>boost recommend scored a skill once per copy, so mirrors crowded out purpose-built skills</h3>
+        <p class="cardbody"><a class="writeup" href="https://github.com/jonnyeclectic/boost/blob/main/docs/roadmap/items/recommend-score-sums-mirror-copies.md">Write-up &middot; recommend-score-sums-mirror-copies.md</a></p>
+        <div class="meta">
+          <span class="m">Complexity <b>M</b></span>
+          <span class="m">Impact <b>Med</b></span>
+          <span class="m">Wow <b class="wow">★★</b></span>
+          <span class="m">a skill mirrored N times scored N times; FastAPI's top 3 were copy counts, not matches</span>
         </div>
       </article>
       <!-- /ROADMAP:cards -->

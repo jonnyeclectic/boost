@@ -20,6 +20,7 @@ import tempfile
 import zipfile
 import zlib
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path, PurePath
 from typing import IO
 
@@ -109,6 +110,143 @@ def export_path(out: Path | None, stamp: str, use_zip: bool) -> Path:
     if out is None:
         return name
     return out / name if out.is_dir() else out
+
+
+def write_export(dest: Path, manifest: str, sources: dict[str, Path],
+                 use_zip: bool) -> None:
+    """Write `boost export`'s archive of ``sources`` to ``dest``, all or nothing.
+
+    ``sources`` maps each archive folder name to the directory packaged under
+    it; ``manifest`` is the Boostfile, written first. The archive is built
+    beside ``dest`` (:func:`staged_output`) and only a complete one takes its
+    place. Writing ``dest`` directly left whatever was done when a store file
+    could not be read or Ctrl-C arrived: measured, 101 of 150 skills in a zip
+    that passed ``unzip -t`` while its Boostfile listed all 150, a rerun
+    refused with "already exists", and under ``--force`` the previous good
+    archive gone. An ``OSError`` becomes the :class:`BoostError`
+    :func:`export_error` words.
+    """
+    try:
+        with staged_output(dest) as part:
+            _write_archive(part, manifest, sources, use_zip)
+    except OSError as e:
+        raise export_error(e, dest, sources.values()) from e
+
+
+def _write_archive(path: Path, manifest: str, sources: dict[str, Path],
+                   use_zip: bool) -> None:
+    """The archive :func:`write_export` describes, written straight to ``path``."""
+    if use_zip:
+        with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(boostfile_zipinfo(datetime.now(UTC).timetuple()[:6]),
+                        manifest)
+            for name, sdir in sources.items():
+                for f in sorted(p for p in sdir.rglob("*") if p.is_file()):
+                    zf.write(str(f), arcname="%s/%s" % (
+                        name, f.relative_to(sdir).as_posix()))
+        return
+    with tarfile.open(str(path), "w:gz") as tf:
+        data = manifest.encode()
+        ti = tarfile.TarInfo(BOOSTFILE)
+        ti.size = len(data)
+        ti.mtime = int(datetime.now(UTC).timestamp())
+        ti.mode = 0o644
+        tf.addfile(normalize_tar_member(ti), io.BytesIO(data))
+        for name, sdir in sources.items():
+            tf.add(str(sdir), arcname=name, filter=normalize_tar_member)
+
+
+#: Where a path names a descriptor or a kernel object, not a file in a
+#: directory that a sibling could be written into.
+_DEVICE_DIRS = (Path("/dev"), Path("/proc"))
+
+
+def names_a_device(path: Path) -> bool:
+    """Whether ``path``, made absolute but not resolved, is under /dev or /proc.
+
+    ``/dev/stdout``, ``/dev/fd/3`` and ``/proc/self/fd/1`` are a descriptor
+    the shell set up — a pipe, a terminal, or a file opened by ``>`` — and
+    :func:`staged_output` writes one where it is, as export always did.
+    """
+    absolute = Path(os.path.abspath(path))
+    return any(absolute.is_relative_to(d) for d in _DEVICE_DIRS)
+
+
+@contextlib.contextmanager
+def staged_output(dest: Path) -> Iterator[Path]:
+    """Where to write the new ``dest``; it replaces ``dest`` once the block ends.
+
+    The bytes go to a ``.boost-XXXXXXXX.part`` file beside ``dest`` — the same
+    directory, so the swap is one ``os.replace`` — which is removed if the
+    block raises anything, Ctrl-C included, leaving ``dest`` as it was. The
+    file that takes ``dest``'s place keeps ``dest``'s mode, or gets the
+    umask's for a new file, as writing ``dest`` itself would have given it.
+
+    These shapes of ``dest`` keep what writing it directly did:
+
+    * a symlink is written through, to the file it leads to, not replaced
+      by a regular file;
+    * a descriptor or kernel path (:func:`names_a_device` — ``/dev/stdout``,
+      ``/dev/fd/3``, ``/proc/self/fd/1``), or anything else that exists and
+      is not a regular file (a fifo), has no sibling to swap in, so it is
+      written where it is. A descriptor redirected to a file *is* a regular
+      file, and resolving it names ``/dev/fd/1`` on macOS — a directory that
+      takes no new file — or a pipe's ``/proc/<pid>/fd/pipe:[N]`` on Linux,
+      so this is decided on ``dest`` as given, before anything resolves it;
+    * an existing file the user may not write is refused, as opening it was:
+      the swap would replace it, read-only or not;
+    * an existing writable file in a directory that takes no new file is
+      overwritten in place, which ``--force`` always did there — refusing
+      it would fail an export that works today.
+    """
+    target = util.user_file_target(dest)
+    if (names_a_device(dest) or names_a_device(target)
+            or (target.exists() and not target.is_file())):
+        yield dest
+        return
+    if target.is_file():
+        # The PermissionError opening it raised, with nothing written.
+        os.close(os.open(str(target), os.O_WRONLY | os.O_APPEND))
+    try:
+        fd, tmp = tempfile.mkstemp(dir=str(target.parent),
+                                   prefix=util.TEMP_PREFIX, suffix=".part")
+    except PermissionError:
+        # Only a directory refusing a new file: a full disk must not send a
+        # --force export to truncate OUT in place.
+        if not target.is_file():
+            raise
+        yield target
+        return
+    os.close(fd)
+    mode = (stat.S_IMODE(target.stat().st_mode) if target.is_file()
+            else 0o666 & ~util.current_umask())
+    try:
+        yield Path(tmp)
+        os.chmod(tmp, mode)
+        util.replace(tmp, str(target))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(tmp).unlink()
+        raise
+
+
+def export_error(err: OSError, dest: Path, sources) -> BoostError:
+    """What to tell the user when ``err`` stopped writing ``dest``.
+
+    An error on a file inside one of ``sources`` — the store copies being
+    packaged — is a read failure, and names that file. Everything was once
+    "cannot write OUT", with a hint to check the output path, for a store
+    file the user could not read and an OUT that was perfectly writable.
+    """
+    bad = err.filename
+    if isinstance(bad, str) and any(PurePath(bad).is_relative_to(s)
+                                    for s in sources):
+        return BoostError("cannot read %s: %s" % (paths.tilde(bad),
+                                                  err.strerror or err),
+                          hint="make it readable, then export again")
+    return BoostError("cannot write %s: %s" % (paths.tilde(dest),
+                                               err.strerror or err),
+                      hint="check the output path exists and is writable")
 
 
 def export_archive_format(src: Path | bytes) -> str | None:
