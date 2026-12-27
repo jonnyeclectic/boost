@@ -1273,10 +1273,17 @@ class TestAKeptFileThatCannotBeFetched:
         res = boost("compact", expect=1)
 
         out = " ".join(res.out.split())
-        assert ("could not compact src: could not fetch skills/s0, skills/s1, "
-                "skills/s2 from the src tap: ") in out
+        # The one it lacks, not every skill installed from the tap.
+        assert ("could not compact src: could not fetch skills/s1 from the "
+                "src tap: ") in out
         for name in ("s0", "s2"):
             assert (lost / "skills" / name / "scripts" / "r.js").is_file()
+        # The cone says what is on disk. Still listing s3 with its files gone
+        # would have the next install of s3 copy half of it as a success.
+        assert not (lost / "skills" / "s3" / "scripts").exists()
+        assert not gitutil.is_materialized(lost, "skills/s3")
+        assert gitutil._sparse_list(lost) == {
+            *gitutil.SPARSE_PATTERNS, "/skills/s0/*", "/skills/s2/*"}
 
         # Back online the same command finishes the job.
         (tmp_path / "src.off").rename(tmp_path / "src")
@@ -1287,23 +1294,51 @@ class TestAKeptFileThatCannotBeFetched:
 
     def test_a_network_failure_says_so(self, sandbox, tmp_path, monkeypatch):
         clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        gitutil.narrow(clone, keep=["skills/s0"])
+        real = gitutil.run
 
-        def refuse(_repo, _patterns):
-            raise BoostError("fatal: unable to access 'https://x/'")
+        def refuse(args, **kwargs):
+            if "add" in args:
+                raise BoostError("fatal: unable to access 'https://x/'")
+            return real(args, **kwargs)
 
-        monkeypatch.setattr(gitutil, "set_sparse_cone", refuse)
+        monkeypatch.setattr(gitutil, "run", refuse)
         many = ["skills/%d" % i for i in range(7)]
         with pytest.raises(BoostError) as err:
-            gitutil.narrow(clone, keep=many)
+            gitutil.narrow(clone, keep=["skills/s0", *many])
         assert err.value.message == (
             "could not fetch skills/0, skills/1, skills/2, skills/3, skills/4 "
             "and 2 more from the c tap: fatal: unable to access 'https://x/'")
         assert err.value.hint == gitutil.NETWORK_HINT
-        # With nothing to fetch there is nothing to blame on the network.
-        with pytest.raises(BoostError) as err:
-            gitutil.narrow(clone)
-        assert err.value.message == "fatal: unable to access 'https://x/'"
-        assert err.value.hint is None
+        # What the cone already lists is kept without an `add`.
+        gitutil.narrow(clone, keep=["skills/s0"])
+        assert (clone / "skills" / "s0" / "scripts" / "r.js").is_file()
+
+    def test_only_what_the_cone_does_not_list_is_added(
+            self, sandbox, tmp_path, monkeypatch):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        gitutil.narrow(clone, keep=["skills/s0"], links=["shared/h.py"])
+        argvs: list[list[str]] = []
+        real = gitutil._exec
+
+        def spy(argv, **kwargs):
+            argvs.append(argv)
+            return real(argv, **kwargs)
+
+        monkeypatch.setattr(gitutil, "_exec", spy)
+        gitutil.narrow(clone, keep=["skills/s0", "skills/s1"],
+                       links=["shared/h.py", "shared/no.py"])
+        sets = [a for a in argvs if "set" in a]
+        adds = [a for a in argvs if "add" in a]
+        assert len(sets) == len(adds) == 1
+        assert sets[0][-3:] == ["/skills/s0/*", "/shared/h.py",
+                                "/shared/h.py/*"]
+        assert adds[0][adds[0].index("add") + 1:] == [
+            "/skills/s1/*", "/shared/no.py", "/shared/no.py/*"]
+        left = _worktree(clone)
+        assert {"skills/s0/scripts/r.js", "skills/s1/scripts/r.js",
+                "shared/h.py", "shared/no.py"} <= set(left)
+        assert "node_modules/p.js" not in left
 
     def test_a_lock_is_reported_as_the_lock(self, sandbox, tmp_path):
         clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")

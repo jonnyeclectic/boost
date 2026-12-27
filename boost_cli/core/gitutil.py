@@ -763,6 +763,13 @@ def narrow(repo: Path, patterns=None, keep: Iterable[str] = (),
     rest with it; named in the `set`, they never leave the disk. Each is
     checked there afterwards, from one ``ls-files``.
 
+    Only what the cone already lists goes into the `set`, or everything for a
+    clone with no cone file, which has every blob. A path it does not list may
+    need the network, and a `set` that fails to fetch has already removed the
+    freight while the cone file still lists it: the next install of a skill
+    in that freight read as whole and copied half. Those are widened to
+    afterwards (:func:`widen`), where a failure removes nothing.
+
     The refresh is load-bearing: git silently declines to remove a path it
     considers not up to date, so a clone whose mtimes have moved — a restored
     backup, a copied BOOST_HOME — keeps every file while reporting success.
@@ -771,13 +778,12 @@ def narrow(repo: Path, patterns=None, keep: Iterable[str] = (),
     if patterns is None:
         patterns = cone_patterns(repo)
     run(["-C", str(repo), "update-index", "--refresh"], check=False)
-    rels, kept = _kept_patterns(keep, links)
-    try:
-        set_sparse_cone(repo, (*patterns, *kept))
-    except BoostError as e:
-        if not rels or git_lock_path(str(e)):
-            raise
-        raise _unfetched(repo, rels, e) from None
+    have = _sparse_list(repo)
+    keep, links = list(keep), list(links)
+    absent = ([], []) if have is None else _unlisted(have, keep, links)
+    rels, kept = _kept_patterns([d for d in keep if d not in absent[0]],
+                                [p for p in links if p not in absent[1]])
+    set_sparse_cone(repo, (*patterns, *kept))
     left = _reapply(repo)
     if left and owned_clone(repo):
         # A tracked file with local edits is the one thing the refresh cannot
@@ -797,6 +803,7 @@ def narrow(repo: Path, patterns=None, keep: Iterable[str] = (),
             wrap=True)
     if rels:
         _require_checked_out(repo, *rels)
+    widen(repo, *absent)
 
 
 #: The heading git prints, on stderr and with exit 0, over the tracked files it
@@ -1007,6 +1014,14 @@ def _kept_patterns(dirs: Iterable[str],
     return list(dict.fromkeys(rels)), list(dict.fromkeys(patterns))
 
 
+def _unlisted(have: set[str], dirs: Iterable[str],
+              paths: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The ``dirs`` and ``paths`` whose patterns are not all in ``have``."""
+    return ([d for d in dirs if not have.issuperset(_dir_patterns(d)[1])],
+            [p for p in paths
+             if not have.issuperset(_kept_patterns((), [p])[1])])
+
+
 def _name_some(rels: list[str]) -> str:
     """The first five of ``rels``, and how many more there are."""
     more = len(rels) - 5
@@ -1016,8 +1031,9 @@ def _name_some(rels: list[str]) -> str:
 def widen(repo: Path, dirs: Iterable[str], paths: Iterable[str]) -> None:
     """:func:`materialize` each of ``dirs`` and :func:`materialize_paths`
     each of ``paths``, in one `sparse-checkout add` and one ``ls-files``."""
-    rels, patterns = _kept_patterns(dirs, paths)
     have = _sparse_list(repo) or set()
+    # Only what is missing: a failure names these, not all the caller keeps.
+    rels, patterns = _kept_patterns(*_unlisted(have, dirs, paths))
     patterns = [p for p in patterns if p not in have]
     if not patterns or not is_sparse(Path(repo)):
         return
