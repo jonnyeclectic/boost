@@ -568,3 +568,123 @@ class TestAnOlderCloneIsReadNotWidened:
 
         assert "Agent Plugins" not in res.out
         assert (paths.store_dir() / "demo-skill" / "SKILL.md").is_file()
+
+
+def _quiet_git(clone, *argv) -> str:
+    """``git -C clone argv`` that never lazily fetches a blob, so taking a
+    snapshot of the clone cannot change what the clone holds."""
+    env = gitutil.git_env()
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return subprocess.run(["git", "-C", str(clone), *argv], env=env,
+                          capture_output=True, text=True, check=True).stdout
+
+
+def _state(clone) -> dict:
+    """What a user can see of a clone: its cone, every working-tree file,
+    the index's skip-worktree flags, ``git status``, HEAD and the refs."""
+    return {
+        "cone": (clone / ".git" / "info" / "sparse-checkout").read_text(
+            encoding="utf-8").splitlines(),
+        "worktree": sorted(f.relative_to(clone).as_posix()
+                           for f in clone.rglob("*")
+                           if f.is_file() and ".git" not in
+                           f.relative_to(clone).parts),
+        "index": _quiet_git(clone, "ls-files", "-t"),
+        "status": _quiet_git(clone, "status", "--porcelain=v1",
+                             "--untracked-files=all"),
+        "head": _quiet_git(clone, "rev-parse", "HEAD"),
+        "refs": _quiet_git(clone, "for-each-ref"),
+    }
+
+
+#: Each surface that prints the note, installing ``demo-skill``.
+SURFACES = {
+    "cli": lambda boost: boost("install", "demo-skill").out,
+    "local": lambda boost: boost("install", "demo-skill", "--local").out,
+    "mcp": lambda boost: _call("boost_install", name="demo-skill")[0],
+    "protocol": lambda boost: boost("protocol", "open", "-y",
+                                    "boost://install/demo-skill").out,
+}
+
+
+class TestTheLookupLeavesAnOlderCloneAsItFoundIt:
+    """On a clone made before the cone held the plugin names, the plugin
+    lookup itself changes nothing a user can see in the clone, on every
+    surface that says the note: the cone, the working tree, the index's
+    flags and ``git status`` read the same either side of it, and the only
+    objects it may download are the root's own manifest and configs. What
+    the install as a whole leaves is what it left before the lookup
+    existed: the skill's own directory materialized, nothing else."""
+
+    @pytest.fixture()
+    def old_tap(self, boost, sandbox, tmp_path, monkeypatch):
+        project = tmp_path / "proj"
+        (project / ".git").mkdir(parents=True)
+        monkeypatch.chdir(project)
+        return _old_clone(boost, plugin_tap_repo(tmp_path / "plugin-tap"))
+
+    @pytest.fixture()
+    def lookups(self, old_tap, monkeypatch):
+        """Every plugin lookup: the clone's state either side of it, the
+        objects it downloaded, and what it found."""
+        seen: list = []
+        real = store.plugin_declared
+
+        def spy(entry):
+            pre, missing = _state(old_tap.path), _missing(old_tap.path)
+            found = real(entry)
+            seen.append((pre, _state(old_tap.path),
+                         missing - _missing(old_tap.path), found))
+            return found
+        monkeypatch.setattr(store, "plugin_declared", spy)
+        return seen
+
+    @pytest.mark.parametrize("surface", sorted(SURFACES))
+    def test_the_lookup_changes_nothing_in_the_clone(self, boost, old_tap,
+                                                     lookups, surface):
+        clone = old_tap.path
+        blobs = _plugin_blobs(clone)
+        before = _state(clone)
+
+        said = _flat(SURFACES[surface](boost))
+
+        assert _demo_lines(old_tap)[0] in said
+        [(pre, post, fetched, found)] = lookups
+        assert found is not None and found.plugin == "demo-plugin"
+        assert post == pre
+        assert sorted(blobs.get(oid, oid) for oid in fetched) == [
+            "hooks.json", "mcp.json", "plugin.json"]
+        after = _state(clone)
+        assert after["cone"] == [*OLD_CONE, "/skills/demo-skill/*"]
+        assert after["worktree"] == before["worktree"]  # SKILL.md was in
+        assert after["status"] == before["status"] == ""
+        assert after["head"] == before["head"]
+
+    @pytest.mark.parametrize("surface", ["cli", "mcp"])
+    def test_offline_the_install_reads_as_it_did(self, boost, old_tap,
+                                                 lookups, monkeypatch,
+                                                 tmp_path, surface):
+        """The origin refuses: the lookup's blob read fails at once, and
+        the install's rc and every byte it says are what the same install
+        says with no lookup at all, with no note and no traceback."""
+        from boost_cli.core import logs
+        gitutil.run(["-C", str(old_tap.path), "remote", "set-url", "origin",
+                     (tmp_path / "unreachable").as_uri()])
+        with monkeypatch.context() as m:
+            m.setattr(store, "plugin_declared", lambda entry: None)
+            without = SURFACES[surface](boost)
+        boost("uninstall", "demo-skill")
+        before = _state(old_tap.path)
+
+        said = SURFACES[surface](boost)
+
+        assert said == without
+        assert "Agent Plugins" not in said
+        [(pre, post, fetched, found)] = lookups
+        assert found is None and fetched == set() and post == pre
+        assert _state(old_tap.path) == before
+        for f in paths.logs_dir().rglob("*"):
+            if f.is_file() and f != logs.log_path():
+                raise AssertionError("a crash report was written: %s" % f)
+        assert "Traceback" not in logs.log_path().read_text(
+            encoding="utf-8", errors="replace")
