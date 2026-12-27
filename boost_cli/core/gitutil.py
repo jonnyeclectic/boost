@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import os
 import re
 import shutil
@@ -802,8 +803,24 @@ def narrow(repo: Path, patterns=None, keep: Iterable[str] = (),
                  "`boost compact` again" % util.shell_arg(str(repo)),
             wrap=True)
     if rels:
-        _require_checked_out(repo, *rels)
+        _restore_kept(
+            repo, _require_checked_out(repo, *rels, changed=True), patterns)
     widen(repo, *absent)
+
+
+def _restore_kept(repo: Path, changed: list[str],
+                  patterns: Iterable[str]) -> None:
+    """Put ``changed``, files of the kept directories that were edited or
+    deleted in the clone, back to the commit: as resetting the cone without
+    them and adding them back once did. Only in a clone boost owns, and not a
+    file ``patterns`` match, which that never touched."""
+    lost = [path for path in changed
+            if not any(fnmatch.fnmatchcase(part.lower(), pattern)
+                       for part in path.split("/") for pattern in patterns)]
+    if lost and owned_clone(repo):
+        for batch in _argv_batches(lost):
+            run([*_RAW_PATHS, "--literal-pathspecs", "-C", str(repo),
+                 "checkout", "--", *batch])
 
 
 #: The heading git prints, on stderr and with exit 0, over the tracked files it
@@ -1083,37 +1100,44 @@ def _fold(path: str) -> str:
     return unicodedata.normalize("NFC", path).casefold()
 
 
-def _require_checked_out(repo: Path, *rels: str) -> None:
+def _require_checked_out(repo: Path, *rels: str,
+                         changed: bool = False) -> list[str]:
     """Refuse when a file under one of ``rels`` is still outside the sparse
-    checkout, naming the first.
+    checkout, naming the first. With ``changed``, returns the files under them
+    that differ from the index, a deleted one included; else nothing.
 
     Run once, right after the cone was widened for them: a pattern git
     stored but did not match leaves the files skip-worktree, and the copy
     that follows would install the half that exists and report success.
     """
-    proc = run([*_RAW_PATHS, "-C", str(repo), "ls-files", "-t", "-z"],
+    also = ["-c", "-m"] if changed else []
+    proc = run([*_RAW_PATHS, "-C", str(repo), "ls-files", *also, "-t", "-z"],
                check=False)
-    outside = [rec[2:] for rec in (proc.stdout or "").split("\0")
-               if rec.startswith("S ")]
+    records = (proc.stdout or "").split("\0")
+    outside = [rec[2:] for rec in records if rec.startswith("S ")]
     for rel in rels:
         _refuse_skipped(repo, rel, outside)
+    return [rec[2:] for rec in records if rec.startswith("C ")
+            and any(_under(rel, rec[2:]) for rel in rels)]
+
+
+def _under(rel: str, path: str) -> bool:
+    """Whether index path ``path`` is ``rel`` or under it.
+
+    Normalization only, never case: on a case-sensitive clone ``skills/Lint``
+    is another skill, rightly left outside the checkout that widened
+    ``skills/lint``. The root (``"."``) owns every path. ``rel`` itself
+    matches too: a link may lead to a file.
+    """
+    want = unicodedata.normalize("NFC", rel)
+    path = unicodedata.normalize("NFC", path)
+    return rel == "." or path == want or path.startswith(want + "/")
 
 
 def _refuse_skipped(repo: Path, rel: str, outside: list[str]) -> None:
     """Raise when one of ``outside``, the index paths no checkout holds, is
     ``rel`` or under it."""
-    # Normalization only, never case: on a case-sensitive clone
-    # ``skills/Lint`` is another skill, rightly left outside the checkout
-    # that widened ``skills/lint``.
-    # The root (``"."``) owns every path, so any skip-worktree file fails it.
-    # ``rel`` itself matches too: a link may lead to a file.
-    want = unicodedata.normalize("NFC", rel)
-
-    def under(path: str) -> bool:
-        path = unicodedata.normalize("NFC", path)
-        return rel == "." or path == want or path.startswith(want + "/")
-
-    skipped = [path for path in outside if under(path)]
+    skipped = [path for path in outside if _under(rel, path)]
     if skipped:
         raise BoostError(
             "could not check out %d file%s of %s from the %s tap (%s), so "

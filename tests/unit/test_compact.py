@@ -1213,6 +1213,33 @@ class TestOneSparseCheckoutPerTap:
             assert (installed / "skills" / name / "scripts" / "r.js").is_file()
         assert not (installed / "skills" / "s3" / "scripts").exists()
 
+    def test_a_damaged_file_of_an_installed_skill_is_put_back(
+            self, boost, installed):
+        """The old sequence dropped each installed skill's files and checked
+        them out again, which repaired them. Kept in the one `set`, a deleted
+        script stayed gone under "every tap is already compact"."""
+        s0, s1 = (installed / "skills" / n for n in ("s0", "s1"))
+        (s0 / "scripts" / "r.js").unlink()
+        (s1 / "scripts" / "r.js").write_text("edited", encoding="utf-8")
+        # Never restored before: Markdown stays in the cone throughout.
+        (s1 / "SKILL.md").write_text("mine", encoding="utf-8")
+
+        boost("compact")
+
+        assert (s0 / "scripts" / "r.js").read_text(encoding="utf-8") == (
+            "s0" * 50)
+        assert (s1 / "scripts" / "r.js").read_text(encoding="utf-8") == (
+            "s1" * 50)
+        assert (s1 / "SKILL.md").read_text(encoding="utf-8") == "mine"
+
+    def test_an_edit_in_a_clone_boost_does_not_own_is_left(
+            self, sandbox, tmp_path):
+        clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
+        script = clone / "skills" / "s0" / "scripts" / "r.js"
+        script.write_text("edited", encoding="utf-8")
+        gitutil.narrow(clone, keep=["skills/s0"])
+        assert script.read_text(encoding="utf-8") == "edited"
+
     def test_a_dry_run_with_nothing_to_free_asks_git_once(
             self, boost, installed, monkeypatch):
         calls = _git_calls(monkeypatch)
