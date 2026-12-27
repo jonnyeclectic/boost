@@ -203,6 +203,62 @@ class TestPluginDeclared:
         assert (plugin_tap.path / ".git" / "info"
                 / "sparse-checkout").read_bytes() == cone
 
+    @staticmethod
+    def _inside_a_plugin_repo(tmp_path, monkeypatch, on_disk=False):
+        """A tap directory with no ``.git`` of its own (boost's wheel tap
+        is one), inside a git repository that is itself an Agent Plugins
+        plugin, as a ``BOOST_HOME`` kept in a plugin's checkout is."""
+        outer = tmp_path / "outer"
+        outer.mkdir()
+        manifest = ('{"$schema": "https://agent-plugins.org/schemas/1.1.0/'
+                    'plugin.schema.json", "name": "outer"}')
+        servers = '{"mcpServers": {"outer-srv": {"command": "x"}}}'
+        (outer / "plugin.json").write_text(manifest, encoding="utf-8")
+        (outer / "mcp.json").write_text(servers, encoding="utf-8")
+        for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                     ["-c", "user.email=t@t", "-c", "user.name=t",
+                      "-c", "commit.gpgsign=false", "commit", "-qm", "x"]):
+            subprocess.run(["git", *argv], cwd=outer, check=True,
+                           capture_output=True)
+        tap_dir = outer / "repos" / "boost__builtin"
+        (tap_dir / "skills" / "x").mkdir(parents=True)
+        (tap_dir / "skills" / "x" / "SKILL.md").write_text(
+            "---\nname: x\ndescription: d\n---\n", encoding="utf-8")
+        if on_disk:
+            (tap_dir / "plugin.json").write_text(manifest, encoding="utf-8")
+            (tap_dir / "mcp.json").write_text(servers, encoding="utf-8")
+        monkeypatch.setattr(registry, "get", lambda name: type(
+            "T", (), {"path": tap_dir, "url": "builtin:",
+                      "name": "boost/builtin"})())
+        asked: list = []
+        real = gitutil.read_blob
+
+        def spy(*a, **k):
+            asked.append(a)
+            return real(*a, **k)
+        monkeypatch.setattr(gitutil, "read_blob", spy)
+        return asked
+
+    def test_a_tap_with_no_git_of_its_own_is_never_asked_of_git(
+            self, tmp_path, monkeypatch):
+        """``git -C`` in a directory with no ``.git`` answers from the
+        repository around it: the wheel tap's skill was said to belong to
+        that repository's plugin."""
+        asked = self._inside_a_plugin_repo(tmp_path, monkeypatch)
+        assert store.plugin_declared(
+            {"tap": "boost/builtin", "rel_dir": "skills/x"}) is None
+        assert asked == []
+
+    def test_a_tap_with_no_git_of_its_own_is_still_read_from_disk(
+            self, tmp_path, monkeypatch):
+        asked = self._inside_a_plugin_repo(tmp_path, monkeypatch,
+                                           on_disk=True)
+        assert store.plugin_declared(
+            {"tap": "boost/builtin", "rel_dir": "skills/x"}) == Declared(
+                plugin="outer", root=".", servers=("outer-srv",), hooks=0,
+                source="boost/builtin")
+        assert asked == []
+
     def test_the_wait_is_bounded_well_under_gits_own(self):
         """A stalled remote holds an install that has already succeeded:
         30 s per blob, not read_blob's 300 s default."""

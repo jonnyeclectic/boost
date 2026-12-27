@@ -906,9 +906,12 @@ def plugin_declared(entry: dict) -> agentplugin.Declared | None:
     try:
         tap = registry.get(entry["tap"])
 
-        def blob(rel: str) -> bytes | None:
+        def from_git(rel: str) -> bytes | None:
             return gitutil.read_blob(tap.path, "HEAD", rel,
                                      timeout=agentplugin.READ_TIMEOUT)
+        # Only a clone of its own is asked: `git -C` in a directory with no
+        # `.git` (boost's wheel tap) answers from the repository around it.
+        blob = from_git if gitutil.is_repo(tap.path) else None
         # By name, never tap.url: a private tap's URL carries its token.
         return agentplugin.read(tap.path, root, tap.name, blob)
     except (BoostError, KeyError, OSError):

@@ -176,6 +176,36 @@ class TestTheNoteNamesTheTapNeverItsUrl:
         assert SECRET not in name
 
 
+class TestBoostsOwnTapIsNotAClone:
+    """boost's wheel tap is a plain directory under ``~/.boost/repos`` with
+    no ``.git``. Asking git for a file there asked whatever repository
+    encloses ``BOOST_HOME``, so with one kept in an Agent Plugins plugin's
+    checkout, installing boost's own skill named that plugin's servers as
+    its own, under ``tap boost/builtin``."""
+
+    def test_its_skill_says_nothing_of_an_enclosing_plugin(self, boost,
+                                                           sandbox):
+        (sandbox / "plugin.json").write_text(
+            '{"$schema": "https://agent-plugins.org/schemas/1.1.0/'
+            'plugin.schema.json", "name": "outer"}', encoding="utf-8")
+        (sandbox / "mcp.json").write_text(
+            '{"mcpServers": {"outer-srv": {"command": "x"}}}',
+            encoding="utf-8")
+        for argv in (["init", "-q", "-b", "main"],
+                     ["add", "plugin.json", "mcp.json"],
+                     ["-c", "user.email=t@t", "-c", "user.name=t",
+                      "-c", "commit.gpgsign=false", "commit", "-qm", "x"]):
+            subprocess.run(["git", *argv], cwd=sandbox, check=True,
+                           capture_output=True)
+
+        res = boost("install", "boost-find-and-install")
+
+        assert (paths.store_dir() / "boost-find-and-install"
+                / "SKILL.md").is_file()
+        assert "Agent Plugins" not in res.out + res.err
+        assert "outer-srv" not in res.out + res.err
+
+
 class TestASilentInstallNeverLooksThePluginUp:
     """``bundle install``, ``profile use``, ``cohort apply`` and ``replay
     rollback`` install through ``store.install`` and print no note, so they
