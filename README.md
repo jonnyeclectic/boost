@@ -365,15 +365,16 @@ already have, offline and with no loss of search coverage:
 ```bash
 boost compact --dry-run            # what narrowing would reclaim
 boost compact                      # narrow every clone in place
-boost compact --reclone --dry-run  # what a re-clone would remove first
+boost compact --reclone --dry-run  # what a re-clone would replace
 boost compact --reclone            # also drop downloaded git objects (needs network)
 ```
 
 Narrowing removes only files git tracks. A file you dropped into a clone by
-hand stays where it is, so `--dry-run` does not count it. `--reclone` deletes
+hand stays where it is, so `--dry-run` does not count it. `--reclone` replaces
 the whole clone, so its preview does count those files, plus the `.git` it
 drops. It gives no net figure, because the size of the fresh clone is up to
-the remote.
+the remote. The old clone goes only once the new one is ready: if the download
+fails, you keep the clone you had.
 
 boost indexes three item kinds from the same registries, and they install to
 different places. A skill is copied into the canonical store and symlinked out.

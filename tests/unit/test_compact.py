@@ -910,6 +910,27 @@ class TestWhatAnInstalledSkillLinksToIsKept:
         assert json.loads(boost("compact", "--dry-run", "--json").out)[
             "bytes"] == 0
 
+    def test_a_target_the_link_spells_in_another_case(self, boost, linky,
+                                                      tmp_path):
+        """On a clone that folds case the link works and git keeps the file,
+        so the preview must not promise it on every run."""
+        from boost_cli.core import compact
+        if not compact.folds_case(linky.path):
+            pytest.skip("this filesystem tells case apart")
+        src = tmp_path / "lk"
+        (src / "skills" / "linky" / "o.py").symlink_to("../../Shared/OTHER.py")
+        _commit_all(src)
+        gitutil.pull(linky.path)
+        self._widen(linky)
+
+        dry = json.loads(boost("compact", "--dry-run", "--json").out)
+        boost("compact")
+
+        assert (linky.path / "shared" / "other.py").is_file()
+        assert dry["bytes"] == 50_700 - 400
+        assert json.loads(boost("compact", "--dry-run", "--json").out)[
+            "bytes"] == 0
+
     def _chain(self, linky, tmp_path):
         """The tap gains a link to a link; the clone is as `update` leaves it."""
         src = tmp_path / "lk"
@@ -1100,6 +1121,45 @@ class TestLinkClosure:
             (d / "a.py").symlink_to("../../shared/a.py")
         assert compact.link_targets(tmp_path, ["skills/s", "/skills/t/"]) == [
             "shared/a.py"]
+
+
+class TestKeptPathsAreComparedAsGitMatchesThem:
+    """The run hands git each kept path in both Unicode forms, and git folds
+    ASCII case when the clone does. The preview compared exact strings."""
+
+    @pytest.fixture()
+    def off(self, tmp_path, monkeypatch):
+        from boost_cli.core import compact
+        _write(tmp_path, {"shared/x.py": "x", "lib/caf\u00e9.py": "c",
+                          "lib/\u00c9.py": "e", "skills/s/run.py": "r",
+                          "other.py": "o"})
+
+        def ask(links, fold, keep=()):
+            monkeypatch.setattr(compact, "folds_case", lambda _r: fold)
+            monkeypatch.setattr(compact, "link_targets", lambda *_a: links)
+            return sorted(r for r, _n in compact._off_cone_files(
+                tmp_path, list(keep)))
+        return ask
+
+    REST: ClassVar = ["lib/caf\u00e9.py", "lib/\u00c9.py", "other.py"]
+
+    def test_case_folds_only_where_the_clone_does(self, off):
+        links, keep = ["Shared/X.py"], ["Skills/S"]
+        assert off(links, True, keep) == self.REST
+        assert off(links, False, keep) == sorted(
+            [*self.REST, "shared/x.py", "skills/s/run.py"])
+
+    def test_a_linked_directory_folds_too(self, off):
+        assert off(["SHARED"], True, ["skills/s"]) == self.REST
+        assert "shared/x.py" in off(["SHARED"], False)
+
+    @pytest.mark.parametrize("fold", [True, False])
+    def test_either_unicode_form_is_the_same_path(self, off, fold):
+        assert "lib/caf\u00e9.py" not in off(["lib/cafe\u0301.py"], fold)
+        assert "lib/caf\u00e9.py" in off([], fold)
+
+    def test_git_folds_ascii_case_only(self, off):
+        assert "lib/\u00c9.py" in off(["lib/\u00e9.py"], True)
 
 
 def _git_calls(monkeypatch) -> list[str]:

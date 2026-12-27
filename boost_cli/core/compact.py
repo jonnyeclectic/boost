@@ -26,6 +26,7 @@ module, so it is free to sit above both.
 """
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -195,19 +196,42 @@ def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:
                  for d in keep_dirs)
 
 
+def _as_git_matches(path: str, fold: bool) -> str:
+    """``path`` as the run's patterns compare it: in one Unicode form, since
+    the run hands git both, and in one ASCII case when the clone folds case
+    (``fold``), which is all of the alphabet git folds."""
+    path = unicodedata.normalize("NFC", path)
+    if not fold:
+        return path
+    return "".join(c.lower() if c.isascii() else c for c in path)
+
+
 def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
     """Yield (rel, size) for each on-disk file the cone does not keep.
 
     `source_dir` keeps an installed skill's own assets on disk, and what it
     links to elsewhere in the clone (:func:`link_targets`) — `compact` puts
-    both back after narrowing — so they are never freight, in either mode. `.git` is walked by neither: the default never touches it, and
+    both back after narrowing — so they are never freight, in either mode.
+    `.git` is walked by neither: the default never touches it, and
     `--reclone` accounts for it whole through `util.dir_size`.
 
     ``patterns`` is the cone the run applies (:func:`in_cone`).
     """
     links = link_targets(repo, keep_dirs)
-    kept = _kept_prefixes([*keep_dirs, *links])
-    files = set(links)      # a link leads to a file as readily as to a dir
+    dirs = _kept_prefixes([*keep_dirs, *links])
+
+    def kept(path: str, fold: bool) -> bool:
+        if in_cone(path, fold, patterns):
+            return True
+        path = _as_git_matches(path, fold)
+        # A link leads to a file as readily as to a directory.
+        return path in files[fold] or path.startswith(prefixes[fold])
+
+    # By whether case folds. A link names its target as its author typed it,
+    # which on a clone that folds case need not be how the disk spells it.
+    files = {f: {_as_git_matches(p, f) for p in links} for f in (False, True)}
+    prefixes = {f: tuple(_as_git_matches(d, f) for d in dirs)
+                for f in (False, True)}
     fold: bool | None = None
     for f in Path(repo).rglob("*"):
         if not f.is_file() or f.is_symlink():
@@ -219,14 +243,13 @@ def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
         if ".git" in rel.parts:
             continue
         posix = rel.as_posix()
-        if (in_cone(posix, False, patterns) or posix in files
-                or posix.startswith(kept)):
+        if kept(posix, False):
             continue
         # Folding case only ever keeps more, so git is asked how this clone
         # folds once a file turns on the answer, and most clones have none.
         if fold is None:
             fold = folds_case(repo)
-        if fold and in_cone(posix, True, patterns):
+        if fold and kept(posix, True):
             continue
         yield posix, f.stat().st_size
 
