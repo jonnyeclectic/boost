@@ -264,6 +264,11 @@ class TestCompactPredictsOnlyTrackedFreight:
         ("notes.md.bak/q.txt", False),        # the suffix still has to end it
         (".boost", False),                    # /.boost/* wants a child
         (".boost/sub/deep.json", True),       # … at any depth below the root
+        ("plugin.json", True),                # an Agent Plugins manifest
+        ("plugins/x/mcp.json", True),         # … and its configs, at any depth
+        ("plugins/x/hooks.json", True),
+        ("my-plugin.json", False),            # a name, not a suffix
+        ("plugins/x/bin/server", False),      # what the config names is freight
     ])
     def test_the_cone_is_the_one_git_applies(self, rel, kept):
         assert _compact().in_cone(rel) is kept
@@ -275,6 +280,7 @@ class TestCompactPredictsOnlyTrackedFreight:
     def test_a_case_folding_clone_folds_the_cone_too(self, rel, kept):
         assert _compact().in_cone(rel, ignorecase=True) is kept
 
+    @pytest.mark.parametrize("cone", ["pre-sparse", "plugin-names"])
     @pytest.mark.parametrize("ignorecase", ["true", "false"])
     @pytest.mark.parametrize("layout", [
         # The verifier's repro: a real registry's cline state directory.
@@ -290,12 +296,21 @@ class TestCompactPredictsOnlyTrackedFreight:
         [".boost", "keep.md"],
         ["README.MD", "Docs.MD/run.py", ".CLINERULES/s.json",
          ".BOOST/x.json", "run.PY"],
+        ["plugin.json", "mcp.json", "hooks.json", "plugins/x/plugin.json",
+         "plugins/x/hooks.json", ".claude-plugin/plugin.json",
+         "hooks/hooks.json", "my-plugin.json", "plugin.json.bak",
+         "bin/server", "sub/mcp.json/inner.txt"],
     ], ids=["cline-state", "directory-names", "boost-anchor", "boost-file",
-            "case"])
+            "case", "agent-plugins"])
     def test_every_path_is_judged_the_way_git_judges_it(
-            self, tmp_path, layout, ignorecase):
+            self, tmp_path, layout, ignorecase, cone):
         """Path by path, not only in total: a matcher that kept one file too
-        many and dropped another of the same size would pass a byte count."""
+        many and dropped another of the same size would pass a byte count.
+
+        Judged by the cone the run sets on this clone
+        (`gitutil.cone_patterns`): a clone made before taps went sparse is
+        narrowed without the Agent Plugins names, as it always was, and one
+        whose cone already lists them keeps them."""
         src = tmp_path / "src"
         for n, rel in enumerate(layout, start=1):
             (src / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -305,8 +320,14 @@ class TestCompactPredictsOnlyTrackedFreight:
         _git(src, "commit", "-qm", "layout")
         clone = _fat_clone(src, tmp_path / "c")
         _git(clone, "config", "core.ignorecase", ignorecase)
+        if cone == "plugin-names":
+            (clone / ".git" / "info").mkdir(exist_ok=True)
+            (clone / ".git" / "info" / "sparse-checkout").write_text(
+                "\n".join(gitutil.SPARSE_PATTERNS) + "\n", encoding="utf-8")
         fold = _compact().folds_case(clone)
-        predicted = {rel: _compact().in_cone(rel, fold) for rel in layout}
+        patterns = gitutil.cone_patterns(clone)
+        predicted = {rel: _compact().in_cone(rel, fold, patterns)
+                     for rel in layout}
         freight = _compact().freight_bytes(clone, [])
         before = _worktree_bytes(clone)
 
@@ -411,6 +432,33 @@ class TestReclonePredictsTheRecloneItWillDo:
         plan = _compact().plan(clone, [], reclone=True)
 
         assert plan.freight == TRACKED_ASSET + TRACKED_VENDOR + UNTRACKED_JUNK
+
+    @pytest.mark.parametrize(("cone", "freight"), [
+        (None, 2 + 3),                    # pre-sparse: the six it always got
+        ("*.md\n", 2 + 3),                # pre-change: the names were not in it
+        ("*.md\nplugin.json\n", 3),       # each name judged on its own
+        ("\n".join(gitutil.SPARSE_PATTERNS) + "\n", 0),
+    ], ids=["no-cone-file", "old-cone", "one-name", "every-name"])
+    def test_reclone_judges_by_the_cone_the_new_clone_gets(
+            self, tmp_path, cone, freight):
+        """`--reclone` gives the new clone the old one's own cone
+        (`gitutil.cone_patterns`), so a plugin file a pre-change clone holds
+        on disk is freight the re-clone does not bring back."""
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "SKILL.md").write_text("x\n", encoding="utf-8")
+        (src / "plugin.json").write_text("{}", encoding="utf-8")
+        (src / "mcp.json").write_text("{ }", encoding="utf-8")
+        _git(src, "init", "-q", "-b", "main")
+        _git(src, "add", "-A")
+        _git(src, "commit", "-qm", "plugin files")
+        clone = _fat_clone(src, tmp_path / "c")
+        if cone is not None:
+            (clone / ".git" / "info").mkdir(exist_ok=True)
+            (clone / ".git" / "info" / "sparse-checkout").write_text(
+                cone, encoding="utf-8")
+
+        assert _compact().plan(clone, [], reclone=True).freight == freight
 
     def test_a_plain_plan_does_not_touch_the_git_dir(self, tmp_path):
         clone = _fat_clone(_repo(tmp_path / "src"), tmp_path / "c")

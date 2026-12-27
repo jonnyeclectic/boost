@@ -468,8 +468,11 @@ def cmd_compact(argv) -> int:
             continue
         try:
             if args.reclone:
+                # The old clone's own cone, read before it goes: a clone made
+                # before a pattern joined the cone is not given it here.
+                cone = gitutil.cone_patterns(tap.path)
                 util.remove_path(tap.path)
-                gitutil.clone_shallow(tap.url, tap.path)
+                gitutil.clone_shallow(tap.url, tap.path, patterns=cone)
                 if tap.pin:
                     # A pinned tap re-clones at the default branch like any
                     # other — nothing about `--reclone` consults the pin — so
@@ -2673,6 +2676,9 @@ def _install_lines(res: store.InstallResult, entry: dict) -> list[str]:
     if res.kind == "skill":
         lines.append("quality score: %d/100" % res.score)
     lines.extend(_mcp_server_lines(res))
+    # The servers and hooks of the skill's Agent Plugins plugin: named, and
+    # never registered, in `boost install`'s words (`store.plugin_lines`).
+    lines.extend(store.plugin_lines(res))
     lines.extend(_use_now_lines(res))
     if res.conflicts:
         lines.append("conflicts (left in place): %s" % ", ".join(res.conflicts))
