@@ -33,7 +33,7 @@ import sys
 
 import pytest
 
-from boost_cli.core import catalog, gitutil
+from boost_cli.core import agentplugin, catalog, gitutil
 from boost_cli.errors import BoostError
 
 
@@ -112,8 +112,16 @@ class TestConeMatchesWhatTheScannerReads:
         expected |= {"*" + s for s in catalog.RULE_SUFFIXES}
         expected |= set(catalog.RULE_FILENAMES)
         expected |= {"/%s/*" % provenance.SIGNED_FILE.split("/")[0]}
+        expected |= set(agentplugin.FILES)
 
         assert set(gitutil.SPARSE_PATTERNS) == expected
+
+    def test_cone_covers_every_agent_plugins_file_at_any_depth(self):
+        """A plugin can be any directory of a tap, so each name is bare: an
+        anchored `/plugin.json` would see only a plugin at the repo root."""
+        for name in agentplugin.FILES:
+            assert name in gitutil.SPARSE_PATTERNS, (
+                "%s is read at install but never checked out" % name)
 
 
 class TestCloneRequestsAPartialSparseCheckout:
@@ -836,3 +844,115 @@ class TestSparseLock:
         missing = [n for n in names
                    if not (clone / "skills" / n / "scripts" / "run.js").exists()]
         assert missing == []
+
+
+def _plugin_repo(dest):
+    """A repo holding two Agent Plugins plugins, one at the root and one
+    nested, each with a server binary the cone must leave out."""
+    for root in (dest, dest / "plugins" / "nested"):
+        skill = root / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: d\n---\n", encoding="utf-8")
+        for name in ("plugin.json", "mcp.json", "hooks.json"):
+            (root / name).write_text("{}\n", encoding="utf-8")
+        (root / "bin").mkdir()
+        (root / "bin" / "server").write_text("binary\n", encoding="utf-8")
+    for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-qm", "init"]):
+        subprocess.run(["git", *argv], cwd=dest, check=True,
+                       capture_output=True)
+    return dest
+
+
+class TestConeChecksOutAgentPluginsFiles:
+    """An Agent Plugins package declares its MCP servers and hooks in
+    ``mcp.json`` and ``hooks.json`` beside its ``plugin.json``. A tap that
+    leaves them in the promisor remote can never say what a plugin's skill
+    is missing, so the cone fetches all three, at any depth."""
+
+    def test_a_fresh_sparse_clone_has_them_at_every_plugin_root(self, tmp_path):
+        clone = tmp_path / "c"
+        gitutil.clone_shallow(str(_plugin_repo(tmp_path / "src")), clone)
+        for root in (clone, clone / "plugins" / "nested"):
+            for name in ("plugin.json", "mcp.json", "hooks.json"):
+                assert (root / name).is_file(), root / name
+            # Still a cone: the server the config names is freight.
+            assert not (root / "bin" / "server").exists()
+
+
+#: The cone every clone made before the Agent Plugins files joined it holds.
+_CONE_BEFORE_PLUGINS = ("*.md", "*.mdc", ".cursorrules", ".windsurfrules",
+                        ".clinerules", "/.boost/*")
+
+class TestConePatternsNeverNameWhatAClonesLacks:
+    """``narrow`` sets ``cone_patterns`` on an existing clone, never all of
+    ``SPARSE_PATTERNS``: a `set` naming an Agent Plugins file a pre-change
+    blobless clone never fetched goes to the network, and offline it fails
+    after it has emptied the clone's materialized skills."""
+
+    def _cone(self, tmp_path, *lines):
+        repo = tmp_path / "r"
+        (repo / ".git" / "info").mkdir(parents=True)
+        if lines:
+            (repo / ".git" / "info" / "sparse-checkout").write_text(
+                "\n".join(lines) + "\n", encoding="utf-8")
+        return repo
+
+    def test_the_late_names_are_the_agent_plugins_files(self):
+        assert gitutil.PLUGIN_PATTERNS == agentplugin.FILES
+
+    def test_a_clone_takes_the_cone_it_is_given(self, tmp_path):
+        """`compact --reclone` hands an old clone's own cone to the new
+        one; any other clone gets every pattern."""
+        src = _plugin_repo(tmp_path / "src")
+        gitutil.clone_shallow(str(src), tmp_path / "old",
+                              patterns=_CONE_BEFORE_PLUGINS)
+        gitutil.clone_shallow(str(src), tmp_path / "new")
+        assert gitutil._sparse_list(tmp_path / "old") == set(
+            _CONE_BEFORE_PLUGINS)
+        assert not (tmp_path / "old" / "plugin.json").exists()
+        assert gitutil._sparse_list(tmp_path / "new") == set(
+            gitutil.SPARSE_PATTERNS)
+        assert (tmp_path / "new" / "plugin.json").is_file()
+        assert gitutil.SPARSE_PATTERNS[-3:] == gitutil.PLUGIN_PATTERNS
+
+    def test_a_clone_with_no_cone_file_gets_what_it_always_got(self,
+                                                               tmp_path):
+        assert gitutil.cone_patterns(self._cone(tmp_path)) == \
+            _CONE_BEFORE_PLUGINS
+
+    def test_a_pre_change_cone_gains_none_of_them(self, tmp_path):
+        repo = self._cone(tmp_path, *_CONE_BEFORE_PLUGINS, "/skills/demo/*")
+        assert gitutil.cone_patterns(repo) == _CONE_BEFORE_PLUGINS
+
+    def test_a_cone_listing_them_keeps_them(self, tmp_path):
+        repo = self._cone(tmp_path, *gitutil.SPARSE_PATTERNS, "/skills/x/*")
+        assert gitutil.cone_patterns(repo) == gitutil.SPARSE_PATTERNS
+
+    def test_each_name_is_judged_on_its_own(self, tmp_path):
+        repo = self._cone(tmp_path, *_CONE_BEFORE_PLUGINS, "hooks.json")
+        assert gitutil.cone_patterns(repo) == (*_CONE_BEFORE_PLUGINS,
+                                               "hooks.json")
+
+    def test_a_base_pattern_the_cone_lacks_is_still_set(self, tmp_path):
+        """Only the late names are held back: an older cone without
+        ``/.boost/*`` is narrowed with it, exactly as it always was."""
+        repo = self._cone(tmp_path, "*.md")
+        assert gitutil.cone_patterns(repo) == _CONE_BEFORE_PLUGINS
+
+    def test_narrow_sets_the_clones_own_patterns(self, tmp_path,
+                                                 monkeypatch):
+        repo = self._cone(tmp_path, *_CONE_BEFORE_PLUGINS, "mcp.json")
+        seen: list = []
+        monkeypatch.setattr(gitutil, "run", lambda *a, **k: type(
+            "P", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+        monkeypatch.setattr(gitutil, "set_sparse_cone",
+                            lambda r, patterns: seen.append(tuple(patterns)))
+        monkeypatch.setattr(gitutil, "_reapply", lambda r: [])
+
+        gitutil.narrow(repo)
+        gitutil.narrow(repo, ("*.md",))
+
+        assert seen == [(*_CONE_BEFORE_PLUGINS, "mcp.json"), ("*.md",)]

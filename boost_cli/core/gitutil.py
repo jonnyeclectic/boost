@@ -524,13 +524,29 @@ _UNSAFE_TRANSPORTS = ("ext::", "file::", "fd::")
 # way without a cycle. `tests/unit/test_gitutil_sparse.py` fails the build if the
 # two ever drift, which is what keeps the duplication honest.
 #
-# `/.boost/*` is the one non-Markdown entry and is not optional: it holds
-# `tap.manifest` and `tap.manifest.minisig` (core.provenance). Left out of the
-# cone, every signed tap silently reports `unsigned` — a signature check that
-# fails open, which is worse than one that fails.
+# `/.boost/*` is not Markdown and is not optional: it holds `tap.manifest` and
+# `tap.manifest.minisig` (core.provenance). Left out of the cone, every signed
+# tap silently reports `unsigned` — a signature check that fails open, which is
+# worse than one that fails.
+#
+# The three JSON names are an Agent Plugins package's manifest and configs
+# (`agentplugin.FILES`, repeated here for the same import-cycle reason). They
+# are bare names so they match at any depth, a plugin being any directory of a
+# tap: without them a plugin skill's install could not say which MCP servers
+# and hooks its plugin declares, because the files never reached the disk.
+#
+# They joined after clones already existed, so a clone made before them holds
+# none of their blobs, and nothing adds them to its cone: an install reads a
+# plugin's own files from the object store there (`store.plugin_declared`).
+# Anything that `set`s the cone on an existing clone, or re-clones one, takes
+# :func:`cone_patterns`, never this tuple whole: a `set` naming them fetches,
+# and offline it fails after it has already emptied the clone, and a re-clone
+# given them fetches files the old clone never had.
+PLUGIN_PATTERNS = ("plugin.json", "mcp.json", "hooks.json")
 SPARSE_PATTERNS = ("*.md", "*.mdc",
                    ".cursorrules", ".windsurfrules", ".clinerules",
-                   "/.boost/*")
+                   "/.boost/*",
+                   *PLUGIN_PATTERNS)
 
 # git ≥2.25 for `--sparse`, ≥2.19 for `--filter`. Older git reports the flag as
 # unknown rather than degrading, so we retry without it. A server that cannot
@@ -538,14 +554,17 @@ SPARSE_PATTERNS = ("*.md", "*.mdc",
 _NO_SUCH_OPTION = ("unknown option", "unrecognized option", "unknown switch")
 
 
-def clone_shallow(url: str, dest: Path, sparse: bool = True) -> None:
+def clone_shallow(url: str, dest: Path, sparse: bool = True,
+                  patterns=SPARSE_PATTERNS) -> None:
     """Shallow-clone (`--depth 1`) `url` into `dest`, creating parent dirs.
 
     By default the clone is *blobless and sparse*: only the Markdown boost
     indexes is fetched and checked out (:data:`SPARSE_PATTERNS`), and anything
     else is left in the promisor remote until :func:`materialize` asks for it.
     Pass ``sparse=False`` for a full working tree — `boost import`, which reads
-    a repo's whole contents rather than its catalog.
+    a repo's whole contents rather than its catalog. ``patterns`` is the cone:
+    `boost compact --reclone` gives a re-clone the old clone's own
+    (:func:`cone_patterns`).
 
     Raises BoostError for unsafe remote-helper transports like `ext::`.
     """
@@ -566,7 +585,7 @@ def clone_shallow(url: str, dest: Path, sparse: bool = True) -> None:
     tail = ["--", url, str(dest)]
     existed = dest.exists()
     try:
-        _clone(base, tail, url, dest, sparse)
+        _clone(base, tail, url, dest, sparse, patterns)
     except BaseException:
         # A clone that failed or timed out part-way leaves `dest/.git` behind:
         # not a tap (nothing recorded it), yet a directory under repos/ that
@@ -581,7 +600,7 @@ def clone_shallow(url: str, dest: Path, sparse: bool = True) -> None:
 
 
 def _clone(base: list[str], tail: list[str], url: str, dest: Path,
-           sparse: bool) -> None:
+           sparse: bool, patterns) -> None:
     """The body of :func:`clone_shallow`, which owns cleanup on failure."""
     if not sparse:
         _clone_or_translate([*base, *tail], url)
@@ -598,7 +617,7 @@ def _clone(base: list[str], tail: list[str], url: str, dest: Path,
         shutil.rmtree(dest, ignore_errors=True)
         _clone_or_translate([*base, *tail], url)
     else:
-        set_sparse_cone(dest)
+        set_sparse_cone(dest, patterns)
     _refuse_empty(dest, url)
 
 
@@ -662,18 +681,39 @@ def set_sparse_cone(repo: Path, patterns=SPARSE_PATTERNS) -> None:
     _SPARSE[str(repo)] = True
 
 
-def narrow(repo: Path, patterns=SPARSE_PATTERNS) -> None:
+def cone_patterns(repo: Path) -> tuple[str, ...]:
+    """:data:`SPARSE_PATTERNS` as ``repo`` holds them without a fetch.
+
+    Every pattern, less each of :data:`PLUGIN_PATTERNS` that the clone's cone
+    file does not already list. A clone made before those names joined the
+    cone never downloaded their blobs, so a `set` naming them goes to the
+    network: online it fetches files the clone never had, and offline it
+    fails after the `set` has emptied every materialized skill. A clone with
+    no cone file (made before taps went sparse) gets the patterns it always
+    got. One file read, no subprocess.
+    """
+    have = _sparse_list(repo) or set()
+    return tuple(p for p in SPARSE_PATTERNS
+                 if p not in PLUGIN_PATTERNS or p in have)
+
+
+def narrow(repo: Path, patterns=None) -> None:
     """Apply the sparse cone to an existing clone, in place and offline.
 
     For the clones already on disk when taps went sparse. The freight leaves the
     working tree; `.git` keeps every blob it already downloaded, because a clone
     cannot be made blobless after the fact — that needs a re-clone.
 
+    ``patterns`` defaults to the clone's own :func:`cone_patterns`, which is
+    what keeps it offline on a clone older than a pattern.
+
     The refresh is load-bearing: git silently declines to remove a path it
     considers not up to date, so a clone whose mtimes have moved — a restored
     backup, a copied BOOST_HOME — keeps every file while reporting success.
     `update-index --refresh` exits nonzero precisely when it had work to do.
     """
+    if patterns is None:
+        patterns = cone_patterns(repo)
     run(["-C", str(repo), "update-index", "--refresh"], check=False)
     set_sparse_cone(repo, patterns)
     left = _reapply(repo)
@@ -1387,7 +1427,8 @@ def follow_default_branch(repo: Path) -> tuple[str, str, bool]:
     return branch, sha, tracked
 
 
-def read_blob(repo: Path, rev: str, path: str) -> bytes | None:
+def read_blob(repo: Path, rev: str, path: str,
+              timeout: float = 300) -> bytes | None:
     """The exact bytes of ``path`` at commit ``rev``, or ``None`` if absent.
 
     Read from the object store, not the working tree, so a fetched commit can
@@ -1395,11 +1436,13 @@ def read_blob(repo: Path, rev: str, path: str) -> bytes | None:
     covers the manifest's bytes, and text mode would translate its newlines.
     A blobless clone fetches the blob on demand; a blob it cannot fetch reads
     as absent, which a signature check treats as unsigned — failing closed.
+    So does one not fetched within ``timeout`` seconds. git's stderr, which
+    names the remote, is never read.
     """
     require_git()
     try:
         proc = _exec(["git", "-C", str(repo), "cat-file", "blob",
-                      "%s:%s" % (rev, path)], cwd=None, timeout=300,
+                      "%s:%s" % (rev, path)], cwd=None, timeout=timeout,
                      env=git_env(), text=False)
     except subprocess.TimeoutExpired:
         return None
