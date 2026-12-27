@@ -34,8 +34,9 @@ the install reads a file its working tree lacks from the clone's HEAD in git's o
 (<code>gitutil.read_blob</code>), the root's <code>plugin.json</code> first and the two configs
 only once that is an Agent Plugins manifest. On a blobless clone that is a fetch of one to three
 small blobs, the plugin's own; another tool's <code>plugin.json</code> costs one, and its cone
-and working tree read as they did. Each read waits at most 30 seconds, and offline the note is
-not said. Only a tap with a <code>.git</code> of its own is asked: boost's own wheel tap is read
+and working tree read as they did. Each read waits at most 30 seconds. Offline, a blob the clone
+never downloaded cannot be read, so the note is not said; one an earlier install already fetched
+still is. Only a tap with a <code>.git</code> of its own is asked: boost's own wheel tap is read
 from disk alone, because git run in a directory without one answers from whatever repository
 encloses it. <code>boost compact</code> never gives an older clone a name it lacks: it narrows each
 clone to its own cone (<code>gitutil.cone_patterns</code>) and <code>--reclone</code> re-clones
