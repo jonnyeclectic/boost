@@ -245,7 +245,9 @@ class TestNetworkAnswers:
         assert discovery.network_answers(
             1, {"HTTPS_PROXY": "http://proxy.corp:3128"}) is False
         assert len(waits) == 1
-        assert 0 < waits[0] <= 0.4, waits
+        # 0.45, not 0.4: Windows' clock ticks every ~16 ms, so a 0.6 s sleep
+        # can measure 0.594 there. Still far from another full second.
+        assert 0 < waits[0] <= 0.45, waits
 
     def test_a_failed_lookup_is_an_answer_not_silence(self, monkeypatch):
         def no_dns(addr, timeout):

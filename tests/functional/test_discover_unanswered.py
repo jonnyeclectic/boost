@@ -110,6 +110,11 @@ def hanging_gh(tmp_path, monkeypatch, silent_network):
                                            os.environ.get("PATH", "")))
     monkeypatch.setenv("HTTPS_PROXY", proxy)
     monkeypatch.setenv("GH_TOKEN", "ghp_not_a_real_token")
+    # boost runs in-process here, and an earlier test's cli.main may have
+    # seeded no_proxy=* (nethttp.harden_fork_safety, when no proxy is set).
+    # That exempts every host, so the probe would dial GitHub directly.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setattr(discovery_core, "GH_SEARCH_TIMEOUT", BOUND)
     return got
 
@@ -181,6 +186,11 @@ def slow_gh(tmp_path, monkeypatch, slow_network):
                                            os.environ.get("PATH", "")))
     monkeypatch.setenv("HTTPS_PROXY", slow_network)
     monkeypatch.setenv("GH_TOKEN", "ghp_not_a_real_token")
+    # boost runs in-process here, and an earlier test's cli.main may have
+    # seeded no_proxy=* (nethttp.harden_fork_safety, when no proxy is set).
+    # That exempts every host, so the probe would dial GitHub directly.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setattr(discovery_core, "GH_SEARCH_TIMEOUT", BOUND)
 
 

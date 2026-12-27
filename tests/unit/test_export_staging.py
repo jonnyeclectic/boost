@@ -318,8 +318,8 @@ class TestWriteExport:
     def test_a_zip_holds_the_boostfile_then_each_source(self, tmp_path):
         src = tmp_path / "alpha"
         (src / "refs").mkdir(parents=True)
-        (src / "SKILL.md").write_text("x\n", encoding="utf-8")
-        (src / "refs" / "a.md").write_text("a\n", encoding="utf-8")
+        (src / "SKILL.md").write_bytes(b"x\n")
+        (src / "refs" / "a.md").write_bytes(b"a\n")  # LF on Windows too
         dest = tmp_path / "out.zip"
         archive.write_export(dest, "# Boostfile\n", {"beta": src}, True)
         with zipfile.ZipFile(str(dest)) as zf:
