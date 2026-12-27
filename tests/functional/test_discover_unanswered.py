@@ -98,7 +98,7 @@ def hanging_gh(tmp_path, monkeypatch, silent_network):
     bin_dir.mkdir()
     gh = bin_dir / "gh"
     gh.write_text(
-        "#!%s -I -S\n"
+        "#!%s -IS\n"
         "import os, socket, urllib.parse\n"
         "u = urllib.parse.urlsplit(os.environ['HTTPS_PROXY'])\n"
         "s = socket.create_connection((u.hostname, u.port))\n"
@@ -168,7 +168,7 @@ def slow_gh(tmp_path, monkeypatch, slow_network):
     bin_dir.mkdir()
     gh = bin_dir / "gh"
     gh.write_text(
-        "#!%s -I -S\n"
+        "#!%s -IS\n"
         "import os, socket, urllib.parse\n"
         "u = urllib.parse.urlsplit(os.environ['HTTPS_PROXY'])\n"
         "s = socket.create_connection((u.hostname, u.port))\n"

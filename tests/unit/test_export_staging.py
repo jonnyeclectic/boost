@@ -323,8 +323,12 @@ class TestWriteExport:
         dest = tmp_path / "out.zip"
         archive.write_export(dest, "# Boostfile\n", {"beta": src}, True)
         with zipfile.ZipFile(str(dest)) as zf:
-            assert zf.namelist() == ["Boostfile", "beta/SKILL.md",
-                                     "beta/refs/a.md"]
+            # Boostfile first, then the source's files. Their order is the
+            # sorted Paths', and Windows compares paths case-insensitively
+            # (refs/ before SKILL.md there, after it on POSIX).
+            names = zf.namelist()
+            assert names[0] == "Boostfile"
+            assert sorted(names[1:]) == ["beta/SKILL.md", "beta/refs/a.md"]
             assert zf.read("Boostfile") == b"# Boostfile\n"
             assert zf.read("beta/refs/a.md") == b"a\n"
             assert all(i.compress_type == zipfile.ZIP_DEFLATED
