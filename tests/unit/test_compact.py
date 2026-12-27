@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+from typing import ClassVar
 
 import pytest
 
@@ -828,3 +830,273 @@ class TestAnOlderCloneCompactsAsItDid:
 
         assert set(_PLUGIN_NAMES) <= gitutil._sparse_list(old_tap.path)
         assert (old_tap.path / "plugins" / "p" / "mcp.json").is_file()
+
+
+def _commit_all(repo):
+    for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-qm", "init"],
+                 ["config", "uploadpack.allowFilter", "true"]):
+        subprocess.run(["git", *argv], cwd=repo, check=True,
+                       capture_output=True)
+    return repo
+
+
+def _write(repo, files):
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+
+
+_SKILL_MD = "---\nname: linky\ndescription: d\n---\n\nBody.\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="git checks symlinks out as plain files on "
+                           "Windows by default")
+class TestWhatAnInstalledSkillLinksToIsKept:
+    """compact kept an installed skill's own directory and threw away what
+    its symlinks lead to elsewhere in the tap. Those files are part of what
+    the store hashes, so the next `drift` put them back, the next compact
+    freed them again, and offline after a `--reclone` drift called the
+    installed skill `source-missing`."""
+
+    KEPT: ClassVar = {"shared/helper.py": "h" * 30_000,
+                      "shared/lib/util.py": "u" * 700,
+                      "chain/real.py": "r" * 900}
+    FREIGHT: ClassVar = {"shared/helper.py.bak": "b" * 50_000,
+                         "shared/other.py": "o" * 400,
+                         "real/unused.py": "n" * 300}
+
+    @pytest.fixture()
+    def linky(self, boost, sandbox, tmp_path):
+        src = tmp_path / "lk"
+        _write(src, {"skills/linky/SKILL.md": _SKILL_MD,
+                     "skills/linky/scripts/a.py": "a\n",
+                     **self.KEPT, **self.FREIGHT})
+        d = src / "skills" / "linky"
+        (d / "helper.py").symlink_to("../../shared/helper.py")
+        (d / "lib").symlink_to("../../shared/lib")
+        # A link in a linked directory leads on, and a cycle ends.
+        (src / "shared" / "lib" / "next.py").symlink_to("../../chain/real.py")
+        (src / "shared" / "lib" / "loop").symlink_to("../lib")
+        boost("tap", str(_commit_all(src)))
+        boost("install", "linky")
+        return registry.list_taps()[0]
+
+    @staticmethod
+    def _widen(tap):
+        gitutil.run(["-C", str(tap.path), "sparse-checkout", "disable"])
+        gitutil._SPARSE.clear()
+
+    def test_compact_settles_with_a_drift_in_between(self, boost, linky):
+        for _ in range(2):
+            assert "every tap is already compact" in boost("compact").out
+            assert "in-sync" in boost("drift").out
+            for rel in self.KEPT:
+                assert (linky.path / rel).is_file(), rel
+
+    def test_the_preview_and_the_run_drop_the_same_files(self, boost, linky):
+        self._widen(linky)
+        before = _worktree(linky.path)
+
+        dry = json.loads(boost("compact", "--dry-run", "--json").out)
+        boost("compact")
+
+        gone = {r: n for r, n in before.items()
+                if r not in _worktree(linky.path)}
+        assert sorted(gone) == sorted(self.FREIGHT)
+        assert dry["bytes"] == sum(gone.values()) == 50_700
+        assert json.loads(boost("compact", "--dry-run", "--json").out)[
+            "bytes"] == 0
+
+    def _chain(self, linky, tmp_path):
+        """The tap gains a link to a link; the clone is as `update` leaves it."""
+        src = tmp_path / "lk"
+        (src / "skills" / "linky" / "two.py").symlink_to("../../chain/hop.py")
+        (src / "chain" / "hop.py").symlink_to("far/end.py")
+        _write(src, {"chain/far/end.py": "e" * 800})
+        _commit_all(src)
+        gitutil.pull(linky.path)
+
+    def test_the_end_of_a_chain_of_links_is_kept_when_it_is_here(
+            self, boost, linky, tmp_path):
+        self._chain(linky, tmp_path)
+        self._widen(linky)
+        dry = json.loads(boost("compact", "--dry-run", "--json").out)
+        boost("compact")
+        assert (linky.path / "chain" / "far" / "end.py").is_file()
+        assert dry["bytes"] == 50_700
+
+    def test_and_is_not_fetched_when_it_is_not(self, boost, linky, tmp_path):
+        """An install does not fetch it, so the copy lacks it: fetching it
+        here had `drift` call the skill upstream-moved after a compact."""
+        self._chain(linky, tmp_path)
+        assert not (linky.path / "chain" / "far").exists()
+        boost("compact")
+        assert (linky.path / "chain" / "hop.py").is_symlink()
+        assert not (linky.path / "chain" / "far").exists()
+
+    def test_a_reclone_fetches_a_link_only_the_new_tree_has(
+            self, boost, linky, tmp_path):
+        src = tmp_path / "lk"
+        (src / "skills" / "linky" / "helper.py").unlink()
+        (src / "skills" / "linky" / "lib").unlink()
+        _commit_all(src)
+        gitutil.pull(linky.path)
+        from boost_cli.core import compact
+        assert compact.link_targets(linky.path, ["skills/linky"]) == []
+        (src / "skills" / "linky" / "o.py").symlink_to("../../shared/other.py")
+        (src / "skills" / "linky" / "lib").symlink_to("../../shared/lib")
+        _commit_all(src)
+
+        boost("compact", "--reclone")
+
+        assert (linky.path / "shared" / "other.py").is_file()
+        # ...and what a linked directory it had to fetch links to in turn.
+        assert (linky.path / "shared" / "lib" / "util.py").is_file()
+        assert (linky.path / "chain" / "real.py").is_file()
+        assert not (linky.path / "shared" / "helper.py").exists()
+
+    def test_after_a_reclone_drift_is_in_sync_offline(self, boost, linky,
+                                                      tmp_path):
+        """Over file:// with a filter, as a real tap: the clone is blobless,
+        so what compact did not fetch is not there offline."""
+        from boost_cli.core import config
+        cfg = config.load()
+        cfg["taps"][0]["url"] = (tmp_path / "lk").as_uri()
+        config.save(cfg)
+
+        boost("compact", "--reclone")
+        assert _missing_blobs(linky.path), "the clone is not blobless"
+        for rel in self.KEPT:
+            assert (linky.path / rel).is_file(), rel
+        for rel in self.FREIGHT:
+            assert not (linky.path / rel).exists(), rel
+
+        (tmp_path / "lk").rename(tmp_path / "lk.off")
+        res = boost("drift")
+        assert "source-missing" not in res.out
+        assert "in-sync" in res.out
+        boost("reinstall", "linky")
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="symlinks need Developer Mode on Windows")
+class TestLinkClosure:
+    @staticmethod
+    def _skill(repo):
+        d = repo / "skills" / "s"
+        d.mkdir(parents=True)
+        return d
+
+    def test_present_and_missing_targets_are_both_named(self, tmp_path):
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        _write(tmp_path, {"shared/here.py": "x"})
+        (d / "a.py").symlink_to("../../shared/here.py")
+        (d / "b.py").symlink_to("../../shared/gone.py")
+        assert sorted(store.link_closure(tmp_path, d)) == [
+            "shared/gone.py", "shared/here.py"]
+
+    def test_links_inside_or_around_the_skill_are_not_named(self, tmp_path):
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        (d / "real.txt").write_text("x", encoding="utf-8")
+        (d / "alias.txt").symlink_to("real.txt")
+        (d / "up").symlink_to("..")
+        (d / "self").symlink_to(".")
+        assert store.link_closure(tmp_path, d) == []
+
+    def test_a_link_out_of_the_clone_is_never_followed(self, tmp_path):
+        from boost_cli.core import store
+        repo = tmp_path / "repo"
+        d = self._skill(repo)
+        _write(tmp_path, {"outside/x.py": "x"})
+        (tmp_path / "outside" / "back.py").symlink_to("../repo/found.py")
+        (d / "out").symlink_to("../../../outside")
+        # In the clone by name, outside it once followed.
+        (repo / "door").symlink_to("../outside")
+        (d / "door").symlink_to("../../door")
+        (d / "deep.py").symlink_to("../../door/x.py")
+        assert sorted(store.link_closure(repo, d)) == ["door", "door/x.py"]
+
+    def test_a_skill_dir_outside_the_clone_is_not_walked(self, tmp_path):
+        """A project lock is a committed file: its source_dir is not ours."""
+        from boost_cli.core import compact, store
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _write(tmp_path, {"outside/x.py": "x"})
+        (tmp_path / "outside" / "back.py").symlink_to("../repo/found.py")
+        assert store.link_closure(repo, tmp_path / "outside") == []
+        assert compact.link_targets(repo, ["../outside"]) == []
+
+    def test_chains_and_linked_ancestors_name_every_hop(self, tmp_path):
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        _write(tmp_path, {"real/lib/x.py": "x", "real/y.py": "y"})
+        (tmp_path / "alias").symlink_to("real")
+        (tmp_path / "one.py").symlink_to("two.py")
+        (tmp_path / "two.py").symlink_to("real/y.py")
+        (d / "x.py").symlink_to("../../alias/lib/x.py")
+        (d / "y.py").symlink_to("../../one.py")
+        assert sorted(store.link_closure(tmp_path, d)) == [
+            "alias", "alias/lib/x.py", "one.py", "real/lib/x.py",
+            "real/y.py", "two.py"]
+
+    def test_only_the_directory_named_is_walked_not_its_alias(self, tmp_path):
+        """Following `alias` to walk all of `real` would keep what only a
+        sibling of the linked directory leads to."""
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        _write(tmp_path, {"real/lib/x.py": "x", "a.py": "a", "b.py": "b"})
+        (tmp_path / "real" / "stray.py").symlink_to("../b.py")
+        (tmp_path / "real" / "lib" / "a.py").symlink_to("../../a.py")
+        (tmp_path / "alias").symlink_to("real")
+        (d / "lib").symlink_to("../../alias/lib")
+        assert sorted(store.link_closure(tmp_path, d)) == [
+            "a.py", "alias", "alias/lib", "real/lib"]
+
+    def test_a_chain_stops_where_its_next_hop_is_not_on_disk(self, tmp_path):
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        (tmp_path / "one.py").symlink_to("gone.py")
+        (d / "y.py").symlink_to("../../one.py")
+        assert store.link_closure(tmp_path, d) == ["one.py"]
+
+    def test_cycles_end(self, tmp_path):
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        (tmp_path / "p").symlink_to("q")
+        (tmp_path / "q").symlink_to("p")
+        _write(tmp_path, {"d1/f": "", "d2/f": ""})
+        (tmp_path / "d1" / "to").symlink_to("../d2")
+        (tmp_path / "d2" / "to").symlink_to("../d1")
+        (d / "p").symlink_to("../../p")
+        (d / "d").symlink_to("../../d1")
+        assert sorted(store.link_closure(tmp_path, d)) == [
+            "d1", "d2", "p", "q"]
+
+    def test_a_link_in_a_dir_the_copy_ignores_counts_for_nothing(
+            self, tmp_path):
+        from boost_cli.core import store
+        d = self._skill(tmp_path)
+        (d / "__pycache__").mkdir()
+        (d / "__pycache__" / "x").symlink_to("../../../x.py")
+        assert store.link_closure(tmp_path, d) == []
+
+    def test_a_root_skill_has_nothing_outside_itself(self, tmp_path):
+        from boost_cli.core import compact
+        _write(tmp_path, {"SKILL.md": "x", "lib/a.py": "a"})
+        (tmp_path / "a.py").symlink_to("lib/a.py")
+        assert compact.link_targets(tmp_path, ["."]) == []
+
+    def test_targets_two_skills_share_are_named_once(self, tmp_path):
+        from boost_cli.core import compact
+        _write(tmp_path, {"shared/a.py": "a"})
+        for n in ("s", "t"):
+            d = tmp_path / "skills" / n
+            d.mkdir(parents=True)
+            (d / "a.py").symlink_to("../../shared/a.py")
+        assert compact.link_targets(tmp_path, ["skills/s", "/skills/t/"]) == [
+            "shared/a.py"]

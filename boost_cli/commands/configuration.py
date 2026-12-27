@@ -467,6 +467,10 @@ def cmd_compact(argv) -> int:
                              % (util.human_size(plan.freight), tap.name))
             continue
         swapped = False         # a re-clone has replaced the old clone
+        kept_dirs = keep.get(tap.name, [])
+        # Read before the tree is narrowed or replaced: a link target in the
+        # freight leads nowhere once it is gone.
+        links = compactplan.link_targets(tap.path, kept_dirs)
         try:
             if args.reclone:
                 # The old clone's own cone, read before it goes: a clone made
@@ -484,8 +488,7 @@ def cmd_compact(argv) -> int:
                 catalog.rebuild_tap(tap)
             else:
                 gitutil.narrow(tap.path)
-            for rel in keep.get(tap.name, []):
-                gitutil.materialize(tap.path, rel)
+            compactplan.restore(tap.path, kept_dirs, links)
         except BoostError as e:
             broken += 1
             rows.append({"tap": tap.name, "error": str(e)})

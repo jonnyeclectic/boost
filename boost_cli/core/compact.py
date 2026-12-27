@@ -29,7 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import gitutil, lockfile, projectlock, scopes, util
+from . import gitutil, lockfile, projectlock, scopes, store, util
 
 
 @dataclass(frozen=True)
@@ -157,6 +157,34 @@ def keep_dirs(start=None) -> dict[str, list[str]]:
     return keep
 
 
+def link_targets(repo: Path, keep_dirs: list[str]) -> list[str]:
+    """What the skills in ``keep_dirs`` link to elsewhere in ``repo``.
+
+    Part of what an install copies and every later hash reads, so kept like
+    the skill's own files: compact dropped a ``../../shared/helper.py``, the
+    next `drift` put it back, and each compact freed it again. Read from the
+    tree, so ask before the tree is narrowed.
+    """
+    found: dict[str, None] = {}
+    for rel in keep_dirs:
+        found.update(dict.fromkeys(
+            store.link_closure(repo, Path(repo) / rel.strip("/"))))
+    return list(found)
+
+
+def restore(repo: Path, keep_dirs: list[str], links: list[str]) -> None:
+    """Put back what `compact` keeps once ``repo`` holds only the cone:
+    ``keep_dirs``, ``links`` (:func:`link_targets` of the tree before it was
+    narrowed), and whatever those turn out to link to in a re-cloned tree."""
+    for rel in keep_dirs:
+        gitutil.materialize(repo, rel)
+    gitutil.materialize_paths(repo, links)
+    done = set(links)
+    while new := [t for t in link_targets(repo, keep_dirs) if t not in done]:
+        gitutil.materialize_paths(repo, new)
+        done.update(new)
+
+
 def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:
     """`source_dir` entries as directory prefixes, e.g. `skills/demo/`.
 
@@ -171,14 +199,16 @@ def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:
 def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
     """Yield (rel, size) for each on-disk file the cone does not keep.
 
-    `source_dir` keeps an installed skill's own assets on disk — `compact`
-    re-materializes them after narrowing — so they are never freight, in either
-    mode. `.git` is walked by neither: the default never touches it, and
+    `source_dir` keeps an installed skill's own assets on disk, and what it
+    links to elsewhere in the clone (:func:`link_targets`) — `compact` puts
+    both back after narrowing — so they are never freight, in either mode. `.git` is walked by neither: the default never touches it, and
     `--reclone` accounts for it whole through `util.dir_size`.
 
     ``patterns`` is the cone the run applies (:func:`in_cone`).
     """
-    kept = _kept_prefixes(keep_dirs)
+    links = link_targets(repo, keep_dirs)
+    kept = _kept_prefixes([*keep_dirs, *links])
+    files = set(links)      # a link leads to a file as readily as to a dir
     fold = folds_case(repo)
     for f in Path(repo).rglob("*"):
         if not f.is_file() or f.is_symlink():
@@ -190,7 +220,8 @@ def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
         if ".git" in rel.parts:
             continue
         posix = rel.as_posix()
-        if in_cone(posix, fold, patterns) or posix.startswith(kept):
+        if in_cone(posix, fold, patterns) or posix in files \
+                or posix.startswith(kept):
             continue
         yield posix, f.stat().st_size
 

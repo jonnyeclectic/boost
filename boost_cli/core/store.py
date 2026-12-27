@@ -1121,6 +1121,70 @@ def link_targets_to_fetch(repo: Path, src: Path,
     return found
 
 
+def _link_hops(root: str, link: str) -> Iterator[tuple[str, bool]]:
+    """``(path, real)`` for each place in ``root`` that following ``link``
+    passes through: the target as written, then every link met on the way to
+    it, and each new target that makes. ``real`` marks the one with no link
+    left in it. Stops where the chain leaves ``root`` or comes back round,
+    and where a link met on the way leads to something not on disk: an
+    install does not fetch past the target as written, so its copy lacks
+    that file, and fetching it here would make `drift` report a tap move.
+    """
+    target = os.path.normpath(os.path.join(os.path.dirname(link),
+                                           os.readlink(link)))
+    seen: set[str] = set()
+    while _inside(target, root) and target not in seen:
+        seen.add(target)
+        at, parts = root, Path(os.path.relpath(target, root)).parts
+        for i, part in enumerate(parts):
+            at = os.path.join(at, part)
+            if os.path.islink(at):  # noqa: FURB146
+                yield target, False
+                yield at, False
+                target = os.path.normpath(os.path.join(
+                    os.path.dirname(at), os.readlink(at), *parts[i + 1:]))
+                if not os.path.lexists(target):
+                    return
+                break
+        else:
+            yield target, True
+
+
+def link_closure(repo: Path, src: Path) -> list[str]:
+    """Every repo-relative path ``src``'s symlinks need in ``repo``, on disk
+    or not: what `boost compact` keeps for an installed skill.
+
+    :func:`link_targets_to_fetch` answers what to *download*, so it leaves
+    out a file that is already here, which is the very file a compact would
+    remove. A linked directory is walked for links of its own, and a link to
+    a link names every hop. The same targets are left out as there: one
+    inside ``src``, one holding ``src``, and anything outside ``repo``,
+    which is neither named nor walked.
+    """
+    root, own = os.path.abspath(repo), os.path.abspath(src)
+    if catalog.escapes(repo, src):
+        return []
+    found: dict[str, None] = {}
+    todo = [own]
+    while todo:
+        for here, dirs, names in os.walk(todo.pop()):
+            dirs[:] = [d for d in dirs if d not in util.IGNORED]
+            for n in (*dirs, *names):
+                link = os.path.join(here, n)
+                if not os.path.islink(link):  # noqa: FURB146
+                    continue
+                for path, real in _link_hops(root, link):
+                    if _inside(path, own) or _inside(own, path):
+                        continue
+                    rel = Path(os.path.relpath(path, root)).as_posix()
+                    if rel in found:
+                        continue
+                    found[rel] = None
+                    if real and os.path.isdir(path):  # noqa: FURB146
+                        todo.append(path)
+    return list(found)
+
+
 #: :func:`link_agents`' default ``updated_at``: read the date from the lock.
 FROM_LOCK = "lock"
 
