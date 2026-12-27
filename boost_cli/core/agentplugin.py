@@ -126,19 +126,17 @@ def hook_count(doc: object) -> int:
 
 def _parse(data: bytes | None) -> object:
     """:func:`_load`'s answer for bytes read from git rather than the disk:
-    None for no bytes, more than :data:`MAX_BYTES`, not UTF-8, not JSON, or
-    nested deeper than the decoder recurses. A blob is not a path, so there
-    is no link to follow and no FIFO to open."""
+    None for no bytes or more than :data:`MAX_BYTES`. Bytes that are not
+    UTF-8 or not JSON, or nested deeper than the decoder recurses, raise
+    what :func:`_load` turns into None. A blob is not a path, so there is no
+    link to follow and no FIFO to open."""
     if data is None or len(data) > MAX_BYTES:
         return None
-    try:
-        return json.loads(data.decode("utf-8-sig"))
-    except (ValueError, RecursionError):
-        return None
+    return json.loads(data.decode("utf-8-sig"))
 
 
-def _load(repo: Path, path: Path, rel: str = "",
-          blob: Callable[[str], bytes | None] | None = None) -> object:
+def _load(repo: Path, path: Path, rel: str,
+          blob: Callable[[str], bytes | None] | None) -> object:
     """The JSON at ``path``, or None: absent, not a regular file, leading out
     of ``repo``, larger than :data:`MAX_BYTES`, unreadable, not JSON, or
     nested deeper than the decoder recurses.
@@ -148,11 +146,14 @@ def _load(repo: Path, path: Path, rel: str = "",
     path, through :func:`_parse`. Anything on disk is the clone's answer,
     and a file refused there is not asked of git.
 
-    Never raises. The note is a report on an install that has already
-    succeeded, and a tap's broken file is not a reason to fail it. The depth
-    is the one way out that is neither OSError nor ValueError: 100 KB of
-    ``[`` raises RecursionError, and that exited an install that had already
-    written its lock row with status 70.
+    Never raises over a file's content, from the disk or from ``blob``:
+    this one ``except`` is the only place either is caught. What ``blob``
+    raises beyond OSError (a BoostError when there is no git) reaches the
+    caller, which says no note. The note is a report on an install that
+    has already succeeded, and a tap's broken file is not a reason to fail
+    it. The depth is the one way out that is neither OSError nor
+    ValueError: 100 KB of ``[`` raises RecursionError, and that exited an
+    install that had already written its lock row with status 70.
     """
     try:
         if blob is not None and not os.path.lexists(path):
