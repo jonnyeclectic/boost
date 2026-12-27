@@ -221,7 +221,7 @@ class TestGitUnderCp1252:
 
     def test_require_checked_out_passes_a_checked_out_tree(
             self, cp1252, cyrillic_repo):
-        assert gitutil._require_checked_out(cyrillic_repo, "docs") is None
+        assert gitutil._require_checked_out(cyrillic_repo, "docs") == []
 
     def test_bytes_mode_stays_bytes(self, cyrillic_repo):
         proc = gitutil._exec(["git", "-C", str(cyrillic_repo), "ls-files", "-z"],
