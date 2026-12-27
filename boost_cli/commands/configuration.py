@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import json
 import os
 import plistlib
@@ -476,11 +477,14 @@ def cmd_compact(argv) -> int:
                 # The old clone's own cone, read before it goes: a clone made
                 # before a pattern joined the cone is not given it here. The
                 # pin and the provenance gate are `_reclone`'s, and it swaps
-                # the new clone in only once it is complete, so an offline
-                # run, an unreachable pin or an unsigned upstream leaves the
-                # clone as it was.
-                registry._reclone(tap, tap.pin or None,
-                                  patterns=gitutil.cone_patterns(tap.path))
+                # the new clone in only once it is complete, installed skills'
+                # files included, so an offline run, an unreachable pin or an
+                # unsigned upstream leaves the clone as it was.
+                registry._reclone(
+                    tap, tap.pin or None,
+                    patterns=gitutil.cone_patterns(tap.path),
+                    prepare=functools.partial(
+                        compactplan.restore, keep_dirs=kept_dirs, links=links))
                 swapped = True
                 # The re-clone can change what's on disk even when the byte
                 # count doesn't (a pinned tap's tree is identical, but the
@@ -488,7 +492,7 @@ def cmd_compact(argv) -> int:
                 catalog.rebuild_tap(tap)
             else:
                 gitutil.narrow(tap.path, keep=kept_dirs, links=links)
-            compactplan.restore(tap.path, kept_dirs, links)
+                compactplan.restore(tap.path, kept_dirs, links)
         except BoostError as e:
             broken += 1
             rows.append({"tap": tap.name, "error": str(e)})

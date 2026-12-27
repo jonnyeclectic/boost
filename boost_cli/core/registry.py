@@ -1399,7 +1399,8 @@ def _clear_path(path) -> None:
 
 
 def _reclone(tap: Tap, pin: str | None, *,
-             patterns: tuple[str, ...] | None = None) -> None:
+             patterns: tuple[str, ...] | None = None,
+             prepare: Callable[[Path], None] | None = None) -> None:
     """Clone ``tap`` afresh (checked out at ``pin`` if given), replacing
     whatever is at ``tap.path`` **only once the new clone is complete**.
 
@@ -1413,7 +1414,9 @@ def _reclone(tap: Tap, pin: str | None, *,
     beside it: the staging copy is discarded with it.)
 
     ``patterns`` is the new clone's cone, `gitutil.SPARSE_PATTERNS` when not
-    given: `boost compact --reclone` passes the old clone's own.
+    given: `boost compact --reclone` passes the old clone's own. ``prepare``
+    is called with the staged clone, already verified, before it replaces
+    anything: what it cannot fetch fails the re-clone like the clone itself.
     """
     staging = tap.path.with_name(tap.path.name + RECLONE_SUFFIX)
     _clear_path(staging)
@@ -1437,6 +1440,16 @@ def _reclone(tap: Tap, pin: str | None, *,
                 tap.name, problems,
                 kept=gitutil.head_commit(tap.path) if tap.is_cloned else "",
                 result=result)
+        if prepare is not None:
+            try:
+                prepare(staging)
+            except BoostError as err:
+                # Names the clone it was given; the user knows the tap's.
+                raise BoostError(
+                    err.message.replace(staging.name, tap.path.name),
+                    hint=err.hint and err.hint.replace(staging.name,
+                                                       tap.path.name),
+                    wrap=err.wrap) from err
     except BoostError:
         with suppress(OSError):
             util.remove_path(staging)

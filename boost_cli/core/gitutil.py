@@ -1065,7 +1065,8 @@ def is_materialized(repo: Path, rel_dir: str) -> bool:
     For a caller that may read a skill's tree but must not widen the cone
     to do it. A widened cone checks the new paths out, and on a blobless
     clone that downloads them. `boost compact` narrows a clone back to the
-    Markdown cone, which un-materializes every installed skill.
+    Markdown cone and the skills installed from where it runs, so another
+    project's are not whole after it.
     """
     _rel, patterns = _dir_patterns(rel_dir)
     have = _sparse_list(repo)

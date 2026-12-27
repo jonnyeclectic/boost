@@ -322,6 +322,34 @@ class TestAFailedRecloneKeepsTheClone:
         assert "could not compact src: sparse-checkout failed" in res.out
         assert "existing clone kept" not in res.out
 
+    def test_an_installed_skill_it_cannot_fetch_keeps_the_old_clone(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        """The new clone holds Markdown only until the installed skills'
+        files are fetched. Swapped in before that, a connection lost in
+        between cost the files the old clone had."""
+        boost("tap", str(_repo(tmp_path / "src")))
+        boost("install", "demo")
+        clone = registry.list_taps()[0].path
+        before = _worktree(clone)
+        assert "skills/demo/assets/blob.bin" in before
+        real = gitutil._sparse_add
+
+        def drop(repo, patterns, what):
+            if repo.name != clone.name:
+                raise BoostError("could not fetch %s from the %s tap: gone"
+                                 % (what, repo.name),
+                                 hint="retry %s" % repo.name)
+            real(repo, patterns, what)
+
+        monkeypatch.setattr(gitutil, "_sparse_add", drop)
+        res = boost("compact", "--reclone", expect=1)
+
+        assert ("could not compact src (existing clone kept): could not fetch "
+                "skills/demo from the src tap: gone — retry src") in " ".join(
+                    res.out.split())
+        assert _worktree(clone) == before
+        assert _no_staging(clone)
+
     def test_a_failure_after_the_swap_claims_nothing_either(
             self, boost, sandbox, tmp_path, monkeypatch):
         """The new clone is in place by then, so no old one was kept."""

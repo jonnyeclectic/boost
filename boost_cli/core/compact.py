@@ -128,7 +128,7 @@ def tracked_files(repo: Path) -> set[str]:
 def keep_dirs(start=None) -> dict[str, list[str]]:
     """``{tap: [source_dir, ...]}`` that every lock in view still needs.
 
-    `compact` re-materializes these after narrowing, so routine hashing
+    `compact` keeps these when it narrows, so routine hashing
     (`outdated`, `drift`, `doctor`) stays offline once the freight is gone.
     Reading only the user lock missed a project-scope install: compact
     narrowed its `scripts/` away, the next `drift` put them back through
