@@ -1082,14 +1082,17 @@ def cmd_cat(argv):
     if args.raw or not sys.stdout.isatty():
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
         return 0
+    # A terminal acts on a control byte rather than showing it, so each is
+    # spelled out (`\x1b[8m`) for the reader: piped or --raw, it is data.
     block, body = frontmatter.split(text)
     if block:
         print(out.role("---", "muted"))
         for line in block.splitlines():
-            print(out.role(line, "muted"))
+            print(out.role(out.visible(line), "muted"))
         print(out.role("---", "muted"))
         print()
     for line in body.splitlines():
+        line = out.visible(line)
         print(out.c(line, out.BOLD) if re.match(r"^#{1,6} ", line) else line)
     return 0
 
@@ -1180,10 +1183,15 @@ def _inline(s: str) -> str:
 
 
 def _render_markdown(body: str) -> None:
-    """Modest ANSI renderer: headings, fences, lists, inline code/bold."""
+    """Modest ANSI renderer: headings, fences, lists, inline code/bold.
+
+    Each line's control characters are spelled out first (`out.visible`),
+    before any markup is read or color added: the terminal must show the
+    file's escapes, not obey them.
+    """
     in_fence = prev_blank = False
     for raw in body.splitlines():
-        line = raw.rstrip()
+        line = out.visible(raw).rstrip()
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
             continue
@@ -1245,9 +1253,9 @@ def cmd_preview(argv):
         sys.stdout.write(body if body.endswith("\n") else body + "\n")
         return 0
     version = meta.get("version") or (lock or cat or {}).get("version") or "?"
-    print(out.titlebar("%s · v%s · %s" % (meta.get("name") or args.name,
-                                          version,
-                                          (lock or cat or {}).get("tap", "local"))))
+    print(out.titlebar(out.visible("%s · v%s · %s" % (
+        meta.get("name") or args.name, version,
+        (lock or cat or {}).get("tap", "local")), fold=True)))
     print()
     _render_markdown(body)
     return 0

@@ -448,6 +448,35 @@ def plain(text: object) -> str:
     return _CONTROL_RE.sub("", _FOLD_RE.sub(" ", str(text)))
 
 
+def visible(text: object, fold: bool = False) -> str:
+    """Show each control in tap text as its escape, for a reader inspecting it.
+
+    :func:`plain`'s sibling for the commands whose job is to show a file as
+    it is — ``boost cat`` and ``boost preview`` on a terminal, the read
+    before an install. Dropping the control byte there would hide exactly
+    what the reader is looking for, so each control in :func:`plain`'s set
+    is spelled out instead: ``\\x1b`` for a C0 or C1 control or DEL,
+    ``\\u202e`` for a bidi or directional mark. Every sequence then reads as
+    inert text (``\\x1b]0;PWNED\\x07``) and nothing reaches the terminal to
+    retitle the window, hide a line or erase one.
+
+    Tab and newline stay, since a file's lines and indentation are its
+    content; ``fold`` turns them into a space instead, as :func:`plain`
+    does, for a field printed inside one line. Apply it before coloring,
+    wrapping or padding, as with :func:`plain`.
+    """
+    s = str(text)
+    if fold:
+        s = _FOLD_RE.sub(" ", s)
+    return _CONTROL_RE.sub(_spelled, s)
+
+
+def _spelled(m: re.Match) -> str:
+    """The escape that :func:`visible` prints for one control character."""
+    code = ord(m.group())
+    return "\\x%02x" % code if code < 0x100 else "\\u%04x" % code
+
+
 def plain_fields(value):
     """:func:`plain` over every string inside a catalog entry or lock row.
 
