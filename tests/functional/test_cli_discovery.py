@@ -1023,7 +1023,7 @@ class TestIndex:
                 [_gh_item("octo/skills", "skills/a/SKILL.md"),
                  _gh_item("acme/pack", "skills/b/SKILL.md", desc="")]))
 
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", fake_run)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", fake_run)
         r = boost("index", "--limit", "100")
         assert ("indexed 2 skill files across 2 repos (GitHub reports 7 total)"
                 in r.out)
@@ -1045,7 +1045,7 @@ class TestIndex:
                             lambda c: "/usr/bin/gh")
         seen = []
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page(
                     [_gh_item("MemPalace/mempalace", "skills/mempalace/SKILL.md")])))
@@ -1062,7 +1062,7 @@ class TestIndex:
                             lambda c: "/usr/bin/gh")
         seen = []
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page([])))
         boost("index", "--limit", "100")
@@ -1074,7 +1074,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page(
                     [_gh_item("octo/skills", "a/SKILL.md"),
@@ -1088,7 +1088,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="", stderr="gh: Not Found (HTTP 404)"))
         r = boost("index", "--limit", "50", expect=1)
@@ -1099,7 +1099,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stdout="not json", stderr=""))
         r = boost("index", "--limit", "10", expect=1)
@@ -1121,13 +1121,54 @@ class TestIndex:
                                              stdout=_gh_page(items, total=250))
             return types.SimpleNamespace(returncode=1, stdout="", stderr="boom")
 
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", fake_run)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", fake_run)
         r = boost("index", "--limit", "200")
         assert "page 2 failed — keeping the 100 items fetched so far" in r.out
         assert "indexed 100 skill files across 100 repos (GitHub reports 250 total)" in r.out
         assert naps == [1]
         data = json.loads((paths.cache_dir() / "discovery.json").read_text(encoding="utf-8"))
         assert len(data["items"]) == 100
+
+    def test_a_silent_page2_keeps_page1_items_too(self, boost, sandbox,
+                                                  monkeypatch):
+        # Out of boost's bound, a page fails the way gh failing it always
+        # did (its own 60 s deadline, a non-zero exit): what page 1 fetched
+        # is kept and indexed, not thrown away with an error.
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+        monkeypatch.setattr("boost_cli.commands.discovery.time.sleep",
+                            lambda s: None)
+        calls = {"n": 0}
+
+        def fake_run(cmd, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                items = [_gh_item("octo/r%d" % i, "s/SKILL.md")
+                         for i in range(100)]
+                return types.SimpleNamespace(returncode=0, stderr="",
+                                             stdout=_gh_page(items, total=250))
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", fake_run)
+        r = boost("index", "--limit", "200")
+        assert "page 2 failed — keeping the 100 items fetched so far" in r.out
+        data = json.loads((paths.cache_dir() / "discovery.json").read_text(encoding="utf-8"))
+        assert len(data["items"]) == 100
+
+    def test_a_silent_page1_is_a_failed_search_with_the_plain_hint(
+            self, boost, sandbox, monkeypatch):
+        monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
+                            lambda c: "/usr/bin/gh")
+
+        def silent(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", silent)
+        r = boost("index", expect=1)
+        assert "Error: GitHub code search failed" in r.err
+        assert "timed out" not in r.err
+        assert "GitHub did not answer within" in r.err
+        assert not (paths.cache_dir() / "discovery.json").exists()
 
     def test_gh_oserror(self, boost, sandbox, monkeypatch):
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
@@ -1136,7 +1177,7 @@ class TestIndex:
         def boom(cmd, **kw):
             raise OSError("no exec")
 
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", boom)
         r = boost("index", expect=1)
         assert "gh api timed out on page 1" in r.err
 
@@ -1149,7 +1190,7 @@ class TestIndex:
         raw = ('gh: API rate limit exceeded for your IP.\n'
                '{"message": "API rate limit exceeded"}')
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="", stderr=raw))
         r = boost("index", expect=1)
@@ -1166,7 +1207,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page(
                     [_gh_item("octo/skills", "a/SKILL.md"),
@@ -1175,7 +1216,7 @@ class TestIndex:
         before = (paths.cache_dir() / "discovery.json").read_text(encoding="utf-8")
 
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page([], total=0)))
         r = boost("index", "zzzznomatch")
@@ -1194,7 +1235,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page([], total=0)))
         r = boost("index", "zzzznomatch")
@@ -1207,7 +1248,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="", stderr="boom"))
         cleared = []
@@ -1222,7 +1263,7 @@ class TestIndex:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page(
                     [_gh_item("octo/skills", "a/SKILL.md"),
@@ -1256,7 +1297,7 @@ class TestGithubSkillSearch:
                 [_gh_item("octo/skills", "a/SKILL.md"),
                  _gh_item("acme/pack", "b/SKILL.md", desc="")]))
 
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", fake_run)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", fake_run)
         out = discovery.github_skill_search("react hooks", limit=5)
         assert out == [
             {"repo": "octo/skills", "path": "a/SKILL.md",
@@ -1279,7 +1320,7 @@ class TestGithubSkillSearch:
                             lambda c: "/usr/bin/gh")
         seen = []
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page([])))
         assert discovery.github_skill_search() == []
@@ -1292,7 +1333,7 @@ class TestGithubSkillSearch:
         seen = []
         items = [_gh_item("o/r%d" % i, "s/SKILL.md") for i in range(10)]
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page(items)))
         out = discovery.github_skill_search("x", limit=3)
@@ -1307,7 +1348,7 @@ class TestGithubSkillSearch:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=1, stdout="", stderr="404"))
         assert discovery.github_skill_search("x") is None
@@ -1317,7 +1358,7 @@ class TestGithubSkillSearch:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stdout="not json", stderr=""))
         assert discovery.github_skill_search("x") is None
@@ -1330,7 +1371,7 @@ class TestGithubSkillSearch:
         def boom(cmd, **kw):
             raise OSError("no exec")
 
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", boom)
         assert discovery.github_skill_search("x") is None
 
     def test_a_failure_keeps_what_gh_said(self, sandbox, monkeypatch):
@@ -1347,7 +1388,7 @@ class TestGithubSkillSearch:
             types.SimpleNamespace(returncode=0, stdout=_gh_page([]),
                                   stderr=""),
             types.SimpleNamespace(returncode=0, stdout="not json", stderr="")])
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run",
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh",
                             lambda cmd, **kw: next(runs))
         assert discovery.github_skill_search("x") is None
         assert discovery.github_skill_search_error() == (
@@ -1366,7 +1407,7 @@ class TestGithubSkillSearch:
 
         def boom(cmd, **kw):
             raise OSError("no exec")
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", boom)
         assert discovery.github_skill_search("x") is None
         assert discovery.github_skill_search_error() == "no exec"
 
@@ -1388,7 +1429,7 @@ class TestGithubSkillSearch:
                  for i, tm in enumerate(shapes)]
         items.append(_gh_item("o/bare", "SKILL.md"))
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=0, stderr="", stdout=_gh_page(items)))
         hits = discovery.github_skill_search("x", limit=100)
@@ -1571,7 +1612,7 @@ class TestDiscoverLive:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: seen.append(cmd) or types.SimpleNamespace(
                 returncode=rc, stderr=stderr,
                 stdout=_gh_page(items) if stdout is None else stdout))
@@ -1691,7 +1732,7 @@ class TestDiscoverLive:
         # machine that simply has no gh installed.
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", boom)
         _write_index(_ITEMS)
         r = boost("discover", "--local", "acme")
         assert "1 repo(s) across 2 of 3 indexed skill files" in r.out
@@ -1703,7 +1744,7 @@ class TestDiscoverLive:
 
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", boom)
         _write_index(_ITEMS)
         r = boost("discover")
         assert "2 repo(s) across 3 of 3 indexed skill files" in r.out
@@ -1894,7 +1935,7 @@ class TestDiscoverFailedSearch:
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
         monkeypatch.setattr(
-            "boost_cli.commands.discovery.subprocess.run",
+            "boost_cli.core.discovery.run_gh",
             lambda cmd, **kw: types.SimpleNamespace(
                 returncode=rc, stderr=stderr,
                 stdout="" if rc else _gh_page(list(items))))
@@ -1988,7 +2029,7 @@ class TestDiscoverFailedSearch:
 
         monkeypatch.setattr("boost_cli.commands.discovery.shutil.which",
                             lambda c: "/usr/bin/gh")
-        monkeypatch.setattr("boost_cli.commands.discovery.subprocess.run", boom)
+        monkeypatch.setattr("boost_cli.core.discovery.run_gh", boom)
         r = boost("discover", *argv)
         assert json.loads(r.out) == []
 
@@ -2137,7 +2178,11 @@ class TestRecommend:
         matches = [r for r in data["recommendations"] if r["name"] == "shared-skill"]
         assert len(matches) == 1
         r = boost("recommend", "--path", proj)
-        assert r.out.count("shared-skill") == 1
+        # One row; the line under it is that row's install command, which
+        # names the skill again (tap-qualified: two taps ship it).
+        rows = [ln for ln in r.out.splitlines() if "because: " in ln]
+        assert [ln.split()[0] for ln in rows].count("shared-skill") == 1
+        assert r.out.count("shared-skill") == 2
 
     def test_stack_line_shows_extra_keywords_not_in_languages_or_frameworks(
             self, boost, stack_tap, tmp_path):

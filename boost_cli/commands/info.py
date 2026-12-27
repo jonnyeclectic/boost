@@ -33,6 +33,7 @@ from ..core import (
     installplan,
     integrity,
     journal,
+    listflags,
     lockfile,
     logs,
     mcpdecl,
@@ -368,20 +369,17 @@ def _materialized_agents(kind, entry, name=None, known=None):
         written or ("+" + native if native else ""))
 
 
-def _scope_flag(entry: dict) -> list[str]:
-    """The FLAGS cell's word for a rule/workflow installed ``--local``.
-
-    Those rows live in the user lock beside the user-scope ones, so without
-    this a rule written into another checkout -- or into one since deleted --
-    printed byte-identical to one in ``~/.claude``. ``project:<base>`` names
-    the checkout; ``(gone)`` says the directory no longer exists, which is
-    the case every other surface now reports as ``stranded``.
-    """
-    where = scopes.project_label(entry)
-    if where is None:
-        return []
-    return [out.role("project:" + where,
-                     "danger" if scopes.stranded(entry) else "muted")]
+def _flag_notes(result, names, flags) -> None:
+    """What goes under a table whose FLAGS ``out.table`` narrowed or folded:
+    which row has which letters when the column had no room at all
+    (:func:`listflags.flagged`), then what the letters mean."""
+    width = out.term_width() - 2
+    if result.folded:
+        for line in listflags.flagged(names, flags, width):
+            print("  " + line)
+    if result.narrowed or result.folded:
+        for line in listflags.legend(flags, width):
+            out.dim("  " + line)
 
 
 def _kind_table(heading, kind, items, extra=None, known=None):
@@ -394,31 +392,37 @@ def _kind_table(heading, kind, items, extra=None, known=None):
     # FLAGS mirrors the skills table so a quarantined or pinned rule/workflow
     # doesn't render byte-identical to a healthy one — `update`/`cat` treat
     # them differently and a reader needs to see that here, not just in --json.
+    # A rule written into another checkout, or one since deleted, is
+    # flagged `project:<base>` (`(gone)` when stranded): those rows sit in
+    # the user lock beside the user-scope ones. In a narrow pane FLAGS turns
+    # to letters, or moves under the table, exactly as for skills.
     headers: tuple = ("NAME", "VERSION", "TAP", "AGENTS", "FLAGS")
     rows: list[tuple] = []
-    for name in sorted(items):
+    names = sorted(items)
+    flags = [listflags.kind_flags(items[n]) for n in names]
+    for name, fl in zip(names, flags, strict=True):
         e = items[name]
         quarantined = bool(e.get("quarantined"))
         agents_cell = ("—" if quarantined
                        else _materialized_agents(noun, e, name, known)
                        or "none")
-        flags = ([out.aurora("pinned", "yellow")] if e.get("pinned") else []) + \
-                ([out.aurora("quarantined", "pink")] if quarantined else []) + \
-                _scope_flag(e)
         row = [name, e.get("version", "?"), e.get("tap", "?"),
                agents_cell]
         if extra:
             row.append(str(e.get(extra[1], "") or ""))
-        row.append(" ".join(flags))
+        row.append(listflags.full_cell(fl))
         rows.append(tuple(row))
     if extra:
         headers = (headers[0], headers[1], headers[2], headers[3], extra[0],
                    headers[4])
     # NAME is what `uninstall`/`update`/`cat` take: shown whole or dropped.
-    out.table(rows, headers=headers, whole=("NAME",))
+    result = out.table(
+        rows, headers=headers, whole=("NAME",),
+        compact={"FLAGS": [listflags.compact_cell(fl) for fl in flags]})
     print("  " + out.aurora("%d %s%s installed"
                             % (len(rows), noun, "" if len(rows) == 1 else "s"),
                             "cyan"))
+    _flag_notes(result, names, flags)
 
 
 def cmd_list(argv):
@@ -525,32 +529,32 @@ def cmd_list(argv):
     if skills:
         out.heading("installed skills")
         rows: list[tuple] = []   # 5 columns, as for project skills below
-        for name in sorted(skills):
+        flags = [listflags.skill_flags(skills[n], missing=n in gone,
+                                       modified=n in edited)
+                 for n in sorted(skills)]
+        for name, fl in zip(sorted(skills), flags, strict=True):
             e = skills[name]
             # Aurora-tinted flags — now that table() aligns by visible width,
             # colored cells stay in their column: pinned amber, quarantined pink,
             # tags dim.
-            flags = ([out.role("missing", "danger")] if name in gone else []) + \
-                    ([out.role("modified", "warn")] if name in edited else []) + \
-                    ([out.aurora("pinned", "yellow")] if e.get("pinned") else []) + \
-                    ([out.aurora("quarantined", "pink")] if e.get("quarantined")
-                     else []) + \
-                    ([out.role("sidelined:" + e["sidelined_by"], "muted")]
-                     if e.get("sidelined_by") else []) + \
-                    [out.role("#" + t, "muted") for t in e.get("tags") or []]
             rows.append((name, e.get("version", "?"), e.get("tap", "?"),
                          _materialized_agents("skill", e, name, known),
-                         " ".join(flags)))
+                         listflags.full_cell(fl)))
         # NAME is what `uninstall`/`update`/`cat` take, and AGENTS is a list
         # of names: `brainstorm…` is neither, so both are kept whole and the
         # chrome beside them gives way (a narrow pane overflows rather than
-        # clip or drop either).
-        out.table(rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
-                  keep=("NAME", "AGENTS"))
+        # clip or drop either). FLAGS is state: where its words do not fit
+        # it turns to letters rather than vanish — beside the columns it
+        # would have cost, or, with no room even for that, under the table.
+        result = out.table(
+            rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
+            keep=("NAME", "AGENTS"),
+            compact={"FLAGS": [listflags.compact_cell(fl) for fl in flags]})
         print("  " + out.aurora("%d skill%s installed%s"
                                 % (len(rows), "" if len(rows) == 1 else "s",
                                    " with tag #%s" % args.tag.lstrip("#")
                                    if args.tag else ""), "cyan"))
+        _flag_notes(result, sorted(skills), flags)
         # The `+` half of AGENTS (`_materialized_agents`) says something no
         # other column does, so it is said once, under the table.
         if any(integrity.store_reader_names("skill", e, n, known=known)
@@ -570,18 +574,21 @@ def cmd_list(argv):
         # FLAGS as in the user table: a project pin (`boost pin --local`)
         # holds `update` off this row, and a pinned row that looked like any
         # other was visible only in --json.
+        pflags = [listflags.project_flags(e, modified=name in pedited)
+                  for name, e in sorted(project.items())]
         rows = [(name, e.get("version", "?"), e.get("tap", "?"),
                  _materialized_agents("skill", e, known=known),
-                 " ".join(([out.role("modified", "warn")]
-                           if name in pedited else [])
-                          + ([out.aurora("pinned", "yellow")]
-                             if e.get("pinned") else [])))
-                for name, e in sorted(project.items())]
-        out.table(rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
-                  keep=("NAME", "AGENTS"))
+                 listflags.full_cell(fl))
+                for (name, e), fl in zip(sorted(project.items()), pflags,
+                                         strict=True)]
+        result = out.table(
+            rows, headers=("NAME", "VERSION", "TAP", "AGENTS", "FLAGS"),
+            keep=("NAME", "AGENTS"),
+            compact={"FLAGS": [listflags.compact_cell(fl) for fl in pflags]})
         print("  " + out.role("committed with the repo — %s/%s"
                               % (projectlock.LOCK_DIRNAME,
                                  projectlock.LOCK_FILENAME), "muted"))
+        _flag_notes(result, sorted(project), pflags)
     if rules:
         _kind_table("installed rules", "rule", rules, known=known)
     if workflows:
