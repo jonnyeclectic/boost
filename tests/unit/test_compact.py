@@ -1308,7 +1308,7 @@ class TestAKeptFileThatCannotBeFetched:
     def test_a_lock_is_reported_as_the_lock(self, sandbox, tmp_path):
         clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
         gitutil.narrow(clone)
-        (clone / ".git" / "info" / "sparse-checkout.lock").write_text("")
+        (clone / ".git" / "info" / "sparse-checkout.lock").write_text("", encoding="utf-8")
         with pytest.raises(BoostError) as err:
             gitutil.narrow(clone, keep=["skills/s0"])
         assert "could not fetch" not in err.value.message
@@ -1320,10 +1320,10 @@ class TestAKeptFileThatCannotBeFetched:
         clone = _fat_clone(_many(tmp_path / "src"), tmp_path / "c")
         lock = clone / ".git" / "index.lock"
         if held:
-            lock.write_text("")
+            lock.write_text("", encoding="utf-8")
 
         def stall(args, **_k):
-            lock.write_text("")
+            lock.write_text("", encoding="utf-8")
             raise gitutil.GitTimeout("git sparse-checkout timed out",
                                      subcommand="sparse-checkout")
 

@@ -417,8 +417,9 @@ class TestCloneAndInspect:
                               "--filter=blob:none", "--sparse", "--",
                               "git@example:x.git", str(tmp_path / "d")]
         assert kw.get("timeout") == 600
-        assert cone_args == ["-C", str(tmp_path / "d"), "sparse-checkout",
-                             "set", "--no-cone", *gitutil.SPARSE_PATTERNS]
+        assert cone_args == ["-c", "core.precomposeunicode=false", "-C",
+                             str(tmp_path / "d"), "sparse-checkout", "set",
+                             "--no-cone", *gitutil.SPARSE_PATTERNS]
 
     def test_clone_shallow_puts_end_of_options_before_url(self, tmp_path,
                                                           monkeypatch):
