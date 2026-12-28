@@ -604,6 +604,9 @@ def remove_hook_by_name(scope: str, name: str, event: str | None = None,
 def _strip(event_list: list, name: str, insert: dict | None = None) -> int:
     """Drop inner hook entries owned by `name`; prune emptied blocks. In place.
 
+    Only a block this call emptied is pruned: one whose list was already empty
+    is someone else's, and dropping it also moved every Codex group after it.
+
     With ``insert``, that block takes the place of the *first* one we owned an
     entry in — the vacated slot when the block empties, immediately after it
     when another writer's entries keep it alive — and is appended when we owned
@@ -627,10 +630,14 @@ def _strip(event_list: list, name: str, insert: dict | None = None) -> int:
             continue
         # A non-object entry is someone else's and is kept as it is.
         kept = [h for h in inner if not _owned(h, name)]
-        if len(kept) != len(inner):
-            removed += len(inner) - len(kept)
-            if at is None:
-                at = len(survivors) + (1 if kept else 0)
+        if len(kept) == len(inner):
+            # Nothing of boost's in it, so it is not boost's to drop, even
+            # when its list was empty already.
+            survivors.append(block)
+            continue
+        removed += len(inner) - len(kept)
+        if at is None:
+            at = len(survivors) + (1 if kept else 0)
         if kept:
             block["hooks"] = kept
             survivors.append(block)
