@@ -221,6 +221,17 @@ def check(base) -> str | None:
     return jsonstate.read_object(lock_path(base))[1]
 
 
+def unreadable(base) -> bool:
+    """True when ``base`` has a project lock boost may not read, the case
+    :func:`read` warns "cannot be read" about. ``base`` None is no project.
+
+    An absent lock is not one, nor is a corrupt one, which was read. Never
+    prints: `boost sync` exits 1 on it.
+    """
+    return (base is not None and exists(base)
+            and isinstance(check(base), jsonstate.Unreadable))
+
+
 def refuse_corrupt(base) -> None:
     """Raise while the project lock on disk is corrupt, so nothing writes over it.
 

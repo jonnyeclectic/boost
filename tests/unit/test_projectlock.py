@@ -399,6 +399,33 @@ class TestAnUnreadableLock:
             "it reachable with `chmod u+wx %s`"
             % (paths.tilde(projectlock.lock_path(repo)), paths.tilde(d)))
 
+    @_NOT_WINDOWS
+    @_NOT_ROOT
+    @pytest.mark.parametrize("locked", ["dir", "file"])
+    def test_unreadable_is_a_lock_that_is_there_and_out_of_reach(
+            self, sandbox, tmp_path, locked, capsys):
+        projectlock.set_skill(tmp_path, "a", _entry())
+        assert projectlock.unreadable(tmp_path) is False
+        p = projectlock.lock_path(tmp_path)
+        target = p.parent if locked == "dir" else p
+        mode = target.stat().st_mode & 0o777
+        target.chmod(0)
+        try:
+            assert projectlock.unreadable(tmp_path) is True
+        finally:
+            target.chmod(mode)
+        assert _err(capsys) == ""
+
+    def test_unreadable_is_not_absent_corrupt_or_a_directory(self, tmp_path):
+        assert projectlock.unreadable(None) is False
+        assert projectlock.unreadable(tmp_path) is False
+        _corrupt(tmp_path, b"{")
+        assert projectlock.unreadable(tmp_path) is False
+        p = projectlock.lock_path(tmp_path)
+        p.unlink()
+        p.mkdir()
+        assert projectlock.unreadable(tmp_path) is False
+
     def test_a_boost_dir_with_no_lock_in_it_is_not_one(self, sandbox,
                                                        tmp_path, capsys):
         (tmp_path / ".boost").mkdir()
