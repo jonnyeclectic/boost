@@ -55,15 +55,39 @@ def _unreadable(path: Path, exc: OSError) -> Unreadable:
     return msg
 
 
+def _absent(path: Path) -> bool:
+    """Whether nothing is at ``path``, asked the same way on every Python.
+
+    In a directory boost may not search, nothing can tell. ``Path.exists``
+    raises there on 3.12 and 3.13, a crash, and answers False from 3.14 on: a
+    blocklist in a locked ``~/.boost/state`` then read as no policy at all,
+    and the blocked skill installed. Not absent, so the read that follows
+    fails and says :class:`Unreadable`.
+    """
+    try:
+        path.stat()
+    except PermissionError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def read_remedy(err: Unreadable,
                 show: Callable[[Path], str] = str) -> str:
     """The one step that makes the file behind ``err`` readable again.
 
     A directory on the name is moved aside (Windows reports reading one as
     ``EACCES``, so the path is asked too); anything else is a permission,
-    cleared by ``chmod u+r``. `show` words the path (``paths.tilde``).
+    cleared by ``chmod u+r`` — on the file, or, when a directory above it may
+    not be searched, ``u+wx`` on that directory, since a mode change on a file
+    boost cannot reach does nothing. `show` words the path (``paths.tilde``).
     """
+    from . import paths
     p = err.path
+    above = paths.nearest_existing(p.parent)
+    if paths.not_searchable(above):
+        return "make it reachable with `%s`" % paths.chmod_command(above)
     try:
         is_dir = err.errno == errno.EISDIR or p.is_dir()
     except OSError:
@@ -146,7 +170,7 @@ def read_object(path: Path, jsonc: bool = False) -> tuple[dict | None, str | Non
     settings.json with a hooks-only one. A writer that must keep the mark
     (``claude_settings.save``) checks the prior bytes for it itself.
     """
-    if not path.exists():
+    if _absent(path):
         return None, None
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -173,7 +197,7 @@ def read_list(path: Path) -> tuple[list | None, str | None]:
     "something here I am about to destroy". A leading byte-order mark is
     dropped here as it is there.
     """
-    if not path.exists():
+    if _absent(path):
         return None, None
     try:
         text = path.read_text(encoding="utf-8-sig")
