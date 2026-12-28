@@ -97,6 +97,10 @@ def cmd_hooks(argv) -> int:
 
 def _list(scope, host, event=None, as_json=False) -> int:
     rows = cs.list_all_hooks(scope, host=host)
+    # A host whose file could not be read is missing from the rows, so the
+    # list is not the whole answer: `cs.load` has warned, and this exits 1.
+    unread = cs.unreadable(scope, host=host)
+    rc = 1 if unread else 0
     if event:
         # Each row is already tagged with its own host, so filter against
         # that host's native spelling rather than the one the caller typed —
@@ -105,18 +109,20 @@ def _list(scope, host, event=None, as_json=False) -> int:
     if as_json:
         # Every field the table shows, and `timeout` besides — it is in the
         # rows already and is the one value a reader cannot see in the prose
-        # listing at all.
+        # listing at all. ``unreadable`` is there only when it names a file,
+        # so the usual answer keeps the shape scripts already read.
         print(json.dumps({"hooks": [
             {"host": r["host"], "scope": r["scope"], "event": r["event"],
              "name": r["name"], "matcher": r["matcher"] or None,
              "command": r["command"], "timeout": r.get("timeout")}
-            for r in rows]}, indent=2))
-        return 0
+            for r in rows]} | ({"unreadable": unread} if unread else {}),
+            indent=2))
+        return rc
     if not rows:
         print(out.empty_state(
             "no boost-managed hooks" + (" in %s scope" % scope if scope else "")
             + (" for event '%s'" % event if event else ""), wrap=True))
-        return 0
+        return rc
     out.table(
         [(r["name"], r["host"], r["scope"], r["event"], r["matcher"] or "-",
           r["command"]) for r in rows],
@@ -132,7 +138,7 @@ def _list(scope, host, event=None, as_json=False) -> int:
         # columns outgrew the pane together with nothing left to drop — so
         # a narrow pane drops it, last, rather than clipping it.
         whole=("name",))
-    return 0
+    return rc
 
 
 def _write_host(requested) -> str:

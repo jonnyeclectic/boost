@@ -324,3 +324,35 @@ class TestElsewhere:
             [_here(hh.CLAUDE, "project")]
 
 
+class TestUnreadable:
+    """A directory on the name cannot be read as a file on any platform."""
+
+    def test_names_the_host_scope_and_file_in_report_order(self, sandbox,
+                                                           tmp_path):
+        proj = tmp_path / "proj"
+        want = []
+        for host, scope in ((hh.CLAUDE, "project"), (hh.GEMINI, "global")):
+            p = cs.settings_path(scope, proj, host=host)
+            p.mkdir(parents=True)
+            want.append((host, scope, p))
+        rows = cs.unreadable(project_dir=proj)
+        assert [(r["host"], r["scope"], r["path"]) for r in rows] == [
+            (h, s, str(p)) for h, s, p in want]
+        assert all(set(r) == {"host", "scope", "path", "error"}
+                   and r["error"] for r in rows)
+        assert cs.unreadable("project", proj) == rows[:1]
+        assert cs.unreadable("global", proj) == rows[1:]
+        assert cs.unreadable(project_dir=proj, host=hh.GEMINI) == rows[1:]
+        assert cs.unreadable(project_dir=proj, host=hh.CODEX) == []
+
+    def test_absent_corrupt_and_good_files_are_not(self, sandbox, capsys):
+        cs.add_hook("global", "SessionStart", "a", "echo c", host=hh.CLAUDE)
+        p = cs.settings_path("global", host=hh.GEMINI)
+        p.parent.mkdir()
+        p.write_text("{", encoding="utf-8")
+        assert cs.unreadable("global") == []
+        assert capsys.readouterr().err == ""
+
+    def test_no_project_has_no_file_to_miss(self, sandbox, monkeypatch):
+        monkeypatch.chdir(sandbox)
+        assert cs.unreadable("project") == []

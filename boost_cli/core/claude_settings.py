@@ -807,6 +807,29 @@ def list_all_hooks(scope: str | None = None,
             for row in list_hooks(scope, project_dir, hs)]
 
 
+def unreadable(scope: str | None = None,
+               project_dir: Path | None = None,
+               host: str | None = None) -> list[dict]:
+    """The settings files :func:`list_all_hooks` would skip, asked for the
+    same scope and host: there, but not readable.
+
+    Rows are ``{host, scope, path, error}``. An absent file holds no hooks and
+    a corrupt one was read, so neither is here. Never prints: :func:`load`
+    has warned about each.
+    """
+    rows: list[dict] = []
+    for hs in hookhost.resolve(host):
+        for sc in _readable_scopes(scope, project_dir):
+            if sc == "project" and project_base(project_dir) is None:
+                continue
+            err = jsonstate.read_object(settings_path(sc, project_dir, hs),
+                                        jsonc=hookhost.jsonc(hs))[1]
+            if isinstance(err, jsonstate.Unreadable):
+                rows.append({"host": hs, "scope": sc, "path": str(err.path),
+                             "error": err.reason})
+    return rows
+
+
 class Place(NamedTuple):
     """One place :func:`elsewhere` points a missed by-name remove at."""
 

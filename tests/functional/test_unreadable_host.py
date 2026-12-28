@@ -66,7 +66,7 @@ class TestReports:
     def test_doctor_reports_the_rest_and_names_it_once(self, bmad_on, boost,
                                                        lock):
         lock(bmad_on / ".gemini")
-        r = boost("bmad", "doctor")
+        r = boost("bmad", "doctor", expect=1)
         assert _flat(r.err).count(UNKNOWN_DIR) == 1
         assert _flat(r.err).count("cannot be read") == 1
         assert "autopilot=on  7 personas  router=on  briefing=on\n" in r.out
@@ -75,7 +75,7 @@ class TestReports:
     def test_doctor_does_not_count_what_it_cannot_see(self, bmad_on, boost,
                                                       lock):
         lock(bmad_on / ".claude")
-        r = boost("bmad", "doctor")
+        r = boost("bmad", "doctor", expect=1)
         assert ("Claude Code's hooks are unknown: ~/.claude/settings.json"
                 in _flat(r.err))
         assert ("autopilot=on  ? personas  router=on (gemini)  "
@@ -85,7 +85,8 @@ class TestReports:
 
     def test_startup_status(self, bmad_on, boost, lock):
         lock(bmad_on / ".gemini")
-        r = boost("bmad", "startup", "status", "--scope", "global")
+        r = boost("bmad", "startup", "status", "--scope", "global",
+                  expect=1)
         assert UNKNOWN_DIR in _flat(r.err)
         assert "present (claude)" in r.out
         assert "unknown (" not in r.out
@@ -93,23 +94,61 @@ class TestReports:
     def test_startup_status_does_not_count_skills_it_cannot_see(
             self, bmad_on, boost, lock):
         lock(bmad_on / ".claude")
-        r = boost("bmad", "startup", "status", "--scope", "global")
+        r = boost("bmad", "startup", "status", "--scope", "global",
+                  expect=1)
         assert "present (gemini)" in r.out
         assert "unknown (~/.claude is not searchable)" in r.out
 
     def test_hooks_list_json_stays_json(self, bmad_on, boost, lock):
         lock(bmad_on / ".gemini")
-        r = boost("hooks", "list", "--json")
+        r = boost("hooks", "list", "--json", expect=1)
         assert UNKNOWN_DIR in _flat(r.err)
-        assert ({h["host"] for h in json.loads(r.out)["hooks"]}
-                == {hookhost.CLAUDE})
+        data = json.loads(r.out)
+        assert {h["host"] for h in data["hooks"]} == {hookhost.CLAUDE}
+        assert data["unreadable"] == [
+            {"host": "gemini", "scope": "global",
+             "path": str(bmad_on / ".gemini" / "settings.json"),
+             "error": "Permission denied"}]
 
     def test_a_file_at_mode_000_promises_no_next_write(self, bmad_on, boost,
                                                        lock):
         lock(bmad_on / ".gemini" / "settings.json")
-        r = boost("hooks", "list")
+        r = boost("hooks", "list", expect=1)
+        assert "bmad-route" in r.out
         assert UNKNOWN_FILE in _flat(r.err)
         assert "replaces its contents" not in _flat(r.err)
+
+    def test_a_list_that_did_not_ask_for_it_is_whole(self, bmad_on, boost,
+                                                     lock):
+        lock(bmad_on / ".gemini")
+        for args in (("--host", "claude"), ("--scope", "project")):
+            r = boost("hooks", "list", "--json", *args)
+            assert list(json.loads(r.out)) == ["hooks"]
+            assert r.err == ""
+        boost("bmad", "startup", "status", "--scope", "project")
+
+    def test_a_list_with_no_rows_still_fails(self, bmad_on, boost, lock):
+        lock(bmad_on / ".gemini")
+        r = boost("hooks", "list", "--host", "gemini", expect=1)
+        assert UNKNOWN_DIR in _flat(r.err)
+
+    def test_skills_alone_out_of_reach_fail_too(self, bmad_on, boost, lock):
+        """Every hook file read, and the count still could not be made."""
+        skills = bmad_on / ".claude" / "skills"
+        skills.mkdir(exist_ok=True)
+        lock(skills)
+        r = boost("bmad", "doctor", expect=1)
+        assert "skills=?" in r.out
+        assert "hooks are unknown" not in r.err
+        r = boost("bmad", "startup", "status", "--scope", "global", expect=1)
+        assert "unknown (~/.claude/skills is not searchable)" in r.out
+
+    def test_a_host_that_is_not_there_is_no_failure(self, bmad_on, boost):
+        assert not (bmad_on / ".codex").exists()
+        boost("bmad", "doctor")
+        boost("bmad", "startup", "status", "--scope", "global")
+        assert list(json.loads(boost("hooks", "list", "--json").out)) == [
+            "hooks"]
 
     def test_a_quiet_read_says_nothing(self, bmad_on, lock, capsys):
         lock(bmad_on / ".gemini")

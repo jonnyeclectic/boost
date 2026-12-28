@@ -893,7 +893,7 @@ def _status(scope) -> int:
     out.kv("skills", n)
     _say_extra_copies(scope, "set aside")
     out.kv("installed", str(bool(st.get("installed"))))
-    return 0
+    return 1 if block or cs.unreadable(scope) else 0
 
 
 # ------------------------------------------------------------------- teardown
@@ -1093,7 +1093,7 @@ def _doctor() -> int:
     out.dim("  project = %s" % _project_root())
     if not any(_get_scope_state(s).get("autopilot") for s in ("global", "project")):
         out.dim("  turn it on with `boost bmad on`", wrap=True)
-    return 0
+    return 1 if locked or cs.unreadable() else 0
 
 
 # -------------------------------------------------------------------- helpers
