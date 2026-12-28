@@ -1417,6 +1417,10 @@ def serve_stdio(registry: Registry, *, version: str,
     """
     stdin = stdin if stdin is not None else sys.stdin
     stdout = stdout if stdout is not None else sys.stdout
+    if stdin is None or stdout is None:
+        # Python sets a stream to None when its fd was closed at launch
+        # (`<&-`, `>&-`): no request can arrive, or no answer can leave.
+        return 0
     mode = protocol if protocol is not None else mcpera.mode()
 
     def send(msg: dict) -> bool:
