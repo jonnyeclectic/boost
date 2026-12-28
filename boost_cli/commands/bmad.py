@@ -78,7 +78,7 @@ from pathlib import Path
 from .. import cliparse
 from ..core import bmad as core
 from ..core import claude_settings as cs
-from ..core import hookhost, journal, jsonstate, paths, util
+from ..core import hookhost, journal, jsonstate, paths, scopes, util
 from ..core import output as out
 from ..errors import BoostError
 
@@ -178,6 +178,15 @@ def _project_root() -> Path:
     has to look where the installer put them.
     """
     return cs.project_base() or Path.cwd()
+
+
+def _repo_of(root: Path) -> Path:
+    """The project a hook's reported cwd is in: what `_project_root` is for ours.
+
+    Not ``cs.project_base(root)``: an explicit directory comes back from that
+    one unchanged, so ``src/deep`` would answer for itself.
+    """
+    return scopes.project_root(root) or root
 
 
 def _agents_dir(scope) -> Path:
@@ -516,7 +525,8 @@ def _session_banner(payload: dict, text: str, root: Path,
                                            str(root)):
         return ""
     banner = core.route_context(
-        text, root, (_agents_dir("global"), root / ".claude" / "agents"), host)
+        text, root,
+        (_agents_dir("global"), _repo_of(root) / ".claude" / "agents"), host)
     if session and banner:
         sessions[session] = {"track": track, "root": str(root),
                              "at": util.now_iso()}
@@ -1064,16 +1074,18 @@ def _get_scope_state(scope, project=None) -> dict:
 
 
 def _autopilot_live(scope, root) -> bool:
-    """Whether the router hook for ``scope`` may speak in the repo at ``root``.
+    """Whether the router hook for ``scope`` may speak in a session at ``root``.
 
-    Project state is keyed by the exact checkout path, the key `_orient` uses. A
-    nearest-parent lookup would route in a worktree nested under the repo while
-    the briefing stayed silent — the disagreement this check exists to end. A
-    hook with no ``--scope`` (every install before this one wrote it that way)
-    accepts either scope until the next `boost bmad on` rewrites it.
+    Project state is keyed by the enclosing repo root, the key `_orient`, the
+    hooks and the personas use, so a session in ``src/deep`` routes like one at
+    the top. The nearest VCS marker decides, not the nearest parent that has
+    state: a worktree nested under the repo has its own ``.git`` and answers
+    for itself. A hook with no ``--scope`` (what older installs wrote) accepts
+    either scope until the next `boost bmad on` rewrites it.
     """
-    scopes = (scope,) if scope else ("global", "project")
-    return any(_get_scope_state(sc, root).get("autopilot") for sc in scopes)
+    repo = _repo_of(root)
+    return any(_get_scope_state(sc, repo).get("autopilot")
+               for sc in ((scope,) if scope else ("global", "project")))
 
 
 def _set_scope_state(scope, **patch) -> None:

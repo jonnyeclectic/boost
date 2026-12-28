@@ -10,8 +10,15 @@ Two findings against the change that made project-scope hooks resolve through
 * `bmad on --scope project` from a repo subdirectory wrote its hooks at the
   repo root but its personas and state under the cwd, so `doctor` at the root
   and in the subdirectory disagreed about the one install.
+
+The router answers for the same root: a session whose cwd is a subdirectory is
+still a session in the repo.
 """
 from __future__ import annotations
+
+import io
+import json
+import sys
 
 import pytest
 
@@ -102,3 +109,36 @@ class TestFromSubdirectory:
         assert _persona_files(repo / ".claude" / "agents") == []
         assert _persona_files(repo / "src" / "deep" / ".claude" / "agents") == []
         assert cs.list_hooks("project") == []
+
+    def _route(self, boost, monkeypatch, cwd, scope):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"prompt": "implement the new export command", "cwd": str(cwd)})))
+        return boost("bmad", "route", "--scope", scope).out
+
+    def test_the_router_speaks_from_a_subdirectory(self, boost, repo,
+                                                   monkeypatch):
+        boost("bmad", "on", "--scope", "project", "--host", "claude")
+        deep = repo / "src" / "deep"
+        assert "Lead: `bmad-dev`" in self._route(boost, monkeypatch, deep,
+                                                 "project")
+        assert "BMAD autopilot active" in boost(
+            "bmad", "orient", "--scope", "project").out
+
+    def test_a_checkout_nested_under_the_repo_answers_for_itself(
+            self, boost, repo, monkeypatch):
+        """A worktree has a ``.git`` file of its own, and its own state."""
+        boost("bmad", "on", "--scope", "project", "--host", "claude")
+        nested = repo / "worktrees" / "topic"
+        (nested / "src").mkdir(parents=True)
+        (nested / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        for cwd in (nested, nested / "src"):
+            assert self._route(boost, monkeypatch, cwd, "project") == ""
+
+    def test_a_global_hook_finds_the_repos_personas_from_below(
+            self, boost, repo, sandbox, monkeypatch):
+        boost("bmad", "on", "--host", "claude")
+        boost("bmad", "on", "--scope", "project", "--host", "claude")
+        for f in (sandbox / ".claude" / "agents").glob("bmad-*.md"):
+            f.unlink()
+        assert "Lead: `bmad-dev`" in self._route(
+            boost, monkeypatch, repo / "src" / "deep", "global")
