@@ -1032,6 +1032,15 @@ def _telemetry_created(dest: Path) -> str:
     return util.now_iso()
 
 
+def _commit_list(commits: list[str], limit: int = 5) -> str:
+    """The first ``limit`` of ``commits`` on one line, and how many are left.
+
+    A subject is anyone's text, so its controls are shown, not sent."""
+    shown = ", ".join(out.visible(c, fold=True) for c in commits[:limit])
+    left = len(commits) - limit
+    return shown + (" and %d more" % left if left > 0 else "")
+
+
 def cmd_onboard(argv) -> int:
     """boost onboard [--repo DIR] [--pr] [--dry-run] [--force]"""
     p = cliparse.parser(
@@ -1045,7 +1054,8 @@ def cmd_onboard(argv) -> int:
     p.add_argument("--dry-run", action="store_true",
                    help="preview the files without writing anything")
     p.add_argument("-f", "--force", action="store_true",
-                   help="overwrite existing files without confirming")
+                   help="overwrite existing files without confirming; with "
+                        "--pr, also publish commits not pushed yet")
     p.add_argument("-y", "--yes", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
 
@@ -1132,10 +1142,10 @@ def cmd_onboard(argv) -> int:
         # `git add` refuses an ignored path, and by then the files are written
         # and the branch is made. An unchanged file is not staged, so a rule
         # over it is no obstacle.
-        blocked = gitutil.ignored(repo, [
-            rel for rel, content in files
-            if not ((repo / rel).exists()
-                    and _onboard_unchanged(repo / rel, content))])
+        pending = [rel for rel, content in files
+                   if not ((repo / rel).exists()
+                           and _onboard_unchanged(repo / rel, content))]
+        blocked = gitutil.ignored(repo, pending)
         if blocked:
             raise BoostError(
                 "git ignores %s in %s, so --pr cannot commit %s"
@@ -1143,6 +1153,19 @@ def cmd_onboard(argv) -> int:
                    "it" if len(blocked) == 1 else "them"),
                 hint="`git check-ignore -v %s` shows the rule; change it and "
                      "commit that, or rerun without --pr" % " ".join(blocked))
+        # The branch is cut from HEAD, so pushing it publishes every commit
+        # under it. --yes only answers the overwrite question, so not here.
+        if pending and (private := gitutil.unpushed(repo)):
+            what = "%d commit%s you have not pushed: %s" % (
+                len(private), "" if len(private) == 1 else "s",
+                _commit_list(private))
+            if not args.force:
+                raise BoostError(
+                    "--pr would also publish " + what,
+                    hint="push or move them first, or rerun with --force to "
+                         "publish them too (--force also overwrites existing "
+                         "files)")
+            out.warn("--pr also publishes " + what, wrap=True)
 
     if args.dry_run:
         changes = 0

@@ -130,6 +130,57 @@ class TestPushRemote:
         assert gitutil.push_remote(repo, self.B) == ("gone", ["origin"])
 
 
+class TestUnpushed:
+    def _commit(self, repo, subject):
+        _git("commit", "-q", "--allow-empty", "-m", subject, cwd=repo)
+
+    def _clone(self, tmp_path, *remotes):
+        repo = _make_repo(tmp_path / "r")
+        for name in remotes:
+            _git("init", "-q", "--bare", str(tmp_path / name), cwd=repo)
+            _git("remote", "add", name, str(tmp_path / name), cwd=repo)
+        return repo
+
+    def _subjects(self, repo):
+        lines = gitutil.unpushed(repo)
+        assert all(re.fullmatch(r"[0-9a-f]{7,40} .+", ln) for ln in lines)
+        return [ln.split(" ", 1)[1] for ln in lines]
+
+    def test_newest_first_and_only_what_no_remote_holds(self, tmp_path):
+        repo = self._clone(tmp_path, "origin")
+        _git("push", "-q", "origin", "HEAD", cwd=repo)
+        assert gitutil.unpushed(repo) == []
+        self._commit(repo, "one")
+        self._commit(repo, "two words")
+        assert self._subjects(repo) == ["two words", "one"]
+
+    def test_a_commit_on_any_remote_is_not_private(self, tmp_path):
+        repo = self._clone(tmp_path, "fork", "upstream")
+        self._commit(repo, "from upstream")
+        _git("push", "-q", "upstream", "HEAD", cwd=repo)
+        assert gitutil.unpushed(repo) == []
+
+    def test_never_fetched_counts_everything(self, tmp_path):
+        repo = self._clone(tmp_path, "origin")
+        assert len(gitutil.unpushed(repo)) == 1
+
+    def test_no_commit_yet_is_none(self, tmp_path):
+        _git("init", "-q", str(tmp_path / "new"), cwd=tmp_path)
+        assert gitutil.unpushed(tmp_path / "new") == []
+
+    def test_a_git_that_cannot_list_them_is_an_error(self, tmp_path,
+                                                     monkeypatch):
+        # An empty list here would publish the commits without a word.
+        repo = self._clone(tmp_path, "origin")
+        real = gitutil.run
+        monkeypatch.setattr(
+            gitutil, "run", lambda args, **kw: real(
+                ["-C", str(repo), "log", "no-such-rev"]
+                if "log" in args else args, **kw))
+        with pytest.raises(BoostError):
+            gitutil.unpushed(repo)
+
+
 class TestPushBranch:
     def test_pushes_one_branch_unforced_and_tracks_it(self, tmp_path,
                                                       monkeypatch):

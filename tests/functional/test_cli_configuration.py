@@ -950,6 +950,7 @@ class TestOnboard:
         wf.write_text("name: mine\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "own workflow")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         gh_rc = [1]
@@ -1114,6 +1115,65 @@ class TestOnboard:
             ["git", "rev-parse", "--abbrev-ref", "@{u}"], cwd=str(repo),
             capture_output=True, text=True)
         assert upstream.stdout.strip() == "origin/" + self.BRANCH
+
+    def _with_private(self, tmp_path, monkeypatch, *subjects):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        for s in subjects:
+            _git(repo, "commit", "-q", "--allow-empty", "-m", s)
+        bare = tmp_path / "repo-origin.git"
+        return repo, bare, self._gh(monkeypatch, bare)
+
+    @pytest.mark.parametrize("extra", [(), ("--dry-run",), ("-y",)])
+    def test_pr_refuses_to_publish_unpushed_commits(
+            self, boost, sandbox, tmp_path, monkeypatch, extra):
+        # The branch is cut from HEAD, so pushing it publishes these too.
+        repo, bare, calls = self._with_private(
+            tmp_path, monkeypatch, "wip secret", "more wip")
+        refs, head = _refs(bare), self._head(repo)
+        r = boost("onboard", "--repo", repo, "--pr", *extra, expect=1)
+        err = _flat(r.err)
+        assert "--pr would also publish 2 commits you have not pushed:" in err
+        assert err.index("more wip") < err.index("wip secret")
+        assert "rerun with --force to publish them too" in err
+        assert (_refs(bare), self._head(repo), calls) == (refs, head, [])
+        assert not (repo / ".boost").exists()
+        assert "refs/heads/" + self.BRANCH not in _refs(repo)
+
+    def test_pr_force_publishes_them_and_says_so(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo, bare, calls = self._with_private(
+            tmp_path, monkeypatch, "wip secret")
+        private = self._head(repo)
+        line = "--pr also publishes 1 commit you have not pushed: " + private[:7]
+        r = boost("onboard", "--repo", repo, "--pr", "--force", "--dry-run")
+        assert line in _flat(r.out + r.err)
+        assert calls == []
+        r = boost("onboard", "--repo", repo, "--pr", "--force")
+        assert line in _flat(r.out + r.err)
+        assert "opened PR" in r.out
+        subprocess.run(["git", "merge-base", "--is-ancestor", private,
+                        "refs/heads/" + self.BRANCH], cwd=str(bare), check=True)
+
+    def test_pr_lists_five_unpushed_commits_and_counts_the_rest(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo, _, _ = self._with_private(
+            tmp_path, monkeypatch, *["c%d" % i for i in range(7)])
+        r = boost("onboard", "--repo", repo, "--pr", expect=1)
+        err = _flat(r.err)
+        assert "publish 7 commits" in err
+        assert "and 2 more" in err
+        assert " c2" in err and " c1" not in err
+
+    def test_pr_with_nothing_to_write_ignores_unpushed_commits(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        # Nothing is written, so nothing is pushed and there is no risk.
+        repo, _, calls = self._with_private(tmp_path, monkeypatch)
+        boost("onboard", "--repo", repo)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "onboarded by hand")
+        r = boost("onboard", "--repo", repo, "--pr")
+        assert "nothing to do" in r.out
+        assert calls == []
 
     def test_pr_dry_run_names_the_push_and_makes_none(
             self, boost, sandbox, tmp_path, monkeypatch):

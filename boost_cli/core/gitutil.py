@@ -1942,6 +1942,24 @@ def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
     return (names[0] if len(names) == 1 else ""), names
 
 
+def unpushed(repo: Path) -> list[str]:
+    """The commits of ``HEAD`` that no remote is known to hold, newest first,
+    each as ``<short hash> <subject>``.
+
+    Known from the last fetch or push; nothing is contacted. Any remote
+    counts, not only the one about to be pushed to: a commit fetched from
+    `upstream` is not the user's private work because a fork lacks it. A
+    repository with no commit yet has none. Raises ``BoostError`` when git
+    cannot list them, since an empty answer would read as "nothing private".
+    """
+    if run(["-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"],
+           check=False).returncode != 0:
+        return []
+    return run(["-C", str(repo), "log", "--no-show-signature", "--no-color",
+                "--format=%h %s", "HEAD", "--not",
+                "--remotes"]).stdout.splitlines()
+
+
 def push_branch(repo: Path, remote: str, branch: str) -> None:
     """Push ``branch`` to the same name on ``remote`` and track it there.
 
