@@ -1164,7 +1164,8 @@ def move_entry(src: Path, dst: Path) -> None:
 
     ``shutil.move`` between filesystems can fail halfway and leave part of a
     skill at ``dst``, or delete part of ``src``. Here ``dst`` appears complete
-    or not at all, and ``src`` is only deleted once it has.
+    or not at all, and ``src`` is only taken away once it has, so a run killed
+    at any point leaves a whole copy under its own name.
     """
     import shutil
 
@@ -1182,15 +1183,17 @@ def move_entry(src: Path, dst: Path) -> None:
             shutil.copy2(src, staged, follow_symlinks=False)
         else:
             shutil.copytree(src, staged, symlinks=True)
-        os.rename(src, done)
-        try:
-            os.rename(staged, dst)
-        except BaseException:
-            os.rename(done, src)
-            raise
+        os.rename(staged, dst)
     except BaseException:
         with contextlib.suppress(OSError):
             util.remove_path(staged)
+        raise
+    try:
+        util.remove_path(done)      # a killed run's; its ``dst`` was complete
+        os.rename(src, done)        # all of ``src`` goes, or none of it
+    except BaseException:
+        with contextlib.suppress(OSError):
+            util.remove_path(dst)
         raise
     util.remove_path(done)
 

@@ -1020,7 +1020,7 @@ def _enable(scope) -> int:
         target = dest / d.name
         first = d.name not in seen
         seen.add(d.name)
-        if d.parent == qdir and target.is_symlink():
+        if _replaceable(d, target, scope):
             core.replace_link(d, target)
         elif not os.path.lexists(target):
             core.move_entry(d, target)
@@ -1169,12 +1169,21 @@ def _quarantined(scope) -> list[Path]:
             for d in _bmad_entries(folder)]
 
 
+def _replaceable(copy: Path, target: Path, scope) -> bool:
+    """Whether ``enable`` puts ``copy`` over ``target``: only the newest one,
+    and only over a symlink."""
+    return copy.parent == _quarantine_dir(scope) and target.is_symlink()
+
+
 def _extra_copies(scope) -> list[Path]:
     """The quarantined copies ``enable`` would leave: a newer one exists."""
     extra = []
     seen: set[str] = set()
     for d in _quarantined(scope):
-        if d.name in seen or os.path.lexists(_skills_dir(scope) / d.name):
+        target = _skills_dir(scope) / d.name
+        if d.name in seen or (os.path.lexists(target)
+                              and not _replaceable(d, target, scope)
+                              and not core.same_entry(d, target)):
             extra.append(d)
         seen.add(d.name)
     return extra

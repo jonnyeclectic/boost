@@ -862,11 +862,17 @@ class TestBothCopiesAreKept:
             assert re.search(r"set aside +2 older copies in %s$" % re.escape(
                 bmad.paths.tilde(q)), boost(*argv).out, re.M)
 
+    def test_status_leaves_out_an_identical_copy(self, boost, q):
+        boost("bmad", "disable")
+        _skill(self.live, "v1")
+        assert "set aside" not in boost("bmad", "status").out
+
     def test_a_symlink_in_use_is_still_replaced(self, boost, q, tmp_path):
         boost("bmad", "disable")
         real = tmp_path / "elsewhere"
         real.mkdir()
         self.live.joinpath("bmad-help").symlink_to(real)
+        assert "set aside" not in boost("bmad", "status").out
         r = boost("bmad", "enable")
         assert "kept" not in r.out
         assert not self.live.joinpath("bmad-help").is_symlink()
@@ -897,7 +903,7 @@ class TestBothCopiesAreKept:
         d = bmad._state_read()
         d["projects"][bmad._proj_key()] = {"disabled": True}
         bmad._state_write(d)
-        assert "2 older copies in %s" % bmad.paths.tilde(folder) in boost(
+        assert "1 older copy in %s" % bmad.paths.tilde(folder) in boost(
             "bmad", "status").out
         r = boost("bmad", "enable")
         assert "restored 1 BMAD skill(s) (project)" in r.out

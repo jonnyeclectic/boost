@@ -1442,6 +1442,7 @@ class TestMoveEntry:
         self._rename(monkeypatch, self._other_disk)
         # A leftover of a run that was killed is no obstacle.
         _tree(dst.with_name(".boost-new-s"), "stale")
+        _tree(src.with_name(".boost-old-s"), "stale")
         bmad.move_entry(src, dst)
         assert (dst / "ln").is_symlink()
         assert _names(tmp_path) == ["from", "to", "to/s", "to/s/ln",
@@ -1481,6 +1482,22 @@ class TestMoveEntry:
             bmad.move_entry(src, dst)
         assert _names(tmp_path) == ["from", "from/s", "from/s/sub",
                                     "from/s/sub/f", "to"]
+
+    def test_a_whole_copy_has_its_own_name_at_every_step(self, dirs,
+                                                         monkeypatch):
+        """A run killed between two renames must not hide the skill."""
+        src, dst = dirs
+        _tree(src)
+        real = os.rename
+
+        def rename(a, b):
+            if Path(a).parent != Path(b).parent:
+                raise OSError(18, "refused")
+            real(a, b)
+            assert any(d.is_dir() and _read(d) == "x" for d in (src, dst))
+        monkeypatch.setattr(bmad.os, "rename", rename)
+        bmad.move_entry(src, dst)
+        assert _read(dst) == "x" and not src.exists()
 
     def test_a_copy_that_stops_halfway_is_cleared(self, dirs, monkeypatch,
                                                   tmp_path):
