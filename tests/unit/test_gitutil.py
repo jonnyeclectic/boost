@@ -82,6 +82,64 @@ class TestIgnored:
         assert gitutil.ignored(tmp_path, ["a.txt"]) == []
 
 
+class TestPushRemote:
+    B = "boost/x"
+
+    def _repo(self, tmp_path, *remotes, **config):
+        repo = _make_repo(tmp_path / "r")
+        _git("checkout", "-q", "-b", "trunk", cwd=repo)
+        for name in remotes:
+            _git("remote", "add", name, str(tmp_path / name), cwd=repo)
+        for key, value in config.get("config", {}).items():
+            _git("config", key, value, cwd=repo)
+        return repo
+
+    def test_no_remote(self, tmp_path):
+        assert gitutil.push_remote(self._repo(tmp_path), self.B) == ("", [])
+
+    def test_the_only_remote_whatever_its_name(self, tmp_path):
+        repo = self._repo(tmp_path, "upstream")
+        assert gitutil.push_remote(repo, self.B) == ("upstream", ["upstream"])
+
+    def test_several_and_nothing_configured_is_no_answer(self, tmp_path):
+        repo = self._repo(tmp_path, "origin", "fork")
+        assert gitutil.push_remote(repo, self.B) == ("", ["fork", "origin"])
+
+    def test_the_order_configuration_is_read_in(self, tmp_path):
+        # Each later key outranks every one before it, as for `git push`.
+        repo = self._repo(tmp_path, "a", "b", "c", "d", "e")
+        for key, remote in (("branch.trunk.remote", "a"),
+                            ("branch.boost/x.remote", "b"),
+                            ("remote.pushDefault", "c"),
+                            ("branch.trunk.pushRemote", "d"),
+                            ("branch.boost/x.pushRemote", "e")):
+            _git("config", key, remote, cwd=repo)
+            assert gitutil.push_remote(repo, self.B)[0] == remote, key
+
+    def test_a_branch_tracking_a_local_one_names_no_remote(self, tmp_path):
+        repo = self._repo(tmp_path, "origin", "fork",
+                          config={"branch.trunk.remote": "."})
+        assert gitutil.push_remote(repo, self.B)[0] == ""
+
+    def test_a_configured_name_that_is_no_remote_is_not_replaced(
+            self, tmp_path):
+        # The user said where pushes go. Going elsewhere would be a guess.
+        repo = self._repo(tmp_path, "origin",
+                          config={"remote.pushDefault": "gone"})
+        assert gitutil.push_remote(repo, self.B) == ("", ["origin"])
+
+
+class TestPushBranch:
+    def test_pushes_one_branch_unforced_and_tracks_it(self, tmp_path,
+                                                      monkeypatch):
+        calls = _record_run(monkeypatch)
+        gitutil.push_branch(tmp_path, "origin", "boost/x")
+        assert calls == [([
+            "-C", str(tmp_path), "push", "--no-follow-tags",
+            "--recurse-submodules=no", "-u", "origin",
+            "refs/heads/boost/x:refs/heads/boost/x"], {})]
+
+
 class TestHasGitAndRun:
     def test_has_git_true_on_real_path(self):
         assert gitutil.has_git() is True

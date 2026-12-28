@@ -1918,6 +1918,41 @@ def remote_url(repo: Path) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
+def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
+    """The remote to push ``branch`` to, "" when unclear, and every remote.
+
+    Read as `git push` reads it: ``pushRemote`` of the branch, then
+    ``remote.pushDefault``, then the branch's own remote. ``branch`` may not
+    exist yet, so the branch it would be cut from answers after it at each
+    step. With nothing configured, the only remote. Never ``origin`` by name:
+    beside a fork that is a guess, and a push cannot be taken back. A
+    configured name that is no remote here is not replaced by another either.
+    """
+    names = run(["-C", str(repo), "remote"], check=False).stdout.split()
+    branches = [b for b in (branch, branch_state(repo).branch) if b]
+    keys = ["branch.%s.pushRemote" % b for b in branches]
+    keys.append("remote.pushDefault")
+    keys += ["branch.%s.remote" % b for b in branches]
+    for key in keys:
+        name = run(["-C", str(repo), "config", "--get", key],
+                   check=False).stdout.strip()
+        if name and name != ".":    # "." tracks a local branch
+            return (name if name in names else ""), names
+    return (names[0] if len(names) == 1 else ""), names
+
+
+def push_branch(repo: Path, remote: str, branch: str) -> None:
+    """Push ``branch`` to the same name on ``remote`` and track it there.
+
+    That one branch and no more, never forced: a full refspec, because a bare
+    name goes through ``remote.<name>.push``, whose ``+`` forces; and the
+    user's ``push.followTags`` and ``push.recurseSubmodules`` are off for it.
+    """
+    ref = _HEADS + branch
+    run(["-C", str(repo), "push", "--no-follow-tags",
+         "--recurse-submodules=no", "-u", remote, "%s:%s" % (ref, ref)])
+
+
 def is_shallow(repo: Path) -> bool:
     """True when ``repo`` is a shallow clone, i.e. its history is cut short.
 

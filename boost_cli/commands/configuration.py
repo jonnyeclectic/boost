@@ -1040,7 +1040,7 @@ def cmd_onboard(argv) -> int:
                    help="repository directory (default: the enclosing "
                         "project root)")
     p.add_argument("--pr", action="store_true",
-                   help="commit on a branch and open a PR with `gh`")
+                   help="commit on a branch, push it and open a PR with `gh`")
     p.add_argument("--dry-run", action="store_true",
                    help="preview the files without writing anything")
     p.add_argument("-f", "--force", action="store_true",
@@ -1074,6 +1074,7 @@ def cmd_onboard(argv) -> int:
     # none: `--dry-run --pr` outside a git repository exited 0 with no plan and
     # no failure, so the flag the user was rehearsing was never rehearsed.
     on_branch = False
+    remote = push_cmd = ""
     if args.pr:
         if not gitutil.is_repo(repo):
             raise BoostError("%s is not a git repository" % _tilde(repo),
@@ -1091,6 +1092,20 @@ def cmd_onboard(argv) -> int:
                 "%s has %s" % (_tilde(repo), "git lock files"
                                if len(locks) > 1 else "a git lock file"),
                 hint=gitutil.lock_hint(", ".join(_tilde(p) for p in locks)))
+        # `gh pr create` needs the branch on a remote, so --pr pushes it, and
+        # only to a remote the repo's own configuration names.
+        remote, remotes = gitutil.push_remote(repo, _PR_BRANCH)
+        if not remotes:
+            raise BoostError("%s has no git remote to push to" % _tilde(repo),
+                            hint="add one with `git remote add origin <url>`, "
+                                 "or rerun without --pr")
+        if not remote:
+            raise BoostError(
+                "cannot tell which remote of %s to push to: %s"
+                % (_tilde(repo), ", ".join(remotes)),
+                hint="choose one with `git config branch.%s.pushRemote "
+                     "<remote>`, then rerun" % _PR_BRANCH)
+        push_cmd = "git push -u %s %s" % (util.shell_arg(remote), _PR_BRANCH)
         # A branch left by an earlier run whose `gh pr create` failed: without
         # this, the rerun wrote every file onto the current branch and then
         # died on `checkout -b`, leaving them untracked with no hint. Standing
@@ -1103,10 +1118,11 @@ def cmd_onboard(argv) -> int:
                 raise BoostError(
                     "branch %s already exists in %s"
                     % (_PR_BRANCH, _tilde(repo)),
-                    hint="open its PR with `git checkout %s && gh pr create "
-                         "--fill`, or check it out and rerun `boost onboard "
-                         "--pr -f` to commit onto it, or delete it with `git "
-                         "branch -D %s` and rerun" % (_PR_BRANCH, _PR_BRANCH))
+                    hint="open its PR with `git checkout %s && %s && gh pr "
+                         "create --fill`, or check it out and rerun `boost "
+                         "onboard --pr -f` to commit onto it, or delete it "
+                         "with `git branch -D %s` and rerun"
+                         % (_PR_BRANCH, push_cmd, _PR_BRANCH))
         # `git add` refuses an ignored path, and by then the files are written
         # and the branch is made. An unchanged file is not staged, so a rule
         # over it is no obstacle.
@@ -1146,8 +1162,8 @@ def cmd_onboard(argv) -> int:
             # The real run's answer on this state, and it opens no PR.
             out.info("nothing to do — %s already onboarded" % _tilde(repo))
         elif args.pr:
-            out.info("would commit them on %s and run `gh pr create --fill`"
-                     % _PR_BRANCH)
+            out.info("would commit them on %s, push it to %s and run "
+                     "`gh pr create --fill`" % (_PR_BRANCH, remote))
         return 0
 
     outcome = {rel: _write_onboard_file(repo / rel, content,
@@ -1181,6 +1197,14 @@ def cmd_onboard(argv) -> int:
         gitutil.run(["-C", str(repo), "commit", "-m",
                      "chore: add boost skill tracking (boost onboard)"])
         try:
+            gitutil.push_branch(repo, remote, branch)
+        except BoostError as e:
+            raise BoostError(
+                str(e), hint="branch %s is committed — push it with `%s`, "
+                             "then run `gh pr create --fill`"
+                             % (branch, push_cmd)) from e
+        out.ok("pushed %s to %s" % (branch, remote))
+        try:
             proc = subprocess.run(util.resolve_exe(["gh", "pr", "create",
                                                     "--fill"]),
                                   cwd=str(repo), capture_output=True,
@@ -1188,11 +1212,13 @@ def cmd_onboard(argv) -> int:
                                   errors="replace", timeout=120)
         except (subprocess.TimeoutExpired, OSError) as e:
             raise BoostError("gh pr create failed: %s" % e,
-                            hint="branch %s is committed — push it and open the PR manually" % branch) from e
+                            hint="branch %s is pushed to %s — open its PR with "
+                                 "`gh pr create --fill`" % (branch, remote)) from e
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "").strip().splitlines()
             raise BoostError("gh pr create failed: %s" % (tail[-1] if tail else "unknown error"),
-                            hint="branch %s is committed — push it and run `gh pr create --fill`" % branch)
+                            hint="branch %s is pushed to %s — open its PR with "
+                                 "`gh pr create --fill`" % (branch, remote))
         url = (proc.stdout or "").strip().splitlines()
         out.ok("opened PR%s" % ((" " + url[-1]) if url else ""))
     return 1 if skipped else 0
