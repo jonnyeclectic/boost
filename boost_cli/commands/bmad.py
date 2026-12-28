@@ -382,6 +382,7 @@ def _remove_hook_everywhere(scope: str, *specs: tuple,
         if _skip_escaping(scope, host, force):
             continue
         try:
+            _require_reachable(scope, host)
             for event, name, _matcher in specs:
                 target = hookhost.translate(host, event)
                 if target is not None:
@@ -391,6 +392,24 @@ def _remove_hook_everywhere(scope: str, *specs: tuple,
             _warn_left(host, _as_refusal(scope, host, e))
             left.append(host)
     return removed, left
+
+
+def _require_reachable(scope: str, host: str) -> None:
+    """Raise ``PermissionError`` when ``host``'s settings file sits in a
+    directory boost may not open.
+
+    From Python 3.14 `Path.exists` answers False there instead of raising, so
+    the file read as absent and the sweep reported hooks gone that were not.
+    Project scope with no project has no file, so nothing is out of reach.
+    """
+    if scope == "project" and cs.project_base(None) is None:
+        return
+    try:
+        cs.settings_path(scope, host=host).stat()
+    except PermissionError:
+        raise
+    except OSError:
+        pass    # absent, or a broken link: no hooks of boost's to miss
 
 
 def _as_refusal(scope: str, host: str, e: BoostError | OSError) -> BoostError:

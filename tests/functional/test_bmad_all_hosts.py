@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -514,6 +515,30 @@ class TestOneHostThatCannotBeWritten:
             "~/.gemini/settings.json") == 1
         assert "Error: could not %s Gemini CLI" % doing in r.err
         assert bmad._get_scope_state("global")["autopilot"] is (action == "on")
+
+    @needs_posix_perms
+    def test_off_never_reads_a_locked_host_dir_as_no_hooks(
+            self, both_hosts, boost, monkeypatch):
+        """From Python 3.14 `Path.exists` is False, not an error, for a file in
+        a directory boost may not open: `off` said it had removed them all."""
+        boost("bmad", "on")
+        monkeypatch.setattr(Path, "exists",
+                            lambda self, **_: os.path.exists(self))
+        d = both_hosts / ".gemini"
+        d.chmod(0o000)
+        try:
+            r = boost("bmad", "off", expect=None)
+        finally:
+            d.chmod(0o755)
+        assert r.rc == 1
+        assert "Error: could not remove BMAD's hooks from Gemini CLI" in r.err
+        assert _boost_hooks(_settings(both_hosts, hookhost.GEMINI)) != {}
+
+    def test_off_at_project_scope_with_no_project_is_still_a_no_op(
+            self, both_hosts, boost, monkeypatch):
+        monkeypatch.chdir(both_hosts)
+        r = boost("bmad", "off", "-s", "project")
+        assert "could not" not in r.out + r.err
 
     def test_uninstall_finishes_and_exits_1(self, both_hosts, boost):
         boost("bmad", "on")
