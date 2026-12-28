@@ -328,6 +328,72 @@ class TestUninstall:
             encoding="utf-8"))["global"] == {}
 
 
+class TestUninstallAfterDisable:
+    """`disable` sets skills aside; `uninstall` deletes those copies too."""
+
+    def _disabled(self, boost, sandbox):
+        skills = sandbox / ".claude" / "skills"
+        (skills / "bmad-build").mkdir(parents=True)
+        (skills / "bmad-build" / "SKILL.md").write_text("hi", encoding="utf-8")
+        return skills, bmad._quarantine_dir("global")
+
+    def test_the_quarantined_skills_are_named_and_deleted(
+            self, boost, sandbox, monkeypatch):
+        skills, qdir = self._disabled(boost, sandbox)
+        boost("bmad", "disable", "--scope", "global")
+        asked = []
+        monkeypatch.setattr(bmad.out, "confirm",
+                            lambda q, **kw: asked.append(q) or False)
+        boost("bmad", "uninstall", "--scope", "global", expect=1)
+        assert asked == ["Remove BMAD (global)? deletes %s"
+                         % bmad.paths.tilde(qdir / "bmad-build")]
+        assert (qdir / "bmad-build" / "SKILL.md").is_file()
+        r = boost("bmad", "uninstall", "--scope", "global", "-y")
+        assert "removed BMAD (global): 1 item(s)" in r.out
+        assert not (qdir / "bmad-build").exists()
+        r = boost("bmad", "enable", "--scope", "global")
+        assert "nothing quarantined for global scope" in r.out + r.err
+        assert not list(skills.glob("bmad-*"))
+
+    def test_the_other_scopes_quarantine_is_left_alone(
+            self, boost, sandbox, proj):
+        _skills, qdir = self._disabled(boost, sandbox)
+        boost("bmad", "disable", "--scope", "global")
+        boost("bmad", "uninstall", "--scope", "project", "-y")
+        assert (qdir / "bmad-build" / "SKILL.md").is_file()
+
+    def test_a_quarantined_file_is_kept_and_named(self, boost, sandbox):
+        skills, qdir = self._disabled(boost, sandbox)
+        (skills / "bmad-notes.txt").write_text("mine", encoding="utf-8")
+        boost("bmad", "disable", "--scope", "global")
+        r = boost("bmad", "uninstall", "--scope", "global", "-y")
+        flat = " ".join(r.out.split())
+        assert "removed BMAD (global): 1 item(s)" in flat
+        assert ("kept %s — not a BMAD install (a file); `boost bmad enable "
+                "--scope global` puts it back"
+                % bmad.paths.tilde(qdir / "bmad-notes.txt")) in flat
+        assert "boost uninstall bmad-notes.txt" not in flat
+        # The command it names does what it says.
+        boost("bmad", "enable", "--scope", "global")
+        assert (skills / "bmad-notes.txt").read_text(encoding="utf-8") == "mine"
+
+    def test_a_quarantined_symlink_is_kept_and_named(self, boost, sandbox,
+                                                     tmp_path):
+        real = tmp_path / "real-skill"
+        real.mkdir()
+        link = sandbox / ".claude" / "skills" / "bmad-linked"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(real)
+        qdir = bmad._quarantine_dir("global")
+        boost("bmad", "disable", "--scope", "global")
+        r = boost("bmad", "uninstall", "--scope", "global", "-y")
+        flat = " ".join(r.out.split())
+        assert "nothing of BMAD's to remove (global)" in flat
+        assert "kept %s — not a BMAD install (a symlink)" % bmad.paths.tilde(
+            qdir / "bmad-linked") in flat
+        assert real.is_dir() and (qdir / "bmad-linked").is_symlink()
+
+
 def _disk(home):
     """Every file and link under ``home``, with its bytes or link target.
 

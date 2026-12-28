@@ -824,6 +824,8 @@ def _status(scope) -> int:
 def _uninstall(scope, yes, force: bool = False) -> int:
     scope = scope or "project"
     skills, kept = core.skill_dirs(_skills_dir(scope))
+    # `disable` moved these aside; left there, `enable` brought them back.
+    aside, aside_kept = core.skill_dirs(_quarantine_dir(scope))
     extras: list[Path] = []
     linked_extras: list[Path] = []
     for extra in ("_bmad", "_bmad-output") if scope == "project" else ():
@@ -835,7 +837,7 @@ def _uninstall(scope, yes, force: bool = False) -> int:
     # The confirm names what it deletes: "deletes bmad-* skills" was all a
     # user approved, which hid both a count of nothing and a symlink the run
     # then could not remove.
-    doomed = [*skills, *extras]
+    doomed = [*skills, *aside, *extras]
     what = ("deletes %s" % ", ".join(paths.tilde(p) for p in doomed)
             if doomed else "no bmad-* skills to delete")
     if not (yes or out.confirm("Remove BMAD (%s)? %s" % (scope, what))):
@@ -843,7 +845,7 @@ def _uninstall(scope, yes, force: bool = False) -> int:
         return 1
     hooks = _remove_hook_everywhere(scope, _ORIENT_HOOK, _ROUTE_HOOK,
                                     force=force)
-    removed = len(core.remove_dirs(skills))
+    removed = len(core.remove_dirs([*skills, *aside]))
     removed += len(core.remove_personas(_agents_dir(scope)))
     removed += len(core.remove_dirs(extras))
     for entry in kept:
@@ -851,6 +853,12 @@ def _uninstall(scope, yes, force: bool = False) -> int:
                           "uninstall %s` removes one boost installed"
                           % (paths.tilde(entry), "symlink" if entry.is_symlink()
                              else "file", entry.name), "muted"), wrap=True)
+    for entry in aside_kept:
+        # Not in a skills dir, so `boost uninstall` would not find it there.
+        out.info(out.role("kept %s — not a BMAD install (a %s); `boost bmad "
+                          "enable --scope %s` puts it back"
+                          % (paths.tilde(entry), "symlink" if entry.is_symlink()
+                             else "file", scope), "muted"), wrap=True)
     for entry in linked_extras:
         # Not a skill, so `boost uninstall <name>` is no answer for it: the
         # link may well lead to the user's real BMAD runtime elsewhere.
