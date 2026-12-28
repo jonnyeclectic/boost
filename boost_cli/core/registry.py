@@ -13,9 +13,9 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from itertools import starmap
 from pathlib import Path
@@ -714,6 +714,43 @@ def _taken(name: str, url: str, existing: str) -> BoostError:
              % (util.shell_arg(name), util.shell_arg(url)))
 
 
+def _inside_repos(url: str) -> Path | None:
+    """The entry of ``repos/`` that the local source ``url`` lies in, or None.
+
+    Asked of the filesystem, so a symlinked ``$HOME`` or a path typed in
+    another case still finds it.
+    """
+    if not _is_local(url):
+        return None
+    root = str(paths.repos_dir())
+    src = Path(url)
+    return next((d for d in (src, *src.parents)
+                 if _same_file(str(d.parent), root)), None)
+
+
+def _own_clone(clone: Path, taps: list[Tap]) -> BoostError:
+    """The refusal to tap a directory boost keeps its own clones in.
+
+    Its clone would replace the directory it is cloned from; the way back to a
+    clone is its tap, or its origin when no tap lists it.
+    """
+    tap = _own_clone_of(clone, taps)
+    if tap is not None:
+        return BoostError(
+            "%s is boost's own clone of tap %s, not a source to tap"
+            % (paths.tilde(clone), tap.name),
+            hint="run `boost update %s` to refresh it"
+                 % util.shell_arg(tap.name), wrap=True)
+    hint = readd_hint(clone, gitutil.remote_url(clone))
+    if hint.startswith("`boost tap "):
+        hint = "run %s to re-add it" % hint
+    elif hint.startswith("`"):
+        hint = "run %s" % hint
+    return BoostError(
+        "%s is a clone boost made, which no configured tap lists, not a "
+        "source to tap" % paths.tilde(clone), hint=hint, wrap=True)
+
+
 def is_tapped(name: str) -> bool:
     """True if `name` is a currently configured tap's exact ``Tap.name``.
 
@@ -1062,6 +1099,9 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
     # leave the clone behind as a tap no config lists.
     config.refuse_unreadable()
     taps = list_taps()
+    own = _inside_repos(url)
+    if own is not None:
+        raise _own_clone(own, taps)
     for existing in taps:
         if name_key(existing.name) == name_key(name):
             if not same_source(existing.url, url):
@@ -1078,22 +1118,18 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
                          hint="pin with the 40-character hash a manifest names")
     tap = Tap(name=name, url=url, curated=curated)
     paths.require_dirs()
-    _clear_path(tap.path)
-    gitutil.clone_shallow(url, tap.path)
-    if at:
-        try:
-            gitutil.checkout_commit(tap.path, at)
-        except BoostError:
+    with _staged(tap.path, "retry `boost tap %s`"
+                 % util.shell_arg(spec)) as staging:
+        gitutil.clone_shallow(url, staging)
+        if at:
             # A pin that cannot be honoured must not leave a tap silently on
             # HEAD: the caller asked for one tree and would get another, and
             # every shard keyed to the pin would then be refused for a commit
             # mismatch whose cause is three steps back.
-            util.rmtree(tap.path)
-            raise
-    problems, result = policy.tap_signing_verdict(tap.path)
-    if problems:
-        util.rmtree(tap.path)  # leave no half-added tap behind
-        raise _signing_refused(name, problems, result=result, tapped=False)
+            gitutil.checkout_commit(staging, at)
+        problems, result = policy.tap_signing_verdict(staging)
+        if problems:
+            raise _signing_refused(name, problems, result=result, tapped=False)
     row = _row(name, url, curated, by_user=curated)
     if at:
         row["pin"] = at
@@ -1361,22 +1397,6 @@ def tap_jobs(requested: int | None = None) -> int:
     return max(1, min(int(requested), MAX_TAP_JOBS))
 
 
-def _discard(tap: Tap) -> None:
-    """Remove a rejected clone, tolerating one that was never created.
-
-    `add` only ever deleted a directory it had just cloned successfully, so it
-    could call `rmtree` unguarded. Here the failure may be the clone itself —
-    at which point the path does not exist, and `util.rmtree`'s read-only retry
-    hook chmods a missing file and raises `FileNotFoundError` out of the worker
-    thread, turning "this one registry 404'd" into a crashed catalog tap.
-    """
-    # Cleanup is best-effort: the caller's real error is the one worth
-    # reporting, and a leftover directory is a smaller problem than losing it
-    # behind a cleanup failure.
-    with suppress(OSError):
-        util.remove_path(tap.path)
-
-
 def _clear_path(path) -> None:
     """Remove whatever is at ``path``, as a tap failure rather than a crash.
 
@@ -1396,6 +1416,65 @@ def _clear_path(path) -> None:
             "could not clear %s" % paths.tilde(Path(path)),
             hint="something is in the way and cannot be removed; delete it "
                  "by hand, then retry") from exc
+
+
+def _aside(path: Path) -> Path:
+    """Where :func:`_swap_in` parks the directory it replaces.
+
+    It ends in :data:`RECLONE_SUFFIX` so that one a killed run leaves is no
+    more offered `boost tap` than a staging dir is.
+    """
+    return path.with_name(path.name + ".old" + RECLONE_SUFFIX)
+
+
+def _swap_in(staging: Path, path: Path, retry: str) -> None:
+    """Move the finished clone ``staging`` to ``path``, replacing what is there.
+
+    The old directory is renamed aside, not deleted, until the new one is in
+    place: a rename that fails or is interrupted puts it back, so nothing
+    between here and the last rename can cost it. ``retry`` is the hint.
+    """
+    aside = _aside(path)
+    _clear_path(aside)
+    try:
+        # lexists: a dangling link is in the way too, and is moved as a link.
+        if os.path.lexists(path):  # noqa: FURB141
+            os.replace(path, aside)
+        os.replace(staging, path)
+    except BaseException as exc:
+        if os.path.lexists(aside) and not os.path.lexists(path):  # noqa: FURB141
+            with suppress(OSError):
+                os.replace(aside, path)
+        if isinstance(exc, OSError):
+            raise BoostError("could not move the new clone into %s"
+                             % paths.tilde(path), hint=retry) from exc
+        raise
+    gitutil.forget_sparse(path)
+    # The tap landed; a leftover that will not delete is cleared by the next
+    # swap and is no reason to call this one failed.
+    with suppress(OSError):
+        util.remove_path(aside)
+
+
+@contextmanager
+def _staged(path: Path, retry: str) -> Iterator[Path]:
+    """The staging sibling to clone into for a tap at ``path``.
+
+    Leaving the block swaps it in (:func:`_swap_in`); an exception discards it
+    and leaves ``path`` as it was. A first tap used to clear ``path`` and then
+    clone, so a remote that had gone cost an unlisted clone that was the only
+    copy left of it. Raises ``BoostError`` for any filesystem failure.
+    """
+    staging = path.with_name(path.name + RECLONE_SUFFIX)
+    _clear_path(staging)
+    try:
+        yield staging
+        _swap_in(staging, path, retry)
+    except BaseException:
+        # Best-effort: the caller's real error is the one worth reporting.
+        with suppress(OSError):
+            util.remove_path(staging)
+        raise
 
 
 def _reclone(tap: Tap, pin: str | None, *,
@@ -1543,20 +1622,18 @@ def _clone_one(spec: str, curated: bool, at: str | None) -> dict:
         return {"spec": spec, "name": spec, "ok": False, "error": exc.message}
     tap = Tap(name=name, url=url, curated=curated)
     try:
-        _clear_path(tap.path)
-        gitutil.clone_shallow(url, tap.path)
-        if at:
-            gitutil.checkout_commit(tap.path, at)
-        problems = policy.check_tap_signing(tap.path)
-        if problems:
-            _discard(tap)
-            return {"spec": spec, "name": name, "ok": False,
-                    "error": "failed provenance policy: %s" % "; ".join(problems)}
+        # Staged, exactly as `add` does it: a clone that failed its pin or its
+        # policy check is not a tap, and never reaches the tap's directory.
+        with _staged(tap.path, "retry `boost tap %s`"
+                     % util.shell_arg(spec)) as staging:
+            gitutil.clone_shallow(url, staging)
+            if at:
+                gitutil.checkout_commit(staging, at)
+            problems = policy.check_tap_signing(staging)
+            if problems:
+                raise BoostError("failed provenance policy: %s"
+                                 % "; ".join(problems))
     except BoostError as exc:
-        # Leave no half-added tap behind, exactly as `add` does: a clone that
-        # failed its pin or its policy check is not a tap, and a directory that
-        # looks like one would be indexed on the next scan.
-        _discard(tap)
         return {"spec": spec, "name": name, "ok": False, "error": exc.message}
     return {"spec": spec, "name": name, "url": url, "ok": True, "tap": tap}
 
@@ -1587,6 +1664,11 @@ def plan_specs(specs: list[str]) -> list[dict]:
         if reserved_cache_name(name):
             results.append({"spec": spec, "name": name, "ok": False,
                             "error": _reserved(name).message})
+            continue
+        own = _inside_repos(url)
+        if own is not None:
+            results.append({"spec": spec, "name": name, "ok": False,
+                            "error": _own_clone(own, taps).message})
             continue
         # A different repository under a taken name is a failure, not a skip:
         # "already tapped" with nothing tapped is the answer that hid it.
