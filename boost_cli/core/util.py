@@ -113,7 +113,9 @@ def remove_path(path) -> bool:
 
     Returns True when something was removed and False when the path did not
     exist. Raises ``OSError`` like the calls it wraps; a caller that must not
-    fail on a leftover catches it.
+    fail on a leftover catches it. That includes a path in a directory boost
+    may not search, where the predicates below answer False from Python 3.14
+    on: `boost untap` left the clone there and said nothing.
 
     The naive guard is ``if path.is_dir(): rmtree(path)``, and it is wrong in
     both directions, because every ``Path`` predicate except ``is_symlink``
@@ -151,6 +153,12 @@ def remove_path(path) -> bool:
     if path == Path():          # `Path()`, `Path("")` and `Path(".")` are one
         raise ValueError("remove_path() will not remove the working "
                          "directory; pass the path to remove")
+    try:
+        path.lstat()
+    except PermissionError:
+        raise
+    except OSError:
+        pass    # absent, or as good as: the predicates below say False
     if path.is_symlink() or path.is_file():
         path.unlink()
         return True

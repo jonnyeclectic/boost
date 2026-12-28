@@ -14,7 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from boost_cli.core import catalog, lockfile, paths, projectlock, registry, store
+from boost_cli.core import (
+    catalog,
+    lockfile,
+    paths,
+    projectlock,
+    registry,
+    store,
+    util,
+)
 from boost_cli.errors import BoostError
 
 posix_modes = pytest.mark.skipif(
@@ -33,6 +41,7 @@ def either_python(request, monkeypatch):
                             ("is_dir", os.path.isdir)):
             monkeypatch.setattr(Path, name,
                                 lambda self, _probe=probe, **_: _probe(self))
+        monkeypatch.setattr(Path, "is_symlink", os.path.islink)
 
 
 @pytest.fixture()
@@ -177,3 +186,33 @@ class TestProjectUninstall:
         assert projectlock.get_skill(repo, "brainstorming") is not None
         store.uninstall_project("brainstorming", base=repo)
         assert not any(c.exists() for c in copies)
+
+
+class TestRemovePath:
+    """Every delete goes through `util.remove_path`, whose False means "it was
+    not there". From 3.14 it said that of a clone in a locked directory, and
+    `boost untap` left the clone behind without a word."""
+
+    @posix_modes
+    def test_a_path_in_a_locked_dir_raises(self, tmp_path, lock,
+                                           either_python):
+        d = tmp_path / "held"
+        (d / "clone").mkdir(parents=True)
+        lock(d)
+        with pytest.raises(PermissionError):
+            util.remove_path(d / "clone")
+        d.chmod(0o755)
+        assert (d / "clone").is_dir()
+
+    def test_a_path_under_a_file_is_not_there(self, tmp_path):
+        (tmp_path / "f").write_text("x", encoding="utf-8")
+        assert util.remove_path(tmp_path / "f" / "x") is False
+
+    @posix_modes
+    def test_untap_names_the_clone_it_left(self, tap, lock, boost,
+                                           either_python):
+        lock(paths.repos_dir())
+        r = boost("untap", tap.name)
+        assert ("! could not remove the clone for %s (Permission denied) — "
+                "delete %s by hand" % (tap.name, paths.tilde(tap.path))
+                in " ".join(r.err.split()))
