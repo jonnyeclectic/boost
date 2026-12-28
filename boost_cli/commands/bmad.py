@@ -383,7 +383,6 @@ def _remove_hook_everywhere(scope: str, *specs: tuple,
         if _skip_escaping(scope, host, force):
             continue
         try:
-            _require_reachable(scope, host)
             for event, name, _matcher in specs:
                 target = hookhost.translate(host, event)
                 if target is not None:
@@ -393,24 +392,6 @@ def _remove_hook_everywhere(scope: str, *specs: tuple,
             _warn_left(host, _as_refusal(scope, host, e))
             left.append(host)
     return removed, left
-
-
-def _require_reachable(scope: str, host: str) -> None:
-    """Raise ``PermissionError`` when ``host``'s settings file sits in a
-    directory boost may not open.
-
-    From Python 3.14 `Path.exists` answers False there instead of raising, so
-    the file read as absent and the sweep reported hooks gone that were not.
-    Project scope with no project has no file, so nothing is out of reach.
-    """
-    if scope == "project" and cs.project_base(None) is None:
-        return
-    try:
-        cs.settings_path(scope, host=host).stat()
-    except PermissionError:
-        raise
-    except OSError:
-        pass    # absent, or a broken link: no hooks of boost's to miss
 
 
 def _as_refusal(scope: str, host: str, e: BoostError | OSError) -> BoostError:
@@ -902,11 +883,14 @@ def _orient(scope, host=hookhost.CLAUDE) -> int:
 def _status(scope) -> int:
     st = _get_scope_state(scope)
     hosts = _hosts_with(scope, "SessionStart", HOOK_NAME)
-    n = _count_skills(_skills_dir(scope))
+    skills_dir = _skills_dir(scope)
+    block = _locked(skills_dir)
+    n = "unknown (%s is not searchable)" % paths.tilde(block) if block \
+        else str(_count_skills(skills_dir))
     out.heading("BMAD startup — %s" % scope)
     out.kv("enabled", str(bool(st.get("startup"))))
     out.kv("hook", "present (%s)" % ", ".join(hosts) if hosts else "absent")
-    out.kv("skills", str(n))
+    out.kv("skills", n)
     out.kv("installed", str(bool(st.get("installed"))))
     return 0
 
@@ -1048,12 +1032,23 @@ def _doctor() -> int:
     # so MISSING here is a limitation, not a fault.
     out.kv("npx", shutil.which("npx") or "MISSING (only `install` needs it)")
     out.kv("node", shutil.which("node") or "MISSING (only `install` needs it)")
+    locked: list[Path] = []
+
+    def count(directory: Path, counter) -> str:
+        """How many ``counter`` finds, or ``?`` when boost may not look."""
+        block = _locked(directory)
+        if block is None:
+            return str(counter(directory))
+        if block not in locked:
+            locked.append(block)
+        return "?"
+
     for scope in ("global", "project"):
         st = _get_scope_state(scope)
         agents = _agents_dir(scope)
         # managed + edited: an edited persona file is still on disk and
         # Claude Code still loads it, same as core.present_personas().
-        personas = len(core.present_personas(agents))
+        personas = count(agents, lambda d: len(core.present_personas(d)))
         router_hosts = _hosts_with(scope, "UserPromptSubmit", ROUTE_HOOK_NAME)
         briefing_hosts = _hosts_with(scope, "SessionStart", HOOK_NAME)
         router = bool(router_hosts)
@@ -1064,10 +1059,13 @@ def _doctor() -> int:
             # last ran `on`, while the code that depends on it ships with the
             # binary — so an old install silently misses newer sources.
             briefing += " (stale matcher: re-run `boost bmad on`)"
-        out.kv(scope, "autopilot=%s  %d personas  router=%s  briefing=%s"
+        out.kv(scope, "autopilot=%s  %s personas  router=%s  briefing=%s"
                % (_on_off(live), personas, _where(router_hosts), briefing))
-        out.kv("  workflows", "skills=%d  installed=%s"
-               % (_count_skills(_skills_dir(scope)), _on_off(st.get("installed"))))
+        out.kv("  workflows", "skills=%s  installed=%s"
+               % (count(_skills_dir(scope), _count_skills), _on_off(st.get("installed"))))
+    for block in locked:
+        out.dim("  ? = not counted: %s is not searchable" % paths.tilde(block),
+                wrap=True)
     out.dim("  project = %s" % _project_root())
     if not any(_get_scope_state(s).get("autopilot") for s in ("global", "project")):
         out.dim("  turn it on with `boost bmad on`", wrap=True)
@@ -1114,6 +1112,13 @@ def _where(hosts: list[str]) -> str:
 def _skills_dir(scope) -> Path:
     base = paths.home() if scope == "global" else Path.cwd()
     return base / ".claude" / "skills"
+
+
+def _locked(directory: Path) -> Path | None:
+    """The directory that keeps boost from looking in ``directory``: itself or
+    one above it, when it may not be searched. None when boost can look."""
+    here = paths.nearest_existing(directory)
+    return here if paths.not_searchable(here) else None
 
 
 def _count_skills(skills_dir: Path) -> int:
