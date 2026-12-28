@@ -1525,7 +1525,15 @@ def _staged(path: Path, retry: str) -> Iterator[Path]:
     and leaves ``path`` as it was. A first tap used to clear ``path`` and then
     clone, so a remote that had gone cost an unlisted clone that was the only
     copy left of it. Raises ``BoostError`` for any filesystem failure.
+
+    A run killed inside the swap leaves the old directory set aside and nothing
+    at ``path``. It is put back first, so this run failing too cannot strand
+    it under a name no command lists.
     """
+    aside = _aside(path)
+    if os.path.lexists(aside) and not os.path.lexists(path):  # noqa: FURB141
+        with suppress(OSError):
+            os.replace(aside, path)
     staging = path.with_name(path.name + RECLONE_SUFFIX)
     _clear_path(staging)
     try:

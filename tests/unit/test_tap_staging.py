@@ -255,3 +255,36 @@ class TestASourceInsideReposDir:
     def test_a_remote_is_not_asked(self, sandbox):
         assert registry._inside_repos("https://github.com/o/r") is None
         assert registry._inside_repos(str(paths.repos_dir())) is None
+
+
+class TestWhatAKilledSwapSetAside:
+    """The old directory, parked, with nothing at the tap's own path."""
+
+    def _parked(self):
+        path = _old_clone("kit")
+        path.rename(registry._aside(path))
+        return path
+
+    @both
+    def test_a_tap_that_then_fails_puts_it_back(self, sandbox, tmp_path,
+                                                monkeypatch, tap):
+        path = self._parked()
+
+        def gone(*_a, **_k):
+            raise BoostError("git clone failed: gone")
+        monkeypatch.setattr(gitutil, "clone_shallow", gone)
+        assert tap(str(_repo(tmp_path / "kit"))) == "git clone failed: gone"
+        assert (path / "NOTES.txt").read_text(encoding="utf-8") == "mine"
+        assert _repos() == ["kit"]
+
+    def test_it_never_replaces_what_is_at_the_path(self, sandbox, tmp_path,
+                                                   monkeypatch):
+        path = self._parked()
+        path.mkdir()
+        (path / "new.txt").write_text("new", encoding="utf-8")
+
+        def gone(*_a, **_k):
+            raise BoostError("gone")
+        monkeypatch.setattr(gitutil, "clone_shallow", gone)
+        _single(str(_repo(tmp_path / "kit")))
+        assert [p.name for p in path.iterdir()] == ["new.txt"]
