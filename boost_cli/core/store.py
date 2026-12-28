@@ -6642,8 +6642,13 @@ def stale_quarantine_artifacts(name: str, entry: dict) -> bool:
     That is the signature of an interrupted quarantine (the stash persisted,
     the removal pass did not finish) — re-running
     :func:`quarantine_materialized` completes it without touching the stash.
+
+    Raises when boost may not look at one of them: "already quarantined" was
+    the answer there, with the file still live.
     """
     from . import rules
+    for m in entry.get("materializations") or []:
+        _require_reachable("quarantine", name, Path(m.get("path", "")))
     for m in entry.get("materializations") or []:
         p = Path(m.get("path", ""))
         if m.get("mode") == rules.MODE_CLAUDE:

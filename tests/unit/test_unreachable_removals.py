@@ -142,6 +142,27 @@ class TestQuarantine:
         store.quarantine_materialized(kind, name, _entry(kind, name))
         assert _entry(kind, name)["quarantined"] is True
 
+    @posix_modes
+    def test_an_interrupted_one_is_not_called_done(
+            self, tap, lock, boost, either_python, kind, name):
+        """The stash is saved, the file is still live and out of reach: a
+        re-run said "already quarantined" and exited 0, or crashed."""
+        _install(tap, kind, name)
+        f = _claude_files(kind, name)[0]
+        live = f.read_bytes()
+        store.quarantine_materialized(kind, name, _entry(kind, name))
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(live)
+        d = paths.home() / ".claude"
+        lock(d)
+        r = boost("quarantine", name, expect=1)
+        assert "cannot quarantine %s: ~/.claude is not searchable" % name in r.err
+        assert "already quarantined" not in r.out + r.err
+        d.chmod(0o755)
+        r = boost("quarantine", name)
+        assert "finished an interrupted quarantine" in r.out
+        assert "already quarantined" in boost("quarantine", name).out
+
 
 @posix_modes
 def test_a_context_file_linked_into_a_locked_dir_names_that_dir(
