@@ -1058,6 +1058,7 @@ class TestOnboard:
         (repo / ".gitignore").write_text(".boost/\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "ignore .boost")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         r = boost("onboard", "--repo", repo, "--pr", "--dry-run")
@@ -1205,6 +1206,8 @@ class TestOnboard:
             self, boost, sandbox, tmp_path, monkeypatch):
         repo = _mk_repo(tmp_path / "repo")
         fork, origin = _add_remote(repo, "fork"), _add_remote(repo, "origin")
+        _git(repo, "push", "-q", "origin", "HEAD")
+        before = _refs(origin)
         self._gh(monkeypatch, fork)
         r = boost("onboard", "--repo", repo, "--pr", expect=1)
         err = _flat(r.err)
@@ -1218,7 +1221,7 @@ class TestOnboard:
         _git(repo, *pick.split()[1:], "fork")
         boost("onboard", "--repo", repo, "--pr")
         assert _refs(fork) == {"refs/heads/" + self.BRANCH: self._head(repo)}
-        assert _refs(origin) == {}
+        assert _refs(origin) == before
 
     def test_pr_names_a_configured_push_remote_that_does_not_exist(
             self, boost, sandbox, tmp_path, monkeypatch):
@@ -1495,6 +1498,7 @@ class TestOnboardOverwrite:
         (repo / self.LOCK).write_text('{"mine": true}\n', encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "our own lock")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         real_run = subprocess.run
@@ -1523,6 +1527,7 @@ class TestOnboardOverwrite:
             (repo / rel).write_text(body, encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "already ours")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         monkeypatch.delenv("BOOST_ASSUME_YES")
