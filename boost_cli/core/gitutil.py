@@ -1942,8 +1942,8 @@ def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
     return (names[0] if len(names) == 1 else ""), names
 
 
-def unpushed(repo: Path) -> list[str]:
-    """The commits of ``HEAD`` that no remote is known to hold, newest first,
+def unpushed(repo: Path, rev: str = "HEAD") -> list[str]:
+    """The commits of ``rev`` that no remote is known to hold, newest first,
     each as ``<short hash> <subject>``.
 
     Known from the last fetch or push; nothing is contacted. Any remote
@@ -1952,12 +1952,37 @@ def unpushed(repo: Path) -> list[str]:
     repository with no commit yet has none. Raises ``BoostError`` when git
     cannot list them, since an empty answer would read as "nothing private".
     """
-    if run(["-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"],
+    if run(["-C", str(repo), "rev-parse", "--verify", "--quiet", rev],
            check=False).returncode != 0:
         return []
     return run(["-C", str(repo), "log", "--no-show-signature", "--no-color",
-                "--format=%h %s", "HEAD", "--not",
+                "--format=%h %s", rev, "--not",
                 "--remotes"]).stdout.splitlines()
+
+
+def own_commits(repo: Path, branch: str, subject: str,
+                paths: Iterable[str]) -> list[str]:
+    """Full ids, newest first, of the commits a tool itself made on ``branch``.
+
+    One has exactly ``subject`` and touches nothing outside ``paths``, so a
+    commit someone amended other work into is not one. A commit that a remote
+    holds under any other branch name has landed and is left out; a remote's
+    own copy of ``branch`` does not count, since pushed is not landed.
+    """
+    text = run(["-C", str(repo), "log", "--no-show-signature", "--no-color",
+                "--topo-order", "--no-merges", "--name-only", "--no-renames",
+                "--no-relative", "--ignore-submodules=none",
+                "--fixed-strings", "--grep=" + subject, "--format=%x00%H %s",
+                _HEADS + branch, "--not", "--exclude=*/" + branch,
+                "--remotes"]).stdout
+    allowed, own = set(paths), []
+    for entry in text.split("\0")[1:]:
+        head, *names = entry.splitlines()
+        commit, _, title = head.partition(" ")
+        touched = {n for n in names if n}
+        if title == subject and touched and touched <= allowed:
+            own.append(commit)
+    return own
 
 
 def push_branch(repo: Path, remote: str, branch: str) -> None:

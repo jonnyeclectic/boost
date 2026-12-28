@@ -912,33 +912,6 @@ class TestOnboard:
         assert ("hint: branch boost/onboard-skill-tracker is pushed to origin "
                 "— open its PR with `gh pr create --fill`") in _flat(r.err)
 
-    def test_pr_rerun_after_gh_failure_refuses_before_writing(
-            self, boost, sandbox, tmp_path, monkeypatch):
-        repo = _with_origin(_mk_repo(tmp_path / "repo"))
-        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
-                            lambda c: "/usr/bin/" + c)
-        real_run = subprocess.run
-        monkeypatch.setattr(
-            "boost_cli.commands.configuration.subprocess.run",
-            lambda cmd, **kw: _proc(cmd, 1, err="boom")
-            if cmd and cmd[0] == "/usr/bin/gh" else real_run(cmd, **kw))
-        boost("onboard", "--repo", repo, "--pr", expect=1)
-        main = subprocess.run(["git", "rev-parse", "--abbrev-ref", "@{-1}"],
-                              cwd=str(repo), capture_output=True, text=True)
-        subprocess.run(["git", "checkout", "-q", main.stdout.strip()],
-                       cwd=str(repo), check=True)
-        assert not (repo / ".boost").exists()
-        for argv in (("--pr",), ("--pr", "--dry-run")):
-            r = boost("onboard", "--repo", repo, *argv, expect=1)
-            assert ("branch boost/onboard-skill-tracker already exists in"
-                    in r.err)
-            assert "git branch -D boost/onboard-skill-tracker" in r.err
-            status = subprocess.run(["git", "status", "--porcelain"],
-                                    cwd=str(repo), capture_output=True,
-                                    text=True)
-            assert status.stdout == ""
-            assert not (repo / ".boost").exists()
-
     def test_pr_rerun_on_its_own_branch_commits_onto_it(
             self, boost, sandbox, tmp_path, monkeypatch):
         # Run 1 skips a differing workflow, commits the rest on the branch,
@@ -1301,6 +1274,259 @@ class TestOnboard:
         (dirty / "untracked.txt").write_text("x", encoding="utf-8")
         r = boost("onboard", "--repo", dirty, "--pr", expect=1)
         assert "is not clean" in r.err
+
+
+class TestOnboardPrResume:
+    """`onboard --pr` rerun after the commit, but before the PR was opened.
+
+    It said "nothing to do — already onboarded" and exited 0 with no branch
+    pushed, or no pull request opened.
+    """
+
+    BRANCH = "boost/onboard-skill-tracker"
+    REF = "refs/heads/" + BRANCH
+    URL = "https://github.com/o/r/pull/7"
+    LIST = ("pr", "list", "--head", BRANCH, "--state", "all",
+            "--json", "commits,state,url")
+    CREATE = ("pr", "create", "--fill")
+
+    @pytest.fixture
+    def rig(self, boost, sandbox, tmp_path, monkeypatch):
+        """A repo whose first `--pr` run failed at `stage`, and a fake gh."""
+        class Rig:
+            repo = _with_origin(_mk_repo(tmp_path / "repo"))
+            bare = tmp_path / "repo-origin.git"
+            prs = "[]"             # what `gh pr list` prints
+            list_rc = create_rc = 0
+
+            def git(self, *args):
+                return subprocess.run(
+                    ["git", *args], cwd=str(self.repo), check=True,
+                    capture_output=True, text=True).stdout.strip()
+
+            def fail_at(self, stage):
+                self.main = self.git("rev-parse", "--abbrev-ref", "HEAD")
+                if stage == "push":
+                    away = self.bare.with_name("away.git")
+                    self.bare.rename(away)
+                    boost("onboard", "--repo", self.repo, "--pr", expect=1)
+                    away.rename(self.bare)
+                else:
+                    self.create_rc = 1
+                    boost("onboard", "--repo", self.repo, "--pr", expect=1)
+                    self.create_rc = 0
+                assert (TestOnboardPrResume.REF in _refs(self.bare)) == (
+                    stage == "gh")
+                self.calls.clear()
+
+            def pr(self, *oids, state="OPEN"):
+                self.prs = json.dumps([{
+                    "state": state, "url": TestOnboardPrResume.URL,
+                    "commits": [{"oid": o} for o in oids]}])
+
+            def state(self):
+                return (_refs(self.bare), self.git("for-each-ref"),
+                        self.git("symbolic-ref", "HEAD"),
+                        self.git("status", "--porcelain"))
+
+        rig = Rig()
+        rig.calls = []
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kw):
+            if not (cmd and cmd[0] == "/usr/bin/gh"):
+                return real_run(cmd, **kw)
+            assert kw["cwd"] == str(rig.repo.resolve())
+            rig.calls.append(tuple(cmd[1:]))
+            if cmd[2] == "list":
+                return _proc(cmd, rig.list_rc, out=rig.prs, err="no auth\n")
+            return _proc(cmd, rig.create_rc, out=self.URL + "\n", err="boom")
+
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake_run)
+        return rig
+
+    @pytest.mark.parametrize("beside", [False, True])
+    @pytest.mark.parametrize("stage", ["push", "gh"])
+    def test_a_rerun_carries_on_from_the_step_that_failed(
+            self, boost, rig, stage, beside):
+        rig.fail_at(stage)
+        tip = rig.git("rev-parse", self.REF)
+        if beside:
+            rig.git("checkout", "-q", rig.main)
+        before = rig.state()
+
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--dry-run")
+        steps = ["check out " + self.BRANCH] if beside else []
+        if stage == "push":
+            steps.append("push %s to origin" % self.BRANCH)
+        steps.append("run `gh pr create --fill`")
+        assert _flat(r.out) == ("would finish the earlier run: "
+                                + ", then ".join(steps))
+        assert rig.state() == before
+        assert rig.calls == [self.LIST]
+
+        rig.calls.clear()
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert ("checked out %s" % self.BRANCH in r.out) == beside
+        assert ("pushed %s to origin" % self.BRANCH in r.out) == (
+            stage == "push")
+        assert "opened PR " + self.URL in r.out
+        assert "nothing to do" not in r.out
+        assert rig.calls == [self.LIST, self.CREATE]
+        assert _refs(rig.bare)[self.REF] == tip
+        assert rig.git("symbolic-ref", "HEAD") == self.REF
+        assert rig.git("rev-parse", "HEAD") == tip   # no second commit
+
+    @pytest.mark.parametrize("stage", ["push", "gh"])
+    def test_the_step_can_fail_again_and_the_hint_is_still_right(
+            self, boost, rig, stage):
+        rig.fail_at(stage)
+        if stage == "push":
+            rig.bare.rename(rig.bare.with_name("away.git"))
+            want = ("hint: branch %s is committed — push it with `git push -u "
+                    "origin %s`, then run `gh pr create --fill`"
+                    % (self.BRANCH, self.BRANCH))
+        else:
+            rig.create_rc = 1
+            want = ("hint: branch %s is pushed to origin — open its PR with "
+                    "`gh pr create --fill`" % self.BRANCH)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert want in _flat(r.err)
+
+    # A squash merge leaves boost's commit on no branch of the remote, so with
+    # the merged branch deleted there it looks as unpublished as a failed push.
+    @pytest.mark.parametrize("state", ["OPEN", "MERGED", "CLOSED"])
+    @pytest.mark.parametrize("stage", ["push", "gh"])
+    def test_a_commit_in_a_pull_request_is_done(self, boost, rig, stage,
+                                                state):
+        rig.fail_at(stage)
+        rig.pr("0" * 40, rig.git("rev-parse", "HEAD"), state=state)
+        before = rig.state()
+        for argv in (("--pr", "--dry-run"), ("--pr",)):
+            r = boost("onboard", "--repo", rig.repo, *argv)
+            assert ("nothing to do — %s already onboarded"
+                    % paths.tilde(rig.repo.resolve())) in _flat(r.out)
+        assert rig.state() == before
+        assert rig.calls == [self.LIST] * 2
+
+        # Beside it, the branch is still in the way of a fresh run.
+        rig.git("checkout", "-q", rig.main)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert "branch %s already exists in" % self.BRANCH in _flat(r.err)
+
+    def test_a_pull_request_of_the_same_name_from_elsewhere_is_not_ours(
+            self, boost, rig):
+        rig.fail_at("gh")
+        rig.pr("0" * 40)
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert "opened PR " + self.URL in r.out
+
+    def test_a_landed_commit_asks_gh_nothing(self, boost, rig):
+        rig.fail_at("gh")
+        rig.git("push", "-q", "origin", "HEAD:refs/heads/" + rig.main)
+        rig.git("fetch", "-q")
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert "nothing to do" in r.out
+        assert rig.calls == []
+
+    @pytest.mark.parametrize("out, rc, why", [
+        ("", 1, "no auth"), ("https://x/pull/1\n", 0, "Expecting value"),
+        ("{}", 0, "unexpected output"), ("[1]", 0, "unexpected output")])
+    def test_gh_that_cannot_say_is_an_error_not_an_answer(
+            self, boost, rig, out, rc, why):
+        rig.fail_at("push")
+        rig.prs, rig.list_rc = out, rc
+        before = rig.state()
+        for argv in (("--pr", "--dry-run"), ("--pr",)):
+            r = boost("onboard", "--repo", rig.repo, *argv, expect=1)
+            err = _flat(r.err)
+            assert ("cannot tell whether %s already has a pull request: gh pr "
+                    "list failed: %s" % (self.BRANCH, why)) in err
+            assert "rerun once `gh pr list` works in" in err
+        assert rig.state() == before
+        assert rig.calls == [self.LIST] * 2
+
+    def _second_commit(self, boost, rig, state):
+        """Boost's first commit in a pull request, and a second one unpushed."""
+        rig.fail_at("gh")
+        rig.pr(rig.git("rev-parse", "HEAD"), state=state)
+        wf = rig.repo / ".github" / "workflows" / "boost-skill-inventory.yml"
+        wf.write_text("name: older\n", encoding="utf-8")
+        rig.git("commit", "-qam", configuration._PR_SUBJECT)
+        wf.write_text(configuration._WORKFLOW_YML, encoding="utf-8")
+        rig.git("commit", "-qam", configuration._PR_SUBJECT)
+
+    def test_a_second_commit_goes_to_the_open_pull_request(self, boost, rig):
+        self._second_commit(boost, rig, "OPEN")
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--dry-run")
+        assert _flat(r.out) == ("would finish the earlier run: push %s to "
+                                "origin" % self.BRANCH)
+        away = rig.bare.with_name("away.git")
+        rig.bare.rename(away)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert _flat(r.err).endswith(
+            "push it with `git push -u origin %s`" % self.BRANCH)
+        away.rename(rig.bare)
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert "its pull request is already open: " + self.URL in _flat(r.out)
+        assert _refs(rig.bare)[self.REF] == rig.git("rev-parse", "HEAD")
+        assert self.CREATE not in rig.calls
+        # gh may lag behind the push: the open pull request is still ours.
+        assert "nothing to do" in boost("onboard", "--repo", rig.repo,
+                                        "--pr").out
+
+    def test_a_second_commit_after_a_merge_needs_its_own(self, boost, rig):
+        self._second_commit(boost, rig, "MERGED")
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert "opened PR " + self.URL in r.out
+
+    @pytest.mark.parametrize("beside", [False, True])
+    @pytest.mark.parametrize("stage", ["push", "gh"])
+    def test_a_commit_that_is_not_boosts_is_still_refused(
+            self, boost, rig, stage, beside):
+        rig.fail_at(stage)
+        rig.git("commit", "-q", "--allow-empty", "-m", "wip secret")
+        if beside:
+            rig.git("checkout", "-q", rig.main)
+        before = rig.state()
+        for argv in (("--pr", "--dry-run"), ("--pr",), ("--pr", "-y")):
+            r = boost("onboard", "--repo", rig.repo, *argv, expect=1)
+            err = _flat(r.err)
+            assert "--pr would also publish 1 commit you have not pushed:" in err
+            assert "wip secret" in err
+            assert configuration._PR_SUBJECT not in err
+        assert rig.state() == before
+        assert self.CREATE not in rig.calls
+
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--force")
+        assert "--pr also publishes 1 commit" in _flat(r.out + r.err)
+        assert "opened PR" in r.out
+        assert _refs(rig.bare)[self.REF] == rig.git("rev-parse", self.REF)
+
+    def test_boosts_own_commit_does_not_block_a_rerun_that_writes(
+            self, boost, rig):
+        rig.fail_at("push")
+        lock = rig.repo / ".skill-lock.json"
+        rig.git("rm", "-q", lock.name)
+        rig.git("commit", "-qm", configuration._PR_SUBJECT)
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert "opened PR" in r.out
+        assert rig.calls == [self.CREATE]
+        assert lock.exists()
+
+    def test_a_resumed_push_is_never_forced(self, boost, rig, tmp_path):
+        rig.fail_at("push")
+        other = _mk_repo(tmp_path / "other")
+        _git(other, "commit", "-q", "--allow-empty", "-m", "theirs")
+        _git(other, "push", "-q", str(rig.bare), "HEAD:" + self.REF)
+        before = _refs(rig.bare)
+        for extra in ((), ("--force",)):
+            r = boost("onboard", "--repo", rig.repo, "--pr", *extra, expect=1)
+            assert "git push failed: " in r.err
+        assert _refs(rig.bare) == before
 
 
 class TestOnboardOverwrite:

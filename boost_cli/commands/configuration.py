@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 from xml.parsers.expat import ExpatError
 
 from .. import __version__, cliparse
@@ -917,6 +918,7 @@ _TELEMETRY_REL = ".boost/telemetry.json"
 # Named once: `--dry-run --pr` rehearses the branch the real run creates,
 # and a preview naming a different branch is the defect it exists to fix.
 _PR_BRANCH = "boost/onboard-skill-tracker"
+_PR_SUBJECT = "chore: add boost skill tracking (boost onboard)"
 # Lines of each file the preview shows before saying how many it hid.
 _PREVIEW_LINES = 24
 
@@ -1041,6 +1043,98 @@ def _commit_list(commits: list[str], limit: int = 5) -> str:
     return shown + (" and %d more" % left if left > 0 else "")
 
 
+class _Resume(NamedTuple):
+    """What an earlier ``onboard --pr`` left to do on its branch."""
+    push: bool      # the remote does not hold the branch's tip yet
+    pr_url: str     # the open pull request that push updates; "" = open one
+
+
+def _run_gh(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(util.resolve_exe(["gh", "pr", *args]),
+                          cwd=str(repo), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)
+
+
+def _branch_prs(repo: Path) -> list[dict]:
+    """Every pull request, open or not, from a branch named like boost's.
+
+    Raises when gh cannot say: read as "none" it would open a second pull
+    request, and as "one" it would report an unfinished run as done.
+    """
+    try:
+        proc = _run_gh(repo, "list", "--head", _PR_BRANCH, "--state", "all",
+                       "--json", "commits,state,url")
+        why = ((proc.stderr or "").strip().splitlines() or ["unknown error"]
+               )[-1] if proc.returncode else ""
+        prs = [] if why else json.loads(proc.stdout)
+        if not why and not (isinstance(prs, list)
+                            and all(isinstance(pr, dict) for pr in prs)):
+            why = "unexpected output"
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        why = str(e)
+    if why:
+        raise BoostError(
+            "cannot tell whether %s already has a pull request: gh pr list "
+            "failed: %s" % (_PR_BRANCH, why),
+            hint="rerun once `gh pr list` works in %s" % _tilde(repo))
+    return prs
+
+
+def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
+    """The steps left for ``own``, boost's commits on its branch, or None.
+
+    A pull request is matched by commit, not by branch name: every fork boost
+    onboarded uses the same name. One that holds boost's newest commit
+    finishes the job even when merged or closed. After a squash merge the
+    commit is on no other branch, and it would look unpublished for good.
+    """
+    if not own:
+        return None
+    url = ""
+    for pr in _branch_prs(repo):
+        held = {c.get("oid") for c in pr.get("commits") or []}
+        if own[0] in held:
+            return None
+        if pr.get("state") == "OPEN" and held & set(own):
+            url = str(pr.get("url") or "")
+    tip = gitutil.run(["-C", str(repo), "rev-parse",
+                       "refs/heads/" + _PR_BRANCH]).stdout.strip()
+    push = not gitutil.is_ancestor(
+        repo, tip, "refs/remotes/%s/%s" % (remote, _PR_BRANCH))
+    return _Resume(push, url) if push or not url else None
+
+
+def _publish_onboard(repo: Path, remote: str, push_cmd: str,
+                     todo: _Resume) -> None:
+    """Push boost's checked-out branch and open its pull request, as needed."""
+    branch = _PR_BRANCH
+    if todo.push:
+        try:
+            gitutil.push_branch(repo, remote, branch)
+        except BoostError as e:
+            raise BoostError(
+                str(e), hint="branch %s is committed — push it with `%s`%s"
+                             % (branch, push_cmd, "" if todo.pr_url else
+                                ", then run `gh pr create --fill`")) from e
+        out.ok("pushed %s to %s" % (branch, remote))
+    if todo.pr_url:
+        out.info("its pull request is already open: %s" % todo.pr_url)
+        return
+    try:
+        proc = _run_gh(repo, "create", "--fill")
+    except (subprocess.TimeoutExpired, OSError) as e:
+        raise BoostError("gh pr create failed: %s" % e,
+                        hint="branch %s is pushed to %s — open its PR with "
+                             "`gh pr create --fill`" % (branch, remote)) from e
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise BoostError("gh pr create failed: %s" % (tail[-1] if tail else "unknown error"),
+                        hint="branch %s is pushed to %s — open its PR with "
+                             "`gh pr create --fill`" % (branch, remote))
+    url = (proc.stdout or "").strip().splitlines()
+    out.ok("opened PR%s" % ((" " + url[-1]) if url else ""))
+
+
 def cmd_onboard(argv) -> int:
     """boost onboard [--repo DIR] [--pr] [--dry-run] [--force]"""
     p = cliparse.parser(
@@ -1086,6 +1180,7 @@ def cmd_onboard(argv) -> int:
     # no failure, so the flag the user was rehearsing was never rehearsed.
     on_branch = False
     remote = push_cmd = ""
+    resume: _Resume | None = None
     if args.pr:
         if not gitutil.is_repo(repo):
             raise BoostError("%s is not a git repository" % _tilde(repo),
@@ -1122,15 +1217,26 @@ def cmd_onboard(argv) -> int:
                 hint="choose one with `git config branch.%s.pushRemote "
                      "<remote>`, then rerun" % _PR_BRANCH)
         push_cmd = "git push -u %s %s" % (util.shell_arg(remote), _PR_BRANCH)
+        pending = [rel for rel, content in files
+                   if not ((repo / rel).exists()
+                           and _onboard_unchanged(repo / rel, content))]
+        own: list[str] = []
+        tip = "HEAD"
         # A branch left by an earlier run whose `gh pr create` failed: without
         # this, the rerun wrote every file onto the current branch and then
         # died on `checkout -b`, leaving them untracked with no hint. Standing
         # on that branch is the state the earlier run left behind, and the
-        # `boost onboard -f` it advised — so commit onto it instead.
+        # `boost onboard -f` it advised — so commit onto it instead. When its
+        # commit is made but not published, carry on from the push or the PR.
         if gitutil.run(["-C", str(repo), "rev-parse", "--verify", "--quiet",
                         "refs/heads/" + _PR_BRANCH], check=False).returncode == 0:
             on_branch = gitutil.branch_state(repo).branch == _PR_BRANCH
-            if not on_branch:
+            tip = "refs/heads/" + _PR_BRANCH
+            own = gitutil.own_commits(repo, _PR_BRANCH, _PR_SUBJECT,
+                                      [rel for rel, _ in files])
+            if not (on_branch and pending):
+                resume = _onboard_resume(repo, remote, own)
+            if not on_branch and not resume:
                 raise BoostError(
                     "branch %s already exists in %s"
                     % (_PR_BRANCH, _tilde(repo)),
@@ -1141,11 +1247,8 @@ def cmd_onboard(argv) -> int:
                          % (_PR_BRANCH, push_cmd, _PR_BRANCH))
         # `git add` refuses an ignored path, and by then the files are written
         # and the branch is made. An unchanged file is not staged, so a rule
-        # over it is no obstacle.
-        pending = [rel for rel, content in files
-                   if not ((repo / rel).exists()
-                           and _onboard_unchanged(repo / rel, content))]
-        blocked = gitutil.ignored(repo, pending)
+        # over it is no obstacle. A resumed run stages nothing.
+        blocked = [] if resume else gitutil.ignored(repo, pending)
         if blocked:
             raise BoostError(
                 "git ignores %s in %s, so --pr cannot commit %s"
@@ -1154,8 +1257,12 @@ def cmd_onboard(argv) -> int:
                 hint="`git check-ignore -v %s` shows the rule; change it and "
                      "commit that, or rerun without --pr" % " ".join(blocked))
         # The branch is cut from HEAD, so pushing it publishes every commit
-        # under it. --yes only answers the overwrite question, so not here.
-        if pending and (private := gitutil.unpushed(repo)):
+        # under it, boost's own aside. --yes only answers the overwrite
+        # question, so not here.
+        private = [c for c in gitutil.unpushed(repo, tip)
+                   if not any(o.startswith(c.split(" ", 1)[0]) for o in own)
+                   ] if pending or resume else []
+        if private:
             what = "%d commit%s you have not pushed: %s" % (
                 len(private), "" if len(private) == 1 else "s",
                 _commit_list(private))
@@ -1166,6 +1273,21 @@ def cmd_onboard(argv) -> int:
                          "publish them too (--force also overwrites existing "
                          "files)")
             out.warn("--pr also publishes " + what, wrap=True)
+
+    if resume:
+        if args.dry_run:
+            steps = [] if on_branch else ["check out %s" % _PR_BRANCH]
+            if resume.push:
+                steps.append("push %s to %s" % (_PR_BRANCH, remote))
+            if not resume.pr_url:
+                steps.append("run `gh pr create --fill`")
+            out.info("would finish the earlier run: %s" % ", then ".join(steps))
+            return 0
+        if not on_branch:
+            gitutil.run(["-C", str(repo), "checkout", _PR_BRANCH, "--"])
+            out.info("checked out %s" % _PR_BRANCH)
+        _publish_onboard(repo, remote, push_cmd, resume)
+        return 0
 
     if args.dry_run:
         changes = 0
@@ -1219,37 +1341,11 @@ def cmd_onboard(argv) -> int:
     journal.log("onboard", _tilde(repo), pr=args.pr or None)
 
     if args.pr:
-        branch = _PR_BRANCH
         if not on_branch:
-            gitutil.run(["-C", str(repo), "checkout", "-b", branch])
+            gitutil.run(["-C", str(repo), "checkout", "-b", _PR_BRANCH])
         gitutil.run(["-C", str(repo), "add", *written])
-        gitutil.run(["-C", str(repo), "commit", "-m",
-                     "chore: add boost skill tracking (boost onboard)"])
-        try:
-            gitutil.push_branch(repo, remote, branch)
-        except BoostError as e:
-            raise BoostError(
-                str(e), hint="branch %s is committed — push it with `%s`, "
-                             "then run `gh pr create --fill`"
-                             % (branch, push_cmd)) from e
-        out.ok("pushed %s to %s" % (branch, remote))
-        try:
-            proc = subprocess.run(util.resolve_exe(["gh", "pr", "create",
-                                                    "--fill"]),
-                                  cwd=str(repo), capture_output=True,
-                                  text=True, encoding="utf-8",
-                                  errors="replace", timeout=120)
-        except (subprocess.TimeoutExpired, OSError) as e:
-            raise BoostError("gh pr create failed: %s" % e,
-                            hint="branch %s is pushed to %s — open its PR with "
-                                 "`gh pr create --fill`" % (branch, remote)) from e
-        if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-            raise BoostError("gh pr create failed: %s" % (tail[-1] if tail else "unknown error"),
-                            hint="branch %s is pushed to %s — open its PR with "
-                                 "`gh pr create --fill`" % (branch, remote))
-        url = (proc.stdout or "").strip().splitlines()
-        out.ok("opened PR%s" % ((" " + url[-1]) if url else ""))
+        gitutil.run(["-C", str(repo), "commit", "-m", _PR_SUBJECT])
+        _publish_onboard(repo, remote, push_cmd, _Resume(True, ""))
     return 1 if skipped else 0
 
 
