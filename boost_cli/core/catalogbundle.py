@@ -301,13 +301,42 @@ def _safe_members(tar: tarfile.TarFile,
     return picked
 
 
+def _conflicts(rows: list[dict]) -> list[dict]:
+    """The manifest ``rows`` whose cache file belongs to another repository.
+
+    Matched on the clone directory (`registry.dir_key`), which is what names
+    the cache file, and on the source. A row or a tap with no URL is unknown,
+    not a conflict: the field is optional in a manifest.
+    """
+    held: dict[str, list[registry.Tap]] = {}
+    for tap in registry.list_taps():
+        held.setdefault(registry.dir_key(tap.name), []).append(tap)
+    out = []
+    for row in rows:
+        url = row.get("url", "")
+        here = held.get(registry.dir_key(row["name"]), [])
+        if url and here and not any(
+                not t.url or registry.same_source(t.url, url) for t in here):
+            out.append({"name": row["name"], "url": url,
+                        "held_by": here[0].name, "held_url": here[0].url})
+    return out
+
+
+def _count(value: object) -> int:
+    """An entry count from the manifest: untrusted, so anything else is 0."""
+    return value if type(value) is int else 0
+
+
 def import_bundle(src: Path) -> dict:
     """Restore a catalogue bundle into this machine. Returns stats.
 
     **Merges, never replaces.** The receiving machine may already have taps of
     its own, and silently dropping them would be a worse outcome than the slow
     tap this feature exists to avoid. A tap already configured keeps its
-    existing entry; its catalogue file is overwritten, which is the point.
+    existing entry; its catalogue file is overwritten, which is the point —
+    unless that tap is another repository (:func:`_conflicts`). Its catalogue
+    would then list items its clone does not have, so the row is skipped and
+    named in ``conflicts`` while the rest of the bundle is imported.
 
     Stats include ``local_added``: names of newly-added taps whose URL was a
     directory on the *exporting* machine (see `_is_local_url`). The catalogue
@@ -324,6 +353,9 @@ def import_bundle(src: Path) -> dict:
             % (fmt, BUNDLE_FORMAT),
             hint="upgrade boost, or re-export the bundle with this version")
 
+    rows = manifest.get("taps") or []
+    conflicts = _conflicts(rows)
+    skipped = manifest_files({"taps": conflicts})
     paths.require_dirs()
     written = 0
     try:
@@ -334,6 +366,8 @@ def import_bundle(src: Path) -> dict:
                 if handle is None:
                     continue
                 leaf = Path(member.name).name
+                if leaf in skipped:
+                    continue
                 # The destination is built here, from the basename, so the
                 # archive cannot influence it even if a check above is wrong.
                 target = paths.cache_dir() / leaf
@@ -358,7 +392,7 @@ def import_bundle(src: Path) -> dict:
         # `acme/kit` would be a second row for one clone and one cache file.
         known = {registry.dir_key(t["name"]) for t in existing
                  if isinstance(t, dict) and isinstance(t.get("name"), str)}
-        for row in manifest.get("taps") or []:
+        for row in rows:
             name = row.get("name")
             if not name or registry.dir_key(name) in known:
                 continue
@@ -375,8 +409,10 @@ def import_bundle(src: Path) -> dict:
         cfg["taps"] = existing
     config.mutate(merge)
 
-    return {"path": str(src), "taps": len(manifest.get("taps") or []),
+    names = {c["name"] for c in conflicts}
+    left_out = sum(_count(r.get("entries")) for r in rows if r["name"] in names)
+    return {"path": str(src), "taps": len(rows),
             "added": added, "files": written,
-            "entries": int(manifest.get("entries") or 0),
+            "entries": max(0, _count(manifest.get("entries")) - left_out),
             "generated": manifest.get("generated", ""),
-            "local_added": local_added}
+            "local_added": local_added, "conflicts": conflicts}

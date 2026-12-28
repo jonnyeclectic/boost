@@ -667,3 +667,86 @@ class TestMalformedManifest:
             info.size = len(raw)
             tar.addfile(info, io.BytesIO(raw))
         assert catalogbundle.import_bundle(bundle)["taps"] == 0
+
+
+def _gh(name: str, owner: str = "") -> dict:
+    return {"name": name, "url": "https://github.com/%s" % (owner or name)}
+
+
+def _set_taps(*rows: dict) -> None:
+    config.save({"taps": [dict(r) for r in rows]})
+
+
+class TestANameHeldByAnotherRepository:
+    """A catalogue is only a refresh of a tap when it is of the same source."""
+
+    def _bundle(self, tmp_path, *rows):
+        _set_taps(*rows)
+        for i, row in enumerate(rows, 1):
+            _cache(row["name"], entries=i, commit="bundle")
+        dest = tmp_path / "c.tgz"
+        catalogbundle.export_bundle(dest)
+        for path in paths.cache_dir().glob("*.json"):
+            path.unlink()
+        return dest
+
+    def _commit(self, leaf: str) -> str:
+        return json.loads((paths.cache_dir() / leaf).read_text(
+            encoding="utf-8"))["commit"]
+
+    def test_its_catalogue_is_kept_and_the_rest_imported(self, sandbox,
+                                                         tmp_path):
+        dest = self._bundle(tmp_path, _gh("reg", "b/reg"), _gh("o/other"))
+        _set_taps(_gh("reg", "a/reg"))
+        _cache("reg", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"] == [{
+            "name": "reg", "url": "https://github.com/b/reg",
+            "held_by": "reg", "held_url": "https://github.com/a/reg"}]
+        assert self._commit("reg.json") == "mine"
+        assert self._commit("o__other.json") == "bundle"
+        # Two entries imported of the bundle's three: `reg`'s one is not here.
+        assert (stats["files"], stats["added"], stats["entries"]) == (1, 1, 2)
+        assert [(t.name, t.url) for t in registry.list_taps()] == [
+            ("reg", "https://github.com/a/reg"),
+            ("o/other", "https://github.com/o/other")]
+
+    def test_a_directory_held_under_another_name_is_the_same_collision(
+            self, sandbox, tmp_path):
+        dest = self._bundle(tmp_path, _gh("acme__kit", "x/fork"))
+        _set_taps(_gh("acme/kit"))
+        _cache("acme/kit", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"][0]["held_by"] == "acme/kit"
+        assert stats["files"] == 0 and stats["added"] == 0
+        assert self._commit("acme__kit.json") == "mine"
+
+    def test_the_same_repository_still_overwrites(self, sandbox, tmp_path):
+        dest = self._bundle(tmp_path, _gh("acme/kit"))
+        _set_taps({"name": "acme/kit", "url": "git@github.com:acme/kit.git"})
+        _cache("acme/kit", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"] == []
+        assert self._commit("acme__kit.json") == "bundle"
+
+    @pytest.mark.parametrize("bundled, held", [
+        ("", "https://github.com/a/reg"), ("https://github.com/b/reg", "")])
+    def test_a_missing_url_is_unknown_not_a_conflict(self, sandbox, tmp_path,
+                                                     bundled, held):
+        dest = self._bundle(tmp_path, {"name": "reg", "url": bundled})
+        _set_taps({"name": "reg", "url": held})
+        _cache("reg", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"] == []
+        assert self._commit("reg.json") == "bundle"
+
+    @pytest.mark.parametrize("count, left", [("9", 2), (True, 2), (None, 2),
+                                             (1, 1), (50, 0)])
+    def test_a_rows_own_count_is_trusted_only_as_a_number(
+            self, sandbox, tmp_path, count, left):
+        dest = self._bundle(tmp_path, _gh("reg", "b/reg"))
+        _rewrite_manifest(dest, {
+            "format": catalogbundle.BUNDLE_FORMAT, "entries": 2,
+            "taps": [dict(_gh("reg", "b/reg"), entries=count)]})
+        _set_taps(_gh("reg", "a/reg"))
+        assert catalogbundle.import_bundle(dest)["entries"] == left
