@@ -1532,6 +1532,8 @@ class TestMoveEntry:
     def test_a_replaced_link_is_gone(self, dirs, tmp_path):
         src, dst = dirs
         _tree(src)
+        # A killed move leaves this folder; it must not block every enable.
+        _tree(dst.with_name(".boost-old-s"), "stale")
         dst.symlink_to(tmp_path / "gone")
         bmad.replace_link(src, dst)
         assert _read(dst) == "x"

@@ -631,8 +631,13 @@ class TestSkillsAnOlderBoostSetAside:
     def test_disabling_again_keeps_the_claim_and_both_copies(self, boost, a):
         folder = self._old_disable(a, "old")
         _skill(folder, "only old", name="bmad-pm")
+        _skill(folder, "same", name="bmad-qa")
         _skill(a / ".claude" / "skills", "new")
-        boost("bmad", "disable")
+        _skill(a / ".claude" / "skills", "same", name="bmad-qa")
+        r = boost("bmad", "disable")
+        assert "kept %s — an earlier copy of bmad-help" % bmad.paths.tilde(
+            folder / "bmad-help") in r.out
+        assert r.out.count("kept") == 1
         for _ in range(2):          # a second enable must not undo the first
             r = boost("bmad", "enable")
             assert "kept %s — %s already exists" % (

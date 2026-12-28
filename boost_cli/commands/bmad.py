@@ -984,13 +984,17 @@ def _disable(scope, force: bool = False) -> int:
     _removed, left = _remove_hook_everywhere(scope, _ORIENT_HOOK, force=force)
     qdir = _quarantine_dir(scope)
     qdir.mkdir(parents=True, exist_ok=True)
+    legacy, claimed = _legacy_quarantine(scope)
+    old = _bmad_entries(legacy) if legacy and claimed else []
     moved = 0
     for d in sorted(_skills_dir(scope).glob("bmad-*")):
         earlier = core.set_aside(d, qdir)
         moved += 1
-        if earlier:
+        for copy in [*([earlier] if earlier else []),
+                     *(e for e in old if e.name == d.name
+                       and not core.same_entry(e, qdir / d.name))]:
             out.warn("kept %s — an earlier copy of %s"
-                     % (paths.tilde(earlier), d.name))
+                     % (paths.tilde(copy), d.name))
     patch = {"startup": False, "disabled": True}
     if scope != "global" and not _legacy_disabled(_get_scope_state(scope)):
         patch["own_quarantine"] = True

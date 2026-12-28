@@ -1201,6 +1201,7 @@ def move_entry(src: Path, dst: Path) -> None:
 def replace_link(src: Path, link: Path) -> None:
     """Move ``src`` to where the symlink ``link`` is; a failure keeps both."""
     held = link.with_name(".boost-old-" + link.name)
+    util.remove_path(held)      # a killed run's, as in move_entry
     os.replace(link, held)
     try:
         move_entry(src, link)
