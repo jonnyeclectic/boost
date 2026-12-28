@@ -972,6 +972,7 @@ def _uninstall(scope, yes, force: bool = False) -> int:
     _clear_scope_state(scope)
     if keep:
         _set_scope_state(scope, disabled=True)
+    _end_cwd_claim(scope)
     if removed or hooks:
         journal.log("bmad-uninstall", scope, count=removed)
         out.ok("removed BMAD (%s): %d item(s)%s" % (
@@ -1032,6 +1033,7 @@ def _enable(scope) -> int:
     elif legacy:
         _name_unclaimed(legacy, dest)
     _set_scope_state(scope, disabled=_legacy_claim_stands(scope))
+    _end_cwd_claim(scope)
     if restored:
         journal.log("bmad-enable", scope, count=restored)
         out.ok("restored %d BMAD skill(s) (%s)" % (restored, scope))
@@ -1177,7 +1179,8 @@ def _legacy_quarantine(scope) -> tuple[Path | None, bool]:
     Ours means the state says an older boost disabled this project and no
     other project it disabled could have used the same folder. State is keyed
     by repo root and the folder by cwd, so a rival may have run ``disable``
-    in any directory below its root.
+    in any directory below its root. Before that, state was keyed by the cwd
+    too, so a record under either key is this project's.
     """
     if scope == "global":
         return None, False
@@ -1186,11 +1189,13 @@ def _legacy_quarantine(scope) -> tuple[Path | None, bool]:
     if not _bmad_entries(folder):
         return None, False
     slug = _legacy_slug(str(cwd)).casefold()
-    if slug == "global" or not _legacy_disabled(_get_scope_state(scope)):
+    mine = {os.path.normcase(_proj_key()), os.path.normcase(str(cwd))}
+    claims = [key for key, state in _state_read()["projects"].items()
+              if _legacy_disabled(state)]
+    if slug == "global" or not any(os.path.normcase(k) in mine for k in claims):
         return folder, False
-    me = os.path.normcase(_proj_key())
-    for key, state in _state_read()["projects"].items():
-        if os.path.normcase(key) == me or not _legacy_disabled(state):
+    for key in claims:
+        if os.path.normcase(key) in mine:
             continue
         rival = _legacy_slug(key).casefold()
         # A repo that merely encloses this one is no rival: here, the nearer
@@ -1219,6 +1224,21 @@ def _legacy_claim_stands(scope) -> bool:
         return False
     return any((d.name == top.name or d.name.startswith(top.name + "__"))
                and _bmad_entries(d) for d in top.parent.iterdir())
+
+
+def _end_cwd_claim(scope) -> None:
+    """End a claim recorded under the cwd once its old folder is empty.
+
+    Nothing else reads or clears that record below a repo root, and left
+    standing it would count as a rival for good.
+    """
+    cwd = str(Path.cwd().resolve())
+    if scope == "global" or cwd == _proj_key() or _bmad_entries(_legacy_dir(cwd)):
+        return
+    d = _state_read()
+    if _legacy_disabled(d["projects"].get(cwd, {})):
+        d["projects"][cwd]["disabled"] = False
+        _state_write(d)
 
 
 def _name_unclaimed(folder: Path, dest: Path) -> None:

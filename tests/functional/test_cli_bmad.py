@@ -690,6 +690,34 @@ class TestSkillsAnOlderBoostSetAside:
         assert _body(a / "sub" / ".claude" / "skills") == "S"
         assert self._state(a)["disabled"] is False
 
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    def test_a_record_under_the_subdirectory_itself_counts(
+            self, boost, a, monkeypatch, action):
+        # Before state moved to the repo root it was kept under the cwd.
+        sub = a / "sub"
+        sub.mkdir()
+        folder = bmad._legacy_dir(str(sub))
+        _skill(folder, "S")
+        self._record(sub)
+        monkeypatch.chdir(sub)
+        r = boost("bmad", *action)
+        assert "left" not in r.out + r.err
+        assert _body(folder) is None
+        assert _body(sub / ".claude" / "skills") == (
+            "S" if action == ("enable",) else None)
+        assert self._state(sub) == {"startup": False, "disabled": False}
+
+    def test_a_record_under_the_subdirectory_outlives_a_kept_copy(
+            self, boost, a, monkeypatch):
+        sub = a / "sub"
+        _skill(sub / ".claude" / "skills", "new")
+        _skill(bmad._legacy_dir(str(sub)), "old")
+        self._record(sub)
+        monkeypatch.chdir(sub)
+        boost("bmad", "enable")
+        assert _body(sub / ".claude" / "skills") == "new"
+        assert self._state(sub)["disabled"] is True
+
     def test_the_global_folder_is_never_a_projects(self, boost, a, sandbox,
                                                    monkeypatch):
         _skill(bmad._quarantine_dir("global"), "G")
