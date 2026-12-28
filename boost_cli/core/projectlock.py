@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -135,8 +136,17 @@ def mutate(base, fn: Callable[[dict], bool | None]) -> bool:
 
 
 def exists(base) -> bool:
-    """True when ``base`` already carries a project lock file."""
-    return lock_path(base).is_file()
+    """True when ``base`` already carries a project lock file, or a ``.boost``
+    that will not let boost look for one.
+
+    ``os.path``: ``Path.is_file`` raises there on Python 3.12 and 3.13, and on
+    3.14 its False made `boost sync` and `list --local` report a project with
+    no skills. Counted as there, :func:`read` says it cannot be read. Never
+    raises: :func:`scopes.project_lock_root` asks this of every directory above.
+    """
+    p = lock_path(base)
+    return (os.path.isfile(p)  # noqa: FURB146
+            or paths.not_searchable(p.parent))
 
 
 def _skeleton() -> dict:
@@ -153,7 +163,7 @@ def read(base) -> dict:
     one skill and drop every other.
     """
     p = lock_path(base)
-    if not p.is_file():
+    if not exists(base):
         return _skeleton()
     lock, err = jsonstate.read_object(p)
     if lock is None:

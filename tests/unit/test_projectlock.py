@@ -372,6 +372,40 @@ class TestAnUnreadableLock:
                                                  paths.tilde(p)))
         assert "corrupt" not in err and "checkout" not in err
 
+    @_NOT_WINDOWS
+    @_NOT_ROOT
+    @pytest.mark.parametrize("newer", [False, True],
+                             ids=["raises", "answers-false"])
+    def test_a_locked_boost_dir_is_not_a_project_without_a_lock(
+            self, sandbox, tmp_path, monkeypatch, capsys, newer):
+        """`Path.is_file` raised here up to Python 3.13, and from 3.14 its
+        False made every reader report a project with no skills."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        projectlock.set_skill(repo, "a", _entry())
+        if newer:
+            monkeypatch.setattr(type(repo), "is_file",
+                                lambda self, **_: os.path.isfile(self))
+        d = projectlock.lock_path(repo).parent
+        d.chmod(0o000)
+        try:
+            assert projectlock.exists(repo) is True
+            assert projectlock.read(repo)["skills"] == {}
+        finally:
+            d.chmod(0o755)
+        assert _err(capsys) == (
+            "! project lock %s cannot be read (Permission denied), so boost "
+            "sees no project skills here and will not write over it — make "
+            "it reachable with `chmod u+wx %s`"
+            % (paths.tilde(projectlock.lock_path(repo)), paths.tilde(d)))
+
+    def test_a_boost_dir_with_no_lock_in_it_is_not_one(self, sandbox,
+                                                       tmp_path, capsys):
+        (tmp_path / ".boost").mkdir()
+        assert projectlock.exists(tmp_path) is False
+        assert projectlock.read(tmp_path)["skills"] == {}
+        assert _err(capsys) == ""
+
     def test_a_directory_on_the_name_is_moved_aside(self, sandbox, tmp_path):
         p = projectlock.lock_path(tmp_path)
         p.mkdir(parents=True)
