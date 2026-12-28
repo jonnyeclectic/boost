@@ -1069,7 +1069,7 @@ def cmd_onboard(argv) -> int:
             lockfile.portable(lockfile.read(), base=repo))))
 
     # Preconditions FIRST so a real run never leaves the repo mid-state — and
-    # *before* the dry-run return, because all three are read-only and a
+    # *before* the dry-run return, because they are all read-only and a
     # preview that skips them is the one shape of dry run that is worse than
     # none: `--dry-run --pr` outside a git repository exited 0 with no plan and
     # no failure, so the flag the user was rehearsing was never rehearsed.
@@ -1107,6 +1107,20 @@ def cmd_onboard(argv) -> int:
                          "--fill`, or check it out and rerun `boost onboard "
                          "--pr -f` to commit onto it, or delete it with `git "
                          "branch -D %s` and rerun" % (_PR_BRANCH, _PR_BRANCH))
+        # `git add` refuses an ignored path, and by then the files are written
+        # and the branch is made. An unchanged file is not staged, so a rule
+        # over it is no obstacle.
+        blocked = gitutil.ignored(repo, [
+            rel for rel, content in files
+            if not ((repo / rel).exists()
+                    and _onboard_unchanged(repo / rel, content))])
+        if blocked:
+            raise BoostError(
+                "git ignores %s in %s, so --pr cannot commit %s"
+                % (", ".join(blocked), _tilde(repo),
+                   "it" if len(blocked) == 1 else "them"),
+                hint="`git check-ignore -v %s` shows the rule; change it and "
+                     "commit that, or rerun without --pr" % " ".join(blocked))
 
     if args.dry_run:
         changes = 0

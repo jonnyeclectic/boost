@@ -54,6 +54,34 @@ def _record_run(monkeypatch, stdout=""):
     return calls
 
 
+class TestIgnored:
+    def test_names_the_ignored_paths_only_in_the_order_asked(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        (repo / ".gitignore").write_text("skip/\n*.log\n", encoding="utf-8")
+        assert gitutil.ignored(repo, ["b.log", "keep.md", "skip/a.json"]) == [
+            "b.log", "skip/a.json"]
+
+    def test_empty_when_no_rule_matches(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        assert gitutil.ignored(repo, ["keep.md"]) == []
+
+    def test_empty_for_no_paths_without_asking_git(self, tmp_path,
+                                                   monkeypatch):
+        # `git check-ignore` with no path is an error, not "none".
+        calls = _record_run(monkeypatch)
+        assert gitutil.ignored(tmp_path, []) == []
+        assert calls == []
+
+    def test_a_tracked_file_is_not_ignored(self, tmp_path):
+        # `git add` takes it whatever the rules say.
+        repo = _make_repo(tmp_path / "r")
+        (repo / ".gitignore").write_text("a.txt\n", encoding="utf-8")
+        assert gitutil.ignored(repo, ["a.txt"]) == []
+
+    def test_a_failure_is_not_an_answer(self, tmp_path):
+        assert gitutil.ignored(tmp_path, ["a.txt"]) == []
+
+
 class TestHasGitAndRun:
     def test_has_git_true_on_real_path(self):
         assert gitutil.has_git() is True

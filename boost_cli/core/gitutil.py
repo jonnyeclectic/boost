@@ -1899,6 +1899,19 @@ def tracks(repo: Path, rel: str) -> bool:
     return proc.returncode == 0
 
 
+def ignored(repo: Path, rels: list[str]) -> list[str]:
+    """The paths among ``rels`` that ``git add`` would refuse as ignored.
+
+    A tracked file is never one, whatever the rules say: ``git add`` takes it.
+    A git that cannot answer names nothing, and the ``add`` that follows
+    reports its own failure.
+    """
+    if not rels:
+        return []
+    proc = run(["-C", str(repo), "check-ignore", "--", *rels], check=False)
+    return proc.stdout.splitlines() if proc.returncode == 0 else []
+
+
 def remote_url(repo: Path) -> str:
     """Return the URL of `repo`'s `origin` remote, or "" if it has none."""
     proc = run(["-C", str(repo), "remote", "get-url", "origin"], check=False)

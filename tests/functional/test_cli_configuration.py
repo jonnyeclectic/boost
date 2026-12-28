@@ -993,6 +993,49 @@ class TestOnboard:
                               cwd=str(repo), capture_output=True, text=True)
         assert head.stdout.strip() != "boost/onboard-skill-tracker"
 
+    def test_pr_refuses_a_path_git_ignores_before_writing(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _mk_repo(tmp_path / "repo")
+        (repo / ".gitignore").write_text(".boost/\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "ignore .boost")
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        for argv in (("--pr", "--dry-run"), ("--pr",)):
+            r = boost("onboard", "--repo", repo, *argv, expect=1)
+            err = _flat(r.err)
+            assert ("git ignores .boost/telemetry.json in %s, so --pr cannot "
+                    "commit it" % paths.tilde(repo.resolve())) in err
+            assert ("`git check-ignore -v .boost/telemetry.json` shows the "
+                    "rule; change it and commit that, or rerun without --pr"
+                    ) in err
+            assert not (repo / ".boost").exists()
+            assert not (repo / ".github").exists()
+            branches = subprocess.run(["git", "branch", "--list", "boost/*"],
+                                      cwd=str(repo), capture_output=True,
+                                      text=True)
+            assert branches.stdout == ""
+
+        # Without --pr nothing is committed, so the rule is no obstacle.
+        boost("onboard", "--repo", repo, "--dry-run")
+        boost("onboard", "--repo", repo)
+        assert (repo / ".boost" / "telemetry.json").exists()
+
+    def test_pr_ignores_a_rule_over_a_path_it_would_not_write(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        # Onboarded but for the workflow, and .boost/ ignored since: the
+        # telemetry file is unchanged, so it is never staged.
+        repo = _mk_repo(tmp_path / "repo")
+        boost("onboard", "--repo", repo)
+        (repo / ".github" / "workflows" / "boost-skill-inventory.yml").unlink()
+        (repo / ".gitignore").write_text(".boost/\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "ignore .boost")
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        r = boost("onboard", "--repo", repo, "--pr", "--dry-run")
+        assert "would commit them on boost/onboard-skill-tracker" in _flat(r.out)
+
     def test_pr_preconditions(self, boost, sandbox, tmp_path):
         r = boost("onboard", "--repo", "/no/such/dir", expect=1)
         assert "is not a directory" in r.err
