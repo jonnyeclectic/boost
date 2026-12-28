@@ -57,6 +57,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -507,6 +508,16 @@ def _hook_name(command: str) -> str | None:
 
 # ------------------------------------------------------------------ hook CRUD
 
+class Hook(NamedTuple):
+    """One hook for :func:`add_hooks`; the fields are :func:`add_hook`'s."""
+
+    event: str
+    name: str
+    command: str
+    matcher: str | None = None
+    timeout: int = 10
+
+
 def add_hook(scope: str, event: str, name: str, command: str,
              matcher: str | None = None, timeout: int = 10,
              project_dir: Path | None = None,
@@ -531,17 +542,31 @@ def add_hook(scope: str, event: str, name: str, command: str,
     Returns `save`'s snapshot path (or None) so the caller can tell the user
     where the pre-edit settings went.
     """
-    name = clean_name(name)
+    return add_hooks(scope, [Hook(event, name, command, matcher, timeout)],
+                     project_dir, host, force)
+
+
+def add_hooks(scope: str, hooks: Iterable[Hook],
+              project_dir: Path | None = None,
+              host: str = hookhost.CLAUDE, force: bool = False) -> Path | None:
+    """:func:`add_hook` for several hooks in one write: all of them, or none.
+
+    ``boost bmad on`` needs both of its hooks on a host. Written one at a
+    time, a file that refused the second kept the first, which briefed every
+    session about a router that was not there.
+    """
+    hooks = [h._replace(name=clean_name(h.name)) for h in hooks]
     refuse_escape(scope, host, project_dir, force)
     data = load(scope, project_dir, host)
-    event_list = _event_list(data, event,
-                             settings_path(scope, project_dir, host))
-    block: dict = {}
-    if matcher:
-        block["matcher"] = matcher
-    block["hooks"] = [hookhost.hook_entry(host, _tag(command, name), timeout,
-                                          name=name)]
-    _strip(event_list, name, insert=block)
+    path = settings_path(scope, project_dir, host)
+    for h in hooks:
+        event_list = _event_list(data, h.event, path)
+        block: dict = {}
+        if h.matcher:
+            block["matcher"] = h.matcher
+        block["hooks"] = [hookhost.hook_entry(
+            host, _tag(h.command, h.name), h.timeout, name=h.name)]
+        _strip(event_list, h.name, insert=block)
     return save(scope, data, project_dir, host)
 
 

@@ -20,10 +20,17 @@ Per-host *facts* still get named literally — that is what they are for.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
+from boost_cli.commands import bmad
+from boost_cli.core import bmad as core_bmad
 from boost_cli.core import hookhost
+
+needs_posix_perms = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod does not refuse writes on Windows or as root")
 
 
 def _settings(home, host, name=None):
@@ -396,3 +403,232 @@ class TestForceIsTheWayBack:
         assert "codex" in boost("bmad", "doctor").out
         boost("bmad", "off", "--scope", "global", "--force")
         assert "codex" not in boost("bmad", "doctor").out
+
+
+class TestOneHostThatCannotBeWritten:
+    """A commented Gemini file is refused, and only Gemini is left out.
+
+    boost will not rewrite a settings file whose comments it cannot put back.
+    That refusal used to abort the whole command: `on` stopped with personas
+    and one Claude hook, `off` with the personas and the state still on.
+    """
+
+    THEIRS = '{\n  // mine\n  "theme": "dark"\n}\n'
+
+    def _gemini(self, home):
+        return home / ".gemini" / "settings.json"
+
+    def _commented_before(self, home):
+        p = self._gemini(home)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(self.THEIRS, encoding="utf-8")
+        return p
+
+    def _comment(self, home):
+        """Add the user's comment to the file boost's hooks are already in."""
+        p = self._gemini(home)
+        text = p.read_text(encoding="utf-8").replace("{", "{\n  // mine", 1)
+        p.write_text(text, encoding="utf-8")
+        return p, text
+
+    def _personas(self, home):
+        return core_bmad.installed_personas(home / ".claude" / "agents")
+
+    def _refused_once(self, r, doing, again):
+        out = " ".join(r.out.split())
+        err = " ".join(r.err.split())
+        assert r.rc == 1
+        assert out.count("could not update Gemini CLI — ") == 1
+        assert out.count("has comments, which Gemini CLI reads") == 1
+        assert out.count("hint: remove the comments from ") == 1
+        assert "Error: could not %s Gemini CLI" % doing in err
+        assert "then run `%s` again" % again in err
+        # Only the host that failed is blamed.
+        assert "Claude Code" not in err and "Codex CLI" not in err
+
+    def test_on_finishes_every_other_host(self, both_hosts, boost):
+        p = self._commented_before(both_hosts)
+        r = boost("bmad", "on", expect=None)
+        self._refused_once(r, "write BMAD's hooks for",
+                           "boost bmad on --scope global")
+        assert p.read_text(encoding="utf-8") == self.THEIRS
+        want = {"SessionStart": ["bmad"], "UserPromptSubmit": ["bmad-route"]}
+        for host in (hookhost.CLAUDE, hookhost.CODEX):
+            assert _boost_hooks(_settings(both_hosts, host)) == want, host
+        assert len(self._personas(both_hosts)) == len(core_bmad.PERSONAS)
+        assert bmad._get_scope_state("global")["autopilot"] is True
+        assert "BMAD autopilot ON (global)" in r.out
+        where = [ln for ln in r.out.splitlines() if "hooks    →" in ln]
+        assert len(where) == 2 and not any(".gemini" in ln for ln in where)
+        assert "router=on (claude, codex)" in boost("bmad", "doctor").out
+
+    def test_off_finishes_every_other_host(self, both_hosts, boost):
+        boost("bmad", "on")
+        p, text = self._comment(both_hosts)
+        r = boost("bmad", "off", expect=None)
+        self._refused_once(r, "remove BMAD's hooks from",
+                           "boost bmad off --scope global")
+        assert p.read_text(encoding="utf-8") == text
+        for host in (hookhost.CLAUDE, hookhost.CODEX):
+            assert _boost_hooks(_settings(both_hosts, host)) == {}, host
+        assert self._personas(both_hosts) == []
+        assert bmad._get_scope_state("global")["autopilot"] is False
+        # Two hooks each on Claude and Codex; Gemini's are not counted.
+        assert ("BMAD autopilot OFF (global) — removed %d persona(s) and 4 "
+                "hook(s)" % len(core_bmad.PERSONAS)) in r.out
+        # What was left says nothing: the state it reads is off.
+        assert boost("bmad", "orient", "--scope", "global",
+                     "--host", "gemini").out == ""
+
+    def test_off_works_once_the_comment_is_gone(self, both_hosts, boost):
+        boost("bmad", "on")
+        p, text = self._comment(both_hosts)
+        boost("bmad", "off", expect=1)
+        p.write_text(text.replace("// mine", ""), encoding="utf-8")
+        boost("bmad", "off", "--scope", "global")
+        assert _boost_hooks(_settings(both_hosts, hookhost.GEMINI)) == {}
+
+    def test_a_commented_file_with_none_of_ours_is_no_failure(
+            self, both_hosts, boost):
+        self._commented_before(both_hosts)
+        boost("bmad", "on", "--host", "claude")
+        r = boost("bmad", "off")
+        assert "could not" not in r.out + r.err
+
+    @needs_posix_perms
+    @pytest.mark.parametrize("action,doing", [
+        ("on", "write BMAD's hooks for"), ("off", "remove BMAD's hooks from")])
+    def test_a_host_dir_boost_cannot_open_is_one_host_too(
+            self, both_hosts, boost, action, doing):
+        """What `sudo gemini` leaves: a ~/.gemini only root may read."""
+        boost("bmad", "on")
+        d = both_hosts / ".gemini"
+        d.chmod(0o000)
+        try:
+            r = boost("bmad", action, expect=None)
+        finally:
+            d.chmod(0o755)
+        assert r.rc == 1
+        assert " ".join(r.out.split()).count(
+            "could not update Gemini CLI — could not save "
+            "~/.gemini/settings.json") == 1
+        assert "Error: could not %s Gemini CLI" % doing in r.err
+        assert bmad._get_scope_state("global")["autopilot"] is (action == "on")
+
+    def test_uninstall_finishes_and_exits_1(self, both_hosts, boost):
+        boost("bmad", "on")
+        skill = both_hosts / ".claude" / "skills" / "bmad-build"
+        skill.mkdir(parents=True)
+        self._comment(both_hosts)
+        r = boost("bmad", "uninstall", "-s", "global", "-y", expect=None)
+        self._refused_once(r, "remove BMAD's hooks from",
+                           "boost bmad uninstall --scope global")
+        assert not skill.exists()
+        assert self._personas(both_hosts) == []
+        assert bmad._get_scope_state("global") == {}
+        assert "removed BMAD (global): %d item(s), 4 hook(s)" % (
+            len(core_bmad.PERSONAS) + 1) in r.out
+
+    def test_uninstall_never_says_nothing_to_remove_over_a_left_host(
+            self, both_hosts, boost):
+        boost("bmad", "startup", "on", "-s", "global", "--host", "gemini")
+        self._comment(both_hosts)
+        r = boost("bmad", "uninstall", "-s", "global", "-y", expect=None)
+        self._refused_once(r, "remove BMAD's hooks from",
+                           "boost bmad uninstall --scope global")
+        assert "nothing of BMAD's to remove" not in r.out
+        assert "removed BMAD" not in r.out
+
+    def test_disable_still_quarantines(self, both_hosts, boost):
+        boost("bmad", "startup", "on", "-s", "global")
+        skill = both_hosts / ".claude" / "skills" / "bmad-build"
+        skill.mkdir(parents=True)
+        self._comment(both_hosts)
+        r = boost("bmad", "disable", "-s", "global", expect=None)
+        self._refused_once(r, "remove BMAD's hooks from",
+                           "boost bmad disable --scope global")
+        assert not skill.exists()
+        assert "quarantined 1 BMAD skill(s) (global)" in r.out
+        assert bmad._get_scope_state("global") == {
+            "startup": False, "disabled": True}
+
+    def test_startup_off_still_turns_it_off(self, both_hosts, boost):
+        boost("bmad", "startup", "on", "-s", "global")
+        self._comment(both_hosts)
+        r = boost("bmad", "startup", "off", "-s", "global", expect=None)
+        self._refused_once(r, "remove BMAD's hooks from",
+                           "boost bmad startup off --scope global")
+        assert _boost_hooks(_settings(both_hosts, hookhost.CODEX)) == {}
+        assert bmad._get_scope_state("global") == {"startup": False}
+
+    def test_startup_on_names_only_the_hosts_it_wrote(self, both_hosts, boost):
+        self._commented_before(both_hosts)
+        r = boost("bmad", "startup", "on", "-s", "global", expect=None)
+        self._refused_once(r, "write BMAD's hooks for",
+                           "boost bmad startup on --scope global")
+        assert bmad._get_scope_state("global") == {"startup": True}
+        where = [ln for ln in r.out.splitlines() if "hook →" in ln]
+        assert len(where) == 2 and not any(".gemini" in ln for ln in where)
+
+    @pytest.mark.parametrize("action", [("on",), ("startup", "on")])
+    def test_naming_that_host_refuses_before_writing_anything(
+            self, both_hosts, boost, action):
+        p = self._commented_before(both_hosts)
+        r = boost("bmad", *action, "-s", "global", "--host", "gemini",
+                  expect=None)
+        assert r.rc == 1 and "has comments" in r.err
+        assert "ON" not in r.out
+        assert p.read_text(encoding="utf-8") == self.THEIRS
+        assert not (both_hosts / ".claude" / "agents").exists()
+        assert not (both_hosts / ".claude" / "settings.json").exists()
+        assert not bmad._state_path().exists()
+
+    def test_the_re_run_it_names_keeps_force(self, both_hosts, boost):
+        self._commented_before(both_hosts)
+        r = boost("bmad", "on", "--force", expect=1)
+        assert "`boost bmad on --scope global --force`" in " ".join(
+            r.err.split())
+
+
+class TestClaudeThatCannotBeWritten:
+    """Claude is the host `on` is for, so its refusal is the command's."""
+
+    @pytest.fixture()
+    def odd(self, both_hosts):
+        """A shape `add_hooks` refuses, on the second hook of the two."""
+        p = both_hosts / ".claude" / "settings.json"
+        p.parent.mkdir(parents=True)
+        p.write_text('{"hooks": {"UserPromptSubmit": "mine"}}',
+                     encoding="utf-8")
+        return p
+
+    def test_on_stops_before_writing_anything(self, both_hosts, odd, boost):
+        before = odd.read_text(encoding="utf-8")
+        r = boost("bmad", "on", expect=None)
+        assert r.rc == 1
+        assert "hooks.UserPromptSubmit must be a list" in r.err
+        assert "ON" not in r.out
+        assert odd.read_text(encoding="utf-8") == before
+        assert not (both_hosts / ".claude" / "agents").exists()
+        assert not (both_hosts / ".gemini").exists()
+        assert not bmad._state_path().exists()
+
+    @needs_posix_perms
+    def test_off_finishes_the_rest_and_names_claude(self, both_hosts, boost):
+        boost("bmad", "on")
+        p = both_hosts / ".claude" / "settings.json"
+        p.chmod(0o444)
+        try:
+            r = boost("bmad", "off", expect=None)
+        finally:
+            p.chmod(0o644)
+        assert r.rc == 1
+        assert ("could not update Claude Code — could not save "
+                "~/.claude/settings.json (it is read-only)") in " ".join(
+                    r.out.split())
+        assert "could not remove BMAD's hooks from Claude Code" in r.err
+        for host in (hookhost.GEMINI, hookhost.CODEX):
+            assert _boost_hooks(_settings(both_hosts, host)) == {}, host
+        assert core_bmad.installed_personas(
+            both_hosts / ".claude" / "agents") == []
+        assert bmad._get_scope_state("global")["autopilot"] is False

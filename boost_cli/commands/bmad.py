@@ -300,6 +300,10 @@ _ORIENT_HOOK = ("SessionStart", HOOK_NAME, HOOK_MATCHER)
 _ROUTE_HOOK = ("UserPromptSubmit", ROUTE_HOOK_NAME, None)
 
 
+#: `_refuse_left`'s verb for every command that takes hooks out.
+_REMOVING = "remove BMAD's hooks from"
+
+
 def _host_command(host: str, command: str) -> str:
     """``command`` as ``host``'s hook runs it, made incapable of failing.
 
@@ -314,51 +318,113 @@ def _host_command(host: str, command: str) -> str:
     return _never_fails("%s --host %s 2>/dev/null" % (command, host))
 
 
-def _add_hook_everywhere(scope: str, spec: tuple, command: str,
-                         hosts: list[str], force: bool = False) -> list[str]:
-    """Install one hook on each of `hosts`. Returns the ones written.
+def _add_hooks_everywhere(scope: str, hooks: list[tuple[tuple, str]],
+                          hosts: list[str], requested=None,
+                          force: bool = False) -> tuple[list[str], list[str]]:
+    """Install ``(spec, command)`` hooks on `hosts`: ``(written, left)``.
 
     Takes the list rather than resolving it, because resolving it is where
-    the escape guard and its warning live and a caller installing two hooks
-    must make that decision once.
+    the escape guard and its warning live.
+
+    A settings file boost will not rewrite (it has comments, it is read-only)
+    costs that host its hooks and nothing else: it is warned about once and
+    returned in ``left``. Claude's refusal is raised instead, as is that of
+    the host ``--host`` named, since there the command has nothing to go on
+    with. Either is first in the list, so nothing has been written yet.
     """
-    event, name, matcher = spec
-    written = []
+    written, left = [], []
     for host in hosts:
-        target = hookhost.translate(host, event)
-        if target is None:
-            # Refused out loud rather than dropped: a hook the user asked for
-            # and silently never got is worse than one that cannot exist.
-            out.warn("%s has no counterpart for %s — skipped"
-                     % (hookhost.label(host), event))
+        native = []
+        for (event, name, matcher), command in hooks:
+            target = hookhost.translate(host, event)
+            if target is None:
+                # Refused out loud rather than dropped: a hook the user asked
+                # for and silently never got is worse than one that cannot
+                # exist.
+                out.warn("%s has no counterpart for %s — skipped"
+                         % (hookhost.label(host), event))
+                continue
+            native.append(cs.Hook(
+                target, name, _host_command(host, command),
+                matcher if host == hookhost.CLAUDE else None))
+        if not native:
             continue
-        cs.add_hook(scope, target, name, _host_command(host, command),
-                    matcher=matcher if host == hookhost.CLAUDE else None,
-                    host=host, force=force)
+        try:
+            cs.add_hooks(scope, native, host=host, force=force)
+        except (BoostError, OSError) as e:
+            refusal = _as_refusal(scope, host, e)
+            if host in (hookhost.CLAUDE, requested):
+                raise refusal from None
+            _warn_left(host, refusal)
+            left.append(host)
+            continue
         written.append(host)
-    return written
+    return written, left
 
 
 def _remove_hook_everywhere(scope: str, *specs: tuple,
-                            force: bool = False) -> int:
-    """Remove hooks from every host, installed or not. Returns how many were.
+                            force: bool = False) -> tuple[int, list[str]]:
+    """Remove hooks from every host, installed or not: ``(removed, left)``.
 
     Unlike install this does not filter on `shutil.which`: someone who removed
     an agent CLI still wants boost's hooks gone from its settings.json, and
     `remove_hook` against a file that was never written is a no-op — which is
     exactly why the count matters: a caller that hardcodes "both hooks" in its
     report is claiming work that a second, no-op `off` never did.
+
+    ``left`` is every host whose file refused the change, Claude included.
+    Each is warned about once and the sweep goes on; the caller finishes its
+    own work and then ends in :func:`_refuse_left`.
     """
     removed = 0
+    left = []
     for host in hookhost.hosts():
         if _skip_escaping(scope, host, force):
             continue
-        for event, name, _matcher in specs:
-            target = hookhost.translate(host, event)
-            if target is not None:
-                removed += cs.remove_hook(scope, target, name, host=host,
-                                          force=force)
-    return removed
+        try:
+            for event, name, _matcher in specs:
+                target = hookhost.translate(host, event)
+                if target is not None:
+                    removed += cs.remove_hook(scope, target, name, host=host,
+                                              force=force)
+        except (BoostError, OSError) as e:
+            _warn_left(host, _as_refusal(scope, host, e))
+            left.append(host)
+    return removed, left
+
+
+def _as_refusal(scope: str, host: str, e: BoostError | OSError) -> BoostError:
+    """``e``, or the refusal it amounts to for a file boost could not open.
+
+    A host directory only root may read (one `sudo gemini` leaves it) fails
+    the *read* with a bare OSError, before `cs.save` can name file and fix.
+    """
+    if isinstance(e, BoostError):
+        return e
+    return paths.save_refused(cs.settings_path(scope, host=host), e)
+
+
+def _warn_left(host: str, e: BoostError) -> None:
+    """Say why ``host``'s settings file was not changed, and the remedy."""
+    out.warn("could not update %s — %s" % (hookhost.label(host), e.message),
+             wrap=True)
+    if e.hint:
+        out.dim("    hint: %s" % e.hint, wrap=True)
+
+
+def _refuse_left(left: list[str], doing: str, action: str, scope: str,
+                 force: bool) -> None:
+    """End the command in an error when any host in ``left`` was missed.
+
+    Last, once everything else is done and recorded: exit 1 has to say the
+    job is unfinished without being the reason it is.
+    """
+    if left:
+        raise BoostError(
+            "could not %s %s"
+            % (doing, ", ".join(hookhost.label(h) for h in left)),
+            hint="fix what is named above, then run `boost bmad %s --scope %s%s` "
+                 "again" % (action, scope, " --force" if force else ""))
 
 
 def _autopilot_on(scope, requested_host=None, force: bool = False) -> int:
@@ -368,10 +434,11 @@ def _autopilot_on(scope, requested_host=None, force: bool = False) -> int:
     *any* repo already knows which persona owns it, and per-project setup would
     make that a per-repo chore.
 
-    The host list is resolved **first**, before anything is written. It is the
-    only step that can refuse — a `--host` whose settings file lies outside
-    this `$HOME` — and refusing after `write_personas` left persona files on
-    disk that `_set_scope_state` never got to record.
+    The host list is resolved and the hooks written **before** the personas.
+    Those are the steps that can refuse — a `--host` whose settings file lies
+    outside this `$HOME`, or one boost cannot rewrite — and refusing after
+    `write_personas` left persona files on disk that `_set_scope_state` never
+    got to record. Until that state is recorded the hooks print nothing.
     """
     scope = scope or "global"
     chosen = _hook_hosts(scope, requested_host, force)
@@ -379,6 +446,12 @@ def _autopilot_on(scope, requested_host=None, force: bool = False) -> int:
     # Asked before writing: whether this run *creates* the directory decides
     # what running sessions can see (see the restart line below).
     fresh = not agents.is_dir()
+    launcher = shlex.quote(str(paths.launcher()))
+    hosts, left = _add_hooks_everywhere(
+        scope,
+        [(_ORIENT_HOOK, "%s bmad orient --scope %s" % (launcher, scope)),
+         (_ROUTE_HOOK, "%s bmad route --scope %s" % (launcher, scope))],
+        chosen, requested_host, force)
     _written, skipped = core.write_personas(agents)
     # A skipped (edited) persona file is still on disk and Claude Code still
     # loads it — only the ones neither written nor present at all are truly
@@ -386,13 +459,6 @@ def _autopilot_on(scope, requested_host=None, force: bool = False) -> int:
     # what this run happened to (re)write.
     present = len(core.present_personas(agents))
 
-    launcher = shlex.quote(str(paths.launcher()))
-    hosts = _add_hook_everywhere(
-        scope, _ORIENT_HOOK, "%s bmad orient --scope %s" % (launcher, scope),
-        chosen, force)
-    _add_hook_everywhere(scope, _ROUTE_HOOK,
-                         "%s bmad route --scope %s" % (launcher, scope),
-                         chosen, force)
     _set_scope_state(scope, autopilot=True, startup=True, personas=present,
                      enabled_at=util.now_iso())
     journal.log("bmad-autopilot", "on", scope=scope, personas=present)
@@ -419,19 +485,21 @@ def _autopilot_on(scope, requested_host=None, force: bool = False) -> int:
         out.info("routing banners can start in open sessions now; restart "
                  "them to use the new subagents")
     out.dim("  full BMAD workflow skills (needs Node): boost bmad install")
+    _refuse_left(left, "write BMAD's hooks for", "on", scope, force)
     return 0
 
 
 def _autopilot_off(scope, force: bool = False) -> int:
     scope = scope or "global"
-    hooks_removed = _remove_hook_everywhere(scope, _ORIENT_HOOK, _ROUTE_HOOK,
-                                            force=force)
+    hooks_removed, left = _remove_hook_everywhere(
+        scope, _ORIENT_HOOK, _ROUTE_HOOK, force=force)
     removed = core.remove_personas(_agents_dir(scope))
     _set_scope_state(scope, autopilot=False, startup=False, personas=0)
     journal.log("bmad-autopilot", "off", scope=scope, personas=len(removed))
     out.ok("BMAD autopilot OFF (%s) — removed %d persona(s) and %d hook(s)"
            % (scope, len(removed), hooks_removed))
     out.dim("  hand-edited personas were left in place", wrap=True)
+    _refuse_left(left, _REMOVING, "off", scope, force)
     return 0
 
 
@@ -764,20 +832,24 @@ def _startup(value, scope, requested_host=None, force: bool = False) -> int:
     if value == "on":
         cmd = "%s bmad orient --scope %s" % (
             shlex.quote(str(paths.launcher())), scope)
-        started = _add_hook_everywhere(
-            scope, _ORIENT_HOOK, cmd,
-            _hook_hosts(scope, requested_host, force), force)
+        started, left = _add_hooks_everywhere(
+            scope, [(_ORIENT_HOOK, cmd)],
+            _hook_hosts(scope, requested_host, force), requested_host, force)
         _set_scope_state(scope, startup=True)
         journal.log("bmad-startup", "on", scope=scope)
         out.ok("BMAD startup ON (%s) — new sessions get orientation" % scope)
         for host in started:
             out.dim("  hook → %s" % cs.settings_path(scope, host=host))
+        _refuse_left(left, "write BMAD's hooks for", "startup on", scope,
+                     force)
         return 0
     if value == "off":
-        _remove_hook_everywhere(scope, _ORIENT_HOOK, force=force)
+        _removed, left = _remove_hook_everywhere(scope, _ORIENT_HOOK,
+                                                 force=force)
         _set_scope_state(scope, startup=False)
         journal.log("bmad-startup", "off", scope=scope)
         out.ok("BMAD startup OFF (%s) — skills stay installed" % scope)
+        _refuse_left(left, _REMOVING, "startup off", scope, force)
         return 0
     if value == "status":
         return _status(scope)
@@ -843,8 +915,8 @@ def _uninstall(scope, yes, force: bool = False) -> int:
     if not (yes or out.confirm("Remove BMAD (%s)? %s" % (scope, what))):
         out.info("aborted")
         return 1
-    hooks = _remove_hook_everywhere(scope, _ORIENT_HOOK, _ROUTE_HOOK,
-                                    force=force)
+    hooks, left = _remove_hook_everywhere(scope, _ORIENT_HOOK, _ROUTE_HOOK,
+                                          force=force)
     removed = len(core.remove_dirs([*skills, *aside]))
     removed += len(core.remove_personas(_agents_dir(scope)))
     removed += len(core.remove_dirs(extras))
@@ -866,19 +938,20 @@ def _uninstall(scope, yes, force: bool = False) -> int:
                           "through one; remove it yourself if it is BMAD's"
                           % paths.tilde(entry), "muted"), wrap=True)
     _clear_scope_state(scope)
-    if not (removed or hooks):
+    if removed or hooks:
+        journal.log("bmad-uninstall", scope, count=removed)
+        out.ok("removed BMAD (%s): %d item(s)%s" % (
+            scope, removed, ", %d hook(s)" % hooks if hooks else ""))
+    elif not left:
         out.info("nothing of BMAD's to remove (%s)" % scope)
-        return 0
-    journal.log("bmad-uninstall", scope, count=removed)
-    out.ok("removed BMAD (%s): %d item(s)%s" % (
-        scope, removed, ", %d hook(s)" % hooks if hooks else ""))
+    _refuse_left(left, _REMOVING, "uninstall", scope, force)
     return 0
 
 
 def _disable(scope, force: bool = False) -> int:
     """Quarantine: turn startup off and move skills aside (recoverable)."""
     scope = scope or "project"
-    _remove_hook_everywhere(scope, _ORIENT_HOOK, force=force)
+    _removed, left = _remove_hook_everywhere(scope, _ORIENT_HOOK, force=force)
     qdir = _quarantine_dir(scope)
     qdir.mkdir(parents=True, exist_ok=True)
     moved = 0
@@ -891,6 +964,7 @@ def _disable(scope, force: bool = False) -> int:
     journal.log("bmad-disable", scope, count=moved)
     out.ok("quarantined %d BMAD skill(s) (%s)" % (moved, scope))
     out.dim("  restore with `boost bmad enable --scope %s`" % scope, wrap=True)
+    _refuse_left(left, _REMOVING, "disable", scope, force)
     return 0
 
 

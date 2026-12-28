@@ -147,6 +147,12 @@ and re-running it changes nothing that is already correct.
   never run Gemini is litter in a file boost does not own. Install that agent
   later and the next `boost bmad on` picks it up.
 
+A host whose settings file boost cannot rewrite (a Gemini file with comments, a
+read-only one) is left out, not fatal. `on`, `off`, `startup`, `disable` and
+`uninstall` name the file and the fix, finish everything else, and exit 1. If
+the file is Claude's, or the one `--host` named, `on` and `startup on` stop
+before writing anything.
+
 boost translates on the way in. `UserPromptSubmit` is written as Gemini's
 `BeforeAgent`, and `--timeout 10` means ten seconds on both hosts even though
 Gemini's field is milliseconds. Matchers are **not** translated — they pass
