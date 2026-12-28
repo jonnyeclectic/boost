@@ -486,7 +486,8 @@ def cmd_compact(argv) -> int:
                     tap, tap.pin or None,
                     patterns=gitutil.cone_patterns(tap.path),
                     prepare=functools.partial(
-                        compactplan.restore, keep_dirs=kept_dirs, links=links))
+                        compactplan.restore, keep_dirs=kept_dirs, links=links,
+                        fetch=True))
                 swapped = True
                 # The re-clone can change what's on disk even when the byte
                 # count doesn't (a pinned tap's tree is identical, but the

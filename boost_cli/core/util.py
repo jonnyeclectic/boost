@@ -1091,6 +1091,17 @@ def sha256_matches(path: Path, recorded: str | None) -> bool:
     return any(sha256_dir(path, raw=raw) == recorded for raw in (False, True))
 
 
+def holds_tree(root: Path, part: Path) -> bool:
+    """Whether every file :func:`sha256_dir` reads in ``part`` is in ``root``
+    too, at the same path and with the content that hash sees."""
+    for f in _hashed_files(Path(part)):
+        twin = Path(root) / f.relative_to(part)
+        if not twin.is_file() or (hashed_bytes(twin.read_bytes())
+                                  != hashed_bytes(f.read_bytes())):
+            return False
+    return True
+
+
 def dir_size(path: Path) -> int:
     """Sum the byte size of every regular file under ``path``, recursively.
 

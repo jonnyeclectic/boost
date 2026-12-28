@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from ..errors import BoostError
@@ -1195,6 +1195,35 @@ def materialize_paths(repo: Path, rels: list[str]) -> None:
     skip-worktree, and the copy would hold whatever happened to be on disk.
     """
     widen(repo, (), rels)
+
+
+#: The tree mode of a symlink.
+SYMLINK_MODE = "120000"
+
+
+def linked_parents(repo: Path, rels: Iterable[str]) -> list[str]:
+    """The directories above ``rels`` that are not on disk and that HEAD
+    holds as symlinks.
+
+    Not just any missing parent: a cone pattern for one that is a real
+    directory would check out everything in it. No git call when each path's
+    parents are on disk, or the clone is not sparse.
+    """
+    above = dict.fromkeys(
+        form for rel in rels for up in PurePosixPath(rel).parents
+        if str(up) != "." and not os.path.lexists(Path(repo, up))
+        for form in _spellings(str(up)))
+    if not above or not is_sparse(Path(repo)):
+        return []
+    found: list[str] = []
+    for batch in _argv_batches(list(above)):
+        proc = run([*_RAW_PATHS, "-C", str(repo), "ls-tree", "-z", "HEAD",
+                    "--", *batch], check=False)
+        for rec in (proc.stdout or "").split("\0"):
+            meta, _tab, path = rec.partition("\t")
+            if meta.split(" ", 1)[0] == SYMLINK_MODE:
+                found.append(path)
+    return found
 
 
 _CORE_IGNORECASE = re.compile(

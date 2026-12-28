@@ -3160,7 +3160,8 @@ def _reinstall_project_skill(name: str, lk: dict, pbase: Path) -> bool:
     entry = cast(dict, entry)                 # matches is non-empty above
     if warning:
         out.warn(warning)
-    if _reinstall_held("skill", name, lk, cat_entry=entry):
+    if _reinstall_held("skill", name, lk, cat_entry=entry,
+                       copy=integrity.project_skill_dir(lk, pbase)):
         return False
     try:
         res = store.install(entry, force=True, scope=scopes.SCOPE_PROJECT,
@@ -3370,7 +3371,8 @@ def cmd_reinstall(argv: list[str]) -> int:
         entry = cast(dict, entry)             # matches is non-empty above
         if warning:
             out.warn(warning)
-        if _reinstall_held("skill", name, lk, cat_entry=entry):
+        if _reinstall_held("skill", name, lk, cat_entry=entry,
+                           copy=store.skill_store_dir(name)):
             failed += 1
             continue
         try:

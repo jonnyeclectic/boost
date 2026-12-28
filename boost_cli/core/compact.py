@@ -173,16 +173,23 @@ def link_targets(repo: Path, keep_dirs: list[str]) -> list[str]:
     return list(found)
 
 
-def restore(repo: Path, keep_dirs: list[str], links: list[str]) -> None:
+def restore(repo: Path, keep_dirs: list[str], links: list[str],
+            fetch: bool = False) -> None:
     """Put back what `compact` keeps once ``repo`` holds only the cone:
     ``keep_dirs``, ``links`` (:func:`link_targets` of the tree before it was
     narrowed), and whatever those turn out to link to in a re-cloned tree.
-    Costs no git call when `gitutil.narrow` was given both."""
+    Costs no git call when `gitutil.narrow` was given both.
+
+    ``fetch``, for a re-clone, also gets what the links lead to and is not
+    here, as an install does: a chain only the new tree has."""
     gitutil.widen(repo, keep_dirs, links)
     done = set(links)
     while new := [t for t in link_targets(repo, keep_dirs) if t not in done]:
         gitutil.materialize_paths(repo, new)
         done.update(new)
+    if fetch:
+        for rel in keep_dirs:
+            store.materialize_link_targets(repo, Path(repo) / rel.strip("/"))
 
 
 def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:

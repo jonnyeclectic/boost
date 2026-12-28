@@ -1,0 +1,365 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""Functional tests: a skill whose link leads to another link.
+
+A tap clone is sparse, and a link says where it leads only once it is checked
+out. Install fetched the first place a link names and stopped, so for
+``helper.py -> ../../shared/a.py -> ../real/b.py`` it fetched ``a.py`` (a
+link), called ``helper.py`` a link that "leads to nothing" and installed
+without it. install, compact and drift now follow the same whole chain, and a
+copy made before that is not called moved by a tap that did not move.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from boost_cli.core import catalog, gitutil, paths, registry, store
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="symlinks need a privilege on Windows")
+
+#: Each skill, the link it holds, and what its installed copy must hold.
+SKILLS = {
+    "two": ("helper.py", "../../shared/a.py", {"helper.py": "b\n"}),
+    "three": ("helper.py", "../../hop/h.py", {"helper.py": "b\n"}),
+    "through": ("x.py", "../../alias/lib/x.py", {"x.py": "x\n"}),
+    "folder": ("d", "../../shared/d", {"d/x.py": "x\n", "d/deep.py": "b\n"}),
+}
+FETCHED = {"two": ["real/b.py", "shared/a.py"],
+           "three": ["hop/h.py", "real/b.py", "shared/a.py"],
+           "through": ["alias", "real/lib/x.py", "real/lib/deep.py"],
+           "folder": ["hop/h.py", "real/b.py", "real/lib/deep.py",
+                      "real/lib/x.py", "shared/a.py", "shared/d"]}
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t",
+                    "-c", "user.name=t", *args],
+                   check=True, capture_output=True)
+
+
+def _commit(repo):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "c")
+
+
+@pytest.fixture
+def src(tmp_path):
+    root = tmp_path / "chain-tap"
+    for name in (*SKILLS, "plain"):
+        d = root / "skills" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: %s\ndescription: d\n---\n\nBody.\n" % name,
+            encoding="utf-8")
+    for rel, text in {"real/b.py": "b\n", "real/lib/x.py": "x\n",
+                      "real/other.py": "not linked\n"}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    for rel, to in {"shared/a.py": "../real/b.py", "hop/h.py": "../shared/a.py",
+                    "alias": "real", "shared/d": "../real/lib",
+                    "real/lib/deep.py": "../../hop/h.py"}.items():
+        (root / rel).parent.mkdir(exist_ok=True)
+        (root / rel).symlink_to(to)
+    for name, (link, to, _files) in SKILLS.items():
+        (root / "skills" / name / link).symlink_to(to)
+    _git_init(root)
+    return root
+
+
+def _git_init(root):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True,
+                   capture_output=True)
+    _commit(root)
+
+
+@pytest.fixture
+def tap(boost, src):
+    boost("tap", src)
+    return registry.get("chain-tap").path
+
+
+def _files(root: Path) -> dict[str, str]:
+    """Every file of a copy but SKILL.md; a link in one would fail this."""
+    found = [p for p in root.rglob("*") if p.name != "SKILL.md"]
+    assert not [p for p in found if p.is_symlink()]
+    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+            for p in found if p.is_file()}
+
+
+def _here(clone: Path) -> list[str]:
+    """What the clone has checked out outside its skills."""
+    return sorted(p.relative_to(clone).as_posix() for p in clone.rglob("*")
+                  if (p.is_symlink() or p.is_file())
+                  and p.relative_to(clone).parts[0] not in (".git", "skills"))
+
+
+def _status(boost) -> dict[str, str]:
+    return {r["name"]: r["status"]
+            for r in json.loads(boost("drift", "--json").out)["skills"]}
+
+
+class TestTheWholeChainIsInstalled:
+    @pytest.mark.parametrize("name", list(SKILLS))
+    def test_the_copy_is_full_and_stays_in_sync(self, boost, tap, name):
+        r = boost("install", name)
+        assert "not copied" not in r.out + r.err
+        assert _files(paths.store_dir() / name) == SKILLS[name][2]
+        want = sorted(FETCHED[name])
+        if name == "through":       # deep.py is not on this skill's way
+            want.remove("real/lib/deep.py")
+        assert _here(tap) == want
+
+        assert _status(boost) == {name: "in-sync"}
+        assert "every tap is already compact" in boost("compact").out
+        assert _here(tap) == want
+        assert _status(boost) == {name: "in-sync"}
+
+    def test_a_project_install_is_full_too(self, boost, tap, tmp_path,
+                                           monkeypatch):
+        repo = tmp_path / "work"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        boost("install", "three", "--local")
+        assert _files(repo / ".claude" / "skills" / "three") == SKILLS[
+            "three"][2]
+
+    def test_install_order_changes_no_copy(self, boost, tap):
+        boost("install", "folder")
+        boost("install", "two")
+        first = store.lockfile.get_skill("two")["sha256"]
+        boost("uninstall", "two")
+        boost("uninstall", "folder")
+        boost("compact")
+        assert _here(tap) == []
+        boost("install", "two")
+        assert store.lockfile.get_skill("two")["sha256"] == first
+
+
+class TestGitIsAskedOnlyWhenSomethingIsMissing:
+    @staticmethod
+    def _calls(monkeypatch, name):
+        entry = next(e for e in catalog.all_entries() if e["name"] == name)
+        calls: list[str] = []
+        real = gitutil.run
+
+        def spy(argv, **kw):
+            calls.append(next((a for a in argv if a in (
+                "sparse-checkout", "ls-files", "ls-tree")), argv[-1]))
+            return real(argv, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(gitutil, "run", spy)
+            store.source_dir_for(entry)
+        return calls
+
+    @pytest.mark.parametrize("name", [*SKILLS, "plain"])
+    def test_an_installed_skill_costs_no_git_call(self, boost, tap,
+                                                  monkeypatch, name):
+        boost("install", name)
+        assert self._calls(monkeypatch, name) == []
+
+    def test_a_skill_without_links_adds_nothing_to_its_own_fetch(
+            self, boost, tap, monkeypatch):
+        gitutil.is_sparse(tap)
+        assert self._calls(monkeypatch, "plain") == ["sparse-checkout",
+                                                     "ls-files"]
+
+
+class TestChainsThatDoNotEnd:
+    def _install(self, boost, src, link, to, more=()):
+        d = src / "skills" / "plain"
+        (d / link).symlink_to(to)
+        for rel, target in more:
+            (src / rel).symlink_to(target)
+        _commit(src)
+        boost("tap", src)
+        r = boost("install", "plain")
+        assert _status(boost) == {"plain": "in-sync"}
+        return " ".join((r.out + r.err).split())
+
+    def test_a_loop(self, boost, src):
+        said = self._install(boost, src, "p", "../../p",
+                             [("p", "q"), ("q", "p")])
+        assert "the link p → ../../p leads to nothing" in said
+        assert _files(paths.store_dir() / "plain") == {}
+
+    def test_a_link_through_itself(self, boost, src):
+        said = self._install(boost, src, "p", "../../p", [("p", "p/y")])
+        assert "the link p → ../../p leads to nothing" in said
+
+    def test_a_chain_out_of_the_tap(self, boost, src, tmp_path):
+        (tmp_path / "secret.py").write_text("no\n", encoding="utf-8")
+        said = self._install(boost, src, "s.py", "../../shared/s.py",
+                             [("shared/s.py", tmp_path / "secret.py")])
+        assert "s.py → ../../shared/s.py leads outside the tap" in said
+        assert _files(paths.store_dir() / "plain") == {}
+
+    def test_a_chain_back_into_the_skill(self, boost, src):
+        self._install(boost, src, "s.md", "../../shared/s",
+                      [("shared/s", "../skills/plain/SKILL.md")])
+        copy = paths.store_dir() / "plain"
+        assert (copy / "s.md").read_bytes() == (copy / "SKILL.md").read_bytes()
+        clone = registry.get("chain-tap").path
+        assert _here(clone) == ["shared/s"]
+
+
+@pytest.fixture
+def short(boost, tap, monkeypatch):
+    """``two`` and ``three`` as boost installed them when it fetched only the
+    first place a link names."""
+    real = store.link_targets_to_fetch
+
+    def once(repo, src):
+        gitutil.materialize_paths(repo, real(repo, src))
+    with monkeypatch.context() as m:
+        m.setattr(store, "materialize_link_targets", once)
+        boost("install", "two")
+        boost("install", "three")
+    assert _files(paths.store_dir() / "two") == {}
+    assert _here(tap) == ["hop/h.py", "shared/a.py"]
+    return tap
+
+
+class TestACopyFromBeforeTheChainWasFollowed:
+    IN_SYNC = {"two": "in-sync", "three": "in-sync"}  # noqa: RUF012
+
+    def test_an_unmoved_tap_is_not_called_moved(self, boost, short):
+        for _ in range(2):      # before, and after, the file is fetched
+            assert _status(boost) == self.IN_SYNC
+        assert "real/b.py" in _here(short)
+        assert "everything up to date" in boost("update").out
+
+    def test_nor_offline(self, boost, short, monkeypatch):
+        def refuse(*_a, **_k):
+            raise store.BoostError("offline")
+        monkeypatch.setattr(gitutil, "_sparse_add", refuse)
+        assert _status(boost) == self.IN_SYNC
+        assert "every tap is already compact" in boost("compact").out
+        assert _here(short) == ["hop/h.py", "shared/a.py"]
+
+    def test_the_next_tap_move_completes_it(self, boost, short, src):
+        (src / "real" / "other.py").write_text("moved\n", encoding="utf-8")
+        _commit(src)
+        gitutil.pull(short)
+        assert _status(boost) == dict.fromkeys(self.IN_SYNC, "upstream-moved")
+        assert "refreshed two" in boost("update").out
+        assert _files(paths.store_dir() / "two") == {"helper.py": "b\n"}
+        assert _status(boost) == self.IN_SYNC
+
+    def test_a_pinned_one_can_be_reinstalled(self, boost, short):
+        boost("pin", "two")
+        assert "reinstalled two" in boost("reinstall", "two").out
+        assert _files(paths.store_dir() / "two") == {"helper.py": "b\n"}
+
+    def test_a_pinned_project_one_can_be_reinstalled(
+            self, boost, tap, tmp_path, monkeypatch):
+        repo = tmp_path / "work"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        with monkeypatch.context() as m:
+            m.setattr(store, "materialize_link_targets", lambda *_a: None)
+            boost("install", "two", "--local")
+        copy = repo / ".claude" / "skills" / "two"
+        assert _files(copy) == {}
+        boost("pin", "two", "--local")
+        boost("reinstall", "two", "--local")
+        assert _files(copy) == {"helper.py": "b\n"}
+
+
+class TestCopiedAtHead:
+    @pytest.fixture
+    def case(self, boost, short):
+        store.materialize_link_targets(short, short / "skills" / "two")
+        entry = next(e for e in catalog.all_entries() if e["name"] == "two")
+        return entry, store.lockfile.get_skill("two"), paths.store_dir() / "two"
+
+    def test_a_part_of_the_source_at_the_same_commit(self, case):
+        entry, lk, copy = case
+        assert store.copied_at_head(entry, lk, copy) is True
+
+    def test_not_without_a_copy_or_a_tap(self, case, tmp_path):
+        entry, lk, copy = case
+        assert store.copied_at_head(entry, lk, None) is False
+        assert store.copied_at_head(entry, lk, tmp_path / "no") is False
+        assert store.copied_at_head(entry | {"tap": "no"}, lk, copy) is False
+
+    def test_not_at_another_commit(self, case):
+        entry, lk, copy = case
+        assert store.copied_at_head(entry, lk | {"commit": "0" * 40},
+                                    copy) is False
+        assert store.copied_at_head(entry, lk | {"commit": ""}, copy) is False
+
+    def test_not_an_edited_copy(self, case):
+        entry, lk, copy = case
+        (copy / "SKILL.md").unlink()
+        assert store.copied_at_head(entry, lk, copy) is False
+
+    def test_not_a_copy_with_content_the_source_lacks(self, case):
+        entry, lk, copy = case
+        (copy / "extra.py").write_text("e\n", encoding="utf-8")
+        lk = lk | {"sha256": store.util.sha256_dir(copy)}
+        assert store.copied_at_head(entry, lk, copy) is False
+
+    def test_not_a_source_outside_the_clone(self, case):
+        entry, lk, copy = case
+        # A project lock is a committed file: its source_dir is not ours.
+        away = paths.store_dir().parent / "away"
+        shutil.copytree(copy, away)
+        assert store.copied_at_head(entry | {"rel_dir": str(away)}, lk,
+                                    copy) is False
+
+
+class TestHoldsTree:
+    def test_same_path_and_same_text(self, tmp_path):
+        root, part = tmp_path / "r", tmp_path / "p"
+        for d in (root, part):
+            (d / "s").mkdir(parents=True)
+            (d / "s" / "a").write_bytes(b"a\n")
+        (root / "more").write_bytes(b"m")
+        assert store.util.holds_tree(root, part) is True
+        assert store.util.holds_tree(part, root) is False
+        (part / "s" / "a").write_bytes(b"a\r\n")    # line endings do not count
+        assert store.util.holds_tree(root, part) is True
+        (part / "s" / "a").write_bytes(b"b\n")
+        assert store.util.holds_tree(root, part) is False
+
+
+class TestLinkedParents:
+    def test_names_missing_links_and_never_a_directory(self, tap, monkeypatch):
+        asked: list[list[str]] = []
+        real = gitutil.run
+
+        def spy(argv, **kw):
+            if "ls-tree" in argv:
+                asked.append(argv[argv.index("--") + 1:])
+            return real(argv, **kw)
+        monkeypatch.setattr(gitutil, "run", spy)
+        assert gitutil.linked_parents(
+            tap, ["alias/lib/x.py", "real/lib/x.py", "none/x"]) == ["alias"]
+        assert asked == [["alias/lib", "alias", "real/lib", "real", "none"]]
+        asked.clear()
+        assert gitutil.linked_parents(tap, ["x.py", "skills/x.py"]) == []
+        assert gitutil.linked_parents(tap, []) == []
+        gitutil.materialize_paths(tap, ["alias"])
+        assert gitutil.linked_parents(tap, ["alias/x.py"]) == []
+        monkeypatch.setattr(gitutil, "is_sparse", lambda _r: False)
+        assert gitutil.linked_parents(tap, ["real/x.py"]) == []
+        assert asked == []
+
+
+class TestAChainHasALimit:
+    @pytest.mark.parametrize("links, ends", [(39, True), (40, False)])
+    def test_followed_up_to_it(self, tmp_path, links, ends):
+        skill = tmp_path / "s"
+        skill.mkdir()
+        (skill / "l").symlink_to("../n1")
+        for i in range(1, links + 1):
+            (tmp_path / ("n%d" % i)).symlink_to("n%d" % (i + 1))
+        assert store.link_targets_to_fetch(tmp_path, skill) == (
+            ["n%d" % (links + 1)] if ends else [])
