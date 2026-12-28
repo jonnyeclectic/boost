@@ -640,7 +640,8 @@ def cmd_create(argv) -> int:
         if owner and not (args.yes or out.confirm(
                 "%s is already installed from %s — replace it?" % (name, owner))):
             out.warn("not installed: %s is already installed from %s" % (name, owner))
-            out.dim("  next: edit it, then `boost import %s`" % _tilde(target), wrap=True)
+            out.dim("  next: edit it, then `boost import %s`"
+                    % paths.shell_path(target), wrap=True)
             return 1    # declined: the --install half of the request did not happen
         res = store.install_from_path(target, name=name)
         out.ok("%s %s → %s" % ("replaced" if owner else "installed", name, _tilde(res.dest)))
@@ -649,7 +650,8 @@ def cmd_create(argv) -> int:
         from .pkg import _warn_unwritable
         _warn_unwritable(res)
     else:
-        out.dim("  next: edit it, then `boost import %s`" % _tilde(target), wrap=True)
+        out.dim("  next: edit it, then `boost import %s`"
+                % paths.shell_path(target), wrap=True)
     return 0
 
 

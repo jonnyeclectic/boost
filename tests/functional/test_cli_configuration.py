@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shlex
 import socket
 import subprocess
@@ -416,6 +417,44 @@ class TestCreate:
         assert "next: edit it, then" in r.out
         assert "`boost import " in r.out
         assert journal.events(action="create")[0]["subject"] == "my-skill"
+
+    @staticmethod
+    def _import_words(text):
+        """The printed `boost import` command as a shell would split it."""
+        found = re.search(r"`(boost import [^`]*)`", text)
+        assert found, text
+        return shlex.split(found.group(1))
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="backslashes are escapes to a POSIX shell")
+    def test_the_printed_import_command_survives_a_space(
+            self, boost, sandbox, tmp_path):
+        parent = tmp_path / "My Projects"
+        r = boost("create", "demo", "--dir", parent)
+        assert self._import_words(r.out) == [
+            "boost", "import", str(parent / "demo")]
+
+        # Under $HOME the `~/` stays outside the quotes, or it is not expanded.
+        r = boost("create", "demo", "--dir", paths.home() / "My P")
+        assert "`boost import ~/'My P/demo'`" in r.out
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="backslashes are escapes to a POSIX shell")
+    def test_the_declined_install_prints_a_quoted_import_command(
+            self, boost, installed, tmp_path, monkeypatch):
+        monkeypatch.delenv("BOOST_ASSUME_YES")   # stdin is not a tty -> "no"
+        parent = tmp_path / "My Projects"
+        r = boost("create", "brainstorming", "--dir", parent, "--install",
+                  expect=1)
+        assert "not installed: brainstorming is already installed" in r.out
+        assert self._import_words(r.out) == [
+            "boost", "import", str(parent / "brainstorming")]
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="a backslash needs quoting on every path")
+    def test_an_ordinary_path_is_printed_unquoted(self, boost, sandbox):
+        r = boost("create", "demo", "--dir", paths.home() / "plain")
+        assert "`boost import ~/plain/demo`" in r.out
 
     @pytest.mark.skipif(sys.platform == "win32",
                         reason="chmod can't make a directory unwritable on Windows")
