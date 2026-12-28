@@ -1170,7 +1170,9 @@ def _legacy_dir(path: str) -> Path:
 def _bmad_entries(folder: Path) -> list[Path]:
     # os.path.isdir, not Path.is_dir: a deep project's old name can be too
     # long for the filesystem, which Path.is_dir raises on before 3.14.
-    return sorted(folder.glob("bmad-*")) if os.path.isdir(folder) else []
+    if not os.path.isdir(folder):  # noqa: FURB146
+        return []
+    return sorted(folder.glob("bmad-*"))
 
 
 def _legacy_disabled(state: dict) -> bool:
