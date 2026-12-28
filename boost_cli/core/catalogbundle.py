@@ -37,13 +37,19 @@ this module builds from the basename. See `_safe_members`.
 """
 from __future__ import annotations
 
+import gzip
 import json
+import os
+import shutil
 import tarfile
+import tempfile
 import time
+import zlib
+from contextlib import suppress
 from pathlib import Path
 
 from ..errors import BoostError
-from . import config, paths, registry
+from . import config, paths, registry, util
 
 #: Bump when the layout changes incompatibly. An importer that cannot say what
 #: it is looking at cannot refuse anything.
@@ -64,6 +70,14 @@ MAX_MEMBER_BYTES = 256 * 1024 * 1024
 #: local-directory tap's URL is `str(Path.resolve())` instead — none of these
 #: — and only ever resolves on the machine that tapped it.
 _REMOTE_URL_SCHEMES = ("http://", "https://", "git@", "ssh://")
+
+
+#: What reading a damaged or cut-off bundle raises. ``EOFError`` is gzip's
+#: answer to a file that stops early, and is not an ``OSError``.
+_UNREADABLE = (tarfile.TarError, OSError, EOFError, zlib.error)
+
+_FRESH_COPY = ("get a fresh copy, or re-export it with "
+               "`boost catalog --export <file>`")
 
 
 def _is_local_url(url: str) -> bool:
@@ -176,7 +190,7 @@ def read_manifest(src: Path) -> dict:
         raise BoostError(
             "%s is not a boost catalogue bundle (no %s)" % (src, MANIFEST_NAME),
             hint="create one with `boost catalog --export <file>`") from exc
-    except (tarfile.TarError, OSError) as exc:
+    except _UNREADABLE as exc:
         raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise BoostError("bundle manifest is malformed: %s" % exc) from exc
@@ -327,6 +341,56 @@ def _count(value: object) -> int:
     return value if type(value) is int else 0
 
 
+def _stage(src: Path, manifest: dict, staged: list[tuple[Path, Path]]) -> None:
+    """Copy every catalogue of ``src`` to a temp file beside its destination,
+    raising unless the whole bundle is sound.
+
+    Appends ``(temp, destination)`` to ``staged``, which the caller removes
+    whatever happens. Nothing is moved here: a half-downloaded bundle used to
+    import as a success whose taps had no items, because a member that was
+    missing or was not JSON was only met by the next search. Temp files, not
+    memory: a member may be :data:`MAX_MEMBER_BYTES`.
+    """
+    try:
+        with (gzip.open(src) as raw,
+              tarfile.open(fileobj=raw, mode="r:") as tar):
+            members = _safe_members(tar, manifest_files(manifest))
+            for member in members:
+                handle = tar.extractfile(member)
+                if handle is None:      # not reachable for a regular file
+                    continue
+                # The destination is built here, from the basename, so the
+                # archive cannot influence it even if a check above is wrong.
+                target = paths.cache_dir() / Path(member.name).name
+                fd, tmp = tempfile.mkstemp(dir=str(target.parent),
+                                           prefix=util.TEMP_PREFIX,
+                                           suffix=".tmp")
+                staged.append((Path(tmp), target))
+                with os.fdopen(fd, "wb") as f:
+                    shutil.copyfileobj(handle, f)
+            # gzip checks its CRC only at the end of the stream, which reading
+            # the members does not reach.
+            while raw.read(1 << 20):
+                pass
+    except _UNREADABLE as exc:
+        raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
+
+    leaves = {target.name for _tmp, target in staged}
+    for row in manifest.get("taps") or []:
+        if registry.Tap(name=row["name"], url="").safe_name + ".json" not in leaves:
+            raise BoostError("bundle has no catalogue for tap %s" % row["name"],
+                             hint=_FRESH_COPY)
+    for tmp_path, target in staged:
+        try:
+            sound = isinstance(json.loads(tmp_path.read_text(encoding="utf-8")),
+                               dict)
+        except (ValueError, RecursionError):
+            sound = False
+        if not sound:
+            raise BoostError("bundle catalogue %s%s is damaged"
+                             % (CATALOG_PREFIX, target.name), hint=_FRESH_COPY)
+
+
 def import_bundle(src: Path) -> dict:
     """Restore a catalogue bundle into this machine. Returns stats.
 
@@ -337,6 +401,9 @@ def import_bundle(src: Path) -> dict:
     unless that tap is another repository (:func:`_conflicts`). Its catalogue
     would then list items its clone does not have, so the row is skipped and
     named in ``conflicts`` while the rest of the bundle is imported.
+
+    **All or nothing.** The whole bundle is read and checked before any of it
+    is written (:func:`_stage`), so a damaged one changes nothing.
 
     Stats include ``local_added``: names of newly-added taps whose URL was a
     directory on the *exporting* machine (see `_is_local_url`). The catalogue
@@ -358,23 +425,19 @@ def import_bundle(src: Path) -> dict:
     skipped = manifest_files({"taps": conflicts})
     paths.require_dirs()
     written = 0
+    staged: list[tuple[Path, Path]] = []
     try:
-        with tarfile.open(src, "r:gz") as tar:
-            members = _safe_members(tar, manifest_files(manifest))
-            for member in members:
-                handle = tar.extractfile(member)
-                if handle is None:
-                    continue
-                leaf = Path(member.name).name
-                if leaf in skipped:
-                    continue
-                # The destination is built here, from the basename, so the
-                # archive cannot influence it even if a check above is wrong.
-                target = paths.cache_dir() / leaf
-                target.write_bytes(handle.read(MAX_MEMBER_BYTES + 1))
+        _stage(src, manifest, staged)
+        for tmp, target in staged:
+            if target.name not in skipped:
+                util.replace(str(tmp), str(target))
                 written += 1
-    except (tarfile.TarError, OSError) as exc:
-        raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
+    except OSError as exc:
+        raise BoostError("cannot write the catalogue cache: %s" % exc) from exc
+    finally:
+        for tmp, _target in staged:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     added = 0
     local_added: list[str] = []

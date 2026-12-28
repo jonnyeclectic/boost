@@ -277,6 +277,19 @@ class TestImport:
 
         assert "exporting machine" not in r.out + r.err
 
+    def test_a_truncated_bundle_is_rc1_from_show_and_import(
+            self, boost, sandbox, tmp_path):
+        # Half a download. Both used to crash with EOFError at rc 70.
+        _tapped("acme/skills")
+        _cache("acme/skills")
+        dest = tmp_path / "c.tgz"
+        boost("catalog", "--export", str(dest))
+        dest.write_bytes(dest.read_bytes()[:dest.stat().st_size // 2])
+        for flag in ("--show", "--import"):
+            r = boost("catalog", flag, str(dest), expect=1)
+            assert "cannot read bundle" in r.err
+            assert "unexpected error" not in r.err
+
     def _two_owners(self, boost, tmp_path, *others):
         """A bundle holding `reg` from b/reg, and a machine with a/reg."""
         names = ["reg", *others]
