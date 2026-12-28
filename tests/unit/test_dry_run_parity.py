@@ -898,7 +898,9 @@ class TestOnboardPreviewIsHonest:
         (repo / "README.md").write_text("hi\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "init")
+        _git(tmp_path, "init", "-q", "--bare", "o.git")
         _git(repo, "remote", "add", "origin", str(tmp_path / "o.git"))
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
 
