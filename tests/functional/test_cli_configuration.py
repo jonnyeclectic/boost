@@ -587,6 +587,25 @@ class TestPolicy:
         assert "reset pin_only to default (false)" in r.out
         boost("install", "brainstorming")  # now allowed
 
+    def test_a_blocked_skill_is_refused_however_its_tap_is_cased(
+            self, boost, tapped):
+        tap = config.load()["taps"][0]["name"]
+        entry = "%s:brainstorming" % tap.upper()
+        assert entry != "%s:brainstorming" % tap
+        r = boost("policy", "set", "blocked_skills", entry)
+        assert 'set blocked_skills = ["%s"]' % entry in r.out  # as typed
+        for spec in (entry, "%s:brainstorming" % tap):
+            r = boost("install", spec, expect=1)
+            assert "skill 'brainstorming' is on the blocklist" in r.err
+
+    def test_policy_check_flags_a_skill_blocked_under_another_case(
+            self, boost, installed):
+        tap = config.load()["taps"][0]["name"]
+        boost("policy", "set", "blocked_skills",
+              "%s:brainstorming" % tap.upper())
+        r = boost("policy", "check", expect=1)
+        assert "brainstorming" in r.out + r.err
+
     def test_blocked_skills_comma_list(self, boost, tapped):
         r = boost("policy", "set", "blocked_skills", "cowboy-coding,evil")
         assert 'set blocked_skills = ["cowboy-coding", "evil"]' in r.out

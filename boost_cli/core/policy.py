@@ -383,9 +383,26 @@ def is_blocked(name: str, tap: str | None, blocked) -> bool:
     way has to match too: comparing only the bare name stored
     ``fx:cowboy-coding`` with a check mark and then never enforced it.
     A bare entry still blocks the name from every tap.
+
+    The tap half is compared as :func:`tap_listed` compares one, case-folded
+    and without ``.git``: ``FX:cowboy-coding`` installs from the tap ``fx``,
+    so an exact comparison let the very string that installs a skill fail to
+    block it. The name half is exact, as it is for ``install``. No wildcard:
+    ``acme/*:x`` names no tap.
     """
     blocked = blocked or []
-    return name in blocked or (bool(tap) and "%s:%s" % (tap, name) in blocked)
+    if name in blocked:
+        return True
+    if not tap:
+        return False
+    want = _tap_key(tap)
+    for entry in blocked:
+        # The last ':', as `catalog.split_name` reads an install spec: a tap
+        # may hold one itself (a URL import's source), a name cannot.
+        owner, _, item = str(entry).rpartition(":")
+        if item == name and _tap_key(owner) == want:
+            return True
+    return False
 
 
 def check_install(entry: dict, installed_count: int) -> list[str]:
