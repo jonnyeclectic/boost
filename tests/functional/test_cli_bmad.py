@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import types
@@ -737,6 +738,173 @@ class TestSkillsAnOlderBoostSetAside:
         boost("bmad", "disable")
         boost("bmad", "enable")
         assert _body(root / ".claude" / "skills") == "A"
+
+
+class TestBothCopiesAreKept:
+    """`enable` and `disable` never replace a copy that differs."""
+
+    @pytest.fixture()
+    def q(self, sandbox, tmp_path, monkeypatch):
+        root = _repo(tmp_path / "proj", "v1")
+        monkeypatch.chdir(root)
+        self.live = root / ".claude" / "skills"
+        return bmad._quarantine_dir("project")
+
+    def _kept(self, path):
+        return "kept %s — %s already exists" % (
+            bmad.paths.tilde(path), bmad.paths.tilde(self.live / path.name))
+
+    def test_enable_leaves_a_reinstalled_skill_in_use(self, boost, q):
+        _skill(self.live, "only", name="bmad-pm")
+        boost("bmad", "disable")
+        _skill(self.live, "v2")
+        r = boost("bmad", "enable")
+        assert self._kept(q / "bmad-help") in r.out
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert _body(self.live) == "v2"
+        assert _body(self.live, "bmad-pm") == "only"
+        assert _body(q) == "v1"
+        r = boost("bmad", "enable")
+        assert self._kept(q / "bmad-help") in r.out
+        assert "restored" not in r.out
+        assert "nothing quarantined" not in r.out
+        assert (_body(self.live), _body(q)) == ("v2", "v1")
+        assert not bmad._legacy_disabled(bmad._get_scope_state("project"))
+
+    def test_disable_again_keeps_every_earlier_copy(self, boost, q):
+        assert "kept" not in boost("bmad", "disable").out
+        for n in (1, 2):
+            _skill(self.live, "v%d" % (n + 1))
+            r = boost("bmad", "disable")
+            assert "quarantined 1 BMAD skill(s) (project)" in r.out
+            assert "kept %s — an earlier copy of bmad-help" % bmad.paths.tilde(
+                q / "older" / str(n) / "bmad-help") in r.out
+        older = [q / "older" / "2", q / "older" / "1"]
+        assert [_body(q), *map(_body, older)] == ["v3", "v2", "v1"]
+        assert not self.live.joinpath("bmad-help").exists()
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        for d in older:
+            assert self._kept(d / "bmad-help") in r.out
+        assert [_body(self.live), *map(_body, older)] == ["v3", "v2", "v1"]
+        # With nothing in use, the next enable takes the newest one left.
+        bmad.util.remove_path(self.live / "bmad-help")
+        boost("bmad", "enable")
+        assert _body(self.live) == "v2"
+        assert not older[0].exists()
+        assert _body(older[1]) == "v1"
+
+    def test_an_identical_copy_is_neither_duplicated_nor_named(self, boost, q):
+        boost("bmad", "disable")
+        _skill(self.live, "v1")
+        r = boost("bmad", "disable")
+        assert "kept" not in r.out
+        assert [d.name for d in q.iterdir()] == ["bmad-help"]
+        _skill(self.live, "v1")
+        r = boost("bmad", "enable")
+        assert "kept" not in r.out
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert _body(self.live) == "v1"
+        assert list(q.iterdir()) == []
+
+    def test_an_older_copy_identical_to_the_one_in_use_counts_once(
+            self, boost, q):
+        boost("bmad", "disable")
+        _skill(q / "older" / "1", "v1")
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert "kept" not in r.out
+        assert list(q.iterdir()) == []
+
+    def test_uninstall_names_and_deletes_every_copy(self, boost, q,
+                                                    monkeypatch):
+        boost("bmad", "disable")
+        _skill(self.live, "v2")
+        boost("bmad", "disable")
+        _skill(self.live, "v3")
+        asked = []
+        monkeypatch.setattr(bmad.out, "confirm",
+                            lambda text, **kw: asked.append(text) or False)
+        boost("bmad", "uninstall", expect=1)
+        assert asked == ["Remove BMAD (project)? deletes " + ", ".join(
+            bmad.paths.tilde(d / "bmad-help")
+            for d in (self.live, q, q / "older" / "1"))]
+        r = boost("bmad", "uninstall", "-y")
+        assert "removed BMAD (project): 3 item(s)" in r.out
+        assert list(q.iterdir()) == []
+        assert "nothing quarantined" in boost("bmad", "enable").out
+
+    def test_uninstall_says_which_kept_file_enable_puts_back(self, boost, q):
+        for body in ("old", "new"):
+            self.live.joinpath("bmad-notes.txt").write_text(
+                body, encoding="utf-8")
+            boost("bmad", "disable")
+        flat = " ".join(boost("bmad", "uninstall", "-y").out.split())
+        assert ("kept %s — not a BMAD install (a file); `boost bmad enable "
+                "--scope project` puts it back"
+                % bmad.paths.tilde(q / "bmad-notes.txt")) in flat
+        assert ("kept %s — not a BMAD install (a file); delete it yourself "
+                "if you do not want it" % bmad.paths.tilde(
+                    q / "older" / "1" / "bmad-notes.txt")) in flat
+
+    def test_status_counts_the_copies_enable_would_leave(self, boost, q):
+        status = (("bmad", "status"), ("bmad", "startup", "status"))
+        boost("bmad", "disable")
+        for argv in status:
+            assert "set aside" not in boost(*argv).out
+        _skill(self.live, "v2")
+        for argv in status:
+            assert re.search(r"set aside +1 older copy in %s$" % re.escape(
+                bmad.paths.tilde(q)), boost(*argv).out, re.M)
+        boost("bmad", "disable")
+        _skill(self.live, "v3")
+        for argv in status:
+            assert re.search(r"set aside +2 older copies in %s$" % re.escape(
+                bmad.paths.tilde(q)), boost(*argv).out, re.M)
+
+    def test_a_symlink_in_use_is_still_replaced(self, boost, q, tmp_path):
+        boost("bmad", "disable")
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        self.live.joinpath("bmad-help").symlink_to(real)
+        r = boost("bmad", "enable")
+        assert "kept" not in r.out
+        assert not self.live.joinpath("bmad-help").is_symlink()
+        assert _body(self.live) == "v1"
+        assert real.is_dir()
+
+    def test_an_older_copy_never_replaces_a_restored_symlink(
+            self, boost, q, tmp_path):
+        boost("bmad", "disable")
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        self.live.joinpath("bmad-help").symlink_to(real)
+        boost("bmad", "disable")
+        for _ in range(2):
+            r = boost("bmad", "enable")
+            assert self._kept(q / "older" / "1" / "bmad-help") in r.out
+            assert self.live.joinpath("bmad-help").is_symlink()
+        assert _body(q / "older" / "1") == "v1"
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="the old name doubles a temp path past MAX_PATH")
+    def test_an_old_style_folder_is_counted_and_identical_copies_go(
+            self, boost, q):
+        folder = bmad._legacy_dir(str(Path.cwd().resolve()))
+        _skill(folder, "v1")
+        _skill(folder, "old", name="bmad-pm")
+        _skill(self.live, "new", name="bmad-pm")
+        d = bmad._state_read()
+        d["projects"][bmad._proj_key()] = {"disabled": True}
+        bmad._state_write(d)
+        assert "2 older copies in %s" % bmad.paths.tilde(folder) in boost(
+            "bmad", "status").out
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert r.out.count("kept") == 1
+        assert self._kept(folder / "bmad-pm") in r.out
+        assert _body(folder) is None
+        assert _body(folder, "bmad-pm") == "old"
 
 
 class TestInit:

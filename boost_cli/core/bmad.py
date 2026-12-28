@@ -37,13 +37,16 @@ written: boost does not escalate permissions on the user's behalf.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 from typing import NamedTuple
 
-from . import hookhost
+from . import hookhost, util
 
 MARKER = "<!-- boost:bmad-persona"
 """Prefix of the ownership stamp boost writes into every persona file.
@@ -1108,3 +1111,140 @@ def remove_dirs(dirs: list[Path]) -> list[Path]:
         if not d.exists():
             gone.append(d)
     return gone
+
+
+# ------------------------------------------------------------------ quarantine
+#
+# `boost bmad disable` keeps the newest copy of each skill at
+# ``<folder>/<skill>`` and earlier ones at ``<folder>/older/<n>/<skill>``, a
+# higher n being newer. The directory layout is the only record of them.
+
+OLDER = "older"
+
+
+def quarantine_folders(folder: Path) -> list[Path]:
+    """``folder`` and each of its ``older/<n>``, newest first."""
+    numbered = [d for d in (Path(folder) / OLDER).glob("*")
+                if re.fullmatch("[0-9]+", d.name)]
+    return [Path(folder),
+            *sorted(numbered, key=lambda d: int(d.name), reverse=True)]
+
+
+def set_aside(entry: Path, folder: Path) -> Path | None:
+    """Move ``entry`` into quarantine ``folder``, keeping a copy already there.
+
+    Returns where that earlier copy is now, or None when there was none or it
+    was identical to ``entry``.
+    """
+    newest = Path(folder) / entry.name
+    if not os.path.lexists(newest):
+        move_entry(entry, newest)
+        return None
+    numbers = [int(d.name) for d in quarantine_folders(folder)[1:]
+               if os.path.lexists(d / entry.name)]
+    earlier = (Path(folder) / OLDER / str(max(numbers, default=0) + 1)
+               / entry.name)
+    earlier.parent.mkdir(parents=True, exist_ok=True)
+    move_entry(newest, earlier)
+    try:
+        move_entry(entry, newest)
+    except BaseException:
+        if not os.path.lexists(newest):
+            move_entry(earlier, newest)
+        raise
+    for d in quarantine_folders(folder)[1:]:
+        if same_entry(d / entry.name, newest):
+            drop_copy(d / entry.name)
+    prune_older(folder)
+    return earlier if os.path.lexists(earlier) else None
+
+
+def move_entry(src: Path, dst: Path) -> None:
+    """Move ``src`` to the free path ``dst``; a failure leaves ``src`` whole.
+
+    ``shutil.move`` between filesystems can fail halfway and leave part of a
+    skill at ``dst``, or delete part of ``src``. Here ``dst`` appears complete
+    or not at all, and ``src`` is only deleted once it has.
+    """
+    import shutil
+
+    try:
+        os.rename(src, dst)
+    except OSError:
+        pass        # another filesystem, or a directory that may not be moved
+    else:
+        return
+    staged = dst.with_name(".boost-new-" + dst.name)
+    done = src.with_name(".boost-old-" + src.name)
+    util.remove_path(staged)
+    try:
+        if src.is_symlink() or not src.is_dir():
+            shutil.copy2(src, staged, follow_symlinks=False)
+        else:
+            shutil.copytree(src, staged, symlinks=True)
+        os.rename(src, done)
+        try:
+            os.rename(staged, dst)
+        except BaseException:
+            os.rename(done, src)
+            raise
+    except BaseException:
+        with contextlib.suppress(OSError):
+            util.remove_path(staged)
+        raise
+    util.remove_path(done)
+
+
+def replace_link(src: Path, link: Path) -> None:
+    """Move ``src`` to where the symlink ``link`` is; a failure keeps both."""
+    held = link.with_name(".boost-old-" + link.name)
+    os.replace(link, held)
+    try:
+        move_entry(src, link)
+    except BaseException:
+        if not os.path.lexists(link):
+            os.replace(held, link)
+        raise
+    held.unlink()
+
+
+def same_entry(a: Path, b: Path) -> bool:
+    """Whether two entries hold the same names, bytes, links and exec bits.
+
+    One of the two is deleted on a True, so anything unreadable or unusual is
+    False. ``util.sha256_dir`` will not do: it folds CRLF and skips files.
+    """
+    try:
+        return _same(Path(a), Path(b))
+    except OSError:
+        return False
+
+
+def _same(a: Path, b: Path) -> bool:
+    mode, other = os.lstat(a).st_mode, os.lstat(b).st_mode
+    if stat.S_IFMT(mode) != stat.S_IFMT(other):
+        return False
+    if stat.S_ISLNK(mode):
+        return os.readlink(a) == os.readlink(b)
+    if stat.S_ISREG(mode):
+        return (mode & stat.S_IXUSR == other & stat.S_IXUSR
+                and a.read_bytes() == b.read_bytes())
+    if (not stat.S_ISDIR(mode) or os.path.isjunction(a)
+            or os.path.isjunction(b)):
+        return False
+    names = sorted(os.listdir(a))
+    return (names == sorted(os.listdir(b))
+            and all(_same(a / n, b / n) for n in names))
+
+
+def drop_copy(entry: Path) -> None:
+    """Delete a copy :func:`same_entry` found redundant, if boost may."""
+    with contextlib.suppress(OSError):
+        util.remove_path(entry)
+
+
+def prune_older(folder: Path) -> None:
+    """Remove the ``older`` directories of ``folder`` that are empty."""
+    for d in [*quarantine_folders(folder)[1:], Path(folder) / OLDER]:
+        with contextlib.suppress(OSError):
+            d.rmdir()
