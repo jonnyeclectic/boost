@@ -293,6 +293,107 @@ class TestAProjectRepairOfAShortCopy:
         assert _files(gone) == {}
         assert boost("verify", "two").rc == 0
 
+    def test_nor_when_every_copy_is_lost(self, boost, repo):
+        copies = list(repo.glob(".*/skills/two"))
+        assert copies
+        for d in copies:
+            shutil.rmtree(d)
+        lock = (repo / ".boost" / "skill-lock.json").read_bytes()
+        assert "re-materialized two from chain-tap" in boost("sync").out
+        assert [d for d in copies if _files(d) or not (
+            d / "SKILL.md").is_file()] == []
+        assert (repo / ".boost" / "skill-lock.json").read_bytes() == lock
+        assert boost("verify", "two").rc == 0
+        assert _status(boost) == {"two": "in-sync"}
+
+    def test_nor_when_the_tap_moved_elsewhere(self, boost, repo, src, tap):
+        for d in repo.glob(".*/skills/two"):
+            shutil.rmtree(d)
+        (src / "real" / "other.py").write_text("moved\n", encoding="utf-8")
+        _commit(src)
+        gitutil.pull(tap)
+        assert "re-materialized two from chain-tap" in boost("sync").out
+        assert boost("verify", "two").rc == 0
+
+
+class TestAShortCopyThatIsGone:
+    """No copy to compare, so the source is compared as it was copied then."""
+
+    @pytest.fixture
+    def lost(self, boost, short):
+        boost("pin", "two")
+        shutil.rmtree(paths.store_dir() / "two")
+        return short
+
+    @pytest.mark.parametrize("cmd, said", [
+        (["sync"], "reinstalled missing two from chain-tap"),
+        (["reinstall", "two"], "reinstalled two")])
+    def test_a_pin_on_an_unmoved_tap_lets_it_back(self, boost, lost, cmd,
+                                                  said):
+        assert said in boost(*cmd).out
+        assert _files(paths.store_dir() / "two") == {"helper.py": "b\n"}
+        assert store.lockfile.get_skill("two")["pinned"] is True
+
+    def test_but_not_new_content(self, boost, lost, src):
+        with (src / "skills" / "two" / "SKILL.md").open(
+                "a", encoding="utf-8") as f:
+            f.write("more\n")
+        _commit(src)
+        gitutil.pull(lost)
+        r = boost("sync", expect=1)
+        assert "two is pinned and its tap source has moved" in r.out + r.err
+        assert not (paths.store_dir() / "two").exists()
+
+    def test_a_lost_lock_still_names_the_tap(self, boost, short):
+        paths.lockfile_path().unlink()
+        assert "re-recorded two from chain-tap" in boost("sync").out
+        assert store.lockfile.get_skill("two")["tap"] == "chain-tap"
+
+
+class TestWhatAShortCopyHeld:
+    def test_no_view_for_an_unreadable_or_linkless_source(self, tmp_path,
+                                                          monkeypatch):
+        s = tmp_path / "s"
+        s.mkdir()
+        (s / "a").write_text("a", encoding="utf-8")
+        sha = store.util.sha256_dir(s)
+        with store._short_view(s, tmp_path, sha) as view:
+            assert view is None
+        (s / "gone").symlink_to("nowhere")
+        with store._short_view(s, tmp_path, sha) as view:
+            assert view is not None
+            assert [p.name for p in view.iterdir()] == ["a"]
+        with store._short_view(s, tmp_path, None) as view:
+            assert view is None
+
+        def refuse(*_a, **_k):
+            raise shutil.Error([("a", "b", "denied")])
+        monkeypatch.setattr(store, "_copy_tree", refuse)
+        with store._short_view(s, tmp_path, sha) as view:
+            assert view is None
+
+    def test_only_links_through_another_link_are_left_out(self, tmp_path):
+        s = tmp_path / "skills" / "s"
+        lib = tmp_path / "lib"
+        s.mkdir(parents=True)
+        lib.mkdir()
+        (s / "SKILL.md").write_text("s", encoding="utf-8")
+        (lib / "x.py").write_text("x", encoding="utf-8")
+        (tmp_path / "hop.py").symlink_to("lib/x.py")
+        (lib / "deep.py").symlink_to("../hop.py")   # a link to a link
+        (lib / "own.py").symlink_to("x.py")
+        (s / "d").symlink_to("../../lib")
+        (s / "far.py").symlink_to("../../hop.py")   # a link to a link
+        (s / "one.py").symlink_to("../../lib/x.py")
+        (s / "two.py").symlink_to("one.py")         # through the skill's own
+        out = tmp_path / "out"
+        assert sorted(store._copy_tree(s, out, tmp_path, chains=False)) == [
+            "d/deep.py → ../hop.py leads to another link",
+            "far.py → ../../hop.py leads to another link"]
+        assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*")
+                      if p.name != "SKILL.md") == [
+            "d", "d/own.py", "d/x.py", "one.py", "two.py"]
+
 
 class TestCopiedAtHead:
     @pytest.fixture

@@ -974,19 +974,50 @@ def copy_view_sha(src: Path, within: Path | None) -> str:
         return util.sha256_dir(view)
 
 
+def _holds_link(src: Path) -> bool:
+    """Whether anything under ``src`` is a symlink."""
+    return any(Path(here, n).is_symlink()
+               for here, dirs, names in os.walk(src)
+               for n in (*dirs, *names))
+
+
 @contextlib.contextmanager
 def _copy_view(src: Path, within: Path | None) -> Iterator[Path]:
     """``src`` as :func:`_copy_tree` would land it: in place when it holds
     no link, else staged through ``_copy_tree`` itself."""
-    if not any(Path(here, n).is_symlink()
-               for here, dirs, names in os.walk(src)
-               for n in (*dirs, *names)):
+    if not _holds_link(src):
         yield src
         return
     with tempfile.TemporaryDirectory(prefix=util.TEMP_PREFIX) as tmp:
         view = Path(tmp) / "view"
         _copy_tree(src, view, within)
         yield view
+
+
+@contextlib.contextmanager
+def _short_view(src: Path, within: Path,
+                recorded: str | None) -> Iterator[Path | None]:
+    """The copy of ``src`` boost made when it fetched only the first place a
+    link leads to, if that is what the lock digest ``recorded`` names; else
+    None. Also None for a source with no link, or one that cannot be read:
+    the copy that follows says why.
+
+    For a repair with no copy left to compare (:func:`copied_at_head`). The
+    full source does not hash to such a row, so a pin said its tap had moved,
+    a project repair wrote files `verify` then called modified, and a lost
+    lock row was recorded as a local skill.
+    """
+    if not recorded or not _holds_link(src):
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix=util.TEMP_PREFIX) as tmp:
+        view = Path(tmp) / "view"
+        try:
+            _copy_tree(src, view, within, chains=False)
+            same = util.sha256_matches(view, recorded)
+        except OSError:
+            same = False
+        yield view if same else None
 
 
 @contextlib.contextmanager
@@ -2827,7 +2858,8 @@ _COPY_IGNORE = shutil.ignore_patterns(*sorted(util.IGNORED))
 
 
 def _copy_tree(src: Path, dst: Path, within: Path | None,
-               _copying: tuple[str, ...] = ()) -> list[str]:
+               _copying: tuple[str, ...] = (), *,
+               chains: bool = True) -> list[str]:
     """Copy ``src`` to ``dst`` without following a link out of ``within``.
 
     ``copytree`` with its default ``symlinks=False`` follows every link, so a
@@ -2852,6 +2884,9 @@ def _copy_tree(src: Path, dst: Path, within: Path | None,
     ``t/peer -> ../s``, and the copy recursed until the path was too long
     for the filesystem. Two links to one directory are not a loop, and each
     is copied.
+
+    ``chains`` False leaves out a link that leads through another link
+    outside the skill, as :func:`_short_view` needs.
     """
     src_real = os.path.realpath(src)
     copying = (*_copying, src_real)
@@ -2886,7 +2921,9 @@ def _copy_tree(src: Path, dst: Path, within: Path | None,
         rel = Path(os.path.relpath(p, src)).as_posix()
         target = os.path.realpath(p)
         shown = "%s → %s" % (rel, os.readlink(p))
-        if not Path(target).exists():
+        if not chains and root is not None and _is_chain(root, p, copying):
+            skipped.append("%s leads to another link" % shown)
+        elif not Path(target).exists():
             skipped.append("%s leads to nothing" % shown)
         elif root is not None and not _inside(target, root):
             skipped.append("%s leads outside the tap" % shown)
@@ -2901,10 +2938,18 @@ def _copy_tree(src: Path, dst: Path, within: Path | None,
             else:
                 skipped += ["%s/%s" % (rel, s) for s in
                             _copy_tree(Path(target), dst / rel, within,
-                                       copying)]
+                                       copying, chains=chains)]
         else:
             shutil.copy2(target, dst / rel)
     return skipped
+
+
+def _is_chain(root: str, link: Path, copying: tuple[str, ...]) -> bool:
+    """Whether ``link`` leads through another link in ``root``, one outside
+    each directory of ``copying``."""
+    at = os.path.join(os.path.realpath(link.parent), link.name)
+    return any(not real and not any(_inside(path, d) for d in copying)
+               for path, real in _link_hops(root, at))
 
 
 def _own_dirs(top: Path) -> None:
@@ -5505,7 +5550,8 @@ def _project_restorable(entry: dict, cat_entry: dict) -> bool:
             registry.get(cat_entry["tap"]).path) == locked_commit:
         return True
     locked_sha = entry.get("sha256")
-    return bool(locked_sha) and _skill_source_sha(cat_entry) == locked_sha
+    return (bool(locked_sha)
+            and _source_sha_for(cat_entry, locked_sha) == locked_sha)
 
 
 def _project_policy_violations(resolved_base: Path, name: str,
@@ -5539,9 +5585,11 @@ def _restore_project_copies(resolved_base: Path, name: str, entry: dict,
                          % (name, "; ".join(violations)))
     src = source_dir_for(cat_entry)
     _enforce_capability_policy(name, src / "SKILL.md")
-    _write_project_copies(resolved_base, name, src,
-                          registry.get(cat_entry["tap"]).path,
-                          *_project_dests(resolved_base, name, entry, missing))
+    within = registry.get(cat_entry["tap"]).path
+    dests, new_rows = _project_dests(resolved_base, name, entry, missing)
+    with _short_view(src, within, entry.get("sha256")) as short:
+        _write_project_copies(resolved_base, name, short or src,
+                              short or within, dests, new_rows)
 
 
 def _project_dests(resolved_base: Path, name: str, entry: dict,
@@ -10705,6 +10753,21 @@ def _skill_source_sha(cat_entry: dict) -> str | None:
         return None
 
 
+def _source_sha_for(cat_entry: dict, recorded: str | None) -> str | None:
+    """:func:`_skill_source_sha`, to compare with ``recorded``: that digest
+    itself when it names the copy an older boost made of this same source
+    (:func:`_short_view`)."""
+    sha = _skill_source_sha(cat_entry)
+    if sha is None or sha == recorded:
+        return sha
+    try:
+        with _short_view(source_dir_for(cat_entry), source_bound(cat_entry),
+                         recorded) as short:
+            return sha if short is None else recorded
+    except BoostError:
+        return sha
+
+
 def _source_text_sha(tap_name: str, cat_entry: dict) -> str | None:
     """sha256 of a rule/workflow's tap source text, or None if unreadable."""
     import hashlib
@@ -10824,7 +10887,7 @@ def reinstall_pin_hold(kind: str, lk: dict, cat_entry: dict | None = None,
             return ("commit-pinned at %s, and %s is now at %s"
                     % (str(lk["commit_pin"])[:12], cat_entry.get("tap"),
                        head[:12] or "an unreadable commit"))
-        sha = (_skill_source_sha(cat_entry) if kind == "skill"
+        sha = (_source_sha_for(cat_entry, lk.get("sha256")) if kind == "skill"
                else _source_text_sha(str(cat_entry.get("tap")), cat_entry))
     elif src is not None:
         sha = _local_source_sha(src)
@@ -11047,7 +11110,8 @@ def plan_missing_store(name: str) -> StoreRepair:
                 not cat_entry or entry.get("pinned") or entry.get("commit_pin")):
             return _uncloned_decline(name, tap_name)
         if cat_entry:
-            if _pin_blocks_repair(entry, lambda: _skill_source_sha(cat_entry)):
+            if _pin_blocks_repair(entry, lambda: _source_sha_for(
+                    cat_entry, entry.get("sha256"))):
                 msg = _declined(name, "tap", name)
                 return StoreRepair("declined", msg, msg, warning=warning)
             blocked = _policy_declined(name, cat_entry, warning)
@@ -11430,7 +11494,8 @@ def _record_unrecorded(name: str, why: str) -> str | None:
     have = util.sha256_dir(sdir)
     matches = [] if why == "adopt" else [
         e for e in catalog.find(name)
-        if e.get("kind", "skill") == "skill" and _skill_source_sha(e) == have]
+        if e.get("kind", "skill") == "skill"
+        and _source_sha_for(e, have) == have]
     linked, unseen, narrowed = _adoption_scope(name)
     now = util.now_iso()
     record: dict[str, object]
