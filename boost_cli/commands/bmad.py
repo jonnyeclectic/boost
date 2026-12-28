@@ -29,7 +29,7 @@ skills and the per-project `_bmad/` runtime they read on activation.
     boost bmad init                        # add _bmad/ runtime to the current repo
     boost bmad startup on|off|status       # just the SessionStart briefing
     boost bmad disable / enable            # quarantine / restore skills (recoverable)
-    boost bmad uninstall                   # delete skills + _bmad/ for a scope
+    boost bmad uninstall                   # delete skills (quarantined too) + _bmad/
     boost bmad doctor                      # what's installed where
 
 The two compose: the autopilot routes at `bmad-build` and friends whether or
@@ -920,6 +920,11 @@ def _uninstall(scope, yes, force: bool = False) -> int:
     removed = len(core.remove_dirs([*skills, *aside]))
     removed += len(core.remove_personas(_agents_dir(scope)))
     removed += len(core.remove_dirs(extras))
+    stuck = [d for d in doomed if d.exists()]
+    for entry in stuck:
+        out.warn("could not delete %s — fix its permissions, then run `boost "
+                 "bmad uninstall --scope %s` again"
+                 % (paths.tilde(entry), scope), wrap=True)
     for entry in kept:
         out.info(out.role("kept %s — not a BMAD install (a %s); `boost "
                           "uninstall %s` removes one boost installed"
@@ -942,7 +947,7 @@ def _uninstall(scope, yes, force: bool = False) -> int:
         journal.log("bmad-uninstall", scope, count=removed)
         out.ok("removed BMAD (%s): %d item(s)%s" % (
             scope, removed, ", %d hook(s)" % hooks if hooks else ""))
-    elif not left:
+    elif not (left or stuck):
         out.info("nothing of BMAD's to remove (%s)" % scope)
     _refuse_left(left, _REMOVING, "uninstall", scope, force)
     return 0

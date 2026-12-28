@@ -393,6 +393,30 @@ class TestUninstallAfterDisable:
             qdir / "bmad-linked") in flat
         assert real.is_dir() and (qdir / "bmad-linked").is_symlink()
 
+    @pytest.mark.parametrize("disabled", [True, False])
+    def test_a_directory_it_cannot_delete_is_named(
+            self, boost, sandbox, monkeypatch, disabled):
+        """`enable` would bring it back, so silence reads as a clean removal."""
+        skills, qdir = self._disabled(boost, sandbox)
+        if disabled:
+            boost("bmad", "disable", "--scope", "global")
+        stuck = (qdir if disabled else skills) / "bmad-build"
+        # Stands in for a tree holding a file boost may not delete.
+        monkeypatch.setattr("shutil.rmtree", lambda *a, **kw: None)
+        r = boost("bmad", "uninstall", "--scope", "global", "-y")
+        flat = " ".join(r.out.split())
+        assert ("could not delete %s — fix its permissions, then run `boost "
+                "bmad uninstall --scope global` again"
+                % bmad.paths.tilde(stuck)) in flat
+        assert "nothing of BMAD's to remove" not in flat
+        assert "removed BMAD" not in flat
+        assert stuck.is_dir()
+
+    def test_a_clean_uninstall_names_nothing_as_stuck(self, boost, sandbox):
+        self._disabled(boost, sandbox)
+        r = boost("bmad", "uninstall", "--scope", "global", "-y")
+        assert "could not delete" not in r.out
+
 
 def _disk(home):
     """Every file and link under ``home``, with its bytes or link target.
