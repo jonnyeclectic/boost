@@ -345,7 +345,10 @@ def _landing(target: Path, taps: list[registry.Tap]) -> Path:
     """
     held = [t.cache_file for t in taps if t.owns_cache_file
             and registry.dir_key(t.name) == registry.name_key(target.stem)]
-    return target if target in held else next(iter(held), target)
+    # By name: Windows paths compare equal in any case, so `target in held`
+    # kept the bundle's spelling there.
+    return next((h for h in held if h.name == target.name),
+                next(iter(held), target))
 
 
 def _count(value: object) -> int:

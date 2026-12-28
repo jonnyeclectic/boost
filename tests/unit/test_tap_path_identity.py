@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -318,3 +320,23 @@ def test_an_import_lands_on_the_tap_that_holds_the_directory(sandbox,
     assert catalogbundle.import_bundle(bundle)["files"] == 1
     assert [p.name for p in paths.cache_dir().iterdir()] == ["acme__kit.json"]
     assert config.get("taps") == [KIT]
+
+
+def test_the_landing_spelling_is_the_taps_where_paths_ignore_case():
+    # A Windows path equals itself in any case, so `target in held` answered
+    # with the bundle's spelling there and with the tap's everywhere else.
+    cache = PureWindowsPath("C:/cache")
+    tap = SimpleNamespace(name="acme/kit", owns_cache_file=True,
+                          cache_file=cache / "acme__kit.json")
+    landed = catalogbundle._landing(cache / "Acme__Kit.json", [tap])
+    assert landed.name == "acme__kit.json"
+
+
+def test_a_landing_spelled_like_one_of_two_holders_is_that_one():
+    cache = PureWindowsPath("C:/cache")
+    taps = [SimpleNamespace(name=n, owns_cache_file=True,
+                            cache_file=cache / f)
+            for n, f in (("Acme/Kit", "Acme__Kit.json"),
+                         ("acme/kit", "acme__kit.json"))]
+    landed = catalogbundle._landing(cache / "acme__kit.json", taps)
+    assert landed.name == "acme__kit.json"
