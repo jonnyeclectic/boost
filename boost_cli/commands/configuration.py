@@ -1067,9 +1067,12 @@ def _branch_prs(repo: Path) -> list[dict]:
         why = ((proc.stderr or "").strip().splitlines() or ["unknown error"]
                )[-1] if proc.returncode else ""
         prs = [] if why else json.loads(proc.stdout)
-        if not why and not (isinstance(prs, list)
-                            and all(isinstance(pr, dict) for pr in prs)):
+        # Each commit must have an id to match on.
+        if not (isinstance(prs, list) and all(
+                isinstance(c["oid"], str) for pr in prs for c in pr["commits"])):
             why = "unexpected output"
+    except (KeyError, TypeError):
+        why = "unexpected output"
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
         why = str(e)
     if why:
@@ -1092,7 +1095,7 @@ def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
         return None
     url = ""
     for pr in _branch_prs(repo):
-        held = {c.get("oid") for c in pr.get("commits") or []}
+        held = {c["oid"] for c in pr["commits"]}
         if own[0] in held:
             return None
         if pr.get("state") == "OPEN" and held & set(own):

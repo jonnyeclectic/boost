@@ -1434,7 +1434,10 @@ class TestOnboardPrResume:
 
     @pytest.mark.parametrize("out, rc, why", [
         ("", 1, "no auth"), ("https://x/pull/1\n", 0, "Expecting value"),
-        ("{}", 0, "unexpected output"), ("[1]", 0, "unexpected output")])
+        ("{}", 0, "unexpected output"), ("[1]", 0, "unexpected output"),
+        ('[{"state": "OPEN"}]', 0, "unexpected output"),
+        ('[{"commits": ["x"]}]', 0, "unexpected output"),
+        ('[{"commits": [{"id": "x"}]}]', 0, "unexpected output")])
     def test_gh_that_cannot_say_is_an_error_not_an_answer(
             self, boost, rig, out, rc, why):
         rig.fail_at("push")
