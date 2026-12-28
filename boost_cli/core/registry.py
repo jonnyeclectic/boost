@@ -249,8 +249,11 @@ def parse_spec(spec: str):
             # `foo/my.github.io` as `foo/myhub.io`.
             segs[-1] = segs[-1].removesuffix(".git")
         return _checked("/".join(segs[-2:]), spec, spec)
-    if "/" in spec and " " not in spec:
-        return _checked(spec, "https://github.com/%s" % spec, spec)
+    # `owner/repo.git` is `owner/repo`, as in the URL branch above: kept in the
+    # name, it tapped one repository twice. `owner/.git` names no repository.
+    short = spec.removesuffix(".git")
+    if "/" in short and " " not in short and not short.endswith("/"):
+        return _checked(short, "https://github.com/%s" % short, spec)
     raise BoostError("cannot parse tap spec %r" % spec,
                     hint="use owner/repo, a git URL, or a local directory")
 
@@ -698,15 +701,35 @@ def dir_key(name: str) -> str:
     return name_key(Tap(name=name, url="").safe_name)
 
 
-def _holder(url: str, held: list[Tap]) -> Tap | None:
-    """Which of the taps ``held`` at one directory answers for source ``url``.
+class _Held:
+    """Which configured tap already answers for a name and its source.
 
-    The one tapped from ``url`` if there is one: a config written before
-    :func:`dir_key` can list two taps on one directory, and re-tapping either
-    is a repeat, not a collision with the other.
+    Indexed once, because :func:`plan_specs` asks for each of 587 catalogue
+    rows over 460 taps.
     """
-    return next((t for t in held if same_source(t.url, url)),
-                held[0] if held else None)
+
+    def __init__(self, taps: list[Tap]) -> None:
+        self._dirs: dict[str, list[Tap]] = {}
+        self._sources: dict[str, Tap] = {}
+        for t in taps:
+            self._dirs.setdefault(dir_key(t.name), []).append(t)
+            if t.url:
+                self._sources.setdefault(_source_key(t.url), t)
+
+    def find(self, name: str, url: str) -> Tap | None:
+        """The tap at ``name``'s directory from ``url``, else the tap of
+        ``url`` under any name, else whatever tap has the directory.
+
+        In that order, so a repository already tapped is a repeat however the
+        config spells it: a config written before :func:`dir_key` can list
+        two taps on one directory, and one written before `owner/repo.git`
+        lost its suffix lists the repository under that name. Only the last
+        is a collision, which the caller tells by :func:`same_source`.
+        """
+        here = self._dirs.get(dir_key(name), [])
+        return (next((t for t in here if same_source(t.url, url)), None)
+                or self._sources.get(_source_key(url))
+                or next(iter(here), None))
 
 
 def already_tapped(name: str, held: str, renamed: bool = False) -> str:
@@ -1129,7 +1152,7 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
     own = _inside_repos(url)
     if own is not None:
         raise _own_clone(own, taps)
-    held = _holder(url, [t for t in taps if dir_key(t.name) == dir_key(name)])
+    held = _Held(taps).find(name, url)
     if held is not None:
         if not same_source(held.url, url):
             raise _taken(held.name, url, held.url, asked=name)
@@ -1677,9 +1700,7 @@ def plan_specs(specs: list[str]) -> list[dict]:
     skipped too, with ``renamed`` set.
     """
     taps = list_taps()
-    existing: dict[str, list[Tap]] = {}
-    for t in taps:
-        existing.setdefault(dir_key(t.name), []).append(t)
+    existing = _Held(taps)
     moved = renames()
     batch: dict[str, tuple[str, str]] = {}
     results: list[dict] = []
@@ -1702,7 +1723,7 @@ def plan_specs(specs: list[str]) -> list[dict]:
         # A different repository under a taken name is a failure, not a skip:
         # "already tapped" with nothing tapped is the answer that hid it.
         key = dir_key(name)
-        held = _holder(url, existing.get(key, []))
+        held = existing.find(name, url)
         if held is not None and not same_source(held.url, url):
             results.append({"spec": spec, "name": name, "ok": False,
                             "error": _taken(held.name, url, held.url,

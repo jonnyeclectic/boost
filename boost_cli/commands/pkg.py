@@ -3762,6 +3762,10 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
             # A tap line above found it under another name: that is the tap
             # the catalogue and the lock know it by.
             if tapq:
+                # `tap owner/repo.git` taps `owner/repo`; a skill line written
+                # with the suffix means the same tap.
+                if tapq not in have_taps:
+                    tapq = tapq.removesuffix(".git")
                 tapq = held_as.get(registry.name_key(tapq), tapq)
             if local and pbase is None:
                 out.warn("%s: %s is a project-scope skill and there is no "

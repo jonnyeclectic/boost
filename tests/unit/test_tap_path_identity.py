@@ -13,10 +13,20 @@ import subprocess
 
 import pytest
 
-from boost_cli.core import catalogbundle, config, gitutil, paths, registry, util
+from boost_cli.core import (
+    catalogbundle,
+    config,
+    gitutil,
+    lockfile,
+    paths,
+    registry,
+    util,
+)
 from boost_cli.errors import BoostError
 
 KIT = {"name": "acme/kit", "url": "https://github.com/acme/kit",
+       "curated": False}
+OLD = {"name": "acme/kit.git", "url": "https://github.com/acme/kit.git",
        "curated": False}
 
 
@@ -130,3 +140,91 @@ def test_a_bundle_adds_no_second_tap_for_a_held_directory(sandbox, tmp_path):
     _rows(KIT)
     assert catalogbundle.import_bundle(bundle)["added"] == 0
     assert config.get("taps") == [KIT]
+
+
+class TestTheGitSuffixIsNotPartOfTheName:
+    """`owner/repo.git` is `owner/repo`, as the URL spellings already were."""
+
+    def test_shorthand(self):
+        assert registry.parse_spec("acme/kit.git") == (
+            "acme/kit", "https://github.com/acme/kit")
+        assert registry.parse_spec("acme/kit.git/") == (
+            "acme/kit", "https://github.com/acme/kit")
+
+    def test_only_a_trailing_suffix(self):
+        assert registry.parse_spec("acme/my.github.io") == (
+            "acme/my.github.io", "https://github.com/acme/my.github.io")
+
+    def test_a_repo_that_is_only_the_suffix_is_refused(self):
+        with pytest.raises(BoostError) as ei:
+            registry.parse_spec("acme/.git")
+        assert ei.value.message == "cannot parse tap spec 'acme/.git'"
+
+    def test_after_the_plain_spelling_it_is_a_skip(self, sandbox, no_clone):
+        _rows(KIT)
+        [row] = registry.plan_specs(["acme/kit.git"])
+        assert (row["name"], row["skipped"], row["tapped_as"]) == (
+            "acme/kit", True, "acme/kit")
+        with pytest.raises(BoostError, match="tap acme/kit is already"):
+            registry.add("acme/kit.git")
+
+    def test_both_spellings_in_one_batch_are_one(self, sandbox):
+        first, second = registry.plan_specs(["acme/kit", "acme/kit.git"])
+        assert first["todo"] is True
+        assert second["skipped"] is True
+
+
+class TestARepositoryHeldUnderAnotherName:
+    """A config written when `acme/kit.git` was a name of its own."""
+
+    @pytest.mark.parametrize("spec", ["acme/kit", "acme/kit.git",
+                                      "git@github.com:acme/kit.git"])
+    def test_every_spelling_still_skips(self, sandbox, no_clone, spec):
+        _rows(OLD)
+        [row] = registry.plan_specs([spec])
+        assert row["skipped"] is True
+        assert row["tapped_as"] == "acme/kit.git"
+        assert "renamed" not in row
+        with pytest.raises(BoostError) as ei:
+            registry.add(spec)
+        assert ei.value.message == "tap acme/kit.git is already configured"
+
+    def test_the_command_says_which_tap_it_is(self, sandbox, boost):
+        _rows(OLD)
+        assert ("acme/kit already tapped as acme/kit.git"
+                in boost("tap", "acme/kit").out)
+
+    def test_a_row_for_both_answers_with_the_named_one(self, sandbox):
+        for rows in ([OLD, KIT], [KIT, OLD]):
+            _rows(*rows)
+            [row] = registry.plan_specs(["acme/kit"])
+            assert row["tapped_as"] == "acme/kit"
+
+    def test_the_source_wins_over_the_name_it_would_take(self, sandbox):
+        # acme/kit is another forge's repository here; the one asked for is
+        # tapped already, so there is nothing to refuse.
+        _rows({"name": "acme/kit", "url": "https://gitlab.com/acme/kit"},
+              OLD)
+        [row] = registry.plan_specs(["acme/kit"])
+        assert row["tapped_as"] == "acme/kit.git"
+
+    def test_another_repository_is_not_held(self, sandbox):
+        _rows(OLD)
+        [row] = registry.plan_specs(["acme/other"])
+        assert row["todo"] is True
+
+
+def test_a_boostfile_line_may_keep_the_git_suffix(boost, tapped, tmp_path):
+    # `tap acme/kit.git` now taps `acme/kit`; the skill lines written against
+    # the old name resolve to it, on a first run and on a repeat.
+    [row] = config.load()["taps"]
+    _rows(dict(row, name="acme/kit", url="https://github.com/acme/kit"))
+    clone = registry.Tap(name=row["name"], url="").path
+    clone.rename(registry.Tap(name="acme/kit", url="").path)
+    boostfile = tmp_path / "Boostfile"
+    boostfile.write_text("tap acme/kit.git\nskill acme/kit.git:brainstorming\n",
+                         encoding="utf-8")
+    res = boost("bundle", "install", str(boostfile))
+    assert "Installed 1 " in res.out
+    assert lockfile.get_skill("brainstorming")["tap"] == "acme/kit"
+    assert boost("bundle", "install", str(boostfile)).rc == 0
