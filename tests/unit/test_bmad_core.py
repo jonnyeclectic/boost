@@ -1598,6 +1598,14 @@ class TestSetAside:
         assert _read(q / "bmad-x") == ("b" if arrived else "a")
         assert _read(older if arrived else live) == ("a" if arrived else "b")
 
+    def test_a_folder_that_may_not_be_searched_is_no_error(self, q,
+                                                           monkeypatch):
+        """`bmad status` lists these; 3.12's glob raises on such a folder."""
+        def glob(self, pattern):
+            raise PermissionError(13, "refused")
+        monkeypatch.setattr(Path, "glob", glob)
+        assert bmad.quarantine_folders(q) == [q]
+
     def test_other_names_under_older_are_ignored(self, q):
         for name in ("3", "notes", "3x", "²"):
             (q / "older" / name).mkdir(parents=True)

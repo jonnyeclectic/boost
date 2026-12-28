@@ -1124,8 +1124,12 @@ OLDER = "older"
 
 def quarantine_folders(folder: Path) -> list[Path]:
     """``folder`` and each of its ``older/<n>``, newest first."""
-    numbered = [d for d in (Path(folder) / OLDER).glob("*")
-                if re.fullmatch("[0-9]+", d.name)]
+    older = Path(folder) / OLDER
+    # os.path.isdir, not glob alone: before 3.13 glob raises when ``folder``
+    # may not be searched.
+    numbered = [d for d in older.glob("*")
+                if re.fullmatch("[0-9]+", d.name)
+                ] if os.path.isdir(older) else []  # noqa: FURB146
     return [Path(folder),
             *sorted(numbered, key=lambda d: int(d.name), reverse=True)]
 
