@@ -1655,3 +1655,18 @@ class TestWriteUnclaimed:
             util.write_unclaimed(missing, "x", ".md", "t")
         assert exc.value.message.startswith("cannot write ")
         assert str(missing / "x.md") in exc.value.message
+
+
+class TestHoldsTree:
+    def test_same_path_and_same_text(self, tmp_path):
+        root, part = tmp_path / "r", tmp_path / "p"
+        for d in (root, part):
+            (d / "s").mkdir(parents=True)
+            (d / "s" / "a").write_bytes(b"a\n")
+        (root / "more").write_bytes(b"m")
+        assert util.holds_tree(root, part) is True
+        assert util.holds_tree(part, root) is False
+        (part / "s" / "a").write_bytes(b"a\r\n")    # line endings do not count
+        assert util.holds_tree(root, part) is True
+        (part / "s" / "a").write_bytes(b"b\n")
+        assert util.holds_tree(root, part) is False

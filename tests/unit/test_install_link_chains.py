@@ -1,6 +1,6 @@
 # Copyright the boost contributors.
 # SPDX-License-Identifier: Apache-2.0
-"""Functional tests: a skill whose link leads to another link.
+"""Unit tests: a skill whose link leads to another link.
 
 A tap clone is sparse, and a link says where it leads only once it is checked
 out. Install fetched the first place a link names and stopped, so for
@@ -272,6 +272,28 @@ class TestACopyFromBeforeTheChainWasFollowed:
         assert _files(copy) == {"helper.py": "b\n"}
 
 
+class TestAProjectRepairOfAShortCopy:
+    """The lock's digest is the short copy's, and a repair never moves it."""
+
+    @pytest.fixture
+    def repo(self, boost, tap, tmp_path, monkeypatch):
+        repo = tmp_path / "work"
+        (repo / ".git").mkdir(parents=True)
+        monkeypatch.chdir(repo)
+        with monkeypatch.context() as m:
+            m.setattr(store, "materialize_link_targets", lambda *_a: None)
+            boost("install", "two", "--local")
+        return repo
+
+    def test_a_lost_copy_comes_back_as_the_lock_has_it(self, boost, repo):
+        gone = repo / ".cursor" / "skills" / "two"
+        shutil.rmtree(gone)
+        boost("sync")
+        assert (gone / "SKILL.md").is_file()
+        assert _files(gone) == {}
+        assert boost("verify", "two").rc == 0
+
+
 class TestCopiedAtHead:
     @pytest.fixture
     def case(self, boost, short):
@@ -313,21 +335,6 @@ class TestCopiedAtHead:
         shutil.copytree(copy, away)
         assert store.copied_at_head(entry | {"rel_dir": str(away)}, lk,
                                     copy) is False
-
-
-class TestHoldsTree:
-    def test_same_path_and_same_text(self, tmp_path):
-        root, part = tmp_path / "r", tmp_path / "p"
-        for d in (root, part):
-            (d / "s").mkdir(parents=True)
-            (d / "s" / "a").write_bytes(b"a\n")
-        (root / "more").write_bytes(b"m")
-        assert store.util.holds_tree(root, part) is True
-        assert store.util.holds_tree(part, root) is False
-        (part / "s" / "a").write_bytes(b"a\r\n")    # line endings do not count
-        assert store.util.holds_tree(root, part) is True
-        (part / "s" / "a").write_bytes(b"b\n")
-        assert store.util.holds_tree(root, part) is False
 
 
 class TestLinkedParents:
