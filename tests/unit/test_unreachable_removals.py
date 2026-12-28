@@ -229,6 +229,9 @@ class TestRemovePath:
         (tmp_path / "f").write_text("x", encoding="utf-8")
         assert util.remove_path(tmp_path / "f" / "x") is False
 
+    def test_a_name_no_file_can_have_is_not_there(self, tmp_path):
+        assert util.remove_path(tmp_path / "a\0b") is False
+
     @posix_modes
     def test_untap_names_the_clone_it_left(self, tap, lock, boost,
                                            either_python):

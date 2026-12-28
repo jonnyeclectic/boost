@@ -157,7 +157,7 @@ def remove_path(path) -> bool:
         path.lstat()
     except PermissionError:
         raise
-    except OSError:
+    except (OSError, ValueError):
         pass    # absent, or as good as: the predicates below say False
     if path.is_symlink() or path.is_file():
         path.unlink()
