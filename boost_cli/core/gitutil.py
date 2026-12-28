@@ -1926,7 +1926,8 @@ def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
     exist yet, so the branch it would be cut from answers after it at each
     step. With nothing configured, the only remote. Never ``origin`` by name:
     beside a fork that is a guess, and a push cannot be taken back. A
-    configured name that is no remote here is not replaced by another either.
+    configured name that is no remote here is returned as it is, so a caller
+    checks the name is in the list before it pushes.
     """
     names = run(["-C", str(repo), "remote"], check=False).stdout.split()
     branches = [b for b in (branch, branch_state(repo).branch) if b]
@@ -1937,7 +1938,7 @@ def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
         name = run(["-C", str(repo), "config", "--get", key],
                    check=False).stdout.strip()
         if name and name != ".":    # "." tracks a local branch
-            return (name if name in names else ""), names
+            return name, names
     return (names[0] if len(names) == 1 else ""), names
 
 

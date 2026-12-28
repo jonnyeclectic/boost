@@ -1160,6 +1160,34 @@ class TestOnboard:
         assert _refs(fork) == {"refs/heads/" + self.BRANCH: self._head(repo)}
         assert _refs(origin) == {}
 
+    def test_pr_names_a_configured_push_remote_that_does_not_exist(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        # "cannot tell which remote: origin" listed one remote and hid the
+        # setting that was in the way.
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        bare = tmp_path / "repo-origin.git"
+        self._gh(monkeypatch, bare)
+        before = _refs(bare)
+        pick = "git config branch.%s.pushRemote" % self.BRANCH
+        for value, shown in (("gone", "gone"),
+                             ("https://u:s3cret@h.invalid/r.git",
+                              "https://<REDACTED>@h.invalid/r.git")):
+            _git(repo, "config", "remote.pushDefault", value)
+            for argv in (("--pr", "--dry-run"), ("--pr",)):
+                r = boost("onboard", "--repo", repo, *argv, expect=1)
+                err = _flat(r.err)
+                assert ("git is set to push %s to %s, which is not one of its "
+                        "remotes: origin" % (paths.tilde(repo.resolve()),
+                                             shown)) in err
+                assert "choose one with `%s <remote>`, then rerun" % pick in err
+                assert "s3cret" not in err
+                assert not (repo / ".boost").exists()
+        assert _refs(bare) == before
+
+        _git(repo, *pick.split()[1:], "origin")   # the hint works
+        boost("onboard", "--repo", repo, "--pr")
+        assert _refs(bare)["refs/heads/" + self.BRANCH] == self._head(repo)
+
     def test_pr_push_failure_keeps_the_commit_and_the_manual_hint(
             self, boost, sandbox, tmp_path, monkeypatch):
         repo = _with_origin(_mk_repo(tmp_path / "repo"))

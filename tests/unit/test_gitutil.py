@@ -126,7 +126,8 @@ class TestPushRemote:
         # The user said where pushes go. Going elsewhere would be a guess.
         repo = self._repo(tmp_path, "origin",
                           config={"remote.pushDefault": "gone"})
-        assert gitutil.push_remote(repo, self.B) == ("", ["origin"])
+        # Returned as configured, so the caller can say what it read.
+        assert gitutil.push_remote(repo, self.B) == ("gone", ["origin"])
 
 
 class TestPushBranch:

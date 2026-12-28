@@ -41,6 +41,7 @@ from ..core import (
     listing,
     localembed,
     lockfile,
+    logs,
     mcp,
     mcpdecl,
     mcphost,
@@ -1099,8 +1100,13 @@ def cmd_onboard(argv) -> int:
             raise BoostError("%s has no git remote to push to" % _tilde(repo),
                             hint="add one with `git remote add origin <url>`, "
                                  "or rerun without --pr")
-        if not remote:
+        if remote not in remotes:
+            # A stale setting, or a URL, which may hold a password.
             raise BoostError(
+                "git is set to push %s to %s, which is not one of its "
+                "remotes: %s" % (_tilde(repo), logs.redact_url(remote),
+                                 ", ".join(remotes))
+                if remote else
                 "cannot tell which remote of %s to push to: %s"
                 % (_tilde(repo), ", ".join(remotes)),
                 hint="choose one with `git config branch.%s.pushRemote "
