@@ -667,6 +667,29 @@ class TestSkillsAnOlderBoostSetAside:
         boost("bmad", "enable")
         assert _body(a / was / ".claude" / "skills") == "A"
 
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    def test_every_directory_of_a_project_gets_its_own_back(
+            self, boost, a, tmp_path, monkeypatch, action):
+        (a / "sub").mkdir()
+        self._old_disable(a, "A")
+        folder = self._old_disable(a, "S", cwd=a / "sub")
+        rival = _repo(tmp_path / "foo" / "bar__sub")
+        self._record(rival)
+        boost("bmad", *action)
+        # Done at the root, the project still owns what sub set aside.
+        assert self._state(a)["disabled"] is True
+        monkeypatch.chdir(rival)
+        boost("bmad", "enable")
+        assert _body(folder) == "S"
+        assert _body(rival / ".claude" / "skills") is None
+        d = bmad._state_read()
+        del d["projects"][str(rival)]
+        bmad._state_write(d)
+        monkeypatch.chdir(a / "sub")
+        boost("bmad", "enable")
+        assert _body(a / "sub" / ".claude" / "skills") == "S"
+        assert self._state(a)["disabled"] is False
+
     def test_the_global_folder_is_never_a_projects(self, boost, a, sandbox,
                                                    monkeypatch):
         _skill(bmad._quarantine_dir("global"), "G")

@@ -968,7 +968,7 @@ def _uninstall(scope, yes, force: bool = False) -> int:
                           % paths.tilde(entry), "muted"), wrap=True)
     if legacy and not claimed:
         _name_unclaimed(legacy, _skills_dir(scope))
-    keep = _legacy_claim_stands(scope, found=bool(aside))
+    keep = _legacy_claim_stands(scope)
     _clear_scope_state(scope)
     if keep:
         _set_scope_state(scope, disabled=True)
@@ -1031,8 +1031,7 @@ def _enable(scope) -> int:
             restored += 1
     elif legacy:
         _name_unclaimed(legacy, dest)
-    _set_scope_state(scope, disabled=_legacy_claim_stands(
-        scope, found=bool(restored)))
+    _set_scope_state(scope, disabled=_legacy_claim_stands(scope))
     if restored:
         journal.log("bmad-enable", scope, count=restored)
         out.ok("restored %d BMAD skill(s) (%s)" % (restored, scope))
@@ -1202,21 +1201,21 @@ def _legacy_quarantine(scope) -> tuple[Path | None, bool]:
     return folder, True
 
 
-def _legacy_claim_stands(scope, found: bool) -> bool:
+def _legacy_claim_stands(scope) -> bool:
     """Whether this project must stay recorded as disabled by an older boost.
 
     That record is the only evidence of who owns an old folder. Dropping it
     while the folder still holds skills would leave a rival as the only
     claimant, and the rival's next ``enable`` would take them. It also stays
-    when the command ``found`` nothing here but another directory of this
-    project has an old folder: the user is likely in the wrong directory.
+    while another directory of this project may have an old folder: each one
+    is restored from where it was disabled.
     """
     if scope == "global" or not _legacy_disabled(_get_scope_state(scope)):
         return False
     if _bmad_entries(_legacy_dir(str(Path.cwd().resolve()))):
         return True
     top = _legacy_dir(_proj_key())
-    if found or not os.path.isdir(top.parent):
+    if not os.path.isdir(top.parent):
         return False
     return any((d.name == top.name or d.name.startswith(top.name + "__"))
                and _bmad_entries(d) for d in top.parent.iterdir())
