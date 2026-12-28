@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tarfile
 
 import pytest
@@ -877,3 +878,21 @@ class TestADamagedBundle:
         monkeypatch.setattr(catalogbundle.util, "replace", refuse)
         assert self._refused(good).message == (
             "cannot write the catalogue cache: read-only")
+
+    @pytest.mark.parametrize("call", ["mkstemp", "fdopen"])
+    def test_a_staging_file_that_cannot_be_written_says_so_too(
+            self, good, monkeypatch, call):
+        # Not "cannot read bundle": the bundle is fine, the disk is not.
+        def refuse(*args, **_k):
+            if call == "fdopen":        # an open file cannot be unlinked on NTFS
+                os.close(args[0])
+            raise OSError("no space")
+        owner = catalogbundle.tempfile if call == "mkstemp" else \
+            catalogbundle.os
+        with monkeypatch.context() as m:
+            m.setattr(owner, call, refuse)
+            with pytest.raises(BoostError) as ei:
+                catalogbundle.import_bundle(good)
+        assert ei.value.message == (
+            "cannot write the catalogue cache: no space")
+        assert list(paths.cache_dir().iterdir()) == []

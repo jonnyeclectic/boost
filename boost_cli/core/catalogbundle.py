@@ -40,12 +40,12 @@ from __future__ import annotations
 import gzip
 import json
 import os
-import shutil
 import tarfile
 import tempfile
 import time
 import zlib
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ..errors import BoostError
@@ -341,6 +341,19 @@ def _count(value: object) -> int:
     return value if type(value) is int else 0
 
 
+@contextmanager
+def _reading(src: Path) -> Iterator[None]:
+    """Report a failed read of ``src`` as the bundle's fault.
+
+    Wrapped round the reads alone, so an ``OSError`` from writing the staging
+    files (a full disk) is not blamed on a bundle that is fine.
+    """
+    try:
+        yield
+    except _UNREADABLE as exc:
+        raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
+
+
 def _stage(src: Path, manifest: dict, staged: list[tuple[Path, Path]]) -> None:
     """Copy every catalogue of ``src`` to a temp file beside its destination,
     raising unless the whole bundle is sound.
@@ -349,31 +362,39 @@ def _stage(src: Path, manifest: dict, staged: list[tuple[Path, Path]]) -> None:
     whatever happens. Nothing is moved here: a half-downloaded bundle used to
     import as a success whose taps had no items, because a member that was
     missing or was not JSON was only met by the next search. Temp files, not
-    memory: a member may be :data:`MAX_MEMBER_BYTES`.
+    memory: a member may be :data:`MAX_MEMBER_BYTES`. A failed write raises
+    ``OSError``, a failed read ``BoostError`` (:func:`_reading`).
     """
-    try:
-        with (gzip.open(src) as raw,
-              tarfile.open(fileobj=raw, mode="r:") as tar):
+    with _reading(src):
+        raw = gzip.open(src)  # noqa: SIM115 -- closed below
+    with raw:
+        with _reading(src):
+            tar = tarfile.open(fileobj=raw, mode="r:")  # noqa: SIM115 -- `raw` is
             members = _safe_members(tar, manifest_files(manifest))
-            for member in members:
+        for member in members:
+            with _reading(src):
                 handle = tar.extractfile(member)
-                if handle is None:      # not reachable for a regular file
-                    continue
-                # The destination is built here, from the basename, so the
-                # archive cannot influence it even if a check above is wrong.
-                target = paths.cache_dir() / Path(member.name).name
-                fd, tmp = tempfile.mkstemp(dir=str(target.parent),
-                                           prefix=util.TEMP_PREFIX,
-                                           suffix=".tmp")
-                staged.append((Path(tmp), target))
-                with os.fdopen(fd, "wb") as f:
-                    shutil.copyfileobj(handle, f)
-            # gzip checks its CRC only at the end of the stream, which reading
-            # the members does not reach.
+            if handle is None:      # not reachable for a regular file
+                continue
+            # The destination is built here, from the basename, so the
+            # archive cannot influence it even if a check above is wrong.
+            target = paths.cache_dir() / Path(member.name).name
+            fd, tmp = tempfile.mkstemp(dir=str(target.parent),
+                                       prefix=util.TEMP_PREFIX,
+                                       suffix=".tmp")
+            staged.append((Path(tmp), target))
+            with os.fdopen(fd, "wb") as f:
+                while True:
+                    with _reading(src):
+                        chunk = handle.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+        # gzip checks its CRC only at the end of the stream, which reading
+        # the members does not reach.
+        with _reading(src):
             while raw.read(1 << 20):
                 pass
-    except _UNREADABLE as exc:
-        raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
 
     leaves = {target.name for _tmp, target in staged}
     for row in manifest.get("taps") or []:
