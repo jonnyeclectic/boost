@@ -301,3 +301,20 @@ class TestABoostfileTapLineRefusedForItsDirectory:
                       encoding="utf-8")
         boost("bundle", "install", str(bf), expect=1)
         assert lockfile.get_skill("brainstorming")["tap"] == "acme/kit"
+
+
+def test_an_import_lands_on_the_tap_that_holds_the_directory(sandbox,
+                                                             tmp_path):
+    # `Acme/Kit` is the configured `acme/kit`, whose cache file is spelled its
+    # way: under the bundle's spelling, ext4 kept a file no tap reads.
+    _rows({"name": "Acme/Kit", "url": KIT["url"]})
+    paths.ensure_dirs()
+    (paths.cache_dir() / "Acme__Kit.json").write_text(
+        json.dumps({"skills": []}), encoding="utf-8")
+    bundle = tmp_path / "c.tgz"
+    catalogbundle.export_bundle(bundle)
+    (paths.cache_dir() / "Acme__Kit.json").unlink()
+    _rows(KIT)
+    assert catalogbundle.import_bundle(bundle)["files"] == 1
+    assert [p.name for p in paths.cache_dir().iterdir()] == ["acme__kit.json"]
+    assert config.get("taps") == [KIT]

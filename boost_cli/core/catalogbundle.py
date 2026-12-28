@@ -336,6 +336,18 @@ def _conflicts(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _landing(target: Path, taps: list[registry.Tap]) -> Path:
+    """Where a bundled catalogue for ``target`` goes on this machine.
+
+    The cache file of the tap that holds the directory, in that tap's
+    spelling: a bundle's `Acme__Kit.json` for a configured `acme/kit` was
+    written beside `acme__kit.json` on a case-sensitive disk, read by nothing.
+    """
+    held = [t.cache_file for t in taps if t.owns_cache_file
+            and registry.dir_key(t.name) == registry.name_key(target.stem)]
+    return target if target in held else next(iter(held), target)
+
+
 def _count(value: object) -> int:
     """An entry count from the manifest: untrusted, so anything else is 0."""
     return value if type(value) is int else 0
@@ -449,9 +461,10 @@ def import_bundle(src: Path) -> dict:
     staged: list[tuple[Path, Path]] = []
     try:
         _stage(src, manifest, staged)
+        taps = registry.list_taps()
         for tmp, target in staged:
             if target.name not in skipped:
-                util.replace(str(tmp), str(target))
+                util.replace(str(tmp), str(_landing(target, taps)))
                 written += 1
     except OSError as exc:
         raise BoostError("cannot write the catalogue cache: %s" % exc) from exc
