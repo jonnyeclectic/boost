@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shlex
 import socket
 import subprocess
@@ -46,6 +47,29 @@ def _mk_repo(root):
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "init")
     return root
+
+
+def _add_remote(repo, name):
+    """A local bare repository as `repo`'s remote `name`; returns its path."""
+    bare = repo.parent / ("%s-%s.git" % (repo.name, name))
+    _git(repo.parent, "init", "-q", "--bare", str(bare))
+    _git(repo, "remote", "add", name, str(bare))
+    return bare
+
+
+def _with_origin(repo):
+    """`repo` with its branch pushed to a local bare `origin`, as a clone is."""
+    _add_remote(repo, "origin")
+    _git(repo, "push", "-q", "-u", "origin", "HEAD")
+    return repo
+
+
+def _refs(bare):
+    """Every ref a bare repository holds, name -> commit."""
+    got = subprocess.run(["git", "for-each-ref",
+                          "--format=%(refname) %(objectname)"], cwd=str(bare),
+                         check=True, capture_output=True, text=True).stdout
+    return dict(line.split() for line in got.splitlines())
 
 
 def _proc(cmd, rc=0, out="", err=""):
@@ -417,6 +441,44 @@ class TestCreate:
         assert "`boost import " in r.out
         assert journal.events(action="create")[0]["subject"] == "my-skill"
 
+    @staticmethod
+    def _import_words(text):
+        """The printed `boost import` command as a shell would split it."""
+        found = re.search(r"`(boost import [^`]*)`", text)
+        assert found, text
+        return shlex.split(found.group(1))
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="backslashes are escapes to a POSIX shell")
+    def test_the_printed_import_command_survives_a_space(
+            self, boost, sandbox, tmp_path):
+        parent = tmp_path / "My Projects"
+        r = boost("create", "demo", "--dir", parent)
+        assert self._import_words(r.out) == [
+            "boost", "import", str(parent / "demo")]
+
+        # Under $HOME the `~/` stays outside the quotes, or it is not expanded.
+        r = boost("create", "demo", "--dir", paths.home() / "My P")
+        assert "`boost import ~/'My P/demo'`" in r.out
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="backslashes are escapes to a POSIX shell")
+    def test_the_declined_install_prints_a_quoted_import_command(
+            self, boost, installed, tmp_path, monkeypatch):
+        monkeypatch.delenv("BOOST_ASSUME_YES")   # stdin is not a tty -> "no"
+        parent = tmp_path / "My Projects"
+        r = boost("create", "brainstorming", "--dir", parent, "--install",
+                  expect=1)
+        assert "not installed: brainstorming is already installed" in r.out
+        assert self._import_words(r.out) == [
+            "boost", "import", str(parent / "brainstorming")]
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="a backslash needs quoting on every path")
+    def test_an_ordinary_path_is_printed_unquoted(self, boost, sandbox):
+        r = boost("create", "demo", "--dir", paths.home() / "plain")
+        assert "`boost import ~/plain/demo`" in r.out
+
     @pytest.mark.skipif(sys.platform == "win32",
                         reason="chmod can't make a directory unwritable on Windows")
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
@@ -547,6 +609,25 @@ class TestPolicy:
         r = boost("policy", "unset", "pin_only")
         assert "reset pin_only to default (false)" in r.out
         boost("install", "brainstorming")  # now allowed
+
+    def test_a_blocked_skill_is_refused_however_its_tap_is_cased(
+            self, boost, tapped):
+        tap = config.load()["taps"][0]["name"]
+        entry = "%s:brainstorming" % tap.upper()
+        assert entry != "%s:brainstorming" % tap
+        r = boost("policy", "set", "blocked_skills", entry)
+        assert 'set blocked_skills = ["%s"]' % entry in r.out  # as typed
+        for spec in (entry, "%s:brainstorming" % tap):
+            r = boost("install", spec, expect=1)
+            assert "skill 'brainstorming' is on the blocklist" in r.err
+
+    def test_policy_check_flags_a_skill_blocked_under_another_case(
+            self, boost, installed):
+        tap = config.load()["taps"][0]["name"]
+        boost("policy", "set", "blocked_skills",
+              "%s:brainstorming" % tap.upper())
+        r = boost("policy", "check", expect=1)
+        assert "brainstorming" in r.out + r.err
 
     def test_blocked_skills_comma_list(self, boost, tapped):
         r = boost("policy", "set", "blocked_skills", "cowboy-coding,evil")
@@ -790,7 +871,7 @@ class TestOnboard:
 
     def test_pr_success_commits_branch(self, boost, sandbox, tmp_path,
                                        monkeypatch):
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         calls = []
@@ -817,7 +898,7 @@ class TestOnboard:
         assert subject.stdout.strip() == "chore: add boost skill tracking (boost onboard)"
 
     def test_pr_gh_failure(self, boost, sandbox, tmp_path, monkeypatch):
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         real_run = subprocess.run
@@ -827,11 +908,13 @@ class TestOnboard:
             if cmd and cmd[0] == "/usr/bin/gh" else real_run(cmd, **kw))
         r = boost("onboard", "--repo", repo, "--pr", expect=1)
         assert "gh pr create failed: boom" in r.err
-        assert "boost/onboard-skill-tracker" in r.err  # hint names the branch
+        # The push went through, so the hint no longer asks for one.
+        assert ("hint: branch boost/onboard-skill-tracker is pushed to origin "
+                "— open its PR with `gh pr create --fill`") in _flat(r.err)
 
     def test_pr_rerun_after_gh_failure_refuses_before_writing(
             self, boost, sandbox, tmp_path, monkeypatch):
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         real_run = subprocess.run
@@ -861,12 +944,13 @@ class TestOnboard:
         # Run 1 skips a differing workflow, commits the rest on the branch,
         # stays there and dies at gh; the `boost onboard -f` it advises
         # must then finish the job rather than refuse "branch exists".
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         wf = repo / ".github" / "workflows" / "boost-skill-inventory.yml"
         wf.parent.mkdir(parents=True)
         wf.write_text("name: mine\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "own workflow")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         gh_rc = [1]
@@ -883,8 +967,8 @@ class TestOnboard:
         assert wf.read_text(encoding="utf-8") == "name: mine\n"
 
         r = boost("onboard", "--repo", repo, "--pr", "--dry-run")
-        assert ("would commit them on boost/onboard-skill-tracker and run "
-                "`gh pr create --fill`") in r.out
+        assert ("would commit them on boost/onboard-skill-tracker, push it "
+                "to origin and run `gh pr create --fill`") in _flat(r.out)
 
         gh_rc[0] = 0
         r = boost("onboard", "--repo", repo, "--pr", "-f")
@@ -905,12 +989,13 @@ class TestOnboard:
 
     def test_pr_branch_exists_elsewhere_hint_works(
             self, boost, sandbox, tmp_path, monkeypatch):
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         _git(repo, "branch", "boost/onboard-skill-tracker")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         r = boost("onboard", "--repo", repo, "--pr", expect=1)
         assert ("hint: open its PR with `git checkout "
+                "boost/onboard-skill-tracker && git push -u origin "
                 "boost/onboard-skill-tracker && gh pr create --fill`, or check "
                 "it out and rerun `boost onboard --pr -f` to commit onto it, "
                 "or delete it with `git branch -D boost/onboard-skill-tracker` "
@@ -934,6 +1019,276 @@ class TestOnboard:
         head = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
                               cwd=str(repo), capture_output=True, text=True)
         assert head.stdout.strip() != "boost/onboard-skill-tracker"
+
+    def test_pr_refuses_a_path_git_ignores_before_writing(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        (repo / ".gitignore").write_text(".boost/\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "ignore .boost")
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        for argv in (("--pr", "--dry-run"), ("--pr",)):
+            r = boost("onboard", "--repo", repo, *argv, expect=1)
+            err = _flat(r.err)
+            assert ("git ignores .boost/telemetry.json in %s, so --pr cannot "
+                    "commit it" % paths.tilde(repo.resolve())) in err
+            assert ("`git check-ignore -v .boost/telemetry.json` shows the "
+                    "rule; change it and commit that, or rerun without --pr"
+                    ) in err
+            assert not (repo / ".boost").exists()
+            assert not (repo / ".github").exists()
+            branches = subprocess.run(["git", "branch", "--list", "boost/*"],
+                                      cwd=str(repo), capture_output=True,
+                                      text=True)
+            assert branches.stdout == ""
+
+        # Without --pr nothing is committed, so the rule is no obstacle.
+        boost("onboard", "--repo", repo, "--dry-run")
+        boost("onboard", "--repo", repo)
+        assert (repo / ".boost" / "telemetry.json").exists()
+
+    def test_pr_ignores_a_rule_over_a_path_it_would_not_write(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        # Onboarded but for the workflow, and .boost/ ignored since: the
+        # telemetry file is unchanged, so it is never staged.
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        boost("onboard", "--repo", repo)
+        (repo / ".github" / "workflows" / "boost-skill-inventory.yml").unlink()
+        (repo / ".gitignore").write_text(".boost/\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "ignore .boost")
+        _git(repo, "push", "-q", "origin", "HEAD")
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        r = boost("onboard", "--repo", repo, "--pr", "--dry-run")
+        assert "would commit them on boost/onboard-skill-tracker" in _flat(r.out)
+
+    BRANCH = "boost/onboard-skill-tracker"
+
+    @staticmethod
+    def _gh(monkeypatch, bare):
+        """A `gh` that refuses a branch its remote does not hold, as gh does."""
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        calls = []
+        real_run = subprocess.run
+
+        def fake_run(cmd, **kw):
+            if not (cmd and cmd[0] == "/usr/bin/gh"):
+                return real_run(cmd, **kw)
+            calls.append(list(cmd))
+            if "refs/heads/boost/onboard-skill-tracker" not in _refs(bare):
+                return _proc(cmd, 1, err="aborted: you must first push the "
+                             "current branch to a remote, or use the --head "
+                             "flag\n")
+            return _proc(cmd, 0, out="https://github.com/o/r/pull/7\n")
+
+        monkeypatch.setattr("boost_cli.commands.configuration.subprocess.run",
+                            fake_run)
+        return calls
+
+    @staticmethod
+    def _head(repo):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo),
+                              check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def test_pr_pushes_its_branch_and_nothing_else(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        bare = tmp_path / "repo-origin.git"
+        before = _refs(bare)
+        # Everything a plain `git push` could add to the one branch.
+        _git(repo, "branch", "unrelated")
+        _git(repo, "tag", "-a", "v1", "-m", "v1")
+        _git(repo, "config", "push.followTags", "true")
+        calls = self._gh(monkeypatch, bare)
+
+        r = boost("onboard", "--repo", repo, "--pr")
+
+        assert "pushed %s to origin" % self.BRANCH in r.out
+        assert "opened PR https://github.com/o/r/pull/7" in r.out
+        assert calls == [["/usr/bin/gh", "pr", "create", "--fill"]]
+        assert _refs(bare) == {
+            **before, "refs/heads/" + self.BRANCH: self._head(repo)}
+        upstream = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "@{u}"], cwd=str(repo),
+            capture_output=True, text=True)
+        assert upstream.stdout.strip() == "origin/" + self.BRANCH
+
+    def _with_private(self, tmp_path, monkeypatch, *subjects):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        for s in subjects:
+            _git(repo, "commit", "-q", "--allow-empty", "-m", s)
+        bare = tmp_path / "repo-origin.git"
+        return repo, bare, self._gh(monkeypatch, bare)
+
+    @pytest.mark.parametrize("extra", [(), ("--dry-run",), ("-y",)])
+    def test_pr_refuses_to_publish_unpushed_commits(
+            self, boost, sandbox, tmp_path, monkeypatch, extra):
+        # The branch is cut from HEAD, so pushing it publishes these too.
+        repo, bare, calls = self._with_private(
+            tmp_path, monkeypatch, "wip secret", "more wip")
+        refs, head = _refs(bare), self._head(repo)
+        r = boost("onboard", "--repo", repo, "--pr", *extra, expect=1)
+        err = _flat(r.err)
+        assert "--pr would also publish 2 commits you have not pushed:" in err
+        assert err.index("more wip") < err.index("wip secret")
+        assert "rerun with --force to publish them too" in err
+        assert (_refs(bare), self._head(repo), calls) == (refs, head, [])
+        assert not (repo / ".boost").exists()
+        assert "refs/heads/" + self.BRANCH not in _refs(repo)
+
+    def test_pr_force_publishes_them_and_says_so(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo, bare, calls = self._with_private(
+            tmp_path, monkeypatch, "wip secret")
+        private = self._head(repo)
+        line = "--pr also publishes 1 commit you have not pushed: " + private[:7]
+        r = boost("onboard", "--repo", repo, "--pr", "--force", "--dry-run")
+        assert line in _flat(r.out + r.err)
+        assert calls == []
+        r = boost("onboard", "--repo", repo, "--pr", "--force")
+        assert line in _flat(r.out + r.err)
+        assert "opened PR" in r.out
+        subprocess.run(["git", "merge-base", "--is-ancestor", private,
+                        "refs/heads/" + self.BRANCH], cwd=str(bare), check=True)
+
+    def test_pr_lists_five_unpushed_commits_and_counts_the_rest(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo, _, _ = self._with_private(
+            tmp_path, monkeypatch, *["c%d" % i for i in range(7)])
+        r = boost("onboard", "--repo", repo, "--pr", expect=1)
+        err = _flat(r.err)
+        assert "publish 7 commits" in err
+        assert "and 2 more" in err
+        assert " c2" in err and " c1" not in err
+
+    def test_pr_with_nothing_to_write_ignores_unpushed_commits(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        # Nothing is written, so nothing is pushed and there is no risk.
+        repo, _, calls = self._with_private(tmp_path, monkeypatch)
+        boost("onboard", "--repo", repo)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "onboarded by hand")
+        r = boost("onboard", "--repo", repo, "--pr")
+        assert "nothing to do" in r.out
+        assert calls == []
+
+    def test_pr_dry_run_names_the_push_and_makes_none(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        bare = tmp_path / "repo-origin.git"
+        before = _refs(bare)
+        calls = self._gh(monkeypatch, bare)
+        r = boost("onboard", "--repo", repo, "--pr", "--dry-run")
+        assert ("would commit them on boost/onboard-skill-tracker, push it to "
+                "origin and run `gh pr create --fill`") in _flat(r.out)
+        assert _refs(bare) == before
+        assert calls == []
+
+    def test_pr_without_a_remote_refuses_before_writing(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _mk_repo(tmp_path / "repo")
+        monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
+                            lambda c: "/usr/bin/" + c)
+        for argv in (("--pr",), ("--pr", "--dry-run")):
+            r = boost("onboard", "--repo", repo, *argv, expect=1)
+            err = _flat(r.err)
+            assert ("%s has no git remote to push to"
+                    % paths.tilde(repo.resolve())) in err
+            assert ("add one with `git remote add origin <url>`, or rerun "
+                    "without --pr") in err
+            assert not (repo / ".boost").exists()
+
+    def test_pr_refuses_to_guess_between_remotes(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _mk_repo(tmp_path / "repo")
+        fork, origin = _add_remote(repo, "fork"), _add_remote(repo, "origin")
+        _git(repo, "push", "-q", "origin", "HEAD")
+        before = _refs(origin)
+        self._gh(monkeypatch, fork)
+        r = boost("onboard", "--repo", repo, "--pr", expect=1)
+        err = _flat(r.err)
+        assert ("cannot tell which remote of %s to push to: fork, origin"
+                % paths.tilde(repo.resolve())) in err
+        pick = "git config branch.%s.pushRemote" % self.BRANCH
+        assert "choose one with `%s <remote>`, then rerun" % pick in err
+        assert not (repo / ".boost").exists()
+
+        # The hint works, and only the remote it names is pushed to.
+        _git(repo, *pick.split()[1:], "fork")
+        boost("onboard", "--repo", repo, "--pr")
+        assert _refs(fork) == {"refs/heads/" + self.BRANCH: self._head(repo)}
+        assert _refs(origin) == before
+
+    def test_pr_names_a_configured_push_remote_that_does_not_exist(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        # "cannot tell which remote: origin" listed one remote and hid the
+        # setting that was in the way.
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        bare = tmp_path / "repo-origin.git"
+        self._gh(monkeypatch, bare)
+        before = _refs(bare)
+        pick = "git config branch.%s.pushRemote" % self.BRANCH
+        for value, shown in (("gone", "gone"),
+                             ("https://u:s3cret@h.invalid/r.git",
+                              "https://<REDACTED>@h.invalid/r.git")):
+            _git(repo, "config", "remote.pushDefault", value)
+            for argv in (("--pr", "--dry-run"), ("--pr",)):
+                r = boost("onboard", "--repo", repo, *argv, expect=1)
+                err = _flat(r.err)
+                assert ("git is set to push %s to %s, which is not one of its "
+                        "remotes: origin" % (paths.tilde(repo.resolve()),
+                                             shown)) in err
+                assert "choose one with `%s <remote>`, then rerun" % pick in err
+                assert "s3cret" not in err
+                assert not (repo / ".boost").exists()
+        assert _refs(bare) == before
+
+        _git(repo, *pick.split()[1:], "origin")   # the hint works
+        boost("onboard", "--repo", repo, "--pr")
+        assert _refs(bare)["refs/heads/" + self.BRANCH] == self._head(repo)
+
+    def test_pr_push_failure_keeps_the_commit_and_the_manual_hint(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        bare = tmp_path / "repo-origin.git"
+        calls = self._gh(monkeypatch, bare)
+        gone = tmp_path / "moved.git"
+        bare.rename(gone)
+        r = boost("onboard", "--repo", repo, "--pr", expect=1)
+        err = _flat(r.err)
+        assert "git push failed: fatal: " in err
+        assert ("hint: branch %s is committed — push it with `git push -u "
+                "origin %s`, then run `gh pr create --fill`"
+                % (self.BRANCH, self.BRANCH)) in err
+        assert "opened PR" not in r.out
+        assert calls == []
+        subject = subprocess.run(["git", "log", "-1", "--pretty=%s"],
+                                 cwd=str(repo), capture_output=True, text=True)
+        assert subject.stdout.strip() == \
+            "chore: add boost skill tracking (boost onboard)"
+
+    def test_pr_never_forces_over_a_branch_the_remote_already_holds(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
+        bare = tmp_path / "repo-origin.git"
+        # Someone else's commit under the same name, unknown to this clone,
+        # and a push refspec that would force.
+        other = _mk_repo(tmp_path / "other")
+        (other / "theirs.txt").write_text("x\n", encoding="utf-8")
+        _git(other, "add", "-A")
+        _git(other, "commit", "-qm", "theirs")
+        _git(other, "push", "-q", str(bare), "HEAD:refs/heads/" + self.BRANCH)
+        _git(repo, "config", "remote.origin.push",
+             "+refs/heads/*:refs/heads/*")
+        before = _refs(bare)
+        self._gh(monkeypatch, bare)
+        r = boost("onboard", "--repo", repo, "--pr", expect=1)
+        assert "git push failed: " in r.err
+        assert _refs(bare) == before
 
     def test_pr_preconditions(self, boost, sandbox, tmp_path):
         r = boost("onboard", "--repo", "/no/such/dir", expect=1)
@@ -1139,10 +1494,11 @@ class TestOnboardOverwrite:
 
     def test_pr_stages_only_the_files_it_actually_wrote(
             self, boost, installed, tmp_path, monkeypatch):
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         (repo / self.LOCK).write_text('{"mine": true}\n', encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "our own lock")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         real_run = subprocess.run
@@ -1164,13 +1520,14 @@ class TestOnboardOverwrite:
 
     def test_pr_with_nothing_to_write_leaves_no_branch_behind(
             self, boost, installed, tmp_path, monkeypatch):
-        repo = _mk_repo(tmp_path / "repo")
+        repo = _with_origin(_mk_repo(tmp_path / "repo"))
         for rel, body in ((self.TELEMETRY, "{}\n"), (self.WORKFLOW, "# theirs\n"),
                           (self.LOCK, '{"mine": true}\n')):
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(body, encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "already ours")
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
         monkeypatch.delenv("BOOST_ASSUME_YES")

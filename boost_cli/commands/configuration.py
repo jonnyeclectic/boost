@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import json
 import os
 import plistlib
@@ -40,6 +41,7 @@ from ..core import (
     listing,
     localembed,
     lockfile,
+    logs,
     mcp,
     mcpdecl,
     mcphost,
@@ -422,7 +424,7 @@ def cmd_compact(argv) -> int:
     keep = compactplan.keep_dirs()
 
     freed = 0
-    removed = 0                 # bytes deleted before any re-download (reclone)
+    removed = 0                 # bytes of the old clones deleted (reclone)
     changed = 0
     broken = 0                  # cloned taps this run failed on
     for tap in taps:
@@ -457,70 +459,51 @@ def cmd_compact(argv) -> int:
                              "after": None if plan.reclone
                                       else before - plan.freight})
                 if not args.json and plan.reclone:
-                    out.info("would re-clone %s — removes %s of freight and "
-                             "%s of git objects, then re-downloads a blobless "
-                             "clone (final size set by the remote)"
+                    out.info("would re-clone %s — downloads a blobless clone "
+                             "(size set by the remote), then removes the old "
+                             "one: %s of freight and %s of git objects"
                              % (tap.name, util.human_size(plan.freight),
                                 util.human_size(plan.git_bytes)), wrap=True)
                 elif not args.json:
                     out.info("would free %s from %s"
                              % (util.human_size(plan.freight), tap.name))
             continue
+        swapped = False         # a re-clone has replaced the old clone
+        kept_dirs = keep.get(tap.name, [])
+        # Read before the tree is narrowed or replaced: a link target in the
+        # freight leads nowhere once it is gone.
+        links = compactplan.link_targets(tap.path, kept_dirs)
         try:
             if args.reclone:
                 # The old clone's own cone, read before it goes: a clone made
-                # before a pattern joined the cone is not given it here.
-                cone = gitutil.cone_patterns(tap.path)
-                util.remove_path(tap.path)
-                gitutil.clone_shallow(tap.url, tap.path, patterns=cone)
-                if tap.pin:
-                    # A pinned tap re-clones at the default branch like any
-                    # other — nothing about `--reclone` consults the pin — so
-                    # without this the clone silently lands on HEAD while
-                    # config.json, the catalog cache and `boost taps` keep
-                    # naming the old commit.
-                    try:
-                        gitutil.checkout_commit(tap.path, tap.pin)
-                    except BoostError:
-                        # `--reclone` removed the clone before making this
-                        # one, so the pinned tree is already gone and there is
-                        # nothing to fall back to. Letting the `except` below
-                        # warn and carry on would leave a clone sitting on
-                        # HEAD with the old pin still recorded beside it, and
-                        # the next `update` reads `is_cloned` true plus a pin
-                        # and answers "pinned at <sha> (skipped)" — forever,
-                        # for a tree that is not on that commit. Remove it
-                        # instead: `doctor` names a tap with no clone (`! tap
-                        # <x> not cloned`, exit 1) and `update` re-clones it
-                        # back onto its pin, so the tap ends in a state
-                        # something reports and something repairs.
-                        # `registry.update` takes the same exit on the same
-                        # failure; this is the path that gets there first.
-                        util.rmtree(tap.path)
-                        raise
-                try:
-                    # A re-clone is a fresh download, so it gets the
-                    # provenance gate `boost tap` and `boost update` apply.
-                    # The old clone is already gone; removing the unverified
-                    # one leaves a tap `doctor` names and `update` re-clones
-                    # through the same gate.
-                    registry.require_signed_clone(tap.name, tap.path)
-                except BoostError:
-                    util.rmtree(tap.path)
-                    raise
+                # before a pattern joined the cone is not given it here. The
+                # pin and the provenance gate are `_reclone`'s, and it swaps
+                # the new clone in only once it is complete, installed skills'
+                # files included, so an offline run, an unreachable pin or an
+                # unsigned upstream leaves the clone as it was.
+                registry._reclone(
+                    tap, tap.pin or None,
+                    patterns=gitutil.cone_patterns(tap.path),
+                    prepare=functools.partial(
+                        compactplan.restore, keep_dirs=kept_dirs, links=links))
+                swapped = True
                 # The re-clone can change what's on disk even when the byte
                 # count doesn't (a pinned tap's tree is identical, but the
                 # cache's recorded commit and mtime are now stale either way).
                 catalog.rebuild_tap(tap)
             else:
-                gitutil.narrow(tap.path)
-            for rel in keep.get(tap.name, []):
-                gitutil.materialize(tap.path, rel)
+                gitutil.narrow(tap.path, keep=kept_dirs, links=links)
+                compactplan.restore(tap.path, kept_dirs, links)
         except BoostError as e:
             broken += 1
             rows.append({"tap": tap.name, "error": str(e)})
-            out.warn("could not compact %s: %s%s"
-                     % (tap.name, e, " — %s" % e.hint if e.hint else ""),
+            # Measured, not assumed: a failure inside the swap itself can
+            # leave the old clone gone.
+            kept = (args.reclone and not swapped
+                    and util.dir_size(tap.path) == before)
+            out.warn("could not compact %s%s: %s%s"
+                     % (tap.name, " (existing clone kept)" if kept else "", e,
+                        " — %s" % e.hint if e.hint else ""),
                      stream=sys.stderr if args.json else None, wrap=True)
             continue
         after = util.dir_size(tap.path)
@@ -550,7 +533,8 @@ def cmd_compact(argv) -> int:
         if args.reclone:
             # Deliberately not "would be freed": under `--reclone` that number
             # is `removed` minus a re-download boost has not made yet.
-            out.dim("  %d tap(s) would be re-cloned · %s removed first"
+            out.dim("  %d tap(s) would be re-cloned · %s removed once "
+                    "each new clone is ready"
                     % (changed, util.human_size(removed)))
         else:
             out.dim("  %d tap(s) · %s would be freed"
@@ -657,7 +641,8 @@ def cmd_create(argv) -> int:
         if owner and not (args.yes or out.confirm(
                 "%s is already installed from %s — replace it?" % (name, owner))):
             out.warn("not installed: %s is already installed from %s" % (name, owner))
-            out.dim("  next: edit it, then `boost import %s`" % _tilde(target), wrap=True)
+            out.dim("  next: edit it, then `boost import %s`"
+                    % paths.shell_path(target), wrap=True)
             return 1    # declined: the --install half of the request did not happen
         res = store.install_from_path(target, name=name)
         out.ok("%s %s → %s" % ("replaced" if owner else "installed", name, _tilde(res.dest)))
@@ -666,7 +651,8 @@ def cmd_create(argv) -> int:
         from .pkg import _warn_unwritable
         _warn_unwritable(res)
     else:
-        out.dim("  next: edit it, then `boost import %s`" % _tilde(target), wrap=True)
+        out.dim("  next: edit it, then `boost import %s`"
+                % paths.shell_path(target), wrap=True)
     return 0
 
 
@@ -1046,6 +1032,15 @@ def _telemetry_created(dest: Path) -> str:
     return util.now_iso()
 
 
+def _commit_list(commits: list[str], limit: int = 5) -> str:
+    """The first ``limit`` of ``commits`` on one line, and how many are left.
+
+    A subject is anyone's text, so its controls are shown, not sent."""
+    shown = ", ".join(out.visible(c, fold=True) for c in commits[:limit])
+    left = len(commits) - limit
+    return shown + (" and %d more" % left if left > 0 else "")
+
+
 def cmd_onboard(argv) -> int:
     """boost onboard [--repo DIR] [--pr] [--dry-run] [--force]"""
     p = cliparse.parser(
@@ -1055,11 +1050,12 @@ def cmd_onboard(argv) -> int:
                    help="repository directory (default: the enclosing "
                         "project root)")
     p.add_argument("--pr", action="store_true",
-                   help="commit on a branch and open a PR with `gh`")
+                   help="commit on a branch, push it and open a PR with `gh`")
     p.add_argument("--dry-run", action="store_true",
                    help="preview the files without writing anything")
     p.add_argument("-f", "--force", action="store_true",
-                   help="overwrite existing files without confirming")
+                   help="overwrite existing files without confirming; with "
+                        "--pr, also publish commits not pushed yet")
     p.add_argument("-y", "--yes", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
 
@@ -1084,11 +1080,12 @@ def cmd_onboard(argv) -> int:
             lockfile.portable(lockfile.read(), base=repo))))
 
     # Preconditions FIRST so a real run never leaves the repo mid-state — and
-    # *before* the dry-run return, because all three are read-only and a
+    # *before* the dry-run return, because they are all read-only and a
     # preview that skips them is the one shape of dry run that is worse than
     # none: `--dry-run --pr` outside a git repository exited 0 with no plan and
     # no failure, so the flag the user was rehearsing was never rehearsed.
     on_branch = False
+    remote = push_cmd = ""
     if args.pr:
         if not gitutil.is_repo(repo):
             raise BoostError("%s is not a git repository" % _tilde(repo),
@@ -1106,6 +1103,25 @@ def cmd_onboard(argv) -> int:
                 "%s has %s" % (_tilde(repo), "git lock files"
                                if len(locks) > 1 else "a git lock file"),
                 hint=gitutil.lock_hint(", ".join(_tilde(p) for p in locks)))
+        # `gh pr create` needs the branch on a remote, so --pr pushes it, and
+        # only to a remote the repo's own configuration names.
+        remote, remotes = gitutil.push_remote(repo, _PR_BRANCH)
+        if not remotes:
+            raise BoostError("%s has no git remote to push to" % _tilde(repo),
+                            hint="add one with `git remote add origin <url>`, "
+                                 "or rerun without --pr")
+        if remote not in remotes:
+            # A stale setting, or a URL, which may hold a password.
+            raise BoostError(
+                "git is set to push %s to %s, which is not one of its "
+                "remotes: %s" % (_tilde(repo), logs.redact_url(remote),
+                                 ", ".join(remotes))
+                if remote else
+                "cannot tell which remote of %s to push to: %s"
+                % (_tilde(repo), ", ".join(remotes)),
+                hint="choose one with `git config branch.%s.pushRemote "
+                     "<remote>`, then rerun" % _PR_BRANCH)
+        push_cmd = "git push -u %s %s" % (util.shell_arg(remote), _PR_BRANCH)
         # A branch left by an earlier run whose `gh pr create` failed: without
         # this, the rerun wrote every file onto the current branch and then
         # died on `checkout -b`, leaving them untracked with no hint. Standing
@@ -1118,10 +1134,38 @@ def cmd_onboard(argv) -> int:
                 raise BoostError(
                     "branch %s already exists in %s"
                     % (_PR_BRANCH, _tilde(repo)),
-                    hint="open its PR with `git checkout %s && gh pr create "
-                         "--fill`, or check it out and rerun `boost onboard "
-                         "--pr -f` to commit onto it, or delete it with `git "
-                         "branch -D %s` and rerun" % (_PR_BRANCH, _PR_BRANCH))
+                    hint="open its PR with `git checkout %s && %s && gh pr "
+                         "create --fill`, or check it out and rerun `boost "
+                         "onboard --pr -f` to commit onto it, or delete it "
+                         "with `git branch -D %s` and rerun"
+                         % (_PR_BRANCH, push_cmd, _PR_BRANCH))
+        # `git add` refuses an ignored path, and by then the files are written
+        # and the branch is made. An unchanged file is not staged, so a rule
+        # over it is no obstacle.
+        pending = [rel for rel, content in files
+                   if not ((repo / rel).exists()
+                           and _onboard_unchanged(repo / rel, content))]
+        blocked = gitutil.ignored(repo, pending)
+        if blocked:
+            raise BoostError(
+                "git ignores %s in %s, so --pr cannot commit %s"
+                % (", ".join(blocked), _tilde(repo),
+                   "it" if len(blocked) == 1 else "them"),
+                hint="`git check-ignore -v %s` shows the rule; change it and "
+                     "commit that, or rerun without --pr" % " ".join(blocked))
+        # The branch is cut from HEAD, so pushing it publishes every commit
+        # under it. --yes only answers the overwrite question, so not here.
+        if pending and (private := gitutil.unpushed(repo)):
+            what = "%d commit%s you have not pushed: %s" % (
+                len(private), "" if len(private) == 1 else "s",
+                _commit_list(private))
+            if not args.force:
+                raise BoostError(
+                    "--pr would also publish " + what,
+                    hint="push or move them first, or rerun with --force to "
+                         "publish them too (--force also overwrites existing "
+                         "files)")
+            out.warn("--pr also publishes " + what, wrap=True)
 
     if args.dry_run:
         changes = 0
@@ -1147,8 +1191,8 @@ def cmd_onboard(argv) -> int:
             # The real run's answer on this state, and it opens no PR.
             out.info("nothing to do — %s already onboarded" % _tilde(repo))
         elif args.pr:
-            out.info("would commit them on %s and run `gh pr create --fill`"
-                     % _PR_BRANCH)
+            out.info("would commit them on %s, push it to %s and run "
+                     "`gh pr create --fill`" % (_PR_BRANCH, remote))
         return 0
 
     outcome = {rel: _write_onboard_file(repo / rel, content,
@@ -1182,6 +1226,14 @@ def cmd_onboard(argv) -> int:
         gitutil.run(["-C", str(repo), "commit", "-m",
                      "chore: add boost skill tracking (boost onboard)"])
         try:
+            gitutil.push_branch(repo, remote, branch)
+        except BoostError as e:
+            raise BoostError(
+                str(e), hint="branch %s is committed — push it with `%s`, "
+                             "then run `gh pr create --fill`"
+                             % (branch, push_cmd)) from e
+        out.ok("pushed %s to %s" % (branch, remote))
+        try:
             proc = subprocess.run(util.resolve_exe(["gh", "pr", "create",
                                                     "--fill"]),
                                   cwd=str(repo), capture_output=True,
@@ -1189,11 +1241,13 @@ def cmd_onboard(argv) -> int:
                                   errors="replace", timeout=120)
         except (subprocess.TimeoutExpired, OSError) as e:
             raise BoostError("gh pr create failed: %s" % e,
-                            hint="branch %s is committed — push it and open the PR manually" % branch) from e
+                            hint="branch %s is pushed to %s — open its PR with "
+                                 "`gh pr create --fill`" % (branch, remote)) from e
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "").strip().splitlines()
             raise BoostError("gh pr create failed: %s" % (tail[-1] if tail else "unknown error"),
-                            hint="branch %s is committed — push it and run `gh pr create --fill`" % branch)
+                            hint="branch %s is pushed to %s — open its PR with "
+                                 "`gh pr create --fill`" % (branch, remote))
         url = (proc.stdout or "").strip().splitlines()
         out.ok("opened PR%s" % ((" " + url[-1]) if url else ""))
     return 1 if skipped else 0

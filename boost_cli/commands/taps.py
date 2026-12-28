@@ -992,9 +992,21 @@ def cmd_catalog(argv) -> int:
         return 0
 
     stats = catalogbundle.import_bundle(Path(args.import_))
+    # Skipping a catalogue is a warning while anything else came in, and a
+    # failure when it leaves nothing.
+    rc = 1 if stats["conflicts"] and not stats["files"] else 0
     if args.as_json:
         print(json.dumps(stats, indent=2))
-        return 0
+        return rc
+    for c in stats["conflicts"]:
+        out.warn("skipped %s: the bundle has it from %s, but tap %s here is "
+                 "%s — run `boost untap %s` and import again to take the "
+                 "bundle's" % (c["name"], c["url"], c["held_by"],
+                               c["held_url"], util.shell_arg(c["held_by"])),
+                 stream=sys.stderr, wrap=True)
+    if rc:
+        out.warn("nothing imported", stream=sys.stderr)
+        return rc
     out.ok("imported %d catalogue file(s) · %s entries · %d new tap(s)"
            % (stats["files"], "{:,}".format(stats["entries"]), stats["added"]))
     local_added = stats.get("local_added") or []

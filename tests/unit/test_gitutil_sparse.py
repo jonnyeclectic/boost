@@ -492,7 +492,7 @@ class TestMaterializePaths:
         assert seen["calls"] == [[
             "git", "-c", "core.precomposeunicode=false", "-C", str(repo),
             "sparse-checkout", "add", "/shared/helper.py", "/shared/helper.py/*", "/lib", "/lib/*"],
-            ls, ls]
+            ls]
 
     def test_a_target_left_skip_worktree_is_refused(self, monkeypatch,
                                                     tmp_path):
@@ -695,8 +695,9 @@ class TestSparseLock:
             gitutil.set_sparse_cone(repo, ("*.md",))
         assert calls == []
         gitutil.set_sparse_cone(repo, ("*.md",))
-        assert calls == [["-C", str(repo), "sparse-checkout", "set",
-                          "--no-cone", "*.md"]]
+        assert calls == [["-c", "core.precomposeunicode=false", "-C",
+                          str(repo), "sparse-checkout", "set", "--no-cone",
+                          "*.md"]]
 
     def test_a_gitfile_clone_gets_git_s_error_not_a_lock_crash(
             self, monkeypatch, tmp_path):

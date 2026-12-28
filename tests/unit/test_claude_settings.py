@@ -272,3 +272,37 @@ def test_a_hand_written_block_with_no_timeout_reports_none(sandbox):
     del data["hooks"]["SessionStart"][0]["hooks"][0]["timeout"]
     cs.save("global", data)
     assert cs.list_hooks("global")[0]["timeout"] is None
+
+
+class TestAddHooksIsOneWrite:
+    """Several hooks in one file: every one lands, or none does."""
+
+    PAIR = (cs.Hook("SessionStart", "a", "echo a", "startup"),
+            cs.Hook("Stop", "b", "echo b", None, 20))
+
+    def test_every_hook_lands_as_add_hook_writes_it(self, sandbox):
+        assert cs.add_hooks("global", self.PAIR) is None
+        assert json.loads(cs.settings_path("global").read_text(
+            encoding="utf-8")) == {"hooks": {
+                "SessionStart": [{"matcher": "startup", "hooks": [
+                    {"type": "command", "command": "echo a # boost:a",
+                     "timeout": 10}]}],
+                "Stop": [{"hooks": [
+                    {"type": "command", "command": "echo b # boost:b",
+                     "timeout": 20}]}]}}
+
+    def test_one_refused_hook_writes_none_of_them(self, sandbox):
+        p = cs.settings_path("global")
+        p.parent.mkdir(parents=True)
+        p.write_text('{"hooks": {"Stop": "mine"}}', encoding="utf-8")
+        with pytest.raises(BoostError, match=r"hooks\.Stop must be a list"):
+            cs.add_hooks("global", self.PAIR)
+        assert p.read_text(encoding="utf-8") == '{"hooks": {"Stop": "mine"}}'
+
+    def test_the_prior_file_is_snapshotted_once(self, sandbox):
+        p = cs.settings_path("global")
+        p.parent.mkdir(parents=True)
+        p.write_text("{}", encoding="utf-8")
+        snap = cs.add_hooks("global", self.PAIR)
+        assert snap is not None and snap.read_text(encoding="utf-8") == "{}"
+        assert list(snap.parent.iterdir()) == [snap]

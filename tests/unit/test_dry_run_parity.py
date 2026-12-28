@@ -898,12 +898,16 @@ class TestOnboardPreviewIsHonest:
         (repo / "README.md").write_text("hi\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "init")
+        _git(tmp_path, "init", "-q", "--bare", "o.git")
+        _git(repo, "remote", "add", "origin", str(tmp_path / "o.git"))
+        _git(repo, "push", "-q", "origin", "HEAD")
         monkeypatch.setattr("boost_cli.commands.configuration.shutil.which",
                             lambda c: "/usr/bin/" + c)
 
         r = boost("onboard", "--repo", repo, "--dry-run", "--pr")
 
         assert "boost/onboard-skill-tracker" in r.out
+        assert "push it to origin" in r.out
         assert "gh pr create" in r.out
         assert not (repo / ".boost").exists()   # still a dry run
 
@@ -933,6 +937,7 @@ class TestOnboardPreviewIsHonest:
         (repo / "README.md").write_text("hi\n", encoding="utf-8")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "init")
+        _git(repo, "remote", "add", "origin", str(tmp_path / "o.git"))
         boost("onboard", "--repo", repo)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "onboard")

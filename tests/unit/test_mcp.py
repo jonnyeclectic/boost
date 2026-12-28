@@ -13,6 +13,7 @@ import io
 import json
 import pathlib
 import re
+import sys
 from typing import ClassVar
 
 import pytest
@@ -2346,6 +2347,34 @@ class TestTheStatedCostIsPricedPerMachine:
 # describe the same number from the outside; `mcp.MAX_LINE_CHARS` is pinned to
 # it separately.
 _LIMIT = 1 << 20
+
+
+class TestServeStdioWithoutAStream:
+    """`boost mcp --stdio <&-` (or `>&-`) starts with that stream as None."""
+
+    _PING = '{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n'
+
+    def test_no_stdin_is_the_end_of_input(self, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", None)
+        out = io.StringIO()
+        assert mcp.serve_stdio(_reg_with(), version="1.0", stdout=out) == 0
+        assert out.getvalue() == ""
+
+    def test_no_stdout_serves_nothing_and_reads_nothing(self, monkeypatch):
+        monkeypatch.setattr(sys, "stdout", None)
+        asked = io.StringIO(self._PING)
+        assert mcp.serve_stdio(_reg_with(), version="1.0", stdin=asked) == 0
+        assert asked.tell() == 0
+
+    @pytest.mark.parametrize("closed", ["stdin", "stdout"])
+    def test_the_command_exits_0_with_no_crash_report(
+            self, sandbox, monkeypatch, closed):
+        from boost_cli import cli
+        from boost_cli.core import paths
+        monkeypatch.setattr(sys, "stdin", io.StringIO(self._PING))
+        monkeypatch.setattr(sys, closed, None)
+        assert cli.main(["mcp", "--stdio"]) == 0
+        assert not list(paths.logs_dir().glob("crash-*"))
 
 
 class TestServeStdioReadPath:

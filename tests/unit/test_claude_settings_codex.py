@@ -219,6 +219,47 @@ class TestReAddKeepsItsPosition:
         assert groups[1]["hooks"][0]["command"] == "theirs"
 
 
+_EMPTY = {"matcher": "Bash", "hooks": []}
+_MINE = {"hooks": [{"type": "command", "command": "mine"}]}
+
+
+class TestABlockBoostOwnsNothingInIsKept:
+    """An empty foreign block is the user's, not one boost emptied."""
+
+    def _write(self, host, blocks):
+        p = cs.settings_path("global", host=host)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"hooks": {"Stop": blocks}}), encoding="utf-8")
+        return p
+
+    def _read(self, p):
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def test_add_leaves_it_and_every_index_alone(self, sandbox):
+        p = self._write("codex", [_EMPTY, _MINE])
+        cs.add_hook("global", "Stop", "x", "echo hi", host="codex")
+        groups = self._read(p)["hooks"]["Stop"]
+        assert groups[:2] == [_EMPTY, _MINE]
+        assert len(groups) == 3
+        assert groups[2]["hooks"][0]["command"] == "echo hi # boost:x"
+
+    def test_a_re_add_keeps_its_slot_after_one(self, sandbox):
+        p = self._write("codex", [_EMPTY, _MINE])
+        cs.add_hook("global", "Stop", "x", "echo hi", host="codex")
+        cs.add_hook("global", "Stop", "y", "echo y", host="codex")
+        cs.add_hook("global", "Stop", "x", "echo two", host="codex")
+        groups = self._read(p)["hooks"]["Stop"]
+        assert groups[:2] == [_EMPTY, _MINE]
+        assert [g["hooks"][0]["command"] for g in groups[2:]] == [
+            "echo two # boost:x", "echo y # boost:y"]
+
+    def test_add_then_remove_gives_the_file_back(self, sandbox):
+        p = self._write("claude", [_EMPTY])
+        cs.add_hook("global", "Stop", "x", "echo hi")
+        assert cs.remove_hook("global", "Stop", "x") == 1
+        assert self._read(p) == {"hooks": {"Stop": [_EMPTY]}}
+
+
 class TestTheWriteIsRefusedOutsideThisHome:
     """`$CODEX_HOME` is read from the ambient environment, like `mcp register`.
 

@@ -1587,17 +1587,19 @@ def split_name(name: str) -> tuple[str | None, str]:
 def _tap_tiers(qualifier: str) -> list[Callable[[str], bool]]:
     """The tests a ``tap:`` qualifier is matched by, best first.
 
-    The same four tiers as :func:`registry.get`: exact ``owner/repo``, the
-    filesystem ``safe_name``, the bare repo tail, then case-folded. Before the
-    last tier, `boost update Beta` acted on tap ``beta`` while `boost install
+    The same tiers as :func:`registry.get`: exact ``owner/repo``, the
+    filesystem ``safe_name``, the bare repo tail, case-folded, then with or
+    without ``.git``. Before the case-folded tier, `boost update Beta` acted on tap ``beta`` while `boost install
     Beta:x` answered "no tap named 'Beta'", so one spelling worked for every
     tap command and failed for every item command.
     """
     folded = registry.name_key(qualifier)
+    repo = registry.repo_key(qualifier)
     return [lambda t: t == qualifier,
             lambda t: t.replace("/", "__") == qualifier,
             lambda t: t.split("/")[-1] == qualifier,
-            lambda t: registry.name_key(t) == folded]
+            lambda t: registry.name_key(t) == folded,
+            lambda t: registry.repo_key(t) == repo]
 
 
 def tap_matches(tap_name: str, qualifier: str) -> bool:

@@ -13,9 +13,9 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from itertools import starmap
 from pathlib import Path
@@ -249,8 +249,11 @@ def parse_spec(spec: str):
             # `foo/my.github.io` as `foo/myhub.io`.
             segs[-1] = segs[-1].removesuffix(".git")
         return _checked("/".join(segs[-2:]), spec, spec)
-    if "/" in spec and " " not in spec:
-        return _checked(spec, "https://github.com/%s" % spec, spec)
+    # `owner/repo.git` is `owner/repo`, as in the URL branch above: kept in the
+    # name, it tapped one repository twice. `owner/.git` names no repository.
+    short = spec.removesuffix(".git")
+    if "/" in short and " " not in short and not short.endswith("/"):
+        return _checked(short, "https://github.com/%s" % short, spec)
     raise BoostError("cannot parse tap spec %r" % spec,
                     hint="use owner/repo, a git URL, or a local directory")
 
@@ -370,8 +373,8 @@ def get(name: str) -> Tap:
     """Look up a tap by name, safe_name, or bare repo name.
 
     Tiered so a qualified name always beats a short one: exact ``owner/repo``
-    first, then ``safe_name``, then the bare repo tail. Within a tier a name
-    that matches more than one tap is an error rather than a guess — with
+    first, then ``safe_name``, the bare repo tail, the name in another case,
+    and last the name with or without ``.git``. Within a tier a name that matches more than one tap is an error rather than a guess — with
     ``angular/skills`` and ``microsoft/skills`` both tapped, ``boost untap
     skills`` used to act on whichever came first in config.json, which for a
     destructive command is the wrong answer half the time.
@@ -379,13 +382,14 @@ def get(name: str) -> Tap:
     Raises BoostError (with a did-you-mean hint) if none match.
     """
     taps = list_taps()
-    # The case-folded tier comes last, so an exact spelling always wins: it is
+    # The folded tiers come last, so an exact spelling always wins: they are
     # what lets `boost untap Obra/Superpowers` find `obra/superpowers`, whose
     # clone is the same directory on a case-insensitive filesystem anyway.
     for key, want in ((lambda t: t.name, name),
                       (lambda t: t.safe_name, name),
                       (lambda t: t.name.split("/")[-1], name),
-                      (lambda t: name_key(t.name), name_key(name))):
+                      (lambda t: name_key(t.name), name_key(name)),
+                      (lambda t: repo_key(t.name), repo_key(name))):
         hits = [t for t in taps if key(t) == want]
         if len(hits) == 1:
             return hits[0]
@@ -687,6 +691,58 @@ def name_key(name: str) -> str:
     return name.casefold()
 
 
+def repo_key(name: str) -> str:
+    """:func:`name_key` of ``name`` without a trailing ``.git``.
+
+    `boost tap acme/kit.git` taps `acme/kit`, and a config written before that
+    may list the tap as `acme/kit.git`, so a qualifier in either spelling
+    names either tap.
+    """
+    return name_key(name.removesuffix(".git"))
+
+
+def dir_key(name: str) -> str:
+    """The form of a tap name that decides whether two taps share a clone.
+
+    :func:`name_key` of :attr:`Tap.safe_name`, because that is the directory:
+    a local repo called `acme__kit` and the tap `acme/kit` are two names and
+    one `repos/acme__kit`, and one cache file. Compared by name alone, tapping
+    the second replaced the first one's clone and nothing repaired it.
+    """
+    return name_key(Tap(name=name, url="").safe_name)
+
+
+class _Held:
+    """Which configured tap already answers for a name and its source.
+
+    Indexed once, because :func:`plan_specs` asks for each of 587 catalogue
+    rows over 460 taps.
+    """
+
+    def __init__(self, taps: list[Tap]) -> None:
+        self._dirs: dict[str, list[Tap]] = {}
+        self._sources: dict[str, Tap] = {}
+        for t in taps:
+            self._dirs.setdefault(dir_key(t.name), []).append(t)
+            if t.url:
+                self._sources.setdefault(_source_key(t.url), t)
+
+    def find(self, name: str, url: str) -> Tap | None:
+        """The tap at ``name``'s directory from ``url``, else the tap of
+        ``url`` under any name, else whatever tap has the directory.
+
+        In that order, so a repository already tapped is a repeat however the
+        config spells it: a config written before :func:`dir_key` can list
+        two taps on one directory, and one written before `owner/repo.git`
+        lost its suffix lists the repository under that name. Only the last
+        is a collision, which the caller tells by :func:`same_source`.
+        """
+        here = self._dirs.get(dir_key(name), [])
+        return (next((t for t in here if same_source(t.url, url)), None)
+                or self._sources.get(_source_key(url))
+                or next(iter(here), None))
+
+
 def already_tapped(name: str, held: str, renamed: bool = False) -> str:
     """"x already tapped", naming the configured spelling when ``name``'s differs.
 
@@ -703,15 +759,57 @@ def already_tapped(name: str, held: str, renamed: bool = False) -> str:
     return "%s already tapped as %s" % (name, held)
 
 
-def _taken(name: str, url: str, existing: str) -> BoostError:
-    """The error for `name` already belonging to a different repository."""
+def _taken(name: str, url: str, existing: str,
+           asked: str = "") -> BoostError:
+    """The error for tap ``name`` holding what ``url``, asked for as ``asked``,
+    would need: its name, or only its clone directory (:func:`dir_key`)."""
+    where = existing or "a config.json row with no url"
     return BoostError(
-        "tap name %s is already used by %s"
-        % (name, existing or "a config.json row with no url"),
+        "tap name %s is already used by %s" % (name, where)
+        if name_key(asked or name) == name_key(name) else
+        "tap %s needs the same clone directory as tap %s (%s)"
+        % (asked, name, where),
         # Both halves backticked: the hint folds to the pane, and only a
         # backtick span is atomic — a quoted path with a space split at it.
         hint="`boost untap %s`, then `boost tap %s` to tap it in its place"
              % (util.shell_arg(name), util.shell_arg(url)))
+
+
+def _inside_repos(url: str) -> Path | None:
+    """The entry of ``repos/`` that the local source ``url`` lies in, or None.
+
+    Asked of the filesystem, so a symlinked ``$HOME`` or a path typed in
+    another case still finds it.
+    """
+    if not _is_local(url):
+        return None
+    root = str(paths.repos_dir())
+    src = Path(url)
+    return next((d for d in (src, *src.parents)
+                 if _same_file(str(d.parent), root)), None)
+
+
+def _own_clone(clone: Path, taps: list[Tap]) -> BoostError:
+    """The refusal to tap a directory boost keeps its own clones in.
+
+    Its clone would replace the directory it is cloned from; the way back to a
+    clone is its tap, or its origin when no tap lists it.
+    """
+    tap = _own_clone_of(clone, taps)
+    if tap is not None:
+        return BoostError(
+            "%s is boost's own clone of tap %s, not a source to tap"
+            % (paths.tilde(clone), tap.name),
+            hint="run `boost update %s` to refresh it"
+                 % util.shell_arg(tap.name), wrap=True)
+    hint = readd_hint(clone, gitutil.remote_url(clone))
+    if hint.startswith("`boost tap "):
+        hint = "run %s to re-add it" % hint
+    elif hint.startswith("`"):
+        hint = "run %s" % hint
+    return BoostError(
+        "%s is a clone boost made, which no configured tap lists, not a "
+        "source to tap" % paths.tilde(clone), hint=hint, wrap=True)
 
 
 def is_tapped(name: str) -> bool:
@@ -1062,11 +1160,14 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
     # leave the clone behind as a tap no config lists.
     config.refuse_unreadable()
     taps = list_taps()
-    for existing in taps:
-        if name_key(existing.name) == name_key(name):
-            if not same_source(existing.url, url):
-                raise _taken(existing.name, url, existing.url)
-            raise _already_configured(existing.name, spec, at)
+    own = _inside_repos(url)
+    if own is not None:
+        raise _own_clone(own, taps)
+    held = _Held(taps).find(name, url)
+    if held is not None:
+        if not same_source(held.url, url):
+            raise _taken(held.name, url, held.url, asked=name)
+        raise _already_configured(held.name, spec, at)
     twin = renamed_twin(url, taps, renames())
     if twin is not None:
         raise _already_configured(twin.name, spec, at, asked=name)
@@ -1078,22 +1179,18 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
                          hint="pin with the 40-character hash a manifest names")
     tap = Tap(name=name, url=url, curated=curated)
     paths.require_dirs()
-    _clear_path(tap.path)
-    gitutil.clone_shallow(url, tap.path)
-    if at:
-        try:
-            gitutil.checkout_commit(tap.path, at)
-        except BoostError:
+    with _staged(tap.path, "retry `boost tap %s`"
+                 % util.shell_arg(spec)) as staging:
+        gitutil.clone_shallow(url, staging)
+        if at:
             # A pin that cannot be honoured must not leave a tap silently on
             # HEAD: the caller asked for one tree and would get another, and
             # every shard keyed to the pin would then be refused for a commit
             # mismatch whose cause is three steps back.
-            util.rmtree(tap.path)
-            raise
-    problems, result = policy.tap_signing_verdict(tap.path)
-    if problems:
-        util.rmtree(tap.path)  # leave no half-added tap behind
-        raise _signing_refused(name, problems, result=result, tapped=False)
+            gitutil.checkout_commit(staging, at)
+        problems, result = policy.tap_signing_verdict(staging)
+        if problems:
+            raise _signing_refused(name, problems, result=result, tapped=False)
     row = _row(name, url, curated, by_user=curated)
     if at:
         row["pin"] = at
@@ -1167,9 +1264,8 @@ def require_signed_clone(name: str, clone: Path) -> None:
     """Raise :func:`_signing_refused` when the working tree at ``clone``
     fails ``require_signed_taps``; a no-op when the policy is off.
 
-    For a caller that downloads a tap afresh outside this module —
-    `boost compact --reclone` — so a fresh download is gated the way
-    `boost tap` gates the first one.
+    For a caller that downloads a tap afresh outside this module, so a fresh
+    download is gated the way `boost tap` gates the first one.
     """
     problems, result = policy.tap_signing_verdict(clone)
     if problems:
@@ -1208,16 +1304,16 @@ def _append_rows(cfg: dict, rows: list[dict]) -> bool:
     printed "tapped" over a config that still listed no usable tap.
     """
     taps = cfg.setdefault("taps", [])
-    have = {name_key(t["name"]) for t in taps
+    have = {dir_key(t["name"]) for t in taps
             if config.tap_row_issue(t) is None}
     added = False
     for row in rows:
-        key = name_key(row["name"])
+        key = dir_key(row["name"])
         if key in have:
             continue
         stale = [i for i, t in enumerate(taps)
                  if isinstance(t, dict) and isinstance(t.get("name"), str)
-                 and name_key(t["name"]) == key]
+                 and dir_key(t["name"]) == key]
         if stale:
             taps[stale[0]] = row
             for i in reversed(stale[1:]):
@@ -1362,22 +1458,6 @@ def tap_jobs(requested: int | None = None) -> int:
     return max(1, min(int(requested), MAX_TAP_JOBS))
 
 
-def _discard(tap: Tap) -> None:
-    """Remove a rejected clone, tolerating one that was never created.
-
-    `add` only ever deleted a directory it had just cloned successfully, so it
-    could call `rmtree` unguarded. Here the failure may be the clone itself —
-    at which point the path does not exist, and `util.rmtree`'s read-only retry
-    hook chmods a missing file and raises `FileNotFoundError` out of the worker
-    thread, turning "this one registry 404'd" into a crashed catalog tap.
-    """
-    # Cleanup is best-effort: the caller's real error is the one worth
-    # reporting, and a leftover directory is a smaller problem than losing it
-    # behind a cleanup failure.
-    with suppress(OSError):
-        util.remove_path(tap.path)
-
-
 def _clear_path(path) -> None:
     """Remove whatever is at ``path``, as a tap failure rather than a crash.
 
@@ -1399,7 +1479,76 @@ def _clear_path(path) -> None:
                  "by hand, then retry") from exc
 
 
-def _reclone(tap: Tap, pin: str | None) -> None:
+def _aside(path: Path) -> Path:
+    """Where :func:`_swap_in` parks the directory it replaces.
+
+    It ends in :data:`RECLONE_SUFFIX` so that one a killed run leaves is no
+    more offered `boost tap` than a staging dir is.
+    """
+    return path.with_name(path.name + ".old" + RECLONE_SUFFIX)
+
+
+def _swap_in(staging: Path, path: Path, retry: str) -> None:
+    """Move the finished clone ``staging`` to ``path``, replacing what is there.
+
+    The old directory is renamed aside, not deleted, until the new one is in
+    place: a rename that fails or is interrupted puts it back, so nothing
+    between here and the last rename can cost it. ``retry`` is the hint.
+    """
+    aside = _aside(path)
+    _clear_path(aside)
+    try:
+        # lexists: a dangling link is in the way too, and is moved as a link.
+        if os.path.lexists(path):  # noqa: FURB141
+            os.replace(path, aside)
+        os.replace(staging, path)
+    except BaseException as exc:
+        if os.path.lexists(aside) and not os.path.lexists(path):  # noqa: FURB141
+            with suppress(OSError):
+                os.replace(aside, path)
+        if isinstance(exc, OSError):
+            raise BoostError("could not move the new clone into %s"
+                             % paths.tilde(path), hint=retry) from exc
+        raise
+    gitutil.forget_sparse(path)
+    # The tap landed; a leftover that will not delete is cleared by the next
+    # swap and is no reason to call this one failed.
+    with suppress(OSError):
+        util.remove_path(aside)
+
+
+@contextmanager
+def _staged(path: Path, retry: str) -> Iterator[Path]:
+    """The staging sibling to clone into for a tap at ``path``.
+
+    Leaving the block swaps it in (:func:`_swap_in`); an exception discards it
+    and leaves ``path`` as it was. A first tap used to clear ``path`` and then
+    clone, so a remote that had gone cost an unlisted clone that was the only
+    copy left of it. Raises ``BoostError`` for any filesystem failure.
+
+    A run killed inside the swap leaves the old directory set aside and nothing
+    at ``path``. It is put back first, so this run failing too cannot strand
+    it under a name no command lists.
+    """
+    aside = _aside(path)
+    if os.path.lexists(aside) and not os.path.lexists(path):  # noqa: FURB141
+        with suppress(OSError):
+            os.replace(aside, path)
+    staging = path.with_name(path.name + RECLONE_SUFFIX)
+    _clear_path(staging)
+    try:
+        yield staging
+        _swap_in(staging, path, retry)
+    except BaseException:
+        # Best-effort: the caller's real error is the one worth reporting.
+        with suppress(OSError):
+            util.remove_path(staging)
+        raise
+
+
+def _reclone(tap: Tap, pin: str | None, *,
+             patterns: tuple[str, ...] | None = None,
+             prepare: Callable[[Path], None] | None = None) -> None:
     """Clone ``tap`` afresh (checked out at ``pin`` if given), replacing
     whatever is at ``tap.path`` **only once the new clone is complete**.
 
@@ -1411,11 +1560,19 @@ def _reclone(tap: Tap, pin: str | None) -> None:
     an unhonourable pin now leaves ``tap.path`` exactly as it was. (A pin that
     cannot be checked out still never lands as a tree on HEAD with a stale pin
     beside it: the staging copy is discarded with it.)
+
+    ``patterns`` is the new clone's cone, `gitutil.SPARSE_PATTERNS` when not
+    given: `boost compact --reclone` passes the old clone's own. ``prepare``
+    is called with the staged clone, already verified, before it replaces
+    anything: what it cannot fetch fails the re-clone like the clone itself.
     """
     staging = tap.path.with_name(tap.path.name + RECLONE_SUFFIX)
     _clear_path(staging)
     try:
-        gitutil.clone_shallow(tap.url, staging)
+        if patterns is None:
+            gitutil.clone_shallow(tap.url, staging)
+        else:
+            gitutil.clone_shallow(tap.url, staging, patterns=patterns)
         if pin:
             try:
                 gitutil.checkout_commit(staging, pin)
@@ -1431,6 +1588,16 @@ def _reclone(tap: Tap, pin: str | None) -> None:
                 tap.name, problems,
                 kept=gitutil.head_commit(tap.path) if tap.is_cloned else "",
                 result=result)
+        if prepare is not None:
+            try:
+                prepare(staging)
+            except BoostError as err:
+                # Names the clone it was given; the user knows the tap's.
+                raise BoostError(
+                    err.message.replace(staging.name, tap.path.name),
+                    hint=err.hint and err.hint.replace(staging.name,
+                                                       tap.path.name),
+                    wrap=err.wrap) from err
     except BoostError:
         with suppress(OSError):
             util.remove_path(staging)
@@ -1445,6 +1612,7 @@ def _reclone(tap: Tap, pin: str | None) -> None:
         raise BoostError(
             "could not move the new clone into %s" % paths.tilde(tap.path),
             hint="retry `boost update %s`" % util.shell_arg(tap.name)) from exc
+    gitutil.forget_sparse(tap.path)
 
 
 def ensure_cloned(tap: Tap) -> bool:
@@ -1523,20 +1691,18 @@ def _clone_one(spec: str, curated: bool, at: str | None) -> dict:
         return {"spec": spec, "name": spec, "ok": False, "error": exc.message}
     tap = Tap(name=name, url=url, curated=curated)
     try:
-        _clear_path(tap.path)
-        gitutil.clone_shallow(url, tap.path)
-        if at:
-            gitutil.checkout_commit(tap.path, at)
-        problems = policy.check_tap_signing(tap.path)
-        if problems:
-            _discard(tap)
-            return {"spec": spec, "name": name, "ok": False,
-                    "error": "failed provenance policy: %s" % "; ".join(problems)}
+        # Staged, exactly as `add` does it: a clone that failed its pin or its
+        # policy check is not a tap, and never reaches the tap's directory.
+        with _staged(tap.path, "retry `boost tap %s`"
+                     % util.shell_arg(spec)) as staging:
+            gitutil.clone_shallow(url, staging)
+            if at:
+                gitutil.checkout_commit(staging, at)
+            problems = policy.check_tap_signing(staging)
+            if problems:
+                raise BoostError("failed provenance policy: %s"
+                                 % "; ".join(problems))
     except BoostError as exc:
-        # Leave no half-added tap behind, exactly as `add` does: a clone that
-        # failed its pin or its policy check is not a tap, and a directory that
-        # looks like one would be indexed on the next scan.
-        _discard(tap)
         return {"spec": spec, "name": name, "ok": False, "error": exc.message}
     return {"spec": spec, "name": name, "url": url, "ok": True, "tap": tap}
 
@@ -1547,15 +1713,16 @@ def plan_specs(specs: list[str]) -> list[dict]:
     One dict per spec: ``todo`` True for one it will clone (with ``name`` and
     ``url``), else the result row it reports without cloning — ``skipped``
     for a registry already tapped or repeated in the batch, ``ok`` False with
-    an ``error`` for one it refuses. `boost tap --dry-run` reads the same
+    an ``error`` for one it refuses, plus ``held_by`` when a configured tap of
+    another repository has its place. `boost tap --dry-run` reads the same
     plan, so its preview cannot list as "would tap" a registry the real run
     skips. A registry held under its other name (:func:`renamed_twin`) is
     skipped too, with ``renamed`` set.
     """
     taps = list_taps()
-    existing = {name_key(t.name): t for t in taps}
+    existing = _Held(taps)
     moved = renames()
-    batch: dict[str, str] = {}
+    batch: dict[str, tuple[str, str]] = {}
     results: list[dict] = []
     for spec in specs:
         try:
@@ -1568,13 +1735,20 @@ def plan_specs(specs: list[str]) -> list[dict]:
             results.append({"spec": spec, "name": name, "ok": False,
                             "error": _reserved(name).message})
             continue
+        own = _inside_repos(url)
+        if own is not None:
+            results.append({"spec": spec, "name": name, "ok": False,
+                            "error": _own_clone(own, taps).message})
+            continue
         # A different repository under a taken name is a failure, not a skip:
         # "already tapped" with nothing tapped is the answer that hid it.
-        key = name_key(name)
-        held = existing.get(key)
+        key = dir_key(name)
+        held = existing.find(name, url)
         if held is not None and not same_source(held.url, url):
             results.append({"spec": spec, "name": name, "ok": False,
-                            "error": _taken(held.name, url, held.url).message})
+                            "held_by": held.name,
+                            "error": _taken(held.name, url, held.url,
+                                            asked=name).message})
             continue
         twin = None if held is not None else renamed_twin(url, taps, moved)
         hit = held or twin
@@ -1586,11 +1760,15 @@ def plan_specs(specs: list[str]) -> list[dict]:
             continue
         # Two specs of this one run claiming a name is not "already used by":
         # nothing holds the name yet, and `boost untap` would not help.
-        if key in batch and not same_source(batch[key], url):
+        if key in batch and not same_source(batch[key][1], url):
+            first, first_url = batch[key]
             results.append({
                 "spec": spec, "name": name, "ok": False,
                 "error": "two specs in this batch both name %s: %s and %s"
-                         % (name, batch[key], url)})
+                         % (name, first_url, url)
+                         if name_key(first) == name_key(name) else
+                         "tap %s needs the same clone directory as %s (%s), "
+                         "also in this batch" % (name, first, first_url)})
             continue
         if key in batch:
             results.append({"spec": spec, "name": name, "ok": False,
@@ -1599,7 +1777,7 @@ def plan_specs(specs: list[str]) -> list[dict]:
         # Guard against the same registry appearing twice in one selection:
         # two threads cloning into one directory is a corrupt clone, not a race
         # anyone would enjoy debugging.
-        batch[key] = url
+        batch[key] = (name, url)
         results.append({"spec": spec, "name": name, "url": url, "todo": True})
     return results
 

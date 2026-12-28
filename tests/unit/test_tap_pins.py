@@ -150,7 +150,7 @@ class TestUpdateReclonesAMissingPinnedTap:
         assert registry.list_taps()[0].pin == ""
         # Only the checkout `add(at=SHA)` itself performed — force must not
         # land the fresh clone back on the pin it just dropped.
-        assert fake_clone["checkouts"] == [("o__a", SHA)]
+        assert fake_clone["checkouts"] == [("o__a.boost-reclone", SHA)]
 
     def test_an_unhonourable_pin_leaves_no_half_clone(self, sandbox,
                                                       fake_clone, monkeypatch):

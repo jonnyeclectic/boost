@@ -477,8 +477,10 @@ def _route(argv: list[str]) -> int:
         # BrokenPipeError handler below — a `--help`/`--version`/`count`
         # write that merely fit the pipe's buffer never raised above, and
         # would otherwise wait until the unhandled, uncatchable flush at
-        # interpreter shutdown to report the broken pipe.
-        sys.stdout.flush()
+        # interpreter shutdown to report the broken pipe. With fd 1 closed at
+        # launch (`>&-`) stdout is None and holds nothing.
+        if sys.stdout is not None:
+            sys.stdout.flush()
 
 
 def main(argv: list[str] | None = None) -> int:

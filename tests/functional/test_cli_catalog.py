@@ -277,6 +277,53 @@ class TestImport:
 
         assert "exporting machine" not in r.out + r.err
 
+    def test_a_truncated_bundle_is_rc1_from_show_and_import(
+            self, boost, sandbox, tmp_path):
+        # Half a download. Both used to crash with EOFError at rc 70.
+        _tapped("acme/skills")
+        _cache("acme/skills")
+        dest = tmp_path / "c.tgz"
+        boost("catalog", "--export", str(dest))
+        dest.write_bytes(dest.read_bytes()[:dest.stat().st_size // 2])
+        for flag in ("--show", "--import"):
+            r = boost("catalog", flag, str(dest), expect=1)
+            assert "cannot read bundle" in r.err
+            assert "unexpected error" not in r.err
+
+    def _two_owners(self, boost, tmp_path, *others):
+        """A bundle holding `reg` from b/reg, and a machine with a/reg."""
+        names = ["reg", *others]
+        config.save({"taps": [
+            {"name": n, "url": "https://github.com/b/%s" % n} for n in names]})
+        for n in names:
+            _cache(n)
+        dest = tmp_path / "c.tgz"
+        boost("catalog", "--export", str(dest))
+        config.save({"taps": [{"name": "reg",
+                               "url": "https://github.com/a/reg"}]})
+        return dest
+
+    WARNING = ("skipped reg: the bundle has it from https://github.com/b/reg, "
+               "but tap reg here is https://github.com/a/reg — run `boost "
+               "untap reg` and import again to take the bundle's")
+
+    def test_a_name_another_repository_holds_is_skipped_with_a_warning(
+            self, boost, sandbox, tmp_path):
+        dest = self._two_owners(boost, tmp_path, "extra")
+        r = boost("catalog", "--import", str(dest))
+        assert self.WARNING in " ".join(r.err.split())
+        assert "imported 1 catalogue file(s) · 2 entries · 1 new tap(s)" in r.out
+
+    def test_a_bundle_with_nothing_left_to_import_exits_1(
+            self, boost, sandbox, tmp_path):
+        dest = self._two_owners(boost, tmp_path)
+        r = boost("catalog", "--import", str(dest), expect=1)
+        assert self.WARNING in " ".join(r.err.split())
+        assert "nothing imported" in r.err
+        assert r.out == ""
+        r = boost("catalog", "--import", str(dest), "--json", expect=1)
+        assert json.loads(r.out)["conflicts"][0]["name"] == "reg"
+
     def test_the_three_modes_are_mutually_exclusive(self, boost, sandbox,
                                                     tmp_path):
         # argparse enforces it; asserting it keeps `--export X --import Y` from

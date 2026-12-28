@@ -226,7 +226,8 @@ class TestAddMany:
         monkeypatch.setattr(gitutil, "checkout_commit",
                             lambda repo, sha: seen.__setitem__(repo.name, sha))
         registry.add_many(["o/a", "o/b"], pins={"o/b": "b" * 40}, jobs=2)
-        assert seen == {"o__b": "b" * 40}
+        # In the staging clone: a pin that fails never costs the old tree.
+        assert seen == {"o__b.boost-reclone": "b" * 40}
 
     def test_a_pin_that_fails_removes_that_tap_only(self, sandbox, fake_clone,
                                                     monkeypatch):

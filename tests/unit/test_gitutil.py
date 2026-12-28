@@ -54,6 +54,144 @@ def _record_run(monkeypatch, stdout=""):
     return calls
 
 
+class TestIgnored:
+    def test_names_the_ignored_paths_only_in_the_order_asked(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        (repo / ".gitignore").write_text("skip/\n*.log\n", encoding="utf-8")
+        assert gitutil.ignored(repo, ["b.log", "keep.md", "skip/a.json"]) == [
+            "b.log", "skip/a.json"]
+
+    def test_empty_when_no_rule_matches(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        assert gitutil.ignored(repo, ["keep.md"]) == []
+
+    def test_empty_for_no_paths_without_asking_git(self, tmp_path,
+                                                   monkeypatch):
+        # `git check-ignore` with no path is an error, not "none".
+        calls = _record_run(monkeypatch)
+        assert gitutil.ignored(tmp_path, []) == []
+        assert calls == []
+
+    def test_a_tracked_file_is_not_ignored(self, tmp_path):
+        # `git add` takes it whatever the rules say.
+        repo = _make_repo(tmp_path / "r")
+        (repo / ".gitignore").write_text("a.txt\n", encoding="utf-8")
+        assert gitutil.ignored(repo, ["a.txt"]) == []
+
+    def test_a_failure_is_not_an_answer(self, tmp_path):
+        assert gitutil.ignored(tmp_path, ["a.txt"]) == []
+
+
+class TestPushRemote:
+    B = "boost/x"
+
+    def _repo(self, tmp_path, *remotes, **config):
+        repo = _make_repo(tmp_path / "r")
+        _git("checkout", "-q", "-b", "trunk", cwd=repo)
+        for name in remotes:
+            _git("remote", "add", name, str(tmp_path / name), cwd=repo)
+        for key, value in config.get("config", {}).items():
+            _git("config", key, value, cwd=repo)
+        return repo
+
+    def test_no_remote(self, tmp_path):
+        assert gitutil.push_remote(self._repo(tmp_path), self.B) == ("", [])
+
+    def test_the_only_remote_whatever_its_name(self, tmp_path):
+        repo = self._repo(tmp_path, "upstream")
+        assert gitutil.push_remote(repo, self.B) == ("upstream", ["upstream"])
+
+    def test_several_and_nothing_configured_is_no_answer(self, tmp_path):
+        repo = self._repo(tmp_path, "origin", "fork")
+        assert gitutil.push_remote(repo, self.B) == ("", ["fork", "origin"])
+
+    def test_the_order_configuration_is_read_in(self, tmp_path):
+        # Each later key outranks every one before it, as for `git push`.
+        repo = self._repo(tmp_path, "a", "b", "c", "d", "e")
+        for key, remote in (("branch.trunk.remote", "a"),
+                            ("branch.boost/x.remote", "b"),
+                            ("remote.pushDefault", "c"),
+                            ("branch.trunk.pushRemote", "d"),
+                            ("branch.boost/x.pushRemote", "e")):
+            _git("config", key, remote, cwd=repo)
+            assert gitutil.push_remote(repo, self.B)[0] == remote, key
+
+    def test_a_branch_tracking_a_local_one_names_no_remote(self, tmp_path):
+        repo = self._repo(tmp_path, "origin", "fork",
+                          config={"branch.trunk.remote": "."})
+        assert gitutil.push_remote(repo, self.B)[0] == ""
+
+    def test_a_configured_name_that_is_no_remote_is_not_replaced(
+            self, tmp_path):
+        # The user said where pushes go. Going elsewhere would be a guess.
+        repo = self._repo(tmp_path, "origin",
+                          config={"remote.pushDefault": "gone"})
+        # Returned as configured, so the caller can say what it read.
+        assert gitutil.push_remote(repo, self.B) == ("gone", ["origin"])
+
+
+class TestUnpushed:
+    def _commit(self, repo, subject):
+        _git("commit", "-q", "--allow-empty", "-m", subject, cwd=repo)
+
+    def _clone(self, tmp_path, *remotes):
+        repo = _make_repo(tmp_path / "r")
+        for name in remotes:
+            _git("init", "-q", "--bare", str(tmp_path / name), cwd=repo)
+            _git("remote", "add", name, str(tmp_path / name), cwd=repo)
+        return repo
+
+    def _subjects(self, repo):
+        lines = gitutil.unpushed(repo)
+        assert all(re.fullmatch(r"[0-9a-f]{7,40} .+", ln) for ln in lines)
+        return [ln.split(" ", 1)[1] for ln in lines]
+
+    def test_newest_first_and_only_what_no_remote_holds(self, tmp_path):
+        repo = self._clone(tmp_path, "origin")
+        _git("push", "-q", "origin", "HEAD", cwd=repo)
+        assert gitutil.unpushed(repo) == []
+        self._commit(repo, "one")
+        self._commit(repo, "two words")
+        assert self._subjects(repo) == ["two words", "one"]
+
+    def test_a_commit_on_any_remote_is_not_private(self, tmp_path):
+        repo = self._clone(tmp_path, "fork", "upstream")
+        self._commit(repo, "from upstream")
+        _git("push", "-q", "upstream", "HEAD", cwd=repo)
+        assert gitutil.unpushed(repo) == []
+
+    def test_never_fetched_counts_everything(self, tmp_path):
+        repo = self._clone(tmp_path, "origin")
+        assert len(gitutil.unpushed(repo)) == 1
+
+    def test_no_commit_yet_is_none(self, tmp_path):
+        _git("init", "-q", str(tmp_path / "new"), cwd=tmp_path)
+        assert gitutil.unpushed(tmp_path / "new") == []
+
+    def test_a_git_that_cannot_list_them_is_an_error(self, tmp_path,
+                                                     monkeypatch):
+        # An empty list here would publish the commits without a word.
+        repo = self._clone(tmp_path, "origin")
+        real = gitutil.run
+        monkeypatch.setattr(
+            gitutil, "run", lambda args, **kw: real(
+                ["-C", str(repo), "log", "no-such-rev"]
+                if "log" in args else args, **kw))
+        with pytest.raises(BoostError):
+            gitutil.unpushed(repo)
+
+
+class TestPushBranch:
+    def test_pushes_one_branch_unforced_and_tracks_it(self, tmp_path,
+                                                      monkeypatch):
+        calls = _record_run(monkeypatch)
+        gitutil.push_branch(tmp_path, "origin", "boost/x")
+        assert calls == [([
+            "-C", str(tmp_path), "push", "--no-follow-tags",
+            "--recurse-submodules=no", "-u", "origin",
+            "refs/heads/boost/x:refs/heads/boost/x"], {})]
+
+
 class TestHasGitAndRun:
     def test_has_git_true_on_real_path(self):
         assert gitutil.has_git() is True
@@ -417,8 +555,9 @@ class TestCloneAndInspect:
                               "--filter=blob:none", "--sparse", "--",
                               "git@example:x.git", str(tmp_path / "d")]
         assert kw.get("timeout") == 600
-        assert cone_args == ["-C", str(tmp_path / "d"), "sparse-checkout",
-                             "set", "--no-cone", *gitutil.SPARSE_PATTERNS]
+        assert cone_args == ["-c", "core.precomposeunicode=false", "-C",
+                             str(tmp_path / "d"), "sparse-checkout", "set",
+                             "--no-cone", *gitutil.SPARSE_PATTERNS]
 
     def test_clone_shallow_puts_end_of_options_before_url(self, tmp_path,
                                                           monkeypatch):

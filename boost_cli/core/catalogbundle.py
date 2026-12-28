@@ -37,13 +37,19 @@ this module builds from the basename. See `_safe_members`.
 """
 from __future__ import annotations
 
+import gzip
 import json
+import os
 import tarfile
+import tempfile
 import time
+import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ..errors import BoostError
-from . import config, paths, registry
+from . import config, paths, registry, util
 
 #: Bump when the layout changes incompatibly. An importer that cannot say what
 #: it is looking at cannot refuse anything.
@@ -64,6 +70,14 @@ MAX_MEMBER_BYTES = 256 * 1024 * 1024
 #: local-directory tap's URL is `str(Path.resolve())` instead — none of these
 #: — and only ever resolves on the machine that tapped it.
 _REMOTE_URL_SCHEMES = ("http://", "https://", "git@", "ssh://")
+
+
+#: What reading a damaged or cut-off bundle raises. ``EOFError`` is gzip's
+#: answer to a file that stops early, and is not an ``OSError``.
+_UNREADABLE = (tarfile.TarError, OSError, EOFError, zlib.error)
+
+_FRESH_COPY = ("get a fresh copy, or re-export it with "
+               "`boost catalog --export <file>`")
 
 
 def _is_local_url(url: str) -> bool:
@@ -176,7 +190,7 @@ def read_manifest(src: Path) -> dict:
         raise BoostError(
             "%s is not a boost catalogue bundle (no %s)" % (src, MANIFEST_NAME),
             hint="create one with `boost catalog --export <file>`") from exc
-    except (tarfile.TarError, OSError) as exc:
+    except _UNREADABLE as exc:
         raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise BoostError("bundle manifest is malformed: %s" % exc) from exc
@@ -301,13 +315,131 @@ def _safe_members(tar: tarfile.TarFile,
     return picked
 
 
+def _conflicts(rows: list[dict]) -> list[dict]:
+    """The manifest ``rows`` whose cache file belongs to another repository.
+
+    Matched on the clone directory (`registry.dir_key`), which is what names
+    the cache file, and on the source. A row or a tap with no URL is unknown,
+    not a conflict: the field is optional in a manifest.
+    """
+    held: dict[str, list[registry.Tap]] = {}
+    for tap in registry.list_taps():
+        held.setdefault(registry.dir_key(tap.name), []).append(tap)
+    out = []
+    for row in rows:
+        url = row.get("url", "")
+        here = held.get(registry.dir_key(row["name"]), [])
+        if url and here and not any(
+                not t.url or registry.same_source(t.url, url) for t in here):
+            out.append({"name": row["name"], "url": url,
+                        "held_by": here[0].name, "held_url": here[0].url})
+    return out
+
+
+def _landing(target: Path, taps: list[registry.Tap]) -> Path:
+    """Where a bundled catalogue for ``target`` goes on this machine.
+
+    The cache file of the tap that holds the directory, in that tap's
+    spelling: a bundle's `Acme__Kit.json` for a configured `acme/kit` was
+    written beside `acme__kit.json` on a case-sensitive disk, read by nothing.
+    """
+    held = [t.cache_file for t in taps if t.owns_cache_file
+            and registry.dir_key(t.name) == registry.name_key(target.stem)]
+    # By name: Windows paths compare equal in any case, so `target in held`
+    # kept the bundle's spelling there.
+    return next((h for h in held if h.name == target.name),
+                next(iter(held), target))
+
+
+def _count(value: object) -> int:
+    """An entry count from the manifest: untrusted, so anything else is 0."""
+    return value if type(value) is int else 0
+
+
+@contextmanager
+def _reading(src: Path) -> Iterator[None]:
+    """Report a failed read of ``src`` as the bundle's fault.
+
+    Wrapped round the reads alone, so an ``OSError`` from writing the staging
+    files (a full disk) is not blamed on a bundle that is fine.
+    """
+    try:
+        yield
+    except _UNREADABLE as exc:
+        raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
+
+
+def _stage(src: Path, manifest: dict, staged: list[tuple[Path, Path]]) -> None:
+    """Copy every catalogue of ``src`` to a temp file beside its destination,
+    raising unless the whole bundle is sound.
+
+    Appends ``(temp, destination)`` to ``staged``, which the caller removes
+    whatever happens. Nothing is moved here: a half-downloaded bundle used to
+    import as a success whose taps had no items, because a member that was
+    missing or was not JSON was only met by the next search. Temp files, not
+    memory: a member may be :data:`MAX_MEMBER_BYTES`. A failed write raises
+    ``OSError``, a failed read ``BoostError`` (:func:`_reading`).
+    """
+    with _reading(src):
+        raw = gzip.open(src)  # noqa: SIM115 -- closed below
+    with raw:
+        with _reading(src):
+            tar = tarfile.open(fileobj=raw, mode="r:")  # noqa: SIM115 -- `raw` is
+            members = _safe_members(tar, manifest_files(manifest))
+        for member in members:
+            with _reading(src):
+                handle = tar.extractfile(member)
+            if handle is None:      # not reachable for a regular file
+                continue
+            # The destination is built here, from the basename, so the
+            # archive cannot influence it even if a check above is wrong.
+            target = paths.cache_dir() / Path(member.name).name
+            fd, tmp = tempfile.mkstemp(dir=str(target.parent),
+                                       prefix=util.TEMP_PREFIX,
+                                       suffix=".tmp")
+            staged.append((Path(tmp), target))
+            with os.fdopen(fd, "wb") as f:
+                while True:
+                    with _reading(src):
+                        chunk = handle.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+        # gzip checks its CRC only at the end of the stream, which reading
+        # the members does not reach.
+        with _reading(src):
+            while raw.read(1 << 20):
+                pass
+
+    leaves = {target.name for _tmp, target in staged}
+    for row in manifest.get("taps") or []:
+        if registry.Tap(name=row["name"], url="").safe_name + ".json" not in leaves:
+            raise BoostError("bundle has no catalogue for tap %s" % row["name"],
+                             hint=_FRESH_COPY)
+    for tmp_path, target in staged:
+        try:
+            sound = isinstance(json.loads(tmp_path.read_text(encoding="utf-8")),
+                               dict)
+        except (ValueError, RecursionError):
+            sound = False
+        if not sound:
+            raise BoostError("bundle catalogue %s%s is damaged"
+                             % (CATALOG_PREFIX, target.name), hint=_FRESH_COPY)
+
+
 def import_bundle(src: Path) -> dict:
     """Restore a catalogue bundle into this machine. Returns stats.
 
     **Merges, never replaces.** The receiving machine may already have taps of
     its own, and silently dropping them would be a worse outcome than the slow
     tap this feature exists to avoid. A tap already configured keeps its
-    existing entry; its catalogue file is overwritten, which is the point.
+    existing entry; its catalogue file is overwritten, which is the point —
+    unless that tap is another repository (:func:`_conflicts`). Its catalogue
+    would then list items its clone does not have, so the row is skipped and
+    named in ``conflicts`` while the rest of the bundle is imported.
+
+    **All or nothing.** The whole bundle is read and checked before any of it
+    is written (:func:`_stage`), so a damaged one changes nothing.
 
     Stats include ``local_added``: names of newly-added taps whose URL was a
     directory on the *exporting* machine (see `_is_local_url`). The catalogue
@@ -324,23 +456,25 @@ def import_bundle(src: Path) -> dict:
             % (fmt, BUNDLE_FORMAT),
             hint="upgrade boost, or re-export the bundle with this version")
 
+    rows = manifest.get("taps") or []
+    conflicts = _conflicts(rows)
+    skipped = manifest_files({"taps": conflicts})
     paths.require_dirs()
     written = 0
+    staged: list[tuple[Path, Path]] = []
     try:
-        with tarfile.open(src, "r:gz") as tar:
-            members = _safe_members(tar, manifest_files(manifest))
-            for member in members:
-                handle = tar.extractfile(member)
-                if handle is None:
-                    continue
-                leaf = Path(member.name).name
-                # The destination is built here, from the basename, so the
-                # archive cannot influence it even if a check above is wrong.
-                target = paths.cache_dir() / leaf
-                target.write_bytes(handle.read(MAX_MEMBER_BYTES + 1))
+        _stage(src, manifest, staged)
+        taps = registry.list_taps()
+        for tmp, target in staged:
+            if target.name not in skipped:
+                util.replace(str(tmp), str(_landing(target, taps)))
                 written += 1
-    except (tarfile.TarError, OSError) as exc:
-        raise BoostError("cannot read bundle %s: %s" % (src, exc)) from exc
+    except OSError as exc:
+        raise BoostError("cannot write the catalogue cache: %s" % exc) from exc
+    finally:
+        for tmp, _target in staged:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     added = 0
     local_added: list[str] = []
@@ -354,14 +488,17 @@ def import_bundle(src: Path) -> dict:
         existing = cfg.get("taps") or []
         if not isinstance(existing, list):
             existing = []
-        known = {t.get("name") for t in existing if isinstance(t, dict)}
-        for row in manifest.get("taps") or []:
+        # By clone directory, not by name: `acme__kit` over a configured
+        # `acme/kit` would be a second row for one clone and one cache file.
+        known = {registry.dir_key(t["name"]) for t in existing
+                 if isinstance(t, dict) and isinstance(t.get("name"), str)}
+        for row in rows:
             name = row.get("name")
-            if not name or name in known:
+            if not name or registry.dir_key(name) in known:
                 continue
             existing.append({"name": name, "url": row.get("url", ""),
                              "curated": bool(row.get("curated"))})
-            known.add(name)
+            known.add(registry.dir_key(name))
             added += 1
             # Flagged at export time (`_is_local_url`), not re-derived here:
             # a manifest from an older boost simply carries no "local" key,
@@ -372,8 +509,10 @@ def import_bundle(src: Path) -> dict:
         cfg["taps"] = existing
     config.mutate(merge)
 
-    return {"path": str(src), "taps": len(manifest.get("taps") or []),
+    names = {c["name"] for c in conflicts}
+    left_out = sum(_count(r.get("entries")) for r in rows if r["name"] in names)
+    return {"path": str(src), "taps": len(rows),
             "added": added, "files": written,
-            "entries": int(manifest.get("entries") or 0),
+            "entries": max(0, _count(manifest.get("entries")) - left_out),
             "generated": manifest.get("generated", ""),
-            "local_added": local_added}
+            "local_added": local_added, "conflicts": conflicts}

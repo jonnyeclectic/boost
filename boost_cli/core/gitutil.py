@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -676,9 +677,56 @@ def set_sparse_cone(repo: Path, patterns=SPARSE_PATTERNS) -> None:
     # Under the same lock as :func:`_sparse_add`, which deletes a
     # sparse-checkout.lock it finds while holding it: a `boost compact`
     # running `set` beside an install must not have its live lock taken.
-    with _sparse_guard(Path(repo)):
-        run(["-C", str(repo), "sparse-checkout", "set", "--no-cone", *patterns])
+    repo = Path(repo)
+    first, *rest = _argv_batches(list(patterns))
+    with _sparse_guard(repo), _own_index_lock(repo):
+        run([*_RAW_PATHS, "-C", str(repo), "sparse-checkout", "set",
+             "--no-cone", *first])
+        for batch in rest:
+            run([*_RAW_PATHS, "-C", str(repo), "sparse-checkout", "add",
+                 *batch])
     _SPARSE[str(repo)] = True
+
+
+#: Characters of patterns one git command line is given. Windows caps the
+#: whole line at 32,767, and a tap with hundreds of installed skills names a
+#: pattern for each.
+_ARGV_CHARS = 24_000
+
+
+def _argv_batches(patterns: list[str]) -> list[list[str]]:
+    """``patterns`` in order, split so each list fits one command line. At
+    least one list, empty when ``patterns`` is."""
+    batches: list[list[str]] = [[]]
+    used = 0
+    for pattern in patterns:
+        cost = len(pattern) + 1
+        if batches[-1] and used + cost > _ARGV_CHARS:
+            batches.append([])
+            used = 0
+        batches[-1].append(pattern)
+        used += cost
+    return batches
+
+
+@contextlib.contextmanager
+def _own_index_lock(repo: Path) -> Iterator[None]:
+    """Remove the ``index.lock`` a git run in here leaves when it times out.
+
+    Only one that was absent on the way in: one already there is another git
+    process's. Suppressed: git may have died before taking it, a gitfile
+    clone's ``.git`` is no directory, and the timeout is the error worth
+    reporting.
+    """
+    index_lock = repo / ".git" / "index.lock"
+    held = index_lock.exists()
+    try:
+        yield
+    except GitTimeout:
+        if not held:
+            with contextlib.suppress(OSError):
+                index_lock.unlink()
+        raise
 
 
 def cone_patterns(repo: Path) -> tuple[str, ...]:
@@ -697,7 +745,8 @@ def cone_patterns(repo: Path) -> tuple[str, ...]:
                  if p not in PLUGIN_PATTERNS or p in have)
 
 
-def narrow(repo: Path, patterns=None) -> None:
+def narrow(repo: Path, patterns=None, keep: Iterable[str] = (),
+           links: Iterable[str] = ()) -> None:
     """Apply the sparse cone to an existing clone, in place and offline.
 
     For the clones already on disk when taps went sparse. The freight leaves the
@@ -707,6 +756,21 @@ def narrow(repo: Path, patterns=None) -> None:
     ``patterns`` defaults to the clone's own :func:`cone_patterns`, which is
     what keeps it offline on a clone older than a pattern.
 
+    ``keep`` is the directories to leave whole (:func:`materialize`) and
+    ``links`` the paths their symlinks need (:func:`materialize_paths`). They
+    go into the one `set`: resetting the cone without them and adding each
+    back cost a git process and a full ``ls-files`` per installed skill. It
+    also emptied them all first, so one that could not be fetched took the
+    rest with it; named in the `set`, they never leave the disk. Each is
+    checked there afterwards, from one ``ls-files``.
+
+    Only what the cone already lists goes into the `set`, or everything for a
+    clone with no cone file, which has every blob. A path it does not list may
+    need the network, and a `set` that fails to fetch has already removed the
+    freight while the cone file still lists it: the next install of a skill
+    in that freight read as whole and copied half. Those are widened to
+    afterwards (:func:`widen`), where a failure removes nothing.
+
     The refresh is load-bearing: git silently declines to remove a path it
     considers not up to date, so a clone whose mtimes have moved — a restored
     backup, a copied BOOST_HOME — keeps every file while reporting success.
@@ -715,7 +779,12 @@ def narrow(repo: Path, patterns=None) -> None:
     if patterns is None:
         patterns = cone_patterns(repo)
     run(["-C", str(repo), "update-index", "--refresh"], check=False)
-    set_sparse_cone(repo, patterns)
+    have = _sparse_list(repo)
+    keep, links = list(keep), list(links)
+    absent = ([], []) if have is None else _unlisted(have, keep, links)
+    rels, kept = _kept_patterns([d for d in keep if d not in absent[0]],
+                                [p for p in links if p not in absent[1]])
+    set_sparse_cone(repo, (*patterns, *kept))
     left = _reapply(repo)
     if left and owned_clone(repo):
         # A tracked file with local edits is the one thing the refresh cannot
@@ -733,6 +802,25 @@ def narrow(repo: Path, patterns=None) -> None:
             hint="discard the edits (`git -C %s checkout -- .`), then run "
                  "`boost compact` again" % util.shell_arg(str(repo)),
             wrap=True)
+    if rels:
+        _restore_kept(
+            repo, _require_checked_out(repo, *rels, changed=True), patterns)
+    widen(repo, *absent)
+
+
+def _restore_kept(repo: Path, changed: list[str],
+                  patterns: Iterable[str]) -> None:
+    """Put ``changed``, files of the kept directories that were edited or
+    deleted in the clone, back to the commit: as resetting the cone without
+    them and adding them back once did. Only in a clone boost owns, and not a
+    file ``patterns`` match, which that never touched."""
+    lost = [path for path in changed
+            if not any(fnmatch.fnmatchcase(part.lower(), pattern)
+                       for part in path.split("/") for pattern in patterns)]
+    if lost and owned_clone(repo):
+        for batch in _argv_batches(lost):
+            run([*_RAW_PATHS, "--literal-pathspecs", "-C", str(repo),
+                 "checkout", "--", *batch])
 
 
 #: The heading git prints, on stderr and with exit 0, over the tracked files it
@@ -816,6 +904,12 @@ def _clean(repo: Path) -> None:
 # a git subprocess each time cost ~135 ms — 4.5 s added to a 33-skill machine.
 # Sparseness only changes through this module, which invalidates on the way.
 _SPARSE: dict[str, bool] = {}
+
+
+def forget_sparse(repo: Path) -> None:
+    """Drop the remembered is-sparse answer for ``repo``: another clone was
+    moved into its place, and the answer was about the old one."""
+    _SPARSE.pop(str(repo), None)
 
 
 def _sparse_list(repo: Path) -> set[str] | None:
@@ -912,6 +1006,58 @@ def _dir_patterns(rel_dir: str) -> tuple[str, list[str]]:
     return rel, ["/%s/*" % sparse_escape(form) for form in _spellings(rel)]
 
 
+def _path_patterns(rel: str) -> list[str]:
+    """The cone patterns for ``rel`` as itself and as a directory: what a
+    symlink leads to may be either."""
+    return [p for form in map(sparse_escape, _spellings(rel))
+            for p in ("/%s" % form, "/%s/*" % form)]
+
+
+def _kept_patterns(dirs: Iterable[str],
+                   paths: Iterable[str]) -> tuple[list[str], list[str]]:
+    """``(rels, patterns)`` for whole ``dirs`` and link-target ``paths``:
+    the cone patterns that check them out, and the paths those cover."""
+    rels: list[str] = []
+    patterns: list[str] = []
+    for rel_dir in dirs:
+        rel, these = _dir_patterns(rel_dir)
+        rels.append(rel)
+        patterns += these
+    for path in paths:
+        rel = path.strip("/")
+        if rel and rel != ".":
+            rels.append(rel)
+            patterns += _path_patterns(rel)
+    return list(dict.fromkeys(rels)), list(dict.fromkeys(patterns))
+
+
+def _unlisted(have: set[str], dirs: Iterable[str],
+              paths: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The ``dirs`` and ``paths`` whose patterns are not all in ``have``."""
+    return ([d for d in dirs if not have.issuperset(_dir_patterns(d)[1])],
+            [p for p in paths
+             if not have.issuperset(_kept_patterns((), [p])[1])])
+
+
+def _name_some(rels: list[str]) -> str:
+    """The first five of ``rels``, and how many more there are."""
+    more = len(rels) - 5
+    return ", ".join(rels[:5]) + (" and %d more" % more if more > 0 else "")
+
+
+def widen(repo: Path, dirs: Iterable[str], paths: Iterable[str]) -> None:
+    """:func:`materialize` each of ``dirs`` and :func:`materialize_paths`
+    each of ``paths``, in one `sparse-checkout add` and one ``ls-files``."""
+    have = _sparse_list(repo) or set()
+    # Only what is missing: a failure names these, not all the caller keeps.
+    rels, patterns = _kept_patterns(*_unlisted(have, dirs, paths))
+    patterns = [p for p in patterns if p not in have]
+    if not patterns or not is_sparse(Path(repo)):
+        return
+    _sparse_add(Path(repo), patterns, _name_some(rels))
+    _require_checked_out(Path(repo), *rels)
+
+
 def is_materialized(repo: Path, rel_dir: str) -> bool:
     """Whether all of ``rel_dir`` is already on disk: :func:`materialize`
     would return without touching git, so reading it costs no fetch.
@@ -919,7 +1065,8 @@ def is_materialized(repo: Path, rel_dir: str) -> bool:
     For a caller that may read a skill's tree but must not widen the cone
     to do it. A widened cone checks the new paths out, and on a blobless
     clone that downloads them. `boost compact` narrows a clone back to the
-    Markdown cone, which un-materializes every installed skill.
+    Markdown cone and the skills installed from where it runs, so another
+    project's are not whole after it.
     """
     _rel, patterns = _dir_patterns(rel_dir)
     have = _sparse_list(repo)
@@ -954,28 +1101,44 @@ def _fold(path: str) -> str:
     return unicodedata.normalize("NFC", path).casefold()
 
 
-def _require_checked_out(repo: Path, rel: str) -> None:
-    """Refuse when a file under ``rel`` is still outside the sparse checkout.
+def _require_checked_out(repo: Path, *rels: str,
+                         changed: bool = False) -> list[str]:
+    """Refuse when a file under one of ``rels`` is still outside the sparse
+    checkout, naming the first. With ``changed``, returns the files under them
+    that differ from the index, a deleted one included; else nothing.
 
-    Run once, right after the cone was widened for ``rel``: a pattern git
+    Run once, right after the cone was widened for them: a pattern git
     stored but did not match leaves the files skip-worktree, and the copy
     that follows would install the half that exists and report success.
     """
-    proc = run([*_RAW_PATHS, "-C", str(repo), "ls-files", "-t", "-z"],
+    also = ["-c", "-m"] if changed else []
+    proc = run([*_RAW_PATHS, "-C", str(repo), "ls-files", *also, "-t", "-z"],
                check=False)
-    # Normalization only, never case: on a case-sensitive clone
-    # ``skills/Lint`` is another skill, rightly left outside the checkout
-    # that widened ``skills/lint``.
-    # The root (``"."``) owns every path, so any skip-worktree file fails it.
-    # ``rel`` itself matches too: a link may lead to a file.
+    records = (proc.stdout or "").split("\0")
+    outside = [rec[2:] for rec in records if rec.startswith("S ")]
+    for rel in rels:
+        _refuse_skipped(repo, rel, outside)
+    return [rec[2:] for rec in records if rec.startswith("C ")
+            and any(_under(rel, rec[2:]) for rel in rels)]
+
+
+def _under(rel: str, path: str) -> bool:
+    """Whether index path ``path`` is ``rel`` or under it.
+
+    Normalization only, never case: on a case-sensitive clone ``skills/Lint``
+    is another skill, rightly left outside the checkout that widened
+    ``skills/lint``. The root (``"."``) owns every path. ``rel`` itself
+    matches too: a link may lead to a file.
+    """
     want = unicodedata.normalize("NFC", rel)
+    path = unicodedata.normalize("NFC", path)
+    return rel == "." or path == want or path.startswith(want + "/")
 
-    def under(path: str) -> bool:
-        path = unicodedata.normalize("NFC", path)
-        return rel == "." or path == want or path.startswith(want + "/")
 
-    skipped = [rec[2:] for rec in (proc.stdout or "").split("\0")
-               if rec.startswith("S ") and under(rec[2:])]
+def _refuse_skipped(repo: Path, rel: str, outside: list[str]) -> None:
+    """Raise when one of ``outside``, the index paths no checkout holds, is
+    ``rel`` or under it."""
+    skipped = [path for path in outside if _under(rel, path)]
     if skipped:
         raise BoostError(
             "could not check out %d file%s of %s from the %s tap (%s), so "
@@ -1031,22 +1194,7 @@ def materialize_paths(repo: Path, rels: list[str]) -> None:
     pattern git stored but did not match would leave the target
     skip-worktree, and the copy would hold whatever happened to be on disk.
     """
-    patterns: list[str] = []
-    for rel in rels:
-        rel = rel.strip("/")
-        if rel and rel != ".":
-            for form in _spellings(rel):
-                form = sparse_escape(form)
-                patterns += ["/%s" % form, "/%s/*" % form]
-    have = _sparse_list(repo) or set()
-    patterns = [p for p in dict.fromkeys(patterns) if p not in have]
-    if not patterns or not is_sparse(Path(repo)):
-        return
-    _sparse_add(Path(repo), patterns, ", ".join(rels))
-    for rel in rels:
-        rel = rel.strip("/")
-        if rel and rel != ".":
-            _require_checked_out(Path(repo), rel)
+    widen(repo, (), rels)
 
 
 _CORE_IGNORECASE = re.compile(
@@ -1227,6 +1375,13 @@ def _sparse_hint(err: BoostError) -> str | None:
     return None
 
 
+def _unfetched(repo: Path, rels: list[str], err: BoostError) -> BoostError:
+    """The error for files under ``rels`` that git could not check out."""
+    return BoostError("could not fetch %s from the %s tap: %s"
+                      % (_name_some(rels), repo.name, err),
+                      hint=_sparse_hint(err))
+
+
 def _sparse_guard(repo: Path):
     """Boost's own lock on ``repo``'s sparse cone (see :func:`_sparse_add`).
 
@@ -1266,39 +1421,33 @@ def _sparse_add(repo: Path, patterns: list[str], what: str) -> None:
     ``shallow.lock``.
     """
     git_lock = repo / ".git" / "info" / "sparse-checkout.lock"
-    index_lock = repo / ".git" / "index.lock"
     with _sparse_guard(repo):
         have = _sparse_list(repo) or set()
         todo = [p for p in patterns if p not in have]
         if not todo:
             return
-        argv = [*_RAW_PATHS, "-C", str(repo), "sparse-checkout", "add", *todo]
-        held = index_lock.exists()
         try:
-            try:
-                run(argv)
-            except BoostError as e:
-                if not _git_lock_busy(e):
-                    raise
-                # Suppressed: on Windows a live git holding it open makes
-                # unlink raise, and the retry's own error then says so.
-                with contextlib.suppress(OSError):
-                    git_lock.unlink(missing_ok=True)
-                run(argv)
+            with _own_index_lock(repo):
+                for batch in _argv_batches(todo):
+                    argv = [*_RAW_PATHS, "-C", str(repo), "sparse-checkout",
+                            "add", *batch]
+                    try:
+                        run(argv)
+                    except BoostError as e:
+                        if not _git_lock_busy(e):
+                            raise
+                        # Suppressed: on Windows a live git holding it open
+                        # makes unlink raise, and the retry's own error then
+                        # says so.
+                        with contextlib.suppress(OSError):
+                            git_lock.unlink(missing_ok=True)
+                        run(argv)
         except BoostError as e:
-            if isinstance(e, GitTimeout) and not held:
-                # Suppressed: git may have died before taking it, a gitfile
-                # clone's `.git` is no directory, and the timeout is the
-                # error worth reporting.
-                with contextlib.suppress(OSError):
-                    index_lock.unlink()
             # The blobs live in the promisor remote, so this is the one step in
             # an install that can need the network — but say so only when the
             # error is a transport one: a local tap needs none, and blaming
             # the network for a lock file sent the user nowhere.
-            raise BoostError(
-                "could not fetch %s from the %s tap: %s" % (what, repo.name, e),
-                hint=_sparse_hint(e)) from None
+            raise _unfetched(repo, [what], e) from None
 
 
 def _depth(repo: Path) -> list[str]:
@@ -1750,10 +1899,77 @@ def tracks(repo: Path, rel: str) -> bool:
     return proc.returncode == 0
 
 
+def ignored(repo: Path, rels: list[str]) -> list[str]:
+    """The paths among ``rels`` that ``git add`` would refuse as ignored.
+
+    A tracked file is never one, whatever the rules say: ``git add`` takes it.
+    A git that cannot answer names nothing, and the ``add`` that follows
+    reports its own failure.
+    """
+    if not rels:
+        return []
+    proc = run(["-C", str(repo), "check-ignore", "--", *rels], check=False)
+    return proc.stdout.splitlines() if proc.returncode == 0 else []
+
+
 def remote_url(repo: Path) -> str:
     """Return the URL of `repo`'s `origin` remote, or "" if it has none."""
     proc = run(["-C", str(repo), "remote", "get-url", "origin"], check=False)
     return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
+    """The remote to push ``branch`` to, "" when unclear, and every remote.
+
+    Read as `git push` reads it: ``pushRemote`` of the branch, then
+    ``remote.pushDefault``, then the branch's own remote. ``branch`` may not
+    exist yet, so the branch it would be cut from answers after it at each
+    step. With nothing configured, the only remote. Never ``origin`` by name:
+    beside a fork that is a guess, and a push cannot be taken back. A
+    configured name that is no remote here is returned as it is, so a caller
+    checks the name is in the list before it pushes.
+    """
+    names = run(["-C", str(repo), "remote"], check=False).stdout.split()
+    branches = [b for b in (branch, branch_state(repo).branch) if b]
+    keys = ["branch.%s.pushRemote" % b for b in branches]
+    keys.append("remote.pushDefault")
+    keys += ["branch.%s.remote" % b for b in branches]
+    for key in keys:
+        name = run(["-C", str(repo), "config", "--get", key],
+                   check=False).stdout.strip()
+        if name and name != ".":    # "." tracks a local branch
+            return name, names
+    return (names[0] if len(names) == 1 else ""), names
+
+
+def unpushed(repo: Path) -> list[str]:
+    """The commits of ``HEAD`` that no remote is known to hold, newest first,
+    each as ``<short hash> <subject>``.
+
+    Known from the last fetch or push; nothing is contacted. Any remote
+    counts, not only the one about to be pushed to: a commit fetched from
+    `upstream` is not the user's private work because a fork lacks it. A
+    repository with no commit yet has none. Raises ``BoostError`` when git
+    cannot list them, since an empty answer would read as "nothing private".
+    """
+    if run(["-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"],
+           check=False).returncode != 0:
+        return []
+    return run(["-C", str(repo), "log", "--no-show-signature", "--no-color",
+                "--format=%h %s", "HEAD", "--not",
+                "--remotes"]).stdout.splitlines()
+
+
+def push_branch(repo: Path, remote: str, branch: str) -> None:
+    """Push ``branch`` to the same name on ``remote`` and track it there.
+
+    That one branch and no more, never forced: a full refspec, because a bare
+    name goes through ``remote.<name>.push``, whose ``+`` forces; and the
+    user's ``push.followTags`` and ``push.recurseSubmodules`` are off for it.
+    """
+    ref = _HEADS + branch
+    run(["-C", str(repo), "push", "--no-follow-tags",
+         "--recurse-submodules=no", "-u", remote, "%s:%s" % (ref, ref)])
 
 
 def is_shallow(repo: Path) -> bool:

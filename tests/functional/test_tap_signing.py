@@ -496,14 +496,20 @@ def test_retarget_refuses_an_unsigned_commit_and_keeps_the_pin_off(
 
 
 def test_compact_reclone_refuses_an_unsigned_upstream(boost, signed_tapped):
-    # `compact --reclone` deletes the clone and downloads it afresh; that
-    # download is gated like `boost tap`, and the unverified tree is removed
-    # rather than left scannable and installable.
-    src, clone, _before = signed_tapped
+    # `compact --reclone` downloads the clone afresh; that download is gated
+    # like `boost tap`, and the unverified tree never replaces the signed one
+    # that passed, so it is never scannable or installable.
+    from boost_cli.core import gitutil
+    src, clone, before = signed_tapped
     _drop_signature_upstream(src)
     r = boost("compact", "--reclone", "stap", expect=1)
-    assert "tap stap failed provenance policy: tap is unsigned" in r.out + r.err
-    assert not clone.exists()
+    said = " ".join((r.out + r.err).split())
+    assert ("could not compact stap (existing clone kept): tap stap failed "
+            "provenance policy: tap is unsigned") in said
+    assert "kept at %s" % before[:7] in said
+    assert gitutil.head_commit(clone) == before
+    assert (clone / ".boost" / "tap.manifest.minisig").is_file()
+    assert not clone.with_name(clone.name + ".boost-reclone").exists()
     boost("install", "evil", expect=1)
 
 

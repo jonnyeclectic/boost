@@ -123,8 +123,8 @@ def _tap_entry(entry: str) -> str:
     A URL is named by :func:`registry.parse_spec` (one it cannot name stays
     as typed, which is how a URL import is matched too); anything else loses
     a trailing ``/`` and ``.git``. `boost tap` names a URL or a bare repo's
-    directory without them; an ``owner/repo.git`` tap keeps the suffix, and
-    :func:`tap_listed` ignores it on both sides.
+    directory without them, and :func:`tap_listed` ignores ``.git`` on both
+    sides, for a config that still lists an ``owner/repo.git`` tap.
     """
     from . import registry
     name = entry.strip()
@@ -338,9 +338,9 @@ def tap_listed(tap: str | None, entries) -> bool:
     Case-folded (:func:`registry.name_key`), as tap lookup is: `boost install
     Anthropics/Skills:pdf` installs from ``anthropics/skills``, so an exact
     comparison let a blocklist entry typed either way block nothing. A
-    trailing ``.git`` is ignored on both sides: `boost tap a/b.git` keeps it
-    in the tap's name, :func:`parse_value` drops it from an entry, and both
-    name the one repository.
+    trailing ``.git`` is ignored on both sides: a config written by an older
+    boost may keep it in the tap's name, :func:`parse_value` drops it from an
+    entry, and both name the one repository.
 
     An entry ``owner/*`` names every tap of that owner (:func:`_entry_names`):
     compared exactly, ``allowed_taps acme/*`` refused acme's own taps and
@@ -383,9 +383,26 @@ def is_blocked(name: str, tap: str | None, blocked) -> bool:
     way has to match too: comparing only the bare name stored
     ``fx:cowboy-coding`` with a check mark and then never enforced it.
     A bare entry still blocks the name from every tap.
+
+    The tap half is compared as :func:`tap_listed` compares one, case-folded
+    and without ``.git``: ``FX:cowboy-coding`` installs from the tap ``fx``,
+    so an exact comparison let the very string that installs a skill fail to
+    block it. The name half is exact, as it is for ``install``. No wildcard:
+    ``acme/*:x`` names no tap.
     """
     blocked = blocked or []
-    return name in blocked or (bool(tap) and "%s:%s" % (tap, name) in blocked)
+    if name in blocked:
+        return True
+    if not tap:
+        return False
+    want = _tap_key(tap)
+    for entry in blocked:
+        # The last ':', as `catalog.split_name` reads an install spec: a tap
+        # may hold one itself (a URL import's source), a name cannot.
+        owner, _, item = str(entry).rpartition(":")
+        if item == name and _tap_key(owner) == want:
+            return True
+    return False
 
 
 def check_install(entry: dict, installed_count: int) -> list[str]:

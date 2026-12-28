@@ -104,6 +104,30 @@ class TestCheckInstall:
         assert policy.is_blocked("x", "", [":x"]) is False
         assert policy.is_blocked("x", "fx", None) is False
 
+    @pytest.mark.parametrize(("tap", "entry"), [
+        ("fix", "FIX:x"), ("FIX", "fix:x"),
+        ("fix", "fix.git:x"), ("fix.git", "fix:x"),
+        ("acme/skills", "Acme/Skills.git:x"),
+        ("https://h/r", "https://H/r:x"),       # split on the last ':'
+    ])
+    def test_a_qualified_entry_names_its_tap_as_tap_lookup_does(
+            self, tap, entry):
+        # Compared exactly, `FIX:x` was stored with a check mark while
+        # `boost install FIX:x` installed x from the tap `fix`.
+        assert policy.is_blocked("x", tap, [entry]) is True
+        assert policy.is_blocked("x", tap, ["other:y", entry]) is True
+
+    @pytest.mark.parametrize(("tap", "entry"), [
+        ("fix", "fix:X"),                       # the name half is exact
+        ("fix", "FIX:y"), ("fix", "X"),
+        ("fix", "gix:x"), ("fix", ":x"),
+        (None, ":x"), ("", ":x"), (None, "none:x"),
+        ("acme/skills", "acme/*:x"),            # no wildcard in this list
+        ("acme/skills", "skills:x"),
+    ])
+    def test_a_qualified_entry_blocks_nothing_else(self, tap, entry):
+        assert policy.is_blocked("x", tap, [entry]) is False
+
     def test_blocked_taps(self, sandbox):
         set_policy(blocked_taps=["acme/skills"])
         assert policy.check_install(GOOD_ENTRY, 0) == [

@@ -3712,6 +3712,21 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
                 if _held_tap(held, "", tat, where) == "drift":
                     drifted += 1
                 continue
+            holder = plan.get("held_by")
+            if holder:
+                # Another repository's tap has the name or clone directory
+                # this line needs, so the run refuses it and a preview says
+                # so. A skill line naming it must not resolve to that tap:
+                # refused under the holder's spelling when the name is one
+                # and the same, else under its own (`acme__kit` is not
+                # `acme/kit`, whose lines stay good).
+                out.warn("%s: tap %s failed: %s" % (where, tname,
+                                                    plan["error"]))
+                same = (registry.name_key(holder)
+                        == registry.name_key(plan["name"]))
+                conflicted.add(holder if same else plan["name"])
+                failed += 1
+                continue
             at_label = " @ %s" % tat[:7] if tat else ""
             if dry_run:
                 # Nothing is cloned, so any skill line naming this tap cannot
@@ -3762,6 +3777,10 @@ def _bundle_install(file: str | None, dry_run: bool = False) -> int:
             # A tap line above found it under another name: that is the tap
             # the catalogue and the lock know it by.
             if tapq:
+                # `tap owner/repo.git` taps `owner/repo`; a skill line written
+                # with the suffix means the same tap.
+                if tapq not in have_taps:
+                    tapq = tapq.removesuffix(".git")
                 tapq = held_as.get(registry.name_key(tapq), tapq)
             if local and pbase is None:
                 out.warn("%s: %s is a project-scope skill and there is no "

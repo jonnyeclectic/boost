@@ -11,8 +11,8 @@ reason this module exists rather than one `rglob` in the command layer:
   bytes the run could not free: a 1 MiB untracked `scripts/junk.bin` made
   `compact --dry-run` print "would free 1.0MB" and the live run print
   "every tap is already compact", with the file still on disk.
-* `--reclone` is `remove_path` + a fresh blobless clone, so it removes the untracked
-  freight *and* the clone's whole `.git` — and then re-downloads a `.git` whose
+* `--reclone` swaps in a fresh blobless clone, so it removes the untracked
+  freight *and* the old clone's whole `.git` — in exchange for a `.git` whose
   size only the remote decides. So it frees strictly more than the default and
   its net figure is unknowable; see :class:`Plan`.
 
@@ -26,10 +26,11 @@ module, so it is free to sit above both.
 """
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import gitutil, lockfile, projectlock, scopes, util
+from . import gitutil, lockfile, projectlock, scopes, store, util
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ class Plan:
 
     @property
     def removes(self) -> int:
-        """Bytes this run deletes, before anything is downloaded back."""
+        """Bytes this run deletes, not counting what a reclone downloads."""
         return self.freight + self.git_bytes
 
 
@@ -127,7 +128,7 @@ def tracked_files(repo: Path) -> set[str]:
 def keep_dirs(start=None) -> dict[str, list[str]]:
     """``{tap: [source_dir, ...]}`` that every lock in view still needs.
 
-    `compact` re-materializes these after narrowing, so routine hashing
+    `compact` keeps these when it narrows, so routine hashing
     (`outdated`, `drift`, `doctor`) stays offline once the freight is gone.
     Reading only the user lock missed a project-scope install: compact
     narrowed its `scripts/` away, the next `drift` put them back through
@@ -157,6 +158,33 @@ def keep_dirs(start=None) -> dict[str, list[str]]:
     return keep
 
 
+def link_targets(repo: Path, keep_dirs: list[str]) -> list[str]:
+    """What the skills in ``keep_dirs`` link to elsewhere in ``repo``.
+
+    Part of what an install copies and every later hash reads, so kept like
+    the skill's own files: compact dropped a ``../../shared/helper.py``, the
+    next `drift` put it back, and each compact freed it again. Read from the
+    tree, so ask before the tree is narrowed.
+    """
+    found: dict[str, None] = {}
+    for rel in keep_dirs:
+        found.update(dict.fromkeys(
+            store.link_closure(repo, Path(repo) / rel.strip("/"))))
+    return list(found)
+
+
+def restore(repo: Path, keep_dirs: list[str], links: list[str]) -> None:
+    """Put back what `compact` keeps once ``repo`` holds only the cone:
+    ``keep_dirs``, ``links`` (:func:`link_targets` of the tree before it was
+    narrowed), and whatever those turn out to link to in a re-cloned tree.
+    Costs no git call when `gitutil.narrow` was given both."""
+    gitutil.widen(repo, keep_dirs, links)
+    done = set(links)
+    while new := [t for t in link_targets(repo, keep_dirs) if t not in done]:
+        gitutil.materialize_paths(repo, new)
+        done.update(new)
+
+
 def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:
     """`source_dir` entries as directory prefixes, e.g. `skills/demo/`.
 
@@ -168,18 +196,43 @@ def _kept_prefixes(keep_dirs: list[str]) -> tuple[str, ...]:
                  for d in keep_dirs)
 
 
+def _as_git_matches(path: str, fold: bool) -> str:
+    """``path`` as the run's patterns compare it: in one Unicode form, since
+    the run hands git both, and in one ASCII case when the clone folds case
+    (``fold``), which is all of the alphabet git folds."""
+    path = unicodedata.normalize("NFC", path)
+    if not fold:
+        return path
+    return "".join(c.lower() if c.isascii() else c for c in path)
+
+
 def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
     """Yield (rel, size) for each on-disk file the cone does not keep.
 
-    `source_dir` keeps an installed skill's own assets on disk — `compact`
-    re-materializes them after narrowing — so they are never freight, in either
-    mode. `.git` is walked by neither: the default never touches it, and
+    `source_dir` keeps an installed skill's own assets on disk, and what it
+    links to elsewhere in the clone (:func:`link_targets`) — `compact` puts
+    both back after narrowing — so they are never freight, in either mode.
+    `.git` is walked by neither: the default never touches it, and
     `--reclone` accounts for it whole through `util.dir_size`.
 
     ``patterns`` is the cone the run applies (:func:`in_cone`).
     """
-    kept = _kept_prefixes(keep_dirs)
-    fold = folds_case(repo)
+    links = link_targets(repo, keep_dirs)
+    dirs = _kept_prefixes([*keep_dirs, *links])
+
+    def kept(path: str, fold: bool) -> bool:
+        if in_cone(path, fold, patterns):
+            return True
+        path = _as_git_matches(path, fold)
+        # A link leads to a file as readily as to a directory.
+        return path in files[fold] or path.startswith(prefixes[fold])
+
+    # By whether case folds. A link names its target as its author typed it,
+    # which on a clone that folds case need not be how the disk spells it.
+    files = {f: {_as_git_matches(p, f) for p in links} for f in (False, True)}
+    prefixes = {f: tuple(_as_git_matches(d, f) for d in dirs)
+                for f in (False, True)}
+    fold: bool | None = None
     for f in Path(repo).rglob("*"):
         if not f.is_file() or f.is_symlink():
             continue
@@ -190,7 +243,13 @@ def _off_cone_files(repo: Path, keep_dirs: list[str], patterns=None):
         if ".git" in rel.parts:
             continue
         posix = rel.as_posix()
-        if in_cone(posix, fold, patterns) or posix.startswith(kept):
+        if kept(posix, False):
+            continue
+        # Folding case only ever keeps more, so git is asked how this clone
+        # folds once a file turns on the answer, and most clones have none.
+        if fold is None:
+            fold = folds_case(repo)
+        if fold and kept(posix, True):
             continue
         yield posix, f.stat().st_size
 
@@ -211,12 +270,16 @@ def freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
     `gitutil.cone_patterns`: a clone older than a pattern is not given it, so
     a file only that pattern would keep is freight here, as it is in the run.
     """
+    # First, whatever the walk finds: it is what reports a clone git cannot
+    # read. The other two questions wait for a file they could be about.
     tracked = tracked_files(repo)
+    off_cone = list(_off_cone_files(repo, keep_dirs,
+                                    gitutil.cone_patterns(repo)))
+    if not off_cone:
+        return 0
     if not gitutil.owned_clone(repo):
         tracked -= modified_files(repo)
-    return sum(size for rel, size in _off_cone_files(
-                   repo, keep_dirs, gitutil.cone_patterns(repo))
-               if rel in tracked)
+    return sum(size for rel, size in off_cone if rel in tracked)
 
 
 def modified_files(repo: Path) -> set[str]:
@@ -228,7 +291,7 @@ def modified_files(repo: Path) -> set[str]:
 def worktree_freight_bytes(repo: Path, keep_dirs: list[str]) -> int:
     """Bytes a `--reclone` removes from the working tree — tracked or not.
 
-    `--reclone` is `util.remove_path` followed by a fresh clone, so whether git
+    `--reclone` replaces the whole clone with a fresh one, so whether git
     knows about a file has no bearing on whether it survives. This is the count
     the default path used to use, and it was right only for this mode. What
     comes back is the old clone's own cone, `gitutil.cone_patterns`, which

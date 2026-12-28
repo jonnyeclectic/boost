@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tarfile
 
 import pytest
@@ -667,3 +668,231 @@ class TestMalformedManifest:
             info.size = len(raw)
             tar.addfile(info, io.BytesIO(raw))
         assert catalogbundle.import_bundle(bundle)["taps"] == 0
+
+
+def _gh(name: str, owner: str = "") -> dict:
+    return {"name": name, "url": "https://github.com/%s" % (owner or name)}
+
+
+def _set_taps(*rows: dict) -> None:
+    config.save({"taps": [dict(r) for r in rows]})
+
+
+class TestANameHeldByAnotherRepository:
+    """A catalogue is only a refresh of a tap when it is of the same source."""
+
+    def _bundle(self, tmp_path, *rows):
+        _set_taps(*rows)
+        for i, row in enumerate(rows, 1):
+            _cache(row["name"], entries=i, commit="bundle")
+        dest = tmp_path / "c.tgz"
+        catalogbundle.export_bundle(dest)
+        for path in paths.cache_dir().glob("*.json"):
+            path.unlink()
+        return dest
+
+    def _commit(self, leaf: str) -> str:
+        return json.loads((paths.cache_dir() / leaf).read_text(
+            encoding="utf-8"))["commit"]
+
+    def test_its_catalogue_is_kept_and_the_rest_imported(self, sandbox,
+                                                         tmp_path):
+        dest = self._bundle(tmp_path, _gh("reg", "b/reg"), _gh("o/other"))
+        _set_taps(_gh("reg", "a/reg"))
+        _cache("reg", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"] == [{
+            "name": "reg", "url": "https://github.com/b/reg",
+            "held_by": "reg", "held_url": "https://github.com/a/reg"}]
+        assert self._commit("reg.json") == "mine"
+        assert self._commit("o__other.json") == "bundle"
+        # Two entries imported of the bundle's three: `reg`'s one is not here.
+        assert (stats["files"], stats["added"], stats["entries"]) == (1, 1, 2)
+        assert [(t.name, t.url) for t in registry.list_taps()] == [
+            ("reg", "https://github.com/a/reg"),
+            ("o/other", "https://github.com/o/other")]
+
+    def test_a_directory_held_under_another_name_is_the_same_collision(
+            self, sandbox, tmp_path):
+        dest = self._bundle(tmp_path, _gh("acme__kit", "x/fork"))
+        _set_taps(_gh("acme/kit"))
+        _cache("acme/kit", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"][0]["held_by"] == "acme/kit"
+        assert stats["files"] == 0 and stats["added"] == 0
+        assert self._commit("acme__kit.json") == "mine"
+
+    def test_the_same_repository_still_overwrites(self, sandbox, tmp_path):
+        dest = self._bundle(tmp_path, _gh("acme/kit"))
+        _set_taps({"name": "acme/kit", "url": "git@github.com:acme/kit.git"})
+        _cache("acme/kit", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"] == []
+        assert self._commit("acme__kit.json") == "bundle"
+
+    @pytest.mark.parametrize("bundled, held", [
+        ("", "https://github.com/a/reg"), ("https://github.com/b/reg", "")])
+    def test_a_missing_url_is_unknown_not_a_conflict(self, sandbox, tmp_path,
+                                                     bundled, held):
+        dest = self._bundle(tmp_path, {"name": "reg", "url": bundled})
+        _set_taps({"name": "reg", "url": held})
+        _cache("reg", commit="mine")
+        stats = catalogbundle.import_bundle(dest)
+        assert stats["conflicts"] == []
+        assert self._commit("reg.json") == "bundle"
+
+    @pytest.mark.parametrize("count, left", [("9", 2), (True, 2), (None, 2),
+                                             (1, 1), (50, 0)])
+    def test_a_rows_own_count_is_trusted_only_as_a_number(
+            self, sandbox, tmp_path, count, left):
+        dest = self._bundle(tmp_path, _gh("reg", "b/reg"))
+        _rewrite_manifest(dest, {
+            "format": catalogbundle.BUNDLE_FORMAT, "entries": 2,
+            "taps": [dict(_gh("reg", "b/reg"), entries=count)]})
+        _set_taps(_gh("reg", "a/reg"))
+        assert catalogbundle.import_bundle(dest)["entries"] == left
+
+
+class TestADamagedBundle:
+    """All of a bundle is checked before any of it is written."""
+
+    @pytest.fixture()
+    def good(self, sandbox, tmp_path):
+        """A two-tap bundle, on a machine that has neither tap."""
+        _set_taps(_gh("acme/one"), _gh("acme/two"))
+        _cache("acme/one", entries=1)
+        _cache("acme/two", entries=2)
+        dest = tmp_path / "good.tgz"
+        catalogbundle.export_bundle(dest)
+        config.save({"taps": []})
+        for path in paths.cache_dir().iterdir():
+            path.unlink()
+        return dest
+
+    @staticmethod
+    def _refused(src) -> BoostError:
+        with pytest.raises(BoostError) as ei:
+            catalogbundle.import_bundle(src)
+        assert list(paths.cache_dir().iterdir()) == []
+        assert registry.list_taps() == []
+        return ei.value
+
+    @staticmethod
+    def _build(path, taps, members) -> None:
+        manifest = json.dumps({"format": catalogbundle.BUNDLE_FORMAT,
+                               "taps": taps}).encode("utf-8")
+        with tarfile.open(path, "w:gz") as tar:
+            for name, data in [(catalogbundle.MANIFEST_NAME, manifest),
+                               *members]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+
+    def test_a_truncated_file_cannot_be_read(self, good, tmp_path):
+        raw = good.read_bytes()
+        cut = tmp_path / "cut.tgz"
+        for size in (len(raw) // 2, len(raw) - 300, len(raw) - 8,
+                     len(raw) - 1):
+            cut.write_bytes(raw[:size])
+            assert self._refused(cut).message.startswith(
+                "cannot read bundle %s: " % cut)
+        cut.write_bytes(raw[:len(raw) // 2])
+        with pytest.raises(BoostError) as ei:
+            catalogbundle.read_manifest(cut)
+        assert ei.value.message.startswith("cannot read bundle %s: " % cut)
+
+    def test_a_checksum_that_does_not_match_is_refused(self, good, tmp_path):
+        # Every member reads and parses; only the end of the stream says so.
+        raw = bytearray(good.read_bytes())
+        raw[-8] ^= 0xFF
+        bad = tmp_path / "crc.tgz"
+        bad.write_bytes(raw)
+        assert "CRC" in self._refused(bad).message
+
+    def test_a_flipped_byte_anywhere_is_never_a_wrong_import(self, good,
+                                                             tmp_path):
+        raw = good.read_bytes()
+        catalogbundle.import_bundle(good)
+        want = {p.name: p.read_bytes() for p in paths.cache_dir().iterdir()}
+        assert set(want) == {"acme__one.json", "acme__two.json"}
+        bad = tmp_path / "flip.tgz"
+        refused = 0
+        for i in range(0, len(raw), 7):
+            for path in paths.cache_dir().iterdir():
+                path.unlink()
+            config.save({"taps": []})
+            flipped = bytearray(raw)
+            flipped[i] ^= 0xFF
+            bad.write_bytes(flipped)
+            try:
+                catalogbundle.import_bundle(bad)
+            except BoostError:
+                refused += 1
+                assert list(paths.cache_dir().iterdir()) == []
+                assert registry.list_taps() == []
+            else:       # a gzip header field nothing reads, e.g. the mtime
+                assert {p.name: p.read_bytes()
+                        for p in paths.cache_dir().iterdir()} == want
+        assert refused > len(raw) // 7 - 10
+
+    def test_a_tap_with_no_catalogue_in_the_bundle_is_refused(
+            self, sandbox, tmp_path):
+        paths.ensure_dirs()
+        bundle = tmp_path / "c.tgz"
+        self._build(bundle, [_gh("acme/one"), _gh("acme/two")],
+                    [("catalog/acme__one.json", b"{}")])
+        err = self._refused(bundle)
+        assert err.message == "bundle has no catalogue for tap acme/two"
+        assert err.hint == ("get a fresh copy, or re-export it with "
+                            "`boost catalog --export <file>`")
+
+    @pytest.mark.parametrize("data", [b'{"skills": [', b"\xff\xfe", b"", b"[]",
+                                      b"null"])
+    def test_a_catalogue_that_is_not_a_json_object_is_refused(
+            self, sandbox, tmp_path, data):
+        paths.ensure_dirs()
+        bundle = tmp_path / "c.tgz"
+        self._build(bundle, [_gh("acme/one"), _gh("acme/two")],
+                    [("catalog/acme__one.json", b"{}"),
+                     ("catalog/acme__two.json", data)])
+        assert self._refused(bundle).message == (
+            "bundle catalogue catalog/acme__two.json is damaged")
+
+    def test_a_catalogue_that_would_be_skipped_is_checked_too(
+            self, sandbox, tmp_path):
+        paths.ensure_dirs()
+        bundle = tmp_path / "c.tgz"
+        self._build(bundle, [_gh("reg", "b/reg")], [("catalog/reg.json", b"x")])
+        _set_taps(_gh("reg", "a/reg"))
+        with pytest.raises(BoostError, match="is damaged"):
+            catalogbundle.import_bundle(bundle)
+
+    def test_a_good_bundle_leaves_only_its_catalogues(self, good):
+        assert catalogbundle.import_bundle(good)["files"] == 2
+        assert sorted(p.name for p in paths.cache_dir().iterdir()) == [
+            "acme__one.json", "acme__two.json"]
+
+    def test_a_cache_that_cannot_be_written_says_so(self, good, monkeypatch):
+        def refuse(_src, _dst):
+            raise OSError("read-only")
+        monkeypatch.setattr(catalogbundle.util, "replace", refuse)
+        assert self._refused(good).message == (
+            "cannot write the catalogue cache: read-only")
+
+    @pytest.mark.parametrize("call", ["mkstemp", "fdopen"])
+    def test_a_staging_file_that_cannot_be_written_says_so_too(
+            self, good, monkeypatch, call):
+        # Not "cannot read bundle": the bundle is fine, the disk is not.
+        def refuse(*args, **_k):
+            if call == "fdopen":        # an open file cannot be unlinked on NTFS
+                os.close(args[0])
+            raise OSError("no space")
+        owner = catalogbundle.tempfile if call == "mkstemp" else \
+            catalogbundle.os
+        with monkeypatch.context() as m:
+            m.setattr(owner, call, refuse)
+            with pytest.raises(BoostError) as ei:
+                catalogbundle.import_bundle(good)
+        assert ei.value.message == (
+            "cannot write the catalogue cache: no space")
+        assert list(paths.cache_dir().iterdir()) == []
