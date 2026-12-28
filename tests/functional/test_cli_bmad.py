@@ -714,7 +714,9 @@ class TestSkillsAnOlderBoostSetAside:
         _skill(bmad._legacy_dir(str(sub)), "old")
         self._record(sub)
         monkeypatch.chdir(sub)
-        boost("bmad", "enable")
+        r = boost("bmad", "enable")
+        assert "kept %s" % bmad.paths.tilde(
+            bmad._legacy_dir(str(sub)) / "bmad-help") in r.out + r.err
         assert _body(sub / ".claude" / "skills") == "new"
         assert self._state(sub)["disabled"] is True
 
