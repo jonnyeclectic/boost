@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from boost_cli.core import catalog, lockfile, paths, registry, store
+from boost_cli.core import catalog, lockfile, paths, projectlock, registry, store
 from boost_cli.errors import BoostError
 
 posix_modes = pytest.mark.skipif(
@@ -52,7 +52,8 @@ def lock():
 
     yield make
     for d, mode in made:
-        d.chmod(mode)
+        if os.path.lexists(d):
+            d.chmod(mode)
 
 
 @pytest.fixture()
@@ -149,3 +150,30 @@ def test_a_context_file_linked_into_a_locked_dir_names_that_dir(
     assert ei.value.message == (
         "cannot quarantine %s: ~/dotfiles is not searchable" % RULE)
     assert not lockfile.get_rule(RULE).get("quarantined")
+
+
+@posix_modes
+class TestProjectUninstall:
+    def test_a_locked_agent_dir_refuses_before_any_change(
+            self, tap, lock, either_python, tmp_path):
+        """From 3.14 every other copy went and the lock row with them, and the
+        one in the locked directory stayed with nothing recording it."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        store.install(catalog.resolve_one("brainstorming"), scope="project",
+                      base=repo)
+        rows = projectlock.get_skill(repo, "brainstorming")["materializations"]
+        copies = [repo / m["path"] for m in rows]
+        assert len(copies) > 1
+        d = repo / ".claude"
+        lock(d)
+        with pytest.raises(BoostError) as ei:
+            store.uninstall_project("brainstorming", base=repo)
+        d.chmod(0o755)
+        assert ei.value.message == (
+            "cannot uninstall brainstorming: %s is not searchable"
+            % paths.tilde(d))
+        assert all((c / "SKILL.md").is_file() for c in copies)
+        assert projectlock.get_skill(repo, "brainstorming") is not None
+        store.uninstall_project("brainstorming", base=repo)
+        assert not any(c.exists() for c in copies)

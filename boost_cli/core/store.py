@@ -5107,6 +5107,14 @@ def uninstall_project(name: str, base=None) -> dict:
     escaped: list[str] = []
     gone = 0
     legal = project_skill_targets(resolved_base, name)
+    # Every copy, before the first is deleted: one boost cannot look at read
+    # as absent, so the rest went and the row with them, and nothing recorded
+    # the copy left behind. A directory's mode is this machine's, never
+    # something a commit brings, so refusing here lets no lock row block it.
+    for m in entry.get("materializations") or []:
+        path = scopes.resolve_in_base(resolved_base, m.get("path"))
+        if path in legal:
+            _require_reachable("uninstall", name, path)
     for m in entry.get("materializations") or []:
         row = str(m.get("path"))
         path = scopes.resolve_in_base(resolved_base, m.get("path"))
