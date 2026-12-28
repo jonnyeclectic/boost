@@ -373,8 +373,8 @@ def get(name: str) -> Tap:
     """Look up a tap by name, safe_name, or bare repo name.
 
     Tiered so a qualified name always beats a short one: exact ``owner/repo``
-    first, then ``safe_name``, then the bare repo tail. Within a tier a name
-    that matches more than one tap is an error rather than a guess — with
+    first, then ``safe_name``, the bare repo tail, the name in another case,
+    and last the name with or without ``.git``. Within a tier a name that matches more than one tap is an error rather than a guess — with
     ``angular/skills`` and ``microsoft/skills`` both tapped, ``boost untap
     skills`` used to act on whichever came first in config.json, which for a
     destructive command is the wrong answer half the time.
@@ -382,13 +382,14 @@ def get(name: str) -> Tap:
     Raises BoostError (with a did-you-mean hint) if none match.
     """
     taps = list_taps()
-    # The case-folded tier comes last, so an exact spelling always wins: it is
+    # The folded tiers come last, so an exact spelling always wins: they are
     # what lets `boost untap Obra/Superpowers` find `obra/superpowers`, whose
     # clone is the same directory on a case-insensitive filesystem anyway.
     for key, want in ((lambda t: t.name, name),
                       (lambda t: t.safe_name, name),
                       (lambda t: t.name.split("/")[-1], name),
-                      (lambda t: name_key(t.name), name_key(name))):
+                      (lambda t: name_key(t.name), name_key(name)),
+                      (lambda t: repo_key(t.name), repo_key(name))):
         hits = [t for t in taps if key(t) == want]
         if len(hits) == 1:
             return hits[0]
@@ -688,6 +689,16 @@ def name_key(name: str) -> str:
     happens to — keeps a config written on Linux valid on a Mac.
     """
     return name.casefold()
+
+
+def repo_key(name: str) -> str:
+    """:func:`name_key` of ``name`` without a trailing ``.git``.
+
+    `boost tap acme/kit.git` taps `acme/kit`, and a config written before that
+    may list the tap as `acme/kit.git`, so a qualifier in either spelling
+    names either tap.
+    """
+    return name_key(name.removesuffix(".git"))
 
 
 def dir_key(name: str) -> str:

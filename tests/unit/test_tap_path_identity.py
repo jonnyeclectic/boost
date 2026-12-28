@@ -14,9 +14,11 @@ import subprocess
 import pytest
 
 from boost_cli.core import (
+    catalog,
     catalogbundle,
     config,
     gitutil,
+    installplan,
     lockfile,
     paths,
     registry,
@@ -228,3 +230,34 @@ def test_a_boostfile_line_may_keep_the_git_suffix(boost, tapped, tmp_path):
     assert "Installed 1 " in res.out
     assert lockfile.get_skill("brainstorming")["tap"] == "acme/kit"
     assert boost("bundle", "install", str(boostfile)).rc == 0
+
+
+class TestAQualifierMayKeepTheGitSuffix:
+    """`acme/kit.git:x` names the tap `acme/kit`, and the reverse."""
+
+    @pytest.mark.parametrize("held, asked", [
+        ("acme/kit", "acme/kit.git"), ("acme/kit.git", "acme/kit"),
+        ("Acme/Kit", "acme/kit.git")])
+    def test_either_spelling_finds_the_tap(self, sandbox, held, asked):
+        _rows({"name": held, "url": KIT["url"]})
+        assert registry.get(asked).name == held
+        assert catalog.tap_matches(held, asked) is True
+        assert installplan.untapped_repo("%s:x" % asked) is None
+
+    def test_another_repository_is_still_another(self, sandbox):
+        _rows(KIT)
+        assert catalog.tap_matches("acme/kit", "acme/kit2.git") is False
+        assert installplan.untapped_repo("acme/new.git:x") == "acme/new.git"
+        with pytest.raises(BoostError, match=r"no such tap: acme/new\.git"):
+            registry.get("acme/new.git")
+
+    def test_the_exact_name_wins_when_a_config_holds_both(self, sandbox):
+        _rows(KIT, OLD)
+        for name in ("acme/kit", "acme/kit.git"):
+            assert registry.get(name).name == name
+
+    def test_install_resolves_it(self, boost, tapped):
+        [row] = config.load()["taps"]
+        name = row["name"]
+        boost("install", "%s.git:brainstorming" % name)
+        assert lockfile.get_skill("brainstorming")["tap"] == name
