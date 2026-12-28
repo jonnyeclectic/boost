@@ -1,0 +1,151 @@
+# Copyright the boost contributors.
+# SPDX-License-Identifier: Apache-2.0
+"""A removal refuses a file it may not look at; it never reads it as gone.
+
+With an agent's directory at mode 000, `boost quarantine` of a rule crashed
+up to Python 3.13, where `Path.exists` raises there. From 3.14 it answers
+False: boost said the rule was withheld, exited 0, and left its text live in
+CLAUDE.md. Every case runs both ways, whichever Python runs the suite.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from boost_cli.core import catalog, lockfile, paths, registry, store
+from boost_cli.errors import BoostError
+
+posix_modes = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not stop root, and Windows ignores the mode")
+
+RULE, WORKFLOW = "team-conventions", "ship-it"
+
+
+@pytest.fixture(params=[False, True], ids=["raises", "answers-false"])
+def either_python(request, monkeypatch):
+    """The `Path` probes as they are here, and as Python 3.14 made them."""
+    if request.param:
+        for name, probe in (("exists", os.path.exists),
+                            ("is_file", os.path.isfile),
+                            ("is_dir", os.path.isdir)):
+            monkeypatch.setattr(Path, name,
+                                lambda self, _probe=probe, **_: _probe(self))
+
+
+@pytest.fixture()
+def tap(sandbox, fixture_tap_src):
+    t = registry.add(str(fixture_tap_src))
+    catalog.rebuild_tap(t)
+    return t
+
+
+@pytest.fixture()
+def lock():
+    made = []
+
+    def make(d):
+        made.append((d, d.stat().st_mode & 0o777))
+        d.chmod(0)
+
+    yield make
+    for d, mode in made:
+        d.chmod(mode)
+
+
+@pytest.fixture()
+def refuse_stat(monkeypatch):
+    """Make looking at one path a PermissionError, on any platform."""
+    def make(target):
+        real = Path.stat
+
+        def stat(self, **kw):
+            if self == target:
+                raise PermissionError(13, "Permission denied", str(target))
+            return real(self, **kw)
+        monkeypatch.setattr(Path, "stat", stat)
+    return make
+
+
+FILES = {"rule": ("rules/%s.mdc" % RULE, "Always write tests first.\n"),
+         "workflow": ("commands/%s.md" % WORKFLOW, "Run the release.\n")}
+
+
+def _install(tap, kind, name):
+    rel, body = FILES[kind]
+    src = tap.path / rel
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text("---\ndescription: d\n---\n\n" + body, encoding="utf-8")
+    store.install({"name": name, "kind": kind, "tap": tap.name,
+                   "version": "1.0.0", "rel_dir": rel.split("/")[0],
+                   "skill_md": rel, "description": "d", "curated": False,
+                   "source": "x", "category": "test"})
+
+
+def _entry(kind, name):
+    return (lockfile.get_rule if kind == "rule"
+            else lockfile.get_workflow)(name)
+
+
+def _claude_files(kind, name):
+    return [Path(m["path"]) for m in _entry(kind, name)["materializations"]
+            if m.get("agent") == "claude-code"]
+
+
+@pytest.mark.parametrize("kind,name", [("rule", RULE), ("workflow", WORKFLOW)])
+class TestQuarantine:
+    @posix_modes
+    def test_a_locked_agent_dir_refuses_before_any_change(
+            self, tap, lock, either_python, kind, name):
+        _install(tap, kind, name)
+        entry = _entry(kind, name)
+        before = {m["path"]: Path(m["path"]).read_bytes()
+                  for m in entry["materializations"]}
+        d = paths.home() / ".claude"
+        lock(d)
+        with pytest.raises(BoostError) as ei:
+            store.quarantine_materialized(kind, name, entry)
+        d.chmod(0o755)
+        assert ei.value.message == (
+            "cannot quarantine %s: ~/.claude is not searchable" % name)
+        assert ei.value.hint == "`chmod u+wx ~/.claude`, then quarantine again"
+        assert not _entry(kind, name).get("quarantined")
+        assert {p: Path(p).read_bytes() for p in before} == before
+
+    def test_a_refused_look_is_never_already_gone(self, tap, refuse_stat, kind,
+                                                  name):
+        _install(tap, kind, name)
+        f = _claude_files(kind, name)[0]
+        before = f.read_bytes()
+        refuse_stat(f)
+        with pytest.raises(BoostError, match="^cannot quarantine %s: " % name):
+            store.quarantine_materialized(kind, name, _entry(kind, name))
+        assert not _entry(kind, name).get("quarantined")
+        assert f.read_bytes() == before
+
+    def test_a_file_already_gone_is_still_no_obstacle(self, tap, kind, name):
+        _install(tap, kind, name)
+        f = _claude_files(kind, name)[0]
+        f.unlink()
+        store.quarantine_materialized(kind, name, _entry(kind, name))
+        assert _entry(kind, name)["quarantined"] is True
+
+
+@posix_modes
+def test_a_context_file_linked_into_a_locked_dir_names_that_dir(
+        tap, lock, either_python, tmp_path):
+    real = paths.home() / "dotfiles" / "CLAUDE.md"
+    real.parent.mkdir()
+    real.write_text("notes\n", encoding="utf-8")
+    link = paths.home() / ".claude" / "CLAUDE.md"
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(real)
+    _install(tap, "rule", RULE)
+    lock(real.parent)
+    with pytest.raises(BoostError) as ei:
+        store.quarantine_materialized("rule", RULE, lockfile.get_rule(RULE))
+    assert ei.value.message == (
+        "cannot quarantine %s: ~/dotfiles is not searchable" % RULE)
+    assert not lockfile.get_rule(RULE).get("quarantined")

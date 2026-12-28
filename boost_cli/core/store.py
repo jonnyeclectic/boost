@@ -6136,17 +6136,36 @@ def _row_landed(get, name: str, record: dict | None) -> bool:
         return False
 
 
-def _removal_refused(name: str, path: Path) -> BoostError:
+def _removal_refused(name: str, path: Path,
+                     verb: str = "uninstall") -> BoostError:
     """The named refusal for a removal under ``path`` that its dir forbids.
 
     Worded like every other refusal: a dotdir with no search bit is "not
     searchable" and needs ``u+wx``, where ``u+w`` changed nothing.
     """
     block = refusing_dir(path.parent)
-    return BoostError("cannot uninstall %s: %s"
-                      % (name, paths.not_writable(block, block)),
-                      hint="`%s`, then uninstall again"
-                      % paths.chmod_command(block))
+    return BoostError("cannot %s %s: %s"
+                      % (verb, name, paths.not_writable(block, block)),
+                      hint="`%s`, then %s again"
+                      % (paths.chmod_command(block), verb))
+
+
+def _require_reachable(verb: str, name: str, path: Path) -> None:
+    """Raise :func:`_removal_refused` when boost may not even look at ``path``.
+
+    Asked of every path before the first change. In a directory with no
+    search bit ``Path.exists`` and ``is_file`` raise on Python 3.12 and 3.13
+    but answer False from 3.14, where a file still in place read as already
+    gone and the removal was reported as done. A link is followed: what it
+    leads to is the file the removal would edit.
+    """
+    try:
+        path.stat()
+    except PermissionError:
+        raise _removal_refused(name, Path(os.path.realpath(path)),
+                               verb) from None
+    except OSError:
+        pass    # absent, or a link that leads nowhere
 
 
 @contextlib.contextmanager
@@ -6544,6 +6563,8 @@ def quarantine_materialized(kind: str, name: str, entry: dict) -> list[str]:
              for m in entry.get("quarantine_stash") or []}
     prior_full_text = {m.get("path"): m.get("full_text")
                        for m in entry.get("quarantine_stash") or []}
+    for m in entry.get("materializations") or []:
+        _require_reachable("quarantine", name, Path(m.get("path", "")))
     stash: list[dict] = []
     affected: list[str] = []
     for m in entry.get("materializations") or []:
