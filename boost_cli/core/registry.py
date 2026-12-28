@@ -687,6 +687,28 @@ def name_key(name: str) -> str:
     return name.casefold()
 
 
+def dir_key(name: str) -> str:
+    """The form of a tap name that decides whether two taps share a clone.
+
+    :func:`name_key` of :attr:`Tap.safe_name`, because that is the directory:
+    a local repo called `acme__kit` and the tap `acme/kit` are two names and
+    one `repos/acme__kit`, and one cache file. Compared by name alone, tapping
+    the second replaced the first one's clone and nothing repaired it.
+    """
+    return name_key(Tap(name=name, url="").safe_name)
+
+
+def _holder(url: str, held: list[Tap]) -> Tap | None:
+    """Which of the taps ``held`` at one directory answers for source ``url``.
+
+    The one tapped from ``url`` if there is one: a config written before
+    :func:`dir_key` can list two taps on one directory, and re-tapping either
+    is a repeat, not a collision with the other.
+    """
+    return next((t for t in held if same_source(t.url, url)),
+                held[0] if held else None)
+
+
 def already_tapped(name: str, held: str, renamed: bool = False) -> str:
     """"x already tapped", naming the configured spelling when ``name``'s differs.
 
@@ -703,11 +725,16 @@ def already_tapped(name: str, held: str, renamed: bool = False) -> str:
     return "%s already tapped as %s" % (name, held)
 
 
-def _taken(name: str, url: str, existing: str) -> BoostError:
-    """The error for `name` already belonging to a different repository."""
+def _taken(name: str, url: str, existing: str,
+           asked: str = "") -> BoostError:
+    """The error for tap ``name`` holding what ``url``, asked for as ``asked``,
+    would need: its name, or only its clone directory (:func:`dir_key`)."""
+    where = existing or "a config.json row with no url"
     return BoostError(
-        "tap name %s is already used by %s"
-        % (name, existing or "a config.json row with no url"),
+        "tap name %s is already used by %s" % (name, where)
+        if name_key(asked or name) == name_key(name) else
+        "tap %s needs the same clone directory as tap %s (%s)"
+        % (asked, name, where),
         # Both halves backticked: the hint folds to the pane, and only a
         # backtick span is atomic — a quoted path with a space split at it.
         hint="`boost untap %s`, then `boost tap %s` to tap it in its place"
@@ -1102,11 +1129,11 @@ def add(spec: str, curated: bool = False, at: str | None = None) -> Tap:
     own = _inside_repos(url)
     if own is not None:
         raise _own_clone(own, taps)
-    for existing in taps:
-        if name_key(existing.name) == name_key(name):
-            if not same_source(existing.url, url):
-                raise _taken(existing.name, url, existing.url)
-            raise _already_configured(existing.name, spec, at)
+    held = _holder(url, [t for t in taps if dir_key(t.name) == dir_key(name)])
+    if held is not None:
+        if not same_source(held.url, url):
+            raise _taken(held.name, url, held.url, asked=name)
+        raise _already_configured(held.name, spec, at)
     twin = renamed_twin(url, taps, renames())
     if twin is not None:
         raise _already_configured(twin.name, spec, at, asked=name)
@@ -1243,16 +1270,16 @@ def _append_rows(cfg: dict, rows: list[dict]) -> bool:
     printed "tapped" over a config that still listed no usable tap.
     """
     taps = cfg.setdefault("taps", [])
-    have = {name_key(t["name"]) for t in taps
+    have = {dir_key(t["name"]) for t in taps
             if config.tap_row_issue(t) is None}
     added = False
     for row in rows:
-        key = name_key(row["name"])
+        key = dir_key(row["name"])
         if key in have:
             continue
         stale = [i for i, t in enumerate(taps)
                  if isinstance(t, dict) and isinstance(t.get("name"), str)
-                 and name_key(t["name"]) == key]
+                 and dir_key(t["name"]) == key]
         if stale:
             taps[stale[0]] = row
             for i in reversed(stale[1:]):
@@ -1650,9 +1677,11 @@ def plan_specs(specs: list[str]) -> list[dict]:
     skipped too, with ``renamed`` set.
     """
     taps = list_taps()
-    existing = {name_key(t.name): t for t in taps}
+    existing: dict[str, list[Tap]] = {}
+    for t in taps:
+        existing.setdefault(dir_key(t.name), []).append(t)
     moved = renames()
-    batch: dict[str, str] = {}
+    batch: dict[str, tuple[str, str]] = {}
     results: list[dict] = []
     for spec in specs:
         try:
@@ -1672,11 +1701,12 @@ def plan_specs(specs: list[str]) -> list[dict]:
             continue
         # A different repository under a taken name is a failure, not a skip:
         # "already tapped" with nothing tapped is the answer that hid it.
-        key = name_key(name)
-        held = existing.get(key)
+        key = dir_key(name)
+        held = _holder(url, existing.get(key, []))
         if held is not None and not same_source(held.url, url):
             results.append({"spec": spec, "name": name, "ok": False,
-                            "error": _taken(held.name, url, held.url).message})
+                            "error": _taken(held.name, url, held.url,
+                                            asked=name).message})
             continue
         twin = None if held is not None else renamed_twin(url, taps, moved)
         hit = held or twin
@@ -1688,11 +1718,15 @@ def plan_specs(specs: list[str]) -> list[dict]:
             continue
         # Two specs of this one run claiming a name is not "already used by":
         # nothing holds the name yet, and `boost untap` would not help.
-        if key in batch and not same_source(batch[key], url):
+        if key in batch and not same_source(batch[key][1], url):
+            first, first_url = batch[key]
             results.append({
                 "spec": spec, "name": name, "ok": False,
                 "error": "two specs in this batch both name %s: %s and %s"
-                         % (name, batch[key], url)})
+                         % (name, first_url, url)
+                         if name_key(first) == name_key(name) else
+                         "tap %s needs the same clone directory as %s (%s), "
+                         "also in this batch" % (name, first, first_url)})
             continue
         if key in batch:
             results.append({"spec": spec, "name": name, "ok": False,
@@ -1701,7 +1735,7 @@ def plan_specs(specs: list[str]) -> list[dict]:
         # Guard against the same registry appearing twice in one selection:
         # two threads cloning into one directory is a corrupt clone, not a race
         # anyone would enjoy debugging.
-        batch[key] = url
+        batch[key] = (name, url)
         results.append({"spec": spec, "name": name, "url": url, "todo": True})
     return results
 

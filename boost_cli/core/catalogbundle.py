@@ -354,14 +354,17 @@ def import_bundle(src: Path) -> dict:
         existing = cfg.get("taps") or []
         if not isinstance(existing, list):
             existing = []
-        known = {t.get("name") for t in existing if isinstance(t, dict)}
+        # By clone directory, not by name: `acme__kit` over a configured
+        # `acme/kit` would be a second row for one clone and one cache file.
+        known = {registry.dir_key(t["name"]) for t in existing
+                 if isinstance(t, dict) and isinstance(t.get("name"), str)}
         for row in manifest.get("taps") or []:
             name = row.get("name")
-            if not name or name in known:
+            if not name or registry.dir_key(name) in known:
                 continue
             existing.append({"name": name, "url": row.get("url", ""),
                              "curated": bool(row.get("curated"))})
-            known.add(name)
+            known.add(registry.dir_key(name))
             added += 1
             # Flagged at export time (`_is_local_url`), not re-derived here:
             # a manifest from an older boost simply carries no "local" key,
