@@ -1107,6 +1107,27 @@ def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
     return _Resume(push, url) if push or not url else None
 
 
+def _require_checkout(repo: Path, rels: list[str]) -> None:
+    """Refuse a resume that cannot check boost's branch out in ``repo``.
+
+    Asked before the dry run answers, so the preview fails where the run does.
+    The tree is clean by then, so only an ignored file can be in the way, and
+    a plain `git checkout` overwrites those without a word.
+    """
+    if where := gitutil.checked_out_at(repo, _PR_BRANCH):
+        raise BoostError(
+            "branch %s is checked out in %s" % (_PR_BRANCH,
+                                                _tilde(Path(where))),
+            hint="finish it there with `boost onboard --repo %s --pr`"
+                 % util.shell_arg(where))
+    if held := gitutil.ignored(repo, [r for r in rels if (repo / r).exists()]):
+        raise BoostError(
+            "checking out %s would overwrite %s, which git ignores in %s"
+            % (_PR_BRANCH, ", ".join(held), _tilde(repo)),
+            hint="move %s away, then rerun"
+                 % ("it" if len(held) == 1 else "them"))
+
+
 def _publish_onboard(repo: Path, remote: str, push_cmd: str,
                      todo: _Resume) -> None:
     """Push boost's checked-out branch and open its pull request, as needed."""
@@ -1248,6 +1269,8 @@ def cmd_onboard(argv) -> int:
                          "onboard --pr -f` to commit onto it, or delete it "
                          "with `git branch -D %s` and rerun"
                          % (_PR_BRANCH, push_cmd, _PR_BRANCH))
+            if not on_branch:
+                _require_checkout(repo, [rel for rel, _ in files])
         # `git add` refuses an ignored path, and by then the files are written
         # and the branch is made. An unchanged file is not staged, so a rule
         # over it is no obstacle. A resumed run stages nothing.
@@ -1287,7 +1310,8 @@ def cmd_onboard(argv) -> int:
             out.info("would finish the earlier run: %s" % ", then ".join(steps))
             return 0
         if not on_branch:
-            gitutil.run(["-C", str(repo), "checkout", _PR_BRANCH, "--"])
+            gitutil.run(["-C", str(repo), "checkout", "--no-overwrite-ignore",
+                         _PR_BRANCH, "--"])
             out.info("checked out %s" % _PR_BRANCH)
         _publish_onboard(repo, remote, push_cmd, resume)
         return 0

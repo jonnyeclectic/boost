@@ -1985,6 +1985,16 @@ def own_commits(repo: Path, branch: str, subject: str,
     return own
 
 
+def checked_out_at(repo: Path, branch: str) -> str:
+    """The work tree of ``repo`` that has ``branch`` checked out, or "".
+
+    Git refuses to check one branch out twice. "" also from a git too old to
+    say (before 2.23), whose own refusal then answers.
+    """
+    return run(["-C", str(repo), "for-each-ref", "--format=%(worktreepath)",
+                _HEADS + branch], check=False).stdout.strip()
+
+
 def push_branch(repo: Path, remote: str, branch: str) -> None:
     """Push ``branch`` to the same name on ``remote`` and track it there.
 

@@ -237,6 +237,19 @@ class TestOwnCommits:
         assert self._own(repo) == []
 
 
+class TestCheckedOutAt:
+    def test_names_the_work_tree_that_holds_the_branch(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        _git("branch", "a/b", cwd=repo)
+        assert gitutil.checked_out_at(repo, "a/b") == ""
+        assert gitutil.checked_out_at(repo, "none") == ""
+        _git("worktree", "add", "-q", str(tmp_path / "w"), "a/b", cwd=repo)
+        assert (tmp_path / "w").samefile(gitutil.checked_out_at(repo, "a/b"))
+
+    def test_a_git_that_cannot_say_answers_empty(self, tmp_path):
+        assert gitutil.checked_out_at(tmp_path, "a/b") == ""
+
+
 class TestPushBranch:
     def test_pushes_one_branch_unforced_and_tracks_it(self, tmp_path,
                                                       monkeypatch):

@@ -1520,6 +1520,60 @@ class TestOnboardPrResume:
         assert rig.calls == [self.CREATE]
         assert lock.exists()
 
+    def test_a_branch_checked_out_in_another_work_tree_is_named(
+            self, boost, rig, tmp_path):
+        # The preview promised a checkout that git then refused.
+        rig.fail_at("push")
+        rig.git("checkout", "-q", rig.main)
+        other = tmp_path / "other tree"
+        rig.git("worktree", "add", "-q", str(other), self.BRANCH)
+        before = rig.state()
+        for extra in (("--dry-run",), ()):
+            r = boost("onboard", "--repo", rig.repo, "--pr", *extra, expect=1)
+            assert "branch %s is checked out in " % self.BRANCH in _flat(r.err)
+            assert "finish it there with `boost onboard --repo " in _flat(r.err)
+        assert rig.state() == before
+
+    @pytest.mark.parametrize("names, pronoun", [
+        ([".boost/telemetry.json"], "it"),
+        ([".boost/telemetry.json", ".skill-lock.json"], "them")])
+    def test_a_resume_does_not_overwrite_an_ignored_file(
+            self, boost, rig, names, pronoun):
+        # `git checkout` replaces an ignored file in its way without a word.
+        rig.fail_at("push")
+        rig.git("checkout", "-q", rig.main)
+        with (rig.repo / ".git" / "info" / "exclude").open(
+                "a", encoding="utf-8") as fh:
+            fh.write("\n" + "\n".join(names) + "\n")
+        for name in names:
+            (rig.repo / name).parent.mkdir(exist_ok=True)
+            (rig.repo / name).write_text("mine\n", encoding="utf-8")
+        before = rig.state()
+        for extra in (("--dry-run",), (), ("--force",)):
+            r = boost("onboard", "--repo", rig.repo, "--pr", *extra, expect=1)
+            assert ("checking out %s would overwrite %s, which git ignores in"
+                    % (self.BRANCH, ", ".join(names))) in _flat(r.err)
+            assert "hint: move %s away, then rerun" % pronoun in _flat(r.err)
+        assert rig.state() == before
+        for name in names:
+            assert (rig.repo / name).read_text(encoding="utf-8") == "mine\n"
+
+    def test_nor_one_that_only_the_users_own_commit_holds(self, boost, rig):
+        rig.fail_at("push")
+        note = rig.repo / "note.txt"
+        note.write_text("committed\n", encoding="utf-8")
+        rig.git("add", note.name)
+        rig.git("commit", "-qm", "a note")
+        rig.git("checkout", "-q", rig.main)
+        with (rig.repo / ".git" / "info" / "exclude").open(
+                "a", encoding="utf-8") as fh:
+            fh.write("\nnote.txt\n")
+        note.write_text("mine\n", encoding="utf-8")
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--force", expect=1)
+        assert "git checkout failed: " in r.err
+        assert note.read_text(encoding="utf-8") == "mine\n"
+        assert self.REF not in _refs(rig.bare)
+
     def test_a_resumed_push_is_never_forced(self, boost, rig, tmp_path):
         rig.fail_at("push")
         other = _mk_repo(tmp_path / "other")
