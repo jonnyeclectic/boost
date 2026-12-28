@@ -261,3 +261,43 @@ class TestAQualifierMayKeepTheGitSuffix:
         name = row["name"]
         boost("install", "%s.git:brainstorming" % name)
         assert lockfile.get_skill("brainstorming")["tap"] == name
+
+
+class TestABoostfileTapLineRefusedForItsDirectory:
+    """Its skill lines must not install from the tap that holds the place."""
+
+    @pytest.fixture
+    def held(self, boost, tapped):
+        [row] = config.load()["taps"]
+        clone = registry.Tap(name=row["name"], url="").path
+        clone.rename(registry.Tap(name="acme/kit", url="").path)
+        _rows(dict(row, **KIT))
+        catalog.rebuild_tap(registry.get("acme/kit"))
+
+    @pytest.mark.parametrize("tap, skill", [
+        ("acme/kit.git https://gitlab.example/acme/kit.git",
+         "acme/kit.git:brainstorming"),
+        ("other/name https://gitlab.example/acme/kit.git", "brainstorming"),
+        ("acme__kit {src}", "acme__kit:brainstorming")])
+    @pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+    def test_nothing_is_installed(self, boost, held, tmp_path, tap, skill,
+                                  dry):
+        src = _repo(tmp_path / "src" / "acme__kit")
+        bf = tmp_path / "Boostfile"
+        bf.write_text("tap %s\nskill %s\n" % (tap.format(src=src), skill),
+                      encoding="utf-8")
+        r = boost("bundle", "install", *dry, str(bf), expect=1)
+        said = " ".join((r.out + r.err).split())
+        assert "brainstorming skipped" in said
+        assert "would tap" not in said and "nstalled brainstorming" not in said
+        assert lockfile.get_skill("brainstorming") is None
+        assert config.get("taps")[0]["url"] == KIT["url"]
+
+    def test_the_holders_own_lines_still_install(self, boost, held, tmp_path):
+        src = _repo(tmp_path / "src" / "acme__kit")
+        bf = tmp_path / "Boostfile"
+        bf.write_text("tap acme/kit\ntap acme__kit %s\n"
+                      "skill acme/kit:brainstorming\n" % src,
+                      encoding="utf-8")
+        boost("bundle", "install", str(bf), expect=1)
+        assert lockfile.get_skill("brainstorming")["tap"] == "acme/kit"

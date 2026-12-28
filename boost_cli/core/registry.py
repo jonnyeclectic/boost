@@ -1705,7 +1705,8 @@ def plan_specs(specs: list[str]) -> list[dict]:
     One dict per spec: ``todo`` True for one it will clone (with ``name`` and
     ``url``), else the result row it reports without cloning — ``skipped``
     for a registry already tapped or repeated in the batch, ``ok`` False with
-    an ``error`` for one it refuses. `boost tap --dry-run` reads the same
+    an ``error`` for one it refuses, plus ``held_by`` when a configured tap of
+    another repository has its place. `boost tap --dry-run` reads the same
     plan, so its preview cannot list as "would tap" a registry the real run
     skips. A registry held under its other name (:func:`renamed_twin`) is
     skipped too, with ``renamed`` set.
@@ -1737,6 +1738,7 @@ def plan_specs(specs: list[str]) -> list[dict]:
         held = existing.find(name, url)
         if held is not None and not same_source(held.url, url):
             results.append({"spec": spec, "name": name, "ok": False,
+                            "held_by": held.name,
                             "error": _taken(held.name, url, held.url,
                                             asked=name).message})
             continue
