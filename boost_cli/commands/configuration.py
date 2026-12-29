@@ -1111,6 +1111,16 @@ def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
     return _Resume(push, url) if push or not url else None
 
 
+def _resume_steps(todo: _Resume, remote: str) -> list[str]:
+    """What :func:`_publish_onboard` does for ``todo``, in words."""
+    steps = []
+    if todo.push:
+        steps.append("push %s to %s" % (_PR_BRANCH, remote))
+    if not todo.pr_url:
+        steps.append("run `gh pr create --fill`")
+    return steps
+
+
 def _require_checkout(repo: Path, rels: list[str]) -> None:
     """Refuse a resume that cannot check boost's branch out in ``repo``.
 
@@ -1208,6 +1218,7 @@ def cmd_onboard(argv) -> int:
     # no failure, so the flag the user was rehearsing was never rehearsed.
     on_branch = False
     remote = push_cmd = ""
+    own: list[str] = []
     resume: _Resume | None = None
     if args.pr:
         if not gitutil.is_repo(repo):
@@ -1248,7 +1259,6 @@ def cmd_onboard(argv) -> int:
         pending = [rel for rel, content in files
                    if not ((repo / rel).exists()
                            and _onboard_unchanged(repo / rel, content))]
-        own: list[str] = []
         tip = "HEAD"
         # A branch left by an earlier run whose `gh pr create` failed: without
         # this, the rerun wrote every file onto the current branch and then
@@ -1307,10 +1317,7 @@ def cmd_onboard(argv) -> int:
     if resume:
         if args.dry_run:
             steps = [] if on_branch else ["check out %s" % _PR_BRANCH]
-            if resume.push:
-                steps.append("push %s to %s" % (_PR_BRANCH, remote))
-            if not resume.pr_url:
-                steps.append("run `gh pr create --fill`")
+            steps += _resume_steps(resume, remote)
             out.info("would finish the earlier run: %s" % ", then ".join(steps))
             return 0
         if not on_branch:
@@ -1346,6 +1353,13 @@ def cmd_onboard(argv) -> int:
         elif args.pr:
             out.info("would commit them on %s, push it to %s and run "
                      "`gh pr create --fill`" % (_PR_BRANCH, remote))
+            # Only a run that asks about every file it would write can end
+            # with nothing written, and so finish the earlier one instead.
+            if own and not (args.force or args.yes) and all(
+                    (repo / rel).exists() for rel in pending):
+                out.info("if you decline every overwrite, would instead push "
+                         "%s to %s and open its pull request, unless that is "
+                         "already done" % (_PR_BRANCH, remote))
         return 0
 
     outcome = {rel: _write_onboard_file(repo / rel, content,
@@ -1362,6 +1376,14 @@ def cmd_onboard(argv) -> int:
                     else "%d files differ and were" % len(skipped)),
                  wrap=True)
         if not written:
+            # Declining a file says nothing about the commit an earlier --pr
+            # run left behind. The tree was clean, so publishing that commit
+            # takes the declined file nowhere. ``own`` is empty without --pr.
+            todo = _onboard_resume(repo, remote, own)
+            if todo:
+                out.info("finishing the earlier run: %s"
+                         % ", then ".join(_resume_steps(todo, remote)))
+                _publish_onboard(repo, remote, push_cmd, todo)
             return 1
     if not written:
         # Nothing changed, so there is nothing to journal — and nothing for

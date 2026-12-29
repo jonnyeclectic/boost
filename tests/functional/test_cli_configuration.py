@@ -1585,6 +1585,158 @@ class TestOnboardPrResume:
             assert "git push failed: " in r.err
         assert _refs(rig.bare) == before
 
+    WF = ".github/workflows/boost-skill-inventory.yml"
+    DECLINED = ("1 file differs and was left unchanged — `boost onboard -f` "
+                "to overwrite")
+    IF_DECLINED = ("if you decline every overwrite, would instead push %s to "
+                   "origin and open its pull request, unless that is already "
+                   "done" % BRANCH)
+
+    @pytest.fixture
+    def declined(self, rig, monkeypatch):
+        """`rig` with a pushed workflow of its own, and every prompt a no."""
+        wf = rig.repo / self.WF
+        wf.parent.mkdir(parents=True)
+        wf.write_text("name: mine\n", encoding="utf-8")
+        rig.git("add", "-A")
+        rig.git("commit", "-qm", "own workflow")
+        rig.git("push", "-q", "origin", "HEAD")
+        monkeypatch.delenv("BOOST_ASSUME_YES")   # stdin is not a tty -> "no"
+        return rig
+
+    @pytest.mark.parametrize("stage", ["push", "gh"])
+    def test_a_declined_overwrite_still_finishes_the_earlier_run(
+            self, boost, declined, stage):
+        rig = declined
+        rig.fail_at(stage)
+        tip = rig.git("rev-parse", "HEAD")
+        before = rig.state()
+
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--dry-run")
+        assert _flat(r.out).endswith(self.IF_DECLINED)
+        for flag in ("--force", "--yes"):        # these ask nothing
+            r = boost("onboard", "--repo", rig.repo, "--pr", "--dry-run", flag)
+            assert "if you decline" not in _flat(r.out)
+        assert rig.calls == []
+        assert rig.state() == before
+
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        steps = ["run `gh pr create --fill`"]
+        done = ["✓ opened PR " + self.URL]
+        if stage == "push":
+            steps.insert(0, "push %s to origin" % self.BRANCH)
+            done.insert(0, "✓ pushed %s to origin" % self.BRANCH)
+        assert _flat(r.out).endswith(" ".join(
+            [self.DECLINED, "finishing the earlier run: " + ", then ".join(
+                steps), *done]))
+        assert rig.calls == [self.LIST, self.CREATE]
+        assert _refs(rig.bare)[self.REF] == tip == rig.git("rev-parse", "HEAD")
+        assert (rig.repo / self.WF).read_text(
+            encoding="utf-8") == "name: mine\n"
+        assert rig.git("show", "%s:%s" % (self.BRANCH, self.WF)) == "name: mine"
+        assert rig.git("status", "--porcelain") == ""
+
+    def test_a_decline_pushes_a_later_commit_to_the_open_pull_request(
+            self, boost, declined):
+        rig = declined
+        rig.fail_at("gh")
+        rig.pr(rig.git("rev-parse", "HEAD"))
+        lock = rig.repo / ".skill-lock.json"
+        lock.write_text(lock.read_text(encoding="utf-8") + "\n",
+                        encoding="utf-8")
+        rig.git("commit", "-qam", configuration._PR_SUBJECT)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert ("finishing the earlier run: push %s to origin ✓ pushed"
+                % self.BRANCH) in _flat(r.out)
+        assert "its pull request is already open: " + self.URL in _flat(r.out)
+        assert rig.calls == [self.LIST]
+        assert _refs(rig.bare)[self.REF] == rig.git("rev-parse", "HEAD")
+
+    @pytest.mark.parametrize("state", ["OPEN", "MERGED", "CLOSED"])
+    def test_a_decline_with_nothing_unfinished_only_declines(
+            self, boost, declined, state):
+        rig = declined
+        rig.fail_at("push")
+        rig.pr(rig.git("rev-parse", "HEAD"), state=state)
+        before = rig.state()
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert _flat(r.out).endswith(self.DECLINED)
+        assert rig.calls == [self.LIST]
+        assert rig.state() == before
+
+    def test_a_decline_on_a_branch_with_no_commit_of_boosts(
+            self, boost, declined):
+        rig = declined
+        rig.fail_at("push")
+        rig.git("reset", "-q", "--hard", rig.main)
+        for name in (".boost/telemetry.json", ".skill-lock.json"):
+            (rig.repo / name).parent.mkdir(exist_ok=True)
+            (rig.repo / name).write_text("{}\n", encoding="utf-8")
+        rig.git("add", "-A")
+        rig.git("commit", "-qm", "own files")
+        rig.git("push", "-q", "origin", "HEAD:refs/heads/" + rig.main)
+        before = rig.state()
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--dry-run")
+        assert "if you decline" not in _flat(r.out)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert "3 files differ and were left unchanged" in _flat(r.out)
+        assert "earlier run" not in r.out
+        assert rig.calls == []
+        assert rig.state() == before
+
+    def test_a_decline_beside_a_file_to_write_commits_that_one_only(
+            self, boost, declined):
+        rig = declined
+        rig.fail_at("push")
+        lock = rig.repo / ".skill-lock.json"
+        rig.git("rm", "-q", lock.name)
+        rig.git("commit", "-qm", configuration._PR_SUBJECT)
+        r = boost("onboard", "--repo", rig.repo, "--pr", "--dry-run")
+        assert "if you decline" not in _flat(r.out)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert self.DECLINED in _flat(r.out)
+        assert rig.calls == [self.CREATE]
+        assert rig.git("show", "--name-only", "--pretty=",
+                       "HEAD") == lock.name
+        assert _refs(rig.bare)[self.REF] == rig.git("rev-parse", "HEAD")
+
+    def test_a_decline_does_not_publish_the_users_own_commit(
+            self, boost, declined):
+        rig = declined
+        rig.fail_at("push")
+        rig.git("commit", "-q", "--allow-empty", "-m", "wip secret")
+        before = rig.state()
+        for extra in (("--dry-run",), ()):
+            r = boost("onboard", "--repo", rig.repo, "--pr", *extra, expect=1)
+            assert "--pr would also publish 1 commit" in _flat(r.err)
+        assert rig.calls == []
+        assert rig.state() == before
+
+    def test_a_push_after_a_decline_is_never_forced(self, boost, declined,
+                                                    tmp_path):
+        rig = declined
+        rig.fail_at("push")
+        other = _mk_repo(tmp_path / "other")
+        _git(other, "commit", "-q", "--allow-empty", "-m", "theirs")
+        _git(other, "push", "-q", str(rig.bare), "HEAD:" + self.REF)
+        before = _refs(rig.bare)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert self.DECLINED in _flat(r.out)
+        assert "git push failed: " in r.err
+        assert _refs(rig.bare) == before
+        assert rig.calls == [self.LIST]
+
+    def test_a_decline_says_when_gh_cannot_tell_what_is_left(
+            self, boost, declined):
+        rig = declined
+        rig.fail_at("push")
+        rig.list_rc = 1
+        before = rig.state()
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert self.DECLINED in _flat(r.out)
+        assert "cannot tell whether %s already has" % self.BRANCH in _flat(r.err)
+        assert rig.state() == before
+
 
 class TestOnboardOverwrite:
     """Re-running onboard must not silently replace a repo's own files.
