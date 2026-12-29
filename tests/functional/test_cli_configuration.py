@@ -29,7 +29,15 @@ import urllib.request
 import pytest
 
 from boost_cli.commands import configuration
-from boost_cli.core import config, frontmatter, journal, paths, policy, util
+from boost_cli.core import (
+    config,
+    frontmatter,
+    interrupt,
+    journal,
+    paths,
+    policy,
+    util,
+)
 from boost_cli.errors import BoostError
 
 
@@ -1723,6 +1731,36 @@ class TestOnboardPrResume:
             encoding="utf-8") == "name: mine\n"
         assert rig.git("show", "%s:%s" % (self.BRANCH, self.WF)) == "name: mine"
         assert rig.git("status", "--porcelain") == ""
+
+    @pytest.mark.parametrize("answer, publishes", [
+        ("n", True), (KeyboardInterrupt(), False),
+        (interrupt.Terminated(15), False)])
+    def test_an_interrupted_prompt_publishes_nothing(
+            self, boost, declined, monkeypatch, answer, publishes):
+        rig = declined
+        rig.fail_at("push")
+        before = rig.state()
+
+        def ask(prompt):
+            assert prompt.startswith("overwrite ")
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        monkeypatch.setattr("boost_cli.core.output.stdin_is_tty", lambda: True)
+        monkeypatch.setattr("builtins.input", ask)
+        r = boost("onboard", "--repo", rig.repo, "--pr", expect=1)
+        assert "skip this prompt" in _flat(r.out)
+        assert "skipped " in r.out
+        assert self.DECLINED in _flat(r.out)
+        assert (rig.repo / self.WF).read_text(
+            encoding="utf-8") == "name: mine\n"
+        if publishes:
+            assert rig.calls == [self.LIST, self.CREATE]
+        else:
+            assert _flat(r.out).endswith(self.DECLINED)
+            assert rig.calls == []
+            assert rig.state() == before
 
     def test_a_decline_pushes_a_later_commit_to_the_open_pull_request(
             self, boost, declined):

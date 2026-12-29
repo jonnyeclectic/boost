@@ -999,6 +999,7 @@ def _write_onboard_file(dest: Path, content: str, force: bool) -> str:
     Returns ``"written"``, ``"unchanged"`` or ``"skipped"`` — the last two
     are different answers: an unchanged file is onboarded, a skipped one is a
     file that differs from boost's and that the user declined to overwrite.
+    ``"interrupted"`` is a skip by Ctrl-C, which agrees to nothing further.
     """
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1010,9 +1011,15 @@ def _write_onboard_file(dest: Path, content: str, force: bool) -> str:
         # to overwrite a file with its own contents is noise, not safety.
         out.info("unchanged %s" % _tilde(dest))
         return "unchanged"
-    if not force and not out.confirm("overwrite %s?" % _tilde(dest)):
+    how = "skipped"
+    try:
+        yes = force or out.confirm("overwrite %s?" % _tilde(dest),
+                                   interrupts=True)
+    except KeyboardInterrupt:
+        yes, how = False, "interrupted"
+    if not yes:
         out.info("skipped %s" % _tilde(dest))
-        return "skipped"
+        return how
     dest.write_text(content, encoding="utf-8")
     out.ok("updated %s" % _tilde(dest))
     return "written"
@@ -1406,7 +1413,8 @@ def cmd_onboard(argv) -> int:
                                         args.force or args.yes)
                for rel, content in files}
     written = [rel for rel, how in outcome.items() if how == "written"]
-    skipped = [rel for rel, how in outcome.items() if how == "skipped"]
+    skipped = [rel for rel, how in outcome.items()
+               if how in ("skipped", "interrupted")]
     if skipped:
         # A declined overwrite is not "already onboarded": the file is not
         # boost's version, and the user just said no to making it so. Same
@@ -1419,8 +1427,10 @@ def cmd_onboard(argv) -> int:
             # Declining a file says nothing about the commit an earlier --pr
             # run left behind. The tree was clean, so publishing that commit
             # takes the declined file nowhere. ``own`` is empty without --pr.
+            # Ctrl-C is no answer, so it must not end in a push.
             todo = (_onboard_resume(repo, remote, own, _branch_prs(repo))
-                    if own else None)
+                    if own and "interrupted" not in outcome.values()
+                    else None)
             if todo:
                 out.info("finishing the earlier run: %s"
                          % ", then ".join(_resume_steps(todo, remote)))

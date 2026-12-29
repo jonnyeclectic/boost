@@ -2274,6 +2274,15 @@ class TestConfirm:
         assert output.confirm("go?", default=True) is False
         assert output._CONFIRM_BYPASS_HINT in capsys.readouterr().out
 
+    def test_interrupts_raises_ctrl_c_again_but_not_eof(self, monkeypatch,
+                                                        capsys):
+        self._tty(monkeypatch, KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            output.confirm("go?", interrupts=True)
+        assert output._CONFIRM_BYPASS_HINT in capsys.readouterr().out
+        self._tty(monkeypatch, EOFError())
+        assert output.confirm("go?", interrupts=True) is False
+
     def test_prompt_suffix_reflects_default(self, monkeypatch):
         prompts = self._tty(monkeypatch, "y")
         output.confirm("Proceed", default=True)
