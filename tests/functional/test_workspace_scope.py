@@ -11,6 +11,7 @@ exactly what committing skills is supposed to fix.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -742,6 +743,13 @@ def test_the_last_local_uninstall_keeps_what_was_there_before(boost, tapped,
 
 # ── sync ─────────────────────────────────────────────────────────────────
 
+class _NeverWarned(set):
+    """A warned-once set that forgets, so every run warns."""
+
+    def __contains__(self, item) -> bool:
+        return False
+
+
 def test_sync_diff_reports_a_missing_project_skill(boost, tapped, repo):
     boost("install", "brainstorming", "--local")
     # The state right after a fresh `git clone` that did not commit the dirs.
@@ -771,6 +779,63 @@ def test_sync_reports_but_never_deletes_an_unclaimed_dir(boost, tapped, repo):
 
 
 # ── governance commands see project skills (project-scope-across-every-command) ──
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not stop root, and Windows ignores the mode")
+@pytest.mark.parametrize("newer", [False, True],
+                         ids=["raises", "answers-false"])
+@pytest.mark.parametrize("copies", [True, False],
+                         ids=["with-copies", "no-copies"])
+@pytest.mark.parametrize("locked", [".boost", ".boost/skill-lock.json"])
+def test_sync_fails_over_a_project_lock_it_cannot_read(
+        boost, tapped, repo, monkeypatch, locked, copies, newer):
+    """It warned, then said "everything in sync" and exited 0."""
+    boost("install", "brainstorming", "--local")
+    if not copies:
+        for d in repo.glob(".*/skills"):
+            shutil.rmtree(d)
+    if newer:   # Python 3.14+: False, not PermissionError, in a locked dir
+        monkeypatch.setattr(Path, "is_file",
+                            lambda self, **_: os.path.isfile(self))
+    target = repo / locked
+    mode = target.stat().st_mode & 0o777
+    target.chmod(0)
+    # Once per process otherwise, and these four runs share one.
+    monkeypatch.setattr(projectlock, "_WARNED_CORRUPT", _NeverWarned())
+    try:
+        runs = {args: boost("sync", *args, expect=1)
+                for args in ((), ("--json",), ("--diff",),
+                             ("--diff", "--json"))}
+    finally:
+        target.chmod(mode)
+    for args, r in runs.items():
+        assert "cannot be read (Permission denied)" in " ".join(
+            r.err.split()), args
+        assert "everything in sync" not in r.out, args
+        if "--json" in args:
+            assert json.loads(r.out)["project_lock"] == "unreadable"
+
+
+@pytest.mark.parametrize("lock", [None, '{"version": 1, "skills": {}}'],
+                         ids=["absent", "readable"])
+def test_sync_is_clean_when_no_project_lock_is_out_of_reach(
+        boost, sandbox, repo, lock):
+    if lock is not None:
+        (repo / ".boost").mkdir()
+        (repo / ".boost" / "skill-lock.json").write_text(lock,
+                                                         encoding="utf-8")
+    for args in ((), ("--diff",)):
+        assert "everything in sync" in boost("sync", *args).out
+        assert "project_lock" not in json.loads(
+            boost("sync", *args, "--json").out)
+
+
+def test_sync_outside_any_project_has_no_project_lock(boost, sandbox,
+                                                      monkeypatch):
+    monkeypatch.chdir(sandbox)
+    assert "project_lock" not in json.loads(boost("sync", "--json").out)
+
 
 def test_verify_sees_a_project_skill(boost, tapped, repo):
     boost("install", "brainstorming", "--local")

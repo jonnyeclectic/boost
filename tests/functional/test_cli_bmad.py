@@ -9,8 +9,11 @@ command, global by default — those are tested for real, end to end.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
+import re
 import shlex
 import sys
 import types
@@ -435,6 +438,484 @@ def _disk(home):
         elif p.is_file():
             seen[rel] = ("file", p.read_bytes())
     return seen
+
+
+def _repo(root, body=None):
+    """A project with its own ``.git`` and, given ``body``, one BMAD skill."""
+    (root / ".git").mkdir(parents=True)
+    if body is not None:
+        _skill(root / ".claude" / "skills", body)
+    return root.resolve()
+
+
+def _skill(folder, body, name="bmad-help"):
+    (folder / name).mkdir(parents=True)
+    (folder / name / "SKILL.md").write_text(body, encoding="utf-8")
+
+
+def _body(folder, name="bmad-help"):
+    f = folder / name / "SKILL.md"
+    return f.read_text(encoding="utf-8") if f.is_file() else None
+
+
+class TestEachProjectHasItsOwnQuarantine:
+    """/x/foo/bar and /x/foo__bar used to share one folder."""
+
+    @pytest.fixture()
+    def pair(self, boost, sandbox, tmp_path, monkeypatch):
+        a = _repo(tmp_path / "foo" / "bar", "A")
+        b = _repo(tmp_path / "foo__bar", "B")
+        for root in (a, b):
+            monkeypatch.chdir(root)
+            boost("bmad", "disable")
+        return a, b
+
+    def test_enable_restores_each_projects_own_skills(self, boost, pair,
+                                                      monkeypatch):
+        for root, body in zip(pair, "AB", strict=True):
+            monkeypatch.chdir(root)
+            assert "restored 1 BMAD skill(s)" in boost("bmad", "enable").out
+            assert _body(root / ".claude" / "skills") == body
+
+    def test_uninstall_leaves_the_other_projects_skills(self, boost, pair,
+                                                        monkeypatch):
+        a, b = pair
+        monkeypatch.chdir(a)
+        assert "1 item(s)" in boost("bmad", "uninstall", "-y").out
+        monkeypatch.chdir(b)
+        boost("bmad", "enable")
+        assert _body(b / ".claude" / "skills") == "B"
+
+    @pytest.mark.parametrize("path, readable", [
+        ("/x/my app", "my-app"),
+        ("/x/global", "global"),
+        ("/", "project"),
+        ("/x/\u00e9", "project"),
+        ("C:\\x\\foo", "foo"),
+        ("C:\\", "C"),
+        ("/x/" + "a" * 250, "a" * 40),
+    ])
+    def test_the_name_is_readable_then_a_hash(self, path, readable):
+        name = bmad._quarantine_name(path)
+        digest = hashlib.sha256(
+            os.path.normcase(path).encode("utf-8")).hexdigest()[:16]
+        assert name == "%s-%s" % (readable, digest)
+
+    def test_an_undecodable_path_still_gets_a_name(self):
+        assert bmad._quarantine_name("/x/\udcff").startswith("project-")
+
+    def test_global_keeps_its_folder(self, sandbox):
+        assert bmad._quarantine_dir("global") == (
+            bmad.paths.state_dir() / "bmad-quarantine" / "global")
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the old name doubles a temp path past MAX_PATH")
+class TestSkillsAnOlderBoostSetAside:
+    """The old folder is used only when bmad.json says whose it is."""
+
+    def _old_disable(self, root, body, cwd=None):
+        """What `bmad disable` left behind before folders had a hash."""
+        folder = bmad._legacy_dir(str(cwd or root))
+        _skill(folder, body)
+        self._record(root)
+        return folder
+
+    def _record(self, root):
+        d = bmad._state_read()
+        d["projects"][str(root)] = {"startup": False, "disabled": True}
+        bmad._state_write(d)
+
+    def _state(self, root):
+        return bmad._state_read()["projects"].get(str(root))
+
+    @pytest.fixture()
+    def a(self, sandbox, tmp_path, monkeypatch):
+        root = _repo(tmp_path / "foo" / "bar")
+        monkeypatch.chdir(root)
+        return root
+
+    def test_the_old_name_is_the_one_older_boosts_wrote(self, sandbox):
+        assert bmad._legacy_dir("/x/_foo/bar_") == (
+            bmad.paths.state_dir() / "bmad-quarantine" / "x___foo__bar")
+        assert bmad._legacy_dir("/").name == "root"
+
+    def test_enable_restores_them(self, boost, a):
+        folder = self._old_disable(a, "A")
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert "left" not in r.out + r.err
+        assert _body(a / ".claude" / "skills") == "A"
+        assert _body(folder) is None
+        assert self._state(a)["disabled"] is False
+
+    def test_uninstall_names_and_deletes_them(self, boost, a, monkeypatch):
+        folder = self._old_disable(a, "A")
+        asked = []
+        monkeypatch.setattr(bmad.out, "confirm",
+                            lambda q, **kw: asked.append(q) or False)
+        boost("bmad", "uninstall", expect=1)
+        assert asked == ["Remove BMAD (project)? deletes %s"
+                         % bmad.paths.tilde(folder / "bmad-help")]
+        assert _body(folder) == "A"
+        assert "1 item(s)" in boost("bmad", "uninstall", "-y").out
+        assert _body(folder) is None
+        assert self._state(a) is None
+
+    def _left_alone(self, boost, action, folder, root):
+        r = boost("bmad", *action)
+        said = r.out + r.err
+        assert "left %s alone" % bmad.paths.tilde(folder) in said
+        assert ("move its bmad-* entries to %s" % bmad.paths.tilde(
+            root / ".claude" / "skills")) in said
+        assert bmad.paths.tilde(folder / "bmad-help") not in said
+        assert _body(folder) == "A"
+        assert not (root / ".claude" / "skills" / "bmad-help").exists()
+
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    def test_a_project_never_disabled_leaves_them(
+            self, boost, a, tmp_path, monkeypatch, action):
+        folder = self._old_disable(a, "A")
+        b = _repo(tmp_path / "foo__bar")
+        monkeypatch.chdir(b)
+        self._left_alone(boost, action, folder, b)
+        # The owner still gets them back.
+        monkeypatch.chdir(a)
+        boost("bmad", "enable")
+        assert _body(a / ".claude" / "skills") == "A"
+
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    def test_two_claimants_leave_them_and_neither_wins_by_default(
+            self, boost, a, tmp_path, monkeypatch, action):
+        folder = self._old_disable(a, "A")
+        b = _repo(tmp_path / "foo__bar")
+        self._record(b)
+        monkeypatch.chdir(b)
+        self._left_alone(boost, action, folder, b)
+        assert self._state(b)["disabled"] is True
+        # b's claim outlives its command, so a does not own them now either.
+        monkeypatch.chdir(a)
+        self._left_alone(boost, action, folder, a)
+
+    def test_a_rival_may_have_disabled_from_a_subdirectory(
+            self, boost, a, tmp_path, monkeypatch):
+        outer = _repo(tmp_path / "foo__bar")
+        folder = self._old_disable(outer, "A", cwd=outer / "sub")
+        c = _repo(tmp_path / "foo" / "bar__sub")
+        self._record(c)
+        monkeypatch.chdir(c)
+        self._left_alone(boost, ("enable",), folder, c)
+
+    def test_an_enclosing_or_unrelated_repo_is_no_rival(
+            self, boost, a, tmp_path):
+        self._old_disable(a, "A")
+        self._record(tmp_path.resolve())
+        self._record(tmp_path.resolve() / "foo" / "ba")
+        boost("bmad", "enable")
+        assert _body(a / ".claude" / "skills") == "A"
+
+    def test_a_project_disabled_since_is_neither_owner_nor_rival(
+            self, boost, a, tmp_path, monkeypatch):
+        folder = self._old_disable(a, "A")
+        b = _repo(tmp_path / "foo__bar", "B")
+        monkeypatch.chdir(b)
+        boost("bmad", "disable")
+        r = boost("bmad", "enable")
+        assert "left %s alone" % bmad.paths.tilde(folder) in r.out + r.err
+        assert _body(b / ".claude" / "skills") == "B"
+        boost("bmad", "disable")
+        monkeypatch.chdir(a)
+        boost("bmad", "enable")
+        assert _body(a / ".claude" / "skills") == "A"
+
+    def test_disabling_again_keeps_the_claim_and_both_copies(self, boost, a):
+        folder = self._old_disable(a, "old")
+        _skill(folder, "only old", name="bmad-pm")
+        _skill(folder, "same", name="bmad-qa")
+        _skill(a / ".claude" / "skills", "new")
+        _skill(a / ".claude" / "skills", "same", name="bmad-qa")
+        r = boost("bmad", "disable")
+        assert "kept %s — an earlier copy of bmad-help" % bmad.paths.tilde(
+            folder / "bmad-help") in r.out
+        assert r.out.count("kept") == 1
+        for _ in range(2):          # a second enable must not undo the first
+            r = boost("bmad", "enable")
+            assert "kept %s — %s already exists" % (
+                bmad.paths.tilde(folder / "bmad-help"),
+                bmad.paths.tilde(a / ".claude" / "skills" / "bmad-help")) in (
+                    r.out + r.err)
+            assert _body(a / ".claude" / "skills") == "new"
+            assert _body(a / ".claude" / "skills", "bmad-pm") == "only old"
+            assert _body(folder) == "old"
+        assert self._state(a)["disabled"] is True
+
+    def test_uninstall_keeps_a_file_that_enable_still_puts_back(
+            self, boost, a):
+        folder = self._old_disable(a, "A")
+        (folder / "bmad-notes.txt").write_text("mine", encoding="utf-8")
+        flat = " ".join(boost("bmad", "uninstall", "-y").out.split())
+        assert "kept %s — not a BMAD install" % bmad.paths.tilde(
+            folder / "bmad-notes.txt") in flat
+        assert self._state(a) == {"disabled": True}
+        boost("bmad", "enable")
+        assert (a / ".claude" / "skills" / "bmad-notes.txt").read_text(
+            encoding="utf-8") == "mine"
+
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    @pytest.mark.parametrize("was, tried", [("sub", "."), (".", "sub")])
+    def test_the_wrong_directory_first_does_not_lose_them(
+            self, boost, a, monkeypatch, action, was, tried):
+        (a / "sub").mkdir()
+        self._old_disable(a, "A", cwd=(a / was).resolve())
+        monkeypatch.chdir(a / tried)
+        boost("bmad", *action)
+        monkeypatch.chdir(a / was)
+        boost("bmad", "enable")
+        assert _body(a / was / ".claude" / "skills") == "A"
+
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    def test_every_directory_of_a_project_gets_its_own_back(
+            self, boost, a, tmp_path, monkeypatch, action):
+        (a / "sub").mkdir()
+        self._old_disable(a, "A")
+        folder = self._old_disable(a, "S", cwd=a / "sub")
+        rival = _repo(tmp_path / "foo" / "bar__sub")
+        self._record(rival)
+        boost("bmad", *action)
+        # Done at the root, the project still owns what sub set aside.
+        assert self._state(a)["disabled"] is True
+        monkeypatch.chdir(rival)
+        boost("bmad", "enable")
+        assert _body(folder) == "S"
+        assert _body(rival / ".claude" / "skills") is None
+        d = bmad._state_read()
+        del d["projects"][str(rival)]
+        bmad._state_write(d)
+        monkeypatch.chdir(a / "sub")
+        boost("bmad", "enable")
+        assert _body(a / "sub" / ".claude" / "skills") == "S"
+        assert self._state(a)["disabled"] is False
+
+    @pytest.mark.parametrize("action", [("enable",), ("uninstall", "-y")])
+    def test_a_record_under_the_subdirectory_itself_counts(
+            self, boost, a, monkeypatch, action):
+        # Before state moved to the repo root it was kept under the cwd.
+        sub = a / "sub"
+        sub.mkdir()
+        folder = bmad._legacy_dir(str(sub))
+        _skill(folder, "S")
+        self._record(sub)
+        monkeypatch.chdir(sub)
+        r = boost("bmad", *action)
+        assert "left" not in r.out + r.err
+        assert _body(folder) is None
+        assert _body(sub / ".claude" / "skills") == (
+            "S" if action == ("enable",) else None)
+        assert self._state(sub) == {"startup": False, "disabled": False}
+
+    def test_a_record_under_the_subdirectory_outlives_a_kept_copy(
+            self, boost, a, monkeypatch):
+        sub = a / "sub"
+        _skill(sub / ".claude" / "skills", "new")
+        _skill(bmad._legacy_dir(str(sub)), "old")
+        self._record(sub)
+        monkeypatch.chdir(sub)
+        r = boost("bmad", "enable")
+        assert "kept %s" % bmad.paths.tilde(
+            bmad._legacy_dir(str(sub)) / "bmad-help") in r.out + r.err
+        assert _body(sub / ".claude" / "skills") == "new"
+        assert self._state(sub)["disabled"] is True
+
+    def test_the_global_folder_is_never_a_projects(self, boost, a, sandbox,
+                                                   monkeypatch):
+        _skill(bmad._quarantine_dir("global"), "G")
+        self._record(a)
+        monkeypatch.setattr(bmad, "_legacy_slug", lambda p: "global")
+        folder = bmad._quarantine_dir("global")
+        assert bmad._legacy_quarantine("project") == (folder, False)
+        assert bmad._legacy_quarantine("global") == (None, False)
+
+    def test_an_old_name_too_long_for_a_filesystem_is_no_error(
+            self, boost, sandbox, tmp_path, monkeypatch):
+        root = tmp_path / ("a" * 120) / ("b" * 120)
+        _repo(root, "A")
+        monkeypatch.chdir(root)
+        boost("bmad", "disable")
+        boost("bmad", "enable")
+        assert _body(root / ".claude" / "skills") == "A"
+
+
+class TestBothCopiesAreKept:
+    """`enable` and `disable` never replace a copy that differs."""
+
+    @pytest.fixture()
+    def q(self, sandbox, tmp_path, monkeypatch):
+        root = _repo(tmp_path / "proj", "v1")
+        monkeypatch.chdir(root)
+        self.live = root / ".claude" / "skills"
+        return bmad._quarantine_dir("project")
+
+    def _kept(self, path):
+        return "kept %s — %s already exists" % (
+            bmad.paths.tilde(path), bmad.paths.tilde(self.live / path.name))
+
+    def test_enable_leaves_a_reinstalled_skill_in_use(self, boost, q):
+        _skill(self.live, "only", name="bmad-pm")
+        boost("bmad", "disable")
+        _skill(self.live, "v2")
+        r = boost("bmad", "enable")
+        assert self._kept(q / "bmad-help") in r.out
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert _body(self.live) == "v2"
+        assert _body(self.live, "bmad-pm") == "only"
+        assert _body(q) == "v1"
+        r = boost("bmad", "enable")
+        assert self._kept(q / "bmad-help") in r.out
+        assert "restored" not in r.out
+        assert "nothing quarantined" not in r.out
+        assert (_body(self.live), _body(q)) == ("v2", "v1")
+        assert not bmad._legacy_disabled(bmad._get_scope_state("project"))
+
+    def test_disable_again_keeps_every_earlier_copy(self, boost, q):
+        assert "kept" not in boost("bmad", "disable").out
+        for n in (1, 2):
+            _skill(self.live, "v%d" % (n + 1))
+            r = boost("bmad", "disable")
+            assert "quarantined 1 BMAD skill(s) (project)" in r.out
+            assert "kept %s — an earlier copy of bmad-help" % bmad.paths.tilde(
+                q / "older" / str(n) / "bmad-help") in r.out
+        older = [q / "older" / "2", q / "older" / "1"]
+        assert [_body(q), *map(_body, older)] == ["v3", "v2", "v1"]
+        assert not self.live.joinpath("bmad-help").exists()
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        for d in older:
+            assert self._kept(d / "bmad-help") in r.out
+        assert [_body(self.live), *map(_body, older)] == ["v3", "v2", "v1"]
+        # With nothing in use, the next enable takes the newest one left.
+        bmad.util.remove_path(self.live / "bmad-help")
+        boost("bmad", "enable")
+        assert _body(self.live) == "v2"
+        assert not older[0].exists()
+        assert _body(older[1]) == "v1"
+
+    def test_an_identical_copy_is_neither_duplicated_nor_named(self, boost, q):
+        boost("bmad", "disable")
+        _skill(self.live, "v1")
+        r = boost("bmad", "disable")
+        assert "kept" not in r.out
+        assert [d.name for d in q.iterdir()] == ["bmad-help"]
+        _skill(self.live, "v1")
+        r = boost("bmad", "enable")
+        assert "kept" not in r.out
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert _body(self.live) == "v1"
+        assert list(q.iterdir()) == []
+
+    def test_an_older_copy_identical_to_the_one_in_use_counts_once(
+            self, boost, q):
+        boost("bmad", "disable")
+        _skill(q / "older" / "1", "v1")
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert "kept" not in r.out
+        assert list(q.iterdir()) == []
+
+    def test_uninstall_names_and_deletes_every_copy(self, boost, q,
+                                                    monkeypatch):
+        boost("bmad", "disable")
+        _skill(self.live, "v2")
+        boost("bmad", "disable")
+        _skill(self.live, "v3")
+        asked = []
+        monkeypatch.setattr(bmad.out, "confirm",
+                            lambda text, **kw: asked.append(text) or False)
+        boost("bmad", "uninstall", expect=1)
+        assert asked == ["Remove BMAD (project)? deletes " + ", ".join(
+            bmad.paths.tilde(d / "bmad-help")
+            for d in (self.live, q, q / "older" / "1"))]
+        r = boost("bmad", "uninstall", "-y")
+        assert "removed BMAD (project): 3 item(s)" in r.out
+        assert list(q.iterdir()) == []
+        assert "nothing quarantined" in boost("bmad", "enable").out
+
+    def test_uninstall_says_which_kept_file_enable_puts_back(self, boost, q):
+        for body in ("old", "new"):
+            self.live.joinpath("bmad-notes.txt").write_text(
+                body, encoding="utf-8")
+            boost("bmad", "disable")
+        flat = " ".join(boost("bmad", "uninstall", "-y").out.split())
+        assert ("kept %s — not a BMAD install (a file); `boost bmad enable "
+                "--scope project` puts it back"
+                % bmad.paths.tilde(q / "bmad-notes.txt")) in flat
+        assert ("kept %s — not a BMAD install (a file); delete it yourself "
+                "if you do not want it" % bmad.paths.tilde(
+                    q / "older" / "1" / "bmad-notes.txt")) in flat
+
+    def test_status_counts_the_copies_enable_would_leave(self, boost, q):
+        status = (("bmad", "status"), ("bmad", "startup", "status"))
+        boost("bmad", "disable")
+        for argv in status:
+            assert "set aside" not in boost(*argv).out
+        _skill(self.live, "v2")
+        for argv in status:
+            assert re.search(r"set aside +1 older copy in %s$" % re.escape(
+                bmad.paths.tilde(q)), boost(*argv).out, re.M)
+        boost("bmad", "disable")
+        _skill(self.live, "v3")
+        for argv in status:
+            assert re.search(r"set aside +2 older copies in %s$" % re.escape(
+                bmad.paths.tilde(q)), boost(*argv).out, re.M)
+
+    def test_status_leaves_out_an_identical_copy(self, boost, q):
+        boost("bmad", "disable")
+        _skill(self.live, "v1")
+        assert "set aside" not in boost("bmad", "status").out
+
+    def test_a_symlink_in_use_is_still_replaced(self, boost, q, tmp_path):
+        boost("bmad", "disable")
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        self.live.joinpath("bmad-help").symlink_to(real)
+        assert "set aside" not in boost("bmad", "status").out
+        r = boost("bmad", "enable")
+        assert "kept" not in r.out
+        assert not self.live.joinpath("bmad-help").is_symlink()
+        assert _body(self.live) == "v1"
+        assert real.is_dir()
+
+    def test_an_older_copy_never_replaces_a_restored_symlink(
+            self, boost, q, tmp_path):
+        boost("bmad", "disable")
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        self.live.joinpath("bmad-help").symlink_to(real)
+        boost("bmad", "disable")
+        for _ in range(2):
+            r = boost("bmad", "enable")
+            assert self._kept(q / "older" / "1" / "bmad-help") in r.out
+            assert self.live.joinpath("bmad-help").is_symlink()
+        assert _body(q / "older" / "1") == "v1"
+
+    @pytest.mark.skipif(sys.platform == "win32",
+                        reason="the old name doubles a temp path past MAX_PATH")
+    def test_an_old_style_folder_is_counted_and_identical_copies_go(
+            self, boost, q):
+        folder = bmad._legacy_dir(str(Path.cwd().resolve()))
+        _skill(folder, "v1")
+        _skill(folder, "old", name="bmad-pm")
+        _skill(self.live, "new", name="bmad-pm")
+        d = bmad._state_read()
+        d["projects"][bmad._proj_key()] = {"disabled": True}
+        bmad._state_write(d)
+        assert "1 older copy in %s" % bmad.paths.tilde(folder) in boost(
+            "bmad", "status").out
+        r = boost("bmad", "enable")
+        assert "restored 1 BMAD skill(s) (project)" in r.out
+        assert r.out.count("kept") == 1
+        assert self._kept(folder / "bmad-pm") in r.out
+        assert _body(folder) is None
+        assert _body(folder, "bmad-pm") == "old"
 
 
 class TestInit:

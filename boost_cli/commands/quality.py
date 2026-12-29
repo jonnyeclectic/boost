@@ -230,7 +230,10 @@ def _drift_from_copy(name: str, entry: dict, copy_sha: str | None,
                 source_sha = store.skill_source_sha(cat)
             except BoostError:
                 source_sha = None
-            if source_sha is not None:
+            if (source_sha != lock_sha
+                    and store.copied_at_head(cat, entry, copy)):
+                source_sha = lock_sha
+            elif source_sha is not None:
                 exec_changed = store.source_exec_changed(cat, entry, copy)
     return _rewound_or(staleness.drift_state(
         copy_sha, lock_sha, is_local, source_sha, source_changed=changed,
@@ -1037,6 +1040,10 @@ def cmd_doctor(argv):
         else:
             rep.ok("skills", "%d skill%s quarantined, none active"
                    % (quarantined_skills, _s(quarantined_skills)))
+
+    # A note, not an issue: the skill works as it did when it was installed.
+    for check, message in checkup.short_copy_notes(skills):
+        rep.note(check, message, wrap=True)
 
     # Project-scoped skills committed into THIS repo — the governance blind spot
     # #212 left open. They don't touch the user store, so the loop above never

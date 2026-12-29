@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from ..errors import BoostError
@@ -1197,6 +1197,62 @@ def materialize_paths(repo: Path, rels: list[str]) -> None:
     widen(repo, (), rels)
 
 
+#: The tree mode of a symlink.
+SYMLINK_MODE = "120000"
+
+
+def linked_parents(repo: Path, rels: Iterable[str]) -> list[str]:
+    """The directories above ``rels`` that are not on disk and that HEAD
+    holds as symlinks.
+
+    Not just any missing parent: a cone pattern for one that is a real
+    directory would check out everything in it. No git call when each path's
+    parents are on disk, or the clone is not sparse.
+    """
+    above = dict.fromkeys(
+        form for rel in rels for up in PurePosixPath(rel).parents
+        if str(up) != "." and not os.path.lexists(Path(repo, up))
+        for form in _spellings(str(up)))
+    if not above or not is_sparse(Path(repo)):
+        return []
+    found: list[str] = []
+    for batch in _argv_batches(list(above)):
+        proc = run([*_RAW_PATHS, "-C", str(repo), "ls-tree", "-z", "HEAD",
+                    "--", *batch], check=False)
+        for rec in (proc.stdout or "").split("\0"):
+            meta, _tab, path = rec.partition("\t")
+            if meta.split(" ", 1)[0] == SYMLINK_MODE:
+                found.append(path)
+    return found
+
+
+def files_at_head(repo: Path, rels: Iterable[str]) -> list[str]:
+    """The regular files HEAD holds at or under ``rels``, on disk or not.
+
+    Links and submodules are left out: what one leads to is not in the tree.
+    Offline: only trees are read, which a blobless clone has, and
+    ``GIT_NO_LAZY_FETCH`` keeps a clone without them from asking its remote.
+    Empty when git cannot say; no git call for no ``rels``.
+    """
+    wanted = list(dict.fromkeys(s for rel in rels for s in _spellings(rel)))
+    if not wanted:
+        return []
+    env = git_env() | {"GIT_NO_LAZY_FETCH": "1"}
+    found: list[str] = []
+    for batch in _argv_batches(wanted):
+        try:
+            proc = _exec(["git", *_RAW_PATHS, "-C", str(repo), "ls-tree", "-r",
+                          "-z", "HEAD", "--", *batch], cwd=None,
+                         timeout=ANCESTRY_TIMEOUT, env=env)
+        except subprocess.TimeoutExpired:
+            return []
+        for rec in (proc.stdout or "").split("\0"):
+            meta, _tab, path = rec.partition("\t")
+            if meta.startswith("100"):
+                found.append(path)
+    return found
+
+
 _CORE_IGNORECASE = re.compile(
     r"^\[core\][^\[]*?^\s*ignorecase\s*=\s*(true|yes|on|1)\s*$",
     re.IGNORECASE | re.MULTILINE | re.DOTALL)
@@ -1942,8 +1998,8 @@ def push_remote(repo: Path, branch: str) -> tuple[str, list[str]]:
     return (names[0] if len(names) == 1 else ""), names
 
 
-def unpushed(repo: Path) -> list[str]:
-    """The commits of ``HEAD`` that no remote is known to hold, newest first,
+def unpushed(repo: Path, rev: str = "HEAD") -> list[str]:
+    """The commits of ``rev`` that no remote is known to hold, newest first,
     each as ``<short hash> <subject>``.
 
     Known from the last fetch or push; nothing is contacted. Any remote
@@ -1952,12 +2008,47 @@ def unpushed(repo: Path) -> list[str]:
     repository with no commit yet has none. Raises ``BoostError`` when git
     cannot list them, since an empty answer would read as "nothing private".
     """
-    if run(["-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"],
+    if run(["-C", str(repo), "rev-parse", "--verify", "--quiet", rev],
            check=False).returncode != 0:
         return []
     return run(["-C", str(repo), "log", "--no-show-signature", "--no-color",
-                "--format=%h %s", "HEAD", "--not",
+                "--format=%h %s", rev, "--not",
                 "--remotes"]).stdout.splitlines()
+
+
+def own_commits(repo: Path, branch: str, subject: str,
+                paths: Iterable[str]) -> list[str]:
+    """Full ids, newest first, of the commits a tool itself made on ``branch``.
+
+    One has exactly ``subject`` and touches nothing outside ``paths``, so a
+    commit someone amended other work into is not one. A commit that a remote
+    holds under any other branch name has landed and is left out; a remote's
+    own copy of ``branch`` does not count, since pushed is not landed.
+    """
+    text = run(["-C", str(repo), "log", "--no-show-signature", "--no-color",
+                "--topo-order", "--no-merges", "--name-only", "--no-renames",
+                "--no-relative", "--ignore-submodules=none",
+                "--fixed-strings", "--grep=" + subject, "--format=%x00%H %s",
+                _HEADS + branch, "--not", "--exclude=*/" + branch,
+                "--remotes"]).stdout
+    allowed, own = set(paths), []
+    for entry in text.split("\0")[1:]:
+        head, *names = entry.splitlines()
+        commit, _, title = head.partition(" ")
+        touched = {n for n in names if n}
+        if title == subject and touched and touched <= allowed:
+            own.append(commit)
+    return own
+
+
+def checked_out_at(repo: Path, branch: str) -> str:
+    """The work tree of ``repo`` that has ``branch`` checked out, or "".
+
+    Git refuses to check one branch out twice. "" also from a git too old to
+    say (before 2.23), whose own refusal then answers.
+    """
+    return run(["-C", str(repo), "for-each-ref", "--format=%(worktreepath)",
+                _HEADS + branch], check=False).stdout.strip()
 
 
 def push_branch(repo: Path, remote: str, branch: str) -> None:

@@ -64,6 +64,7 @@ subagents; `--host` on `on`/`startup` picks the hosts explicitly.
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -382,7 +383,6 @@ def _remove_hook_everywhere(scope: str, *specs: tuple,
         if _skip_escaping(scope, host, force):
             continue
         try:
-            _require_reachable(scope, host)
             for event, name, _matcher in specs:
                 target = hookhost.translate(host, event)
                 if target is not None:
@@ -392,24 +392,6 @@ def _remove_hook_everywhere(scope: str, *specs: tuple,
             _warn_left(host, _as_refusal(scope, host, e))
             left.append(host)
     return removed, left
-
-
-def _require_reachable(scope: str, host: str) -> None:
-    """Raise ``PermissionError`` when ``host``'s settings file sits in a
-    directory boost may not open.
-
-    From Python 3.14 `Path.exists` answers False there instead of raising, so
-    the file read as absent and the sweep reported hooks gone that were not.
-    Project scope with no project has no file, so nothing is out of reach.
-    """
-    if scope == "project" and cs.project_base(None) is None:
-        return
-    try:
-        cs.settings_path(scope, host=host).stat()
-    except PermissionError:
-        raise
-    except OSError:
-        pass    # absent, or a broken link: no hooks of boost's to miss
 
 
 def _as_refusal(scope: str, host: str, e: BoostError | OSError) -> BoostError:
@@ -901,13 +883,17 @@ def _orient(scope, host=hookhost.CLAUDE) -> int:
 def _status(scope) -> int:
     st = _get_scope_state(scope)
     hosts = _hosts_with(scope, "SessionStart", HOOK_NAME)
-    n = _count_skills(_skills_dir(scope))
+    skills_dir = _skills_dir(scope)
+    block = _locked(skills_dir)
+    n = "unknown (%s is not searchable)" % paths.tilde(block) if block \
+        else str(_count_skills(skills_dir))
     out.heading("BMAD startup — %s" % scope)
     out.kv("enabled", str(bool(st.get("startup"))))
     out.kv("hook", "present (%s)" % ", ".join(hosts) if hosts else "absent")
-    out.kv("skills", str(n))
+    out.kv("skills", n)
+    _say_extra_copies(scope, "set aside")
     out.kv("installed", str(bool(st.get("installed"))))
-    return 0
+    return 1 if block or cs.unreadable(scope) else 0
 
 
 # ------------------------------------------------------------------- teardown
@@ -916,7 +902,13 @@ def _uninstall(scope, yes, force: bool = False) -> int:
     scope = scope or "project"
     skills, kept = core.skill_dirs(_skills_dir(scope))
     # `disable` moved these aside; left there, `enable` brought them back.
-    aside, aside_kept = core.skill_dirs(_quarantine_dir(scope))
+    aside: list[Path] = []
+    aside_kept: list[Path] = []
+    legacy, claimed = _legacy_quarantine(scope)
+    for folder in _quarantine_folders(scope):
+        more, more_kept = core.skill_dirs(folder)
+        aside += more
+        aside_kept += more_kept
     extras: list[Path] = []
     linked_extras: list[Path] = []
     for extra in ("_bmad", "_bmad-output") if scope == "project" else ():
@@ -949,19 +941,30 @@ def _uninstall(scope, yes, force: bool = False) -> int:
                           "uninstall %s` removes one boost installed"
                           % (paths.tilde(entry), "symlink" if entry.is_symlink()
                              else "file", entry.name), "muted"), wrap=True)
+    core.prune_older(_quarantine_dir(scope))
+    extra_copies = _extra_copies(scope)
     for entry in aside_kept:
         # Not in a skills dir, so `boost uninstall` would not find it there.
-        out.info(out.role("kept %s — not a BMAD install (a %s); `boost bmad "
-                          "enable --scope %s` puts it back"
+        out.info(out.role("kept %s — not a BMAD install (a %s); %s"
                           % (paths.tilde(entry), "symlink" if entry.is_symlink()
-                             else "file", scope), "muted"), wrap=True)
+                             else "file",
+                             "delete it yourself if you do not want it"
+                             if entry in extra_copies else
+                             "`boost bmad enable --scope %s` puts it back"
+                             % scope), "muted"), wrap=True)
     for entry in linked_extras:
         # Not a skill, so `boost uninstall <name>` is no answer for it: the
         # link may well lead to the user's real BMAD runtime elsewhere.
         out.info(out.role("kept %s — a symlink, and uninstall never deletes "
                           "through one; remove it yourself if it is BMAD's"
                           % paths.tilde(entry), "muted"), wrap=True)
+    if legacy and not claimed:
+        _name_unclaimed(legacy, _skills_dir(scope))
+    keep = _legacy_claim_stands(scope)
     _clear_scope_state(scope)
+    if keep:
+        _set_scope_state(scope, disabled=True)
+    _end_cwd_claim(scope)
     if removed or hooks:
         journal.log("bmad-uninstall", scope, count=removed)
         out.ok("removed BMAD (%s): %d item(s)%s" % (
@@ -973,18 +976,29 @@ def _uninstall(scope, yes, force: bool = False) -> int:
 
 
 def _disable(scope, force: bool = False) -> int:
-    """Quarantine: turn startup off and move skills aside (recoverable)."""
+    """Quarantine: turn startup off and move skills aside (recoverable).
+
+    A different copy already in quarantine is kept and named.
+    """
     scope = scope or "project"
     _removed, left = _remove_hook_everywhere(scope, _ORIENT_HOOK, force=force)
     qdir = _quarantine_dir(scope)
     qdir.mkdir(parents=True, exist_ok=True)
+    legacy, claimed = _legacy_quarantine(scope)
+    old = _bmad_entries(legacy) if legacy and claimed else []
     moved = 0
     for d in sorted(_skills_dir(scope).glob("bmad-*")):
-        target = qdir / d.name
-        util.remove_path(target)
-        shutil.move(str(d), str(target))
+        earlier = core.set_aside(d, qdir)
         moved += 1
-    _set_scope_state(scope, startup=False, disabled=True)
+        for copy in (*([earlier] if earlier else []),
+                     *(e for e in old if e.name == d.name
+                       and not core.same_entry(e, qdir / d.name))):
+            out.warn("kept %s — an earlier copy of %s"
+                     % (paths.tilde(copy), d.name))
+    patch = {"startup": False, "disabled": True}
+    if scope != "global" and not _legacy_disabled(_get_scope_state(scope)):
+        patch["own_quarantine"] = True
+    _set_scope_state(scope, **patch)
     journal.log("bmad-disable", scope, count=moved)
     out.ok("quarantined %d BMAD skill(s) (%s)" % (moved, scope))
     out.dim("  restore with `boost bmad enable --scope %s`" % scope, wrap=True)
@@ -993,22 +1007,44 @@ def _disable(scope, force: bool = False) -> int:
 
 
 def _enable(scope) -> int:
+    """Restore the newest quarantined copy of each skill.
+
+    A copy already in use is newer than any of them, so it stays, and a
+    quarantined one that differs from it is left where it is and named.
+    """
     scope = scope or "project"
     qdir = _quarantine_dir(scope)
+    legacy, claimed = _legacy_quarantine(scope)
+    dest = _skills_dir(scope)
     restored = 0
-    if qdir.exists():
-        dest = _skills_dir(scope)
+    kept = False
+    seen: set[str] = set()
+    for d in _quarantined(scope):
         dest.mkdir(parents=True, exist_ok=True)
-        for d in sorted(qdir.glob("bmad-*")):
-            target = dest / d.name
-            util.remove_path(target)
-            shutil.move(str(d), str(target))
-            restored += 1
-    _set_scope_state(scope, disabled=False)
+        target = dest / d.name
+        first = d.name not in seen
+        seen.add(d.name)
+        if _replaceable(d, target, scope):
+            core.replace_link(d, target)
+        elif not os.path.lexists(target):
+            core.move_entry(d, target)
+        elif core.same_entry(d, target):
+            core.drop_copy(d)
+        else:
+            out.warn("kept %s — %s already exists"
+                     % (paths.tilde(d), paths.tilde(target)))
+            kept = True
+            continue
+        restored += first
+    core.prune_older(qdir)
+    if legacy and not claimed:
+        _name_unclaimed(legacy, dest)
+    _set_scope_state(scope, disabled=_legacy_claim_stands(scope))
+    _end_cwd_claim(scope)
     if restored:
         journal.log("bmad-enable", scope, count=restored)
         out.ok("restored %d BMAD skill(s) (%s)" % (restored, scope))
-    else:
+    elif not kept:
         out.warn("nothing quarantined for %s scope" % scope)
     return 0
 
@@ -1019,12 +1055,23 @@ def _doctor() -> int:
     # so MISSING here is a limitation, not a fault.
     out.kv("npx", shutil.which("npx") or "MISSING (only `install` needs it)")
     out.kv("node", shutil.which("node") or "MISSING (only `install` needs it)")
+    locked: list[Path] = []
+
+    def count(directory: Path, counter) -> str:
+        """How many ``counter`` finds, or ``?`` when boost may not look."""
+        block = _locked(directory)
+        if block is None:
+            return str(counter(directory))
+        if block not in locked:
+            locked.append(block)
+        return "?"
+
     for scope in ("global", "project"):
         st = _get_scope_state(scope)
         agents = _agents_dir(scope)
         # managed + edited: an edited persona file is still on disk and
         # Claude Code still loads it, same as core.present_personas().
-        personas = len(core.present_personas(agents))
+        personas = count(agents, lambda d: len(core.present_personas(d)))
         router_hosts = _hosts_with(scope, "UserPromptSubmit", ROUTE_HOOK_NAME)
         briefing_hosts = _hosts_with(scope, "SessionStart", HOOK_NAME)
         router = bool(router_hosts)
@@ -1035,14 +1082,18 @@ def _doctor() -> int:
             # last ran `on`, while the code that depends on it ships with the
             # binary — so an old install silently misses newer sources.
             briefing += " (stale matcher: re-run `boost bmad on`)"
-        out.kv(scope, "autopilot=%s  %d personas  router=%s  briefing=%s"
+        out.kv(scope, "autopilot=%s  %s personas  router=%s  briefing=%s"
                % (_on_off(live), personas, _where(router_hosts), briefing))
-        out.kv("  workflows", "skills=%d  installed=%s"
-               % (_count_skills(_skills_dir(scope)), _on_off(st.get("installed"))))
+        out.kv("  workflows", "skills=%s  installed=%s"
+               % (count(_skills_dir(scope), _count_skills), _on_off(st.get("installed"))))
+        _say_extra_copies(scope, "  set aside")
+    for block in locked:
+        out.dim("  ? = not counted: %s is not searchable" % paths.tilde(block),
+                wrap=True)
     out.dim("  project = %s" % _project_root())
     if not any(_get_scope_state(s).get("autopilot") for s in ("global", "project")):
         out.dim("  turn it on with `boost bmad on`", wrap=True)
-    return 0
+    return 1 if locked or cs.unreadable() else 0
 
 
 # -------------------------------------------------------------------- helpers
@@ -1087,6 +1138,13 @@ def _skills_dir(scope) -> Path:
     return base / ".claude" / "skills"
 
 
+def _locked(directory: Path) -> Path | None:
+    """The directory that keeps boost from looking in ``directory``: itself or
+    one above it, when it may not be searched. None when boost can look."""
+    here = paths.nearest_existing(directory)
+    return here if paths.not_searchable(here) else None
+
+
 def _count_skills(skills_dir: Path) -> int:
     if not skills_dir.exists():
         return 0
@@ -1094,12 +1152,175 @@ def _count_skills(skills_dir: Path) -> int:
 
 
 def _quarantine_dir(scope) -> Path:
-    key = "global" if scope == "global" else _fs_slug(str(Path.cwd().resolve()))
+    """Where ``disable`` sets this scope's skills aside.
+
+    Keyed by the cwd, like the `_skills_dir` they come from.
+    """
+    key = ("global" if scope == "global"
+           else _quarantine_name(str(Path.cwd().resolve())))
     return paths.state_dir() / "bmad-quarantine" / key
 
 
-def _fs_slug(p: str) -> str:
-    return p.replace(os.sep, "__").strip("_") or "root"
+def _quarantine_folders(scope) -> list[Path]:
+    """Every folder holding skills ``disable`` set aside here, newest first."""
+    legacy, claimed = _legacy_quarantine(scope)
+    return [*core.quarantine_folders(_quarantine_dir(scope)),
+            *([legacy] if legacy and claimed else [])]
+
+
+def _quarantined(scope) -> list[Path]:
+    return [d for folder in _quarantine_folders(scope)
+            for d in _bmad_entries(folder)]
+
+
+def _replaceable(copy: Path, target: Path, scope) -> bool:
+    """Whether ``enable`` puts ``copy`` over ``target``: only the newest one,
+    and only over a symlink."""
+    return copy.parent == _quarantine_dir(scope) and target.is_symlink()
+
+
+def _extra_copies(scope) -> list[Path]:
+    """The quarantined copies ``enable`` would leave: a newer one exists."""
+    extra = []
+    seen: set[str] = set()
+    for d in _quarantined(scope):
+        target = _skills_dir(scope) / d.name
+        if d.name in seen or (os.path.lexists(target)
+                              and not _replaceable(d, target, scope)
+                              and not core.same_entry(d, target)):
+            extra.append(d)
+        seen.add(d.name)
+    return extra
+
+
+def _say_extra_copies(scope, key: str) -> None:
+    """One line on the copies ``enable`` keeps in quarantine; none, no line."""
+    extra = _extra_copies(scope)
+    if extra:
+        qdir = _quarantine_dir(scope)
+        where = dict.fromkeys(paths.tilde(qdir if qdir in d.parents
+                                          else d.parent) for d in extra)
+        out.kv(key, "%d older %s in %s" % (
+            len(extra), "copy" if len(extra) == 1 else "copies",
+            ", ".join(where)))
+
+
+def _quarantine_name(path: str) -> str:
+    """A folder name no other project shares: its basename, then a path hash.
+
+    The hash tells projects apart; the basename is for a person looking in
+    the state directory. ASCII and short, so every filesystem takes it.
+    """
+    tail = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
+    readable = re.sub(r"[^A-Za-z0-9.]+", "-", tail)[:40].strip("-.")
+    digest = hashlib.sha256(
+        os.path.normcase(path).encode("utf-8", "surrogatepass")).hexdigest()
+    return "%s-%s" % (readable or "project", digest[:16])
+
+
+# Older boosts named the folder after the path with each separator turned into
+# "__", so /x/foo/bar and /x/foo__bar shared one. Skills may still be in such a
+# folder, and only bmad.json says whose they are.
+
+def _legacy_slug(path: str) -> str:
+    """The old folder name. Frozen: it has to find what older boosts wrote."""
+    return path.replace(os.sep, "__").strip("_") or "root"
+
+
+def _legacy_dir(path: str) -> Path:
+    # On Windows the slug keeps its drive: the join drops it for the state
+    # directory's own drive, and for another one it lands in the current
+    # directory there. Joining the same way finds both.
+    return Path(os.path.abspath(
+        paths.state_dir() / "bmad-quarantine" / _legacy_slug(path)))
+
+
+def _bmad_entries(folder: Path) -> list[Path]:
+    # os.path.isdir, not Path.is_dir: a deep project's old name can be too
+    # long for the filesystem, which Path.is_dir raises on before 3.14.
+    if not os.path.isdir(folder):  # noqa: FURB146
+        return []
+    return sorted(folder.glob("bmad-*"))
+
+
+def _legacy_disabled(state: dict) -> bool:
+    """Whether an older boost disabled this project, so the old folder counts."""
+    return bool(state.get("disabled")) and not state.get("own_quarantine")
+
+
+def _legacy_quarantine(scope) -> tuple[Path | None, bool]:
+    """``(old folder still holding skills or None, whether it is ours)``.
+
+    Ours means the state says an older boost disabled this project and no
+    other project it disabled could have used the same folder. State is keyed
+    by repo root and the folder by cwd, so a rival may have run ``disable``
+    in any directory below its root. Before that, state was keyed by the cwd
+    too, so a record under either key is this project's.
+    """
+    if scope == "global":
+        return None, False
+    cwd = Path.cwd().resolve()
+    folder = _legacy_dir(str(cwd))
+    if not _bmad_entries(folder):
+        return None, False
+    slug = _legacy_slug(str(cwd)).casefold()
+    mine = {os.path.normcase(_proj_key()), os.path.normcase(str(cwd))}
+    claims = [key for key, state in _state_read()["projects"].items()
+              if _legacy_disabled(state)]
+    if slug == "global" or not any(os.path.normcase(k) in mine for k in claims):
+        return folder, False
+    for key in claims:
+        if os.path.normcase(key) in mine:
+            continue
+        rival = _legacy_slug(key).casefold()
+        # A repo that merely encloses this one is no rival: here, the nearer
+        # root is the one the state was written under.
+        if rival == slug or (slug.startswith(rival + "__")
+                             and Path(key) not in cwd.parents):
+            return folder, False
+    return folder, True
+
+
+def _legacy_claim_stands(scope) -> bool:
+    """Whether this project must stay recorded as disabled by an older boost.
+
+    That record is the only evidence of who owns an old folder. Dropping it
+    while the folder still holds skills would leave a rival as the only
+    claimant, and the rival's next ``enable`` would take them. It also stays
+    while another directory of this project may have an old folder: each one
+    is restored from where it was disabled.
+    """
+    if scope == "global" or not _legacy_disabled(_get_scope_state(scope)):
+        return False
+    if _bmad_entries(_legacy_dir(str(Path.cwd().resolve()))):
+        return True
+    top = _legacy_dir(_proj_key())
+    if not os.path.isdir(top.parent):
+        return False
+    return any((d.name == top.name or d.name.startswith(top.name + "__"))
+               and _bmad_entries(d) for d in top.parent.iterdir())
+
+
+def _end_cwd_claim(scope) -> None:
+    """End a claim recorded under the cwd once its old folder is empty.
+
+    Nothing else reads or clears that record below a repo root, and left
+    standing it would count as a rival for good.
+    """
+    cwd = str(Path.cwd().resolve())
+    if scope == "global" or cwd == _proj_key() or _bmad_entries(_legacy_dir(cwd)):
+        return
+    d = _state_read()
+    if _legacy_disabled(d["projects"].get(cwd, {})):
+        d["projects"][cwd]["disabled"] = False
+        _state_write(d)
+
+
+def _name_unclaimed(folder: Path, dest: Path) -> None:
+    out.warn("left %s alone — an older boost set it aside, maybe for another "
+             "project" % paths.tilde(folder))
+    out.dim("  if it is this project's, move its bmad-* entries to %s"
+            % paths.tilde(dest))
 
 
 # ---------------------------------------------------------------------- state

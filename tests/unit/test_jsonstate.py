@@ -3,6 +3,11 @@
 """Unit tests: boost_cli/core/jsonstate.py — corrupt-JSON read/quarantine."""
 from __future__ import annotations
 
+import errno
+from pathlib import Path
+
+import pytest
+
 from boost_cli.core import jsonstate
 
 
@@ -62,6 +67,48 @@ class TestReadObject:
         data, err = jsonstate.read_object(p)
         assert data is None
         assert err.startswith(str(p) + ": not valid UTF-8 (")
+
+
+class TestAFileThePlatformWillNotLookAt:
+    """The probe's own error, faked, so Windows and root check it too."""
+
+    @pytest.fixture()
+    def probe_raises(self, monkeypatch):
+        def fake(target, exc):
+            real = Path.stat
+
+            def stat(self, **kw):
+                if self == target:
+                    raise exc
+                return real(self, **kw)
+            monkeypatch.setattr(Path, "stat", stat)
+        return fake
+
+    @pytest.mark.parametrize("read", [jsonstate.read_object,
+                                      jsonstate.read_list])
+    def test_a_refused_probe_is_not_a_missing_file(self, tmp_path, monkeypatch,
+                                                   probe_raises, read):
+        p = tmp_path / "x.json"
+        exc = PermissionError(errno.EACCES, "Permission denied")
+        probe_raises(p, exc)
+
+        def refuse(self, **_kw):
+            raise exc
+        monkeypatch.setattr(Path, "read_text", refuse)
+        data, err = read(p)
+        assert data is None
+        assert isinstance(err, jsonstate.Unreadable)
+        assert err == "%s: cannot be read (Permission denied)" % p
+
+    @pytest.mark.parametrize("exc", [
+        OSError(errno.ELOOP, "Too many levels of symbolic links"),
+        NotADirectoryError(errno.ENOTDIR, "Not a directory"),
+        ValueError("embedded null byte")])
+    def test_any_other_probe_error_is_a_missing_file(self, tmp_path,
+                                                     probe_raises, exc):
+        p = tmp_path / "x.json"
+        probe_raises(p, exc)
+        assert jsonstate.read_object(p) == (None, None)
 
 
 class TestIsCorrupt:

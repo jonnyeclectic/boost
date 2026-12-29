@@ -21,10 +21,21 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
-from boost_cli.core import catalog, config, jsonstate, lockfile, mcp, paths, registry
+from boost_cli.core import (
+    catalog,
+    config,
+    jsonstate,
+    lockfile,
+    mcp,
+    paths,
+    policy,
+    registry,
+    store,
+)
 from boost_cli.errors import BoostError
 
 pytestmark = pytest.mark.skipif(
@@ -54,6 +65,29 @@ def unreadable(sandbox):
     for p in made:
         if p.exists():
             p.chmod(0o600)
+
+
+@pytest.fixture()
+def locked_dir():
+    """``locked_dir(d)`` takes every permission off ``d`` until teardown."""
+    made = []
+
+    def make(d):
+        d.chmod(0)
+        made.append(d)
+        return d
+
+    yield make
+    for d in made:
+        d.chmod(0o755)
+
+
+def _as_python_3_14(monkeypatch):
+    """The `Path` probes as 3.14 made them: False, where they used to raise."""
+    for name, probe in (("exists", os.path.exists), ("is_file", os.path.isfile),
+                        ("is_dir", os.path.isdir)):
+        monkeypatch.setattr(Path, name,
+                            lambda self, _probe=probe, **_: _probe(self))
 
 
 @pytest.fixture()
@@ -91,6 +125,27 @@ class TestJsonstate:
         assert jsonstate.is_corrupt(p)       # still not "nothing here"
         _, lerr = jsonstate.read_list(p)
         assert isinstance(lerr, jsonstate.Unreadable)
+
+    @pytest.mark.parametrize("newer", [False, True])
+    @pytest.mark.parametrize("read", [jsonstate.read_object,
+                                      jsonstate.read_list])
+    def test_a_file_in_a_locked_dir_is_unreadable_not_missing(
+            self, sandbox, locked_dir, monkeypatch, read, newer):
+        """`Path.exists` raised here up to 3.13 and answers False from 3.14:
+        a crash on one, "no such file" on the other."""
+        p = paths.state_dir() / "thing.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("{}", encoding="utf-8")
+        if newer:
+            _as_python_3_14(monkeypatch)
+        locked_dir(p.parent)
+        data, err = read(p)
+        assert data is None
+        assert isinstance(err, jsonstate.Unreadable)
+        assert err == "%s: cannot be read (Permission denied)" % p
+        # `chmod u+r` on a file boost cannot reach would change nothing.
+        assert jsonstate.read_remedy(err, paths.tilde) == (
+            "make it reachable with `chmod u+wx ~/.boost/state`")
 
     def test_a_directory_on_the_name_is_moved_aside(self, sandbox):
         p = paths.state_dir() / "thing.json"
@@ -404,3 +459,93 @@ def test_clean_still_sweeps_a_stale_cache_when_config_reads(sandbox, boost):
     res = boost("clean", "-y", expect=0)
     assert not stale.exists()
     assert "left the tap caches alone" not in res.err
+
+
+class TestAPolicyBoostCannotReach:
+    """From Python 3.14 a policy.json in a locked state dir read as absent, so
+    a blocked skill installed and `boost policy check` passed."""
+
+    @pytest.mark.parametrize("newer", [False, True])
+    def test_it_is_not_no_policy(self, sandbox, locked_dir, monkeypatch, newer):
+        policy.save({"blocked_skills": ["brainstorming"]})
+        if newer:
+            _as_python_3_14(monkeypatch)
+        locked_dir(paths.state_dir())
+        assert policy.corrupt_violation() == (
+            "%s: cannot be read (Permission denied) — boost cannot read the "
+            "policy, so it will not install until the file is repaired"
+            % paths.policy_path())
+
+    def test_the_blocked_skill_is_still_refused(self, tap, locked_dir,
+                                                monkeypatch):
+        policy.save({"blocked_skills": ["brainstorming"]})
+        _as_python_3_14(monkeypatch)
+        locked_dir(paths.state_dir())
+        with pytest.raises(BoostError, match="cannot read the policy"):
+            store.install(catalog.find("brainstorming")[0])
+        assert not os.path.lexists(paths.store_dir() / "brainstorming")
+
+
+class TestPolicyAdvice:
+    """`policy list` and `policy check` said the next `boost policy set` moves
+    an unreadable policy.json aside; that write is refused."""
+
+    READ = "make it readable with `chmod u+r ~/.boost/state/policy.json`"
+
+    def _advice(self, boost, monkeypatch, *argv, rc):
+        monkeypatch.setattr(policy, "_WARNED_CORRUPT", False)
+        err = _flat(boost("policy", *argv, expect=rc).err)
+        assert "moves it aside" not in err
+        assert "boost policy set" not in err
+        return err
+
+    def _both_name(self, boost, monkeypatch, fix):
+        warning = ("%s — reading the policy as defaults; installs are refused "
+                   "until boost can read it: %s" % (_flat(policy.check()), fix))
+        assert warning in self._advice(boost, monkeypatch, "list", rc=0)
+        err = self._advice(boost, monkeypatch, "check", rc=1)
+        assert warning in err
+        assert err.endswith("hint: %s, then re-run" % fix)
+        assert policy.repair_hint() == fix
+
+    def test_a_file_boost_may_not_read(self, sandbox, unreadable, boost,
+                                       monkeypatch):
+        policy.save({"blocked_skills": ["x"]})
+        p = unreadable(paths.policy_path())
+        self._both_name(boost, monkeypatch, self.READ)
+        p.chmod(0o200 | 0o400)          # what the advice does
+        boost("policy", "check", expect=0)
+        boost("policy", "set", "pin_only", "true", expect=0)
+        assert policy.load()["blocked_skills"] == ["x"]
+
+    @pytest.mark.parametrize("newer", [False, True])
+    def test_a_directory_boost_may_not_search(self, sandbox, locked_dir, boost,
+                                              monkeypatch, newer):
+        policy.save({})
+        if newer:
+            _as_python_3_14(monkeypatch)
+        locked_dir(paths.state_dir())
+        self._both_name(boost, monkeypatch, "make it reachable with "
+                        "`chmod u+wx ~/.boost/state`")
+
+    def test_a_directory_on_the_name(self, sandbox, boost, monkeypatch):
+        paths.policy_path().mkdir(parents=True)
+        self._both_name(boost, monkeypatch, "move the directory "
+                        "~/.boost/state/policy.json aside (it is not a file)")
+
+    def test_a_file_that_does_not_parse_still_offers_set(
+            self, sandbox, boost, monkeypatch):
+        paths.ensure_dirs()
+        paths.policy_path().write_text("{nope", encoding="utf-8")
+        monkeypatch.setattr(policy, "_WARNED_CORRUPT", False)
+        err = _flat(boost("policy", "check", expect=1).err)
+        assert ("until it is repaired, and the next `boost policy set` moves "
+                "it aside to policy.json.corrupt") in err
+        assert err.endswith("hint: adjust with `boost policy set` or remove "
+                            "the offenders")
+        assert policy.repair_hint() == ""
+
+    def test_a_policy_that_reads_needs_no_repair(self, sandbox):
+        assert policy.repair_hint() == ""
+        policy.save({})
+        assert policy.repair_hint() == ""

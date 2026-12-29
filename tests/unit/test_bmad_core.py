@@ -1338,3 +1338,286 @@ class TestSkillDirs:
             assert stuck.is_dir()
         finally:
             inner.chmod(0o700)
+
+
+def _tree(folder: Path, body: str = "x") -> Path:
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "f").write_text(body, encoding="utf-8")
+    return folder
+
+
+def _read(folder: Path) -> str:
+    return (folder / "sub" / "f").read_text(encoding="utf-8")
+
+
+def _names(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+
+
+class TestSameEntry:
+    def test_equal_trees(self, tmp_path):
+        assert bmad.same_entry(_tree(tmp_path / "a"), _tree(tmp_path / "b"))
+
+    @pytest.mark.parametrize("change", [
+        lambda b: (b / "sub" / "f").write_text("y", encoding="utf-8"),
+        lambda b: (b / "sub" / "f").write_bytes(b"x\r\n"),
+        lambda b: (b / "extra").mkdir(),
+        lambda b: (b / ".git").write_text("", encoding="utf-8"),
+        lambda b: ((b / "sub" / "f").unlink(), (b / "sub" / "f").mkdir()),
+    ])
+    def test_any_difference_counts(self, tmp_path, change):
+        a, b = _tree(tmp_path / "a"), _tree(tmp_path / "b")
+        change(b)
+        assert not bmad.same_entry(a, b)
+        assert not bmad.same_entry(b, a)
+
+    def test_line_endings_count(self, tmp_path):
+        (tmp_path / "a").write_bytes(b"x\n")
+        (tmp_path / "b").write_bytes(b"x\r\n")
+        assert not bmad.same_entry(tmp_path / "a", tmp_path / "b")
+
+    def test_links_are_compared_not_followed(self, tmp_path):
+        real = _tree(tmp_path / "real")
+        for name, to in (("a", real), ("b", real), ("c", tmp_path / "gone")):
+            (tmp_path / name).symlink_to(to, target_is_directory=True)
+        assert bmad.same_entry(tmp_path / "a", tmp_path / "b")
+        assert not bmad.same_entry(tmp_path / "a", tmp_path / "c")
+        assert not bmad.same_entry(tmp_path / "a", real)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="no exec bit")
+    def test_only_the_exec_bit_of_a_mode_counts(self, tmp_path):
+        a, b = _tree(tmp_path / "a"), _tree(tmp_path / "b")
+        (a / "sub" / "f").chmod(0o644)
+        (b / "sub" / "f").chmod(0o600)
+        assert bmad.same_entry(a, b)
+        (b / "sub" / "f").chmod(0o744)
+        assert not bmad.same_entry(a, b)
+
+    @pytest.mark.parametrize("which", ["a", "b"])
+    def test_a_junction_is_never_the_same(self, tmp_path, monkeypatch, which):
+        a, b = _tree(tmp_path / "a"), _tree(tmp_path / "b")
+        monkeypatch.setattr(bmad.os.path, "isjunction",
+                            lambda p: Path(p).name == which)
+        assert not bmad.same_entry(a, b)
+
+    def test_what_cannot_be_read_is_not_the_same(self, tmp_path):
+        assert not bmad.same_entry(tmp_path / "no", tmp_path / "no")
+
+
+class TestMoveEntry:
+    """``src`` is whole or ``dst`` is, whatever fails."""
+
+    @pytest.fixture()
+    def dirs(self, tmp_path):
+        (tmp_path / "from").mkdir()
+        (tmp_path / "to").mkdir()
+        return tmp_path / "from" / "s", tmp_path / "to" / "s"
+
+    @staticmethod
+    def _rename(monkeypatch, refuse):
+        """``os.rename`` that fails for each (from-name, to-name) refused."""
+        real = os.rename
+
+        def rename(src, dst):
+            if refuse(Path(src), Path(dst)):
+                raise OSError(18, "refused")
+            real(src, dst)
+        monkeypatch.setattr(bmad.os, "rename", rename)
+
+    @staticmethod
+    def _other_disk(src, dst):
+        return src.parent != dst.parent
+
+    def test_a_rename_is_enough(self, dirs, monkeypatch):
+        src, dst = dirs
+        _tree(src)
+        monkeypatch.setattr("shutil.copytree", None)
+        bmad.move_entry(src, dst)
+        assert _read(dst) == "x" and not src.exists()
+
+    def test_across_disks(self, dirs, monkeypatch, tmp_path):
+        src, dst = dirs
+        _tree(src)
+        (src / "ln").symlink_to("sub", target_is_directory=True)
+        self._rename(monkeypatch, self._other_disk)
+        # A leftover of a run that was killed is no obstacle.
+        _tree(dst.with_name(".boost-new-s"), "stale")
+        _tree(src.with_name(".boost-old-s"), "stale")
+        bmad.move_entry(src, dst)
+        assert (dst / "ln").is_symlink()
+        assert _names(tmp_path) == ["from", "to", "to/s", "to/s/ln",
+                                    "to/s/sub", "to/s/sub/f"]
+        assert _read(dst) == "x"
+
+    @pytest.mark.parametrize("kind", ["file", "link"])
+    def test_a_file_or_link_across_disks(self, dirs, monkeypatch, tmp_path,
+                                         kind):
+        src, dst = dirs
+        real = _tree(tmp_path / "real")
+        if kind == "file":
+            src.write_text("x", encoding="utf-8")
+        else:
+            src.symlink_to(real, target_is_directory=True)
+        self._rename(monkeypatch, self._other_disk)
+        bmad.move_entry(src, dst)
+        assert not os.path.lexists(src)
+        assert dst.is_symlink() == (kind == "link")
+        assert _read(real) == "x"
+        if kind == "file":
+            assert dst.read_text(encoding="utf-8") == "x"
+        else:
+            assert dst.resolve() == real.resolve()
+
+    @pytest.mark.parametrize("step", [
+        lambda s, d: d.name == ".boost-old-s",
+        lambda s, d: s.name == ".boost-new-s",
+    ])
+    def test_a_refused_step_leaves_only_the_source(self, dirs, monkeypatch,
+                                                   tmp_path, step):
+        src, dst = dirs
+        _tree(src)
+        self._rename(monkeypatch, lambda s, d: self._other_disk(s, d)
+                     or step(s, d))
+        with pytest.raises(OSError, match="refused"):
+            bmad.move_entry(src, dst)
+        assert _names(tmp_path) == ["from", "from/s", "from/s/sub",
+                                    "from/s/sub/f", "to"]
+
+    def test_a_whole_copy_has_its_own_name_at_every_step(self, dirs,
+                                                         monkeypatch):
+        """A run killed between two renames must not hide the skill."""
+        src, dst = dirs
+        _tree(src)
+        real = os.rename
+
+        def rename(a, b):
+            if Path(a).parent != Path(b).parent:
+                raise OSError(18, "refused")
+            real(a, b)
+            assert any(d.is_dir() and _read(d) == "x" for d in (src, dst))
+        monkeypatch.setattr(bmad.os, "rename", rename)
+        bmad.move_entry(src, dst)
+        assert _read(dst) == "x" and not src.exists()
+
+    def test_a_copy_that_stops_halfway_is_cleared(self, dirs, monkeypatch,
+                                                  tmp_path):
+        src, dst = dirs
+        _tree(src)
+
+        def half(_src, to, **kw):
+            Path(to).mkdir()
+            raise OSError("disk full")
+        self._rename(monkeypatch, self._other_disk)
+        monkeypatch.setattr("shutil.copytree", half)
+        with pytest.raises(OSError, match="disk full"):
+            bmad.move_entry(src, dst)
+        assert _read(src) == "x"
+        assert _names(tmp_path / "to") == []
+
+    def test_a_link_is_put_back_when_the_move_fails(self, dirs, monkeypatch,
+                                                    tmp_path):
+        src, dst = dirs
+        _tree(src)
+        dst.symlink_to(tmp_path / "gone")
+
+        def refuse(*a):
+            raise OSError("refused")
+        monkeypatch.setattr(bmad, "move_entry", refuse)
+        with pytest.raises(OSError, match="refused"):
+            bmad.replace_link(src, dst)
+        assert os.path.lexists(dst) and dst.is_symlink()
+        assert _read(src) == "x"
+        assert [p.name for p in dst.parent.iterdir()] == ["s"]
+
+    def test_a_replaced_link_is_gone(self, dirs, tmp_path):
+        src, dst = dirs
+        _tree(src)
+        # A killed move leaves this folder; it must not block every enable.
+        _tree(dst.with_name(".boost-old-s"), "stale")
+        dst.symlink_to(tmp_path / "gone")
+        bmad.replace_link(src, dst)
+        assert _read(dst) == "x"
+        assert [p.name for p in dst.parent.iterdir()] == ["s"]
+
+
+class TestSetAside:
+    @pytest.fixture()
+    def q(self, tmp_path):
+        (tmp_path / "q").mkdir()
+        return tmp_path / "q"
+
+    def _aside(self, q, body):
+        return bmad.set_aside(_tree(q.parent / "live" / "bmad-x", body), q)
+
+    def test_each_copy_gets_the_next_number(self, q):
+        assert self._aside(q, "0") is None
+        for n in range(1, 12):
+            assert self._aside(q, str(n)) == q / "older" / str(n) / "bmad-x"
+        folders = bmad.quarantine_folders(q)
+        # Newest first, by number: 10 comes before 9.
+        assert [f.name for f in folders] == [
+            "q", *(str(n) for n in range(11, 0, -1))]
+        assert [_read(f / "bmad-x") for f in folders] == [
+            str(n) for n in range(11, -1, -1)]
+
+    def test_skills_are_numbered_apart(self, q):
+        for body in "ab":
+            self._aside(q, body)
+        for body in "ab":
+            last = bmad.set_aside(_tree(q.parent / "live" / "bmad-y", body), q)
+        assert last == q / "older" / "1" / "bmad-y"
+
+    def test_going_back_and_forth_does_not_pile_up(self, q):
+        for body in "abababab":
+            self._aside(q, body)
+        assert [_read(f / "bmad-x") for f in bmad.quarantine_folders(q)] == [
+            "b", "a"]
+
+    def test_an_identical_copy_leaves_no_folder(self, q):
+        self._aside(q, "a")
+        assert self._aside(q, "a") is None
+        assert [p.name for p in q.iterdir()] == ["bmad-x"]
+
+    @pytest.mark.parametrize("arrived", [False, True])
+    def test_a_failed_move_puts_the_earlier_copy_back(self, q, monkeypatch,
+                                                      arrived):
+        self._aside(q, "a")
+        live = _tree(q.parent / "live" / "bmad-x", "b")
+        real = bmad.move_entry
+
+        def move(src, dst):
+            if src == live:
+                if arrived:
+                    real(src, dst)
+                raise OSError("refused")
+            real(src, dst)
+        monkeypatch.setattr(bmad, "move_entry", move)
+        with pytest.raises(OSError, match="refused"):
+            bmad.set_aside(live, q)
+        older = q / "older" / "1" / "bmad-x"
+        assert _read(q / "bmad-x") == ("b" if arrived else "a")
+        assert _read(older if arrived else live) == ("a" if arrived else "b")
+
+    def test_a_folder_that_may_not_be_searched_is_no_error(self, q,
+                                                           monkeypatch):
+        """`bmad status` lists these; 3.12's glob raises on such a folder."""
+        def glob(self, pattern):
+            raise PermissionError(13, "refused")
+        monkeypatch.setattr(Path, "glob", glob)
+        assert bmad.quarantine_folders(q) == [q]
+
+    def test_other_names_under_older_are_ignored(self, q):
+        for name in ("3", "notes", "3x", "²"):
+            (q / "older" / name).mkdir(parents=True)
+        assert bmad.quarantine_folders(q) == [q, q / "older" / "3"]
+        bmad.prune_older(q)
+        assert sorted(p.name for p in (q / "older").iterdir()) == sorted(
+            ["notes", "3x", "²"])
+
+    def test_a_redundant_copy_that_will_not_go_is_named(self, q, monkeypatch):
+        self._aside(q, "a")
+
+        def refuse(_path):
+            raise OSError("refused")
+        monkeypatch.setattr(bmad.util, "remove_path", refuse)
+        assert self._aside(q, "a") == q / "older" / "1" / "bmad-x"

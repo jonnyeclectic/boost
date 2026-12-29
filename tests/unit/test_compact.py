@@ -978,13 +978,20 @@ class TestWhatAnInstalledSkillLinksToIsKept:
         assert dry["bytes"] == 50_700
 
     def test_and_is_not_fetched_when_it_is_not(self, boost, linky, tmp_path):
-        """An install does not fetch it, so the copy lacks it: fetching it
-        here had `drift` call the skill upstream-moved after a compact."""
+        """compact works offline, and a copy from before an install followed
+        the whole chain lacks it. An install or a drift is what fetches it."""
         self._chain(linky, tmp_path)
         assert not (linky.path / "chain" / "far").exists()
         boost("compact")
         assert (linky.path / "chain" / "hop.py").is_symlink()
         assert not (linky.path / "chain" / "far").exists()
+
+    def test_a_reclone_fetches_the_end_of_a_chain(self, boost, linky,
+                                                  tmp_path):
+        self._chain(linky, tmp_path)
+        boost("compact", "--reclone")
+        assert (linky.path / "chain" / "far" / "end.py").is_file()
+        assert not (linky.path / "shared" / "other.py").exists()
 
     def test_a_reclone_fetches_a_link_only_the_new_tree_has(
             self, boost, linky, tmp_path):
@@ -1112,6 +1119,7 @@ class TestLinkClosure:
         (tmp_path / "one.py").symlink_to("gone.py")
         (d / "y.py").symlink_to("../../one.py")
         assert store.link_closure(tmp_path, d) == ["one.py"]
+        assert store.link_targets_to_fetch(tmp_path, d) == ["gone.py"]
 
     def test_cycles_end(self, tmp_path):
         from boost_cli.core import store
@@ -1125,6 +1133,8 @@ class TestLinkClosure:
         (d / "d").symlink_to("../../d1")
         assert sorted(store.link_closure(tmp_path, d)) == [
             "d1", "d2", "p", "q"]
+        assert sorted(store.link_targets_to_fetch(tmp_path, d)) == [
+            "d1", "d2"]
 
     def test_a_link_in_a_dir_the_copy_ignores_counts_for_nothing(
             self, tmp_path):

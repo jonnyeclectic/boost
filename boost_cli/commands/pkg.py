@@ -1815,12 +1815,20 @@ def cmd_sync(argv: list[str]) -> int:
     # lock with no or an earlier schema version, which sync migrates.
     integ = lockfile.check()
     lock_bad = not integ.ok and integ.problem != "missing"
+    # The repo's own lock, when it is there and boost may not read it:
+    # `projectlock.read` has warned, and the project part of the plan was
+    # made without it, so nothing here can say the repo is in sync. Both
+    # `--json` shapes carry ``project_lock`` only then, so the usual answer
+    # keeps its keys.
+    project_lock = ({"project_lock": "unreadable"} if projectlock.unreadable(
+        scopes.resolve_base(scopes.SCOPE_PROJECT)) else {})
 
     if args.diff:
+        diff_rc = 1 if project_lock else 0
         if args.json:
-            print(json.dumps(plan | {"project": pplan, "lock": integ.problem},
-                             indent=2))
-            return 0
+            print(json.dumps(plan | {"project": pplan, "lock": integ.problem}
+                             | project_lock, indent=2))
+            return diff_rc
         if lock_bad:
             out.warn("the lock file %s, so sync will record nothing — %s"
                      % (lockfile.fault(integ), lockfile.remedy(integ)),
@@ -1839,9 +1847,9 @@ def cmd_sync(argv: list[str]) -> int:
             (out.warn if store.is_unrepaired(line) else out.info)(
                 line, wrap=True)
         if not any(plan.values()) and not any(pplan.values()):
-            if not lock_bad and not records:
+            if not lock_bad and not records and not project_lock:
                 out.ok("everything in sync")
-            return 0
+            return diff_rc
         if pplan["missing"]:
             out.heading("missing from this project (%d)" % len(pplan["missing"]))
             for name, agent in pplan["missing"]:
@@ -1899,7 +1907,7 @@ def cmd_sync(argv: list[str]) -> int:
                     out.info("%s — plugin %s (%s)" % (name, plugin_id, how))
                 else:
                     out.info(_tilde(item))
-        return 0
+        return diff_rc
 
     actions = store.sync_apply(plan) + store.project_sync_apply(pplan)
     # Links outside a declared `--agent` scope work and are in use, so sync
@@ -1999,7 +2007,7 @@ def cmd_sync(argv: list[str]) -> int:
     # and heal exits 1 on the same line.
     unrepaired = [a for a in actions if store.is_unrepaired(a)]
     rc = 1 if (blocked or stuck or in_way or occupied or lock_bad
-               or unrepaired) else 0
+               or unrepaired or project_lock) else 0
     if args.json:
         # `sync --diff --json` above is indent=2; this printed one unindented
         # line, so the two `--json` shapes of the same command disagreed on
@@ -2020,7 +2028,7 @@ def cmd_sync(argv: list[str]) -> int:
                                                  for d, b in in_way],
                           "occupied_targets": [str(t) for t in occupied],
                           "unrepaired": unrepaired,
-                          "lock": integ.problem}, indent=2))
+                          "lock": integ.problem} | project_lock, indent=2))
         return rc
     for a in actions:
         (out.warn if store.is_unrepaired(a) else out.ok)(a)
@@ -2105,7 +2113,7 @@ def cmd_sync(argv: list[str]) -> int:
     unfixed = left or kept or any(store.plugin_serves(r[3]) for r in dups)
     if (not actions and not pruned and not unfixed and not oos and not blocked
             and not stuck and not in_way and not occupied and not lock_bad
-            and not plan["unreadable_store"]):
+            and not plan["unreadable_store"] and not project_lock):
         out.ok("everything in sync")
     return rc
 
@@ -3160,7 +3168,8 @@ def _reinstall_project_skill(name: str, lk: dict, pbase: Path) -> bool:
     entry = cast(dict, entry)                 # matches is non-empty above
     if warning:
         out.warn(warning)
-    if _reinstall_held("skill", name, lk, cat_entry=entry):
+    if _reinstall_held("skill", name, lk, cat_entry=entry,
+                       copy=integrity.project_skill_dir(lk, pbase)):
         return False
     try:
         res = store.install(entry, force=True, scope=scopes.SCOPE_PROJECT,
@@ -3370,7 +3379,8 @@ def cmd_reinstall(argv: list[str]) -> int:
         entry = cast(dict, entry)             # matches is non-empty above
         if warning:
             out.warn(warning)
-        if _reinstall_held("skill", name, lk, cat_entry=entry):
+        if _reinstall_held("skill", name, lk, cat_entry=entry,
+                           copy=store.skill_store_dir(name)):
             failed += 1
             continue
         try:

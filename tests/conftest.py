@@ -973,12 +973,14 @@ def _sandbox_home(tmp_path, monkeypatch):
     # that it is absent would pass for the wrong reason.
     from boost_cli.core import (
         catalog,
+        claude_settings,
         complete,
         journal,
         lockfile,
         policy,
         projectlock,
     )
+    monkeypatch.setattr(claude_settings, "_WARNED_UNREADABLE", set())
     monkeypatch.setattr(complete, "_WARNED_UNSAVED", False)
     monkeypatch.setattr(journal, "_WARNED_UNSAVED", False)
     monkeypatch.setattr(journal, "_WARNED_UNREADABLE", False)

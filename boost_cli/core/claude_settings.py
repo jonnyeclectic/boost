@@ -212,17 +212,61 @@ def load(scope: str, project_dir: Path | None = None,
     global one, and reading it under the project label is how one hook was
     listed twice. A write still refuses — ``add_hook`` asks
     :func:`settings_path` itself.
+
+    A file boost may not read is empty here too, and its warning promises
+    nothing about a next write: every writer refuses it
+    (:func:`_load_to_write`).
     """
     if scope == "project" and project_base(project_dir) is None:
         return {}
     p = settings_path(scope, project_dir, host)
     data, err = jsonstate.read_object(p, jsonc=hookhost.jsonc(host))
+    if isinstance(err, jsonstate.Unreadable):
+        if not quiet:
+            _warn_unreadable(host, err)
+        return {}
     if err and not quiet:
         output.warn(
             "%s — reading as empty; the file is left on disk but the next "
             "write here replaces its contents (a snapshot lands in %s "
             "first)" % (err, _history_dir()), stream=sys.stderr)
     return data if data is not None else {}
+
+
+#: Files :func:`_warn_unreadable` has named. One report reads a host several
+#: times (`bmad doctor` once per hook), and once is enough.
+_WARNED_UNREADABLE: set[str] = set()
+
+
+def _warn_unreadable(host: str, err: jsonstate.Unreadable) -> None:
+    """Say once, on stderr, that ``host``'s hooks could not be looked at."""
+    if str(err.path) in _WARNED_UNREADABLE:
+        return
+    _WARNED_UNREADABLE.add(str(err.path))
+    output.warn("%s's hooks are unknown: %s cannot be read (%s) — %s"
+                % (hookhost.label(host), paths.tilde(err.path), err.reason,
+                   jsonstate.read_remedy(err, paths.tilde)),
+                stream=sys.stderr, wrap=True)
+
+
+def _load_to_write(scope: str, project_dir: Path | None, host: str) -> dict:
+    """:func:`load` for a caller about to change the file: a file boost may
+    not read is refused, never read as empty.
+
+    A remove that read it as empty found none of boost's hooks, and `bmad
+    off` then said they were gone while all of them were still there. A
+    directory on the name holds no hooks, so it stays :func:`load`'s.
+    """
+    if scope != "project" or project_base(project_dir) is not None:
+        p = settings_path(scope, project_dir, host)
+        err = jsonstate.read_object(p)[1]
+        if (isinstance(err, jsonstate.Unreadable)
+                and not os.path.isdir(p)):  # noqa: FURB146
+            refusal = paths.save_refused(p, OSError(err.errno, err.reason))
+            refusal.hint = refusal.hint or (
+                "%s, then re-run" % jsonstate.read_remedy(err, paths.tilde))
+            raise refusal
+    return load(scope, project_dir, host)
 
 
 def save(scope: str, data: dict, project_dir: Path | None = None,
@@ -557,7 +601,7 @@ def add_hooks(scope: str, hooks: Iterable[Hook],
     """
     hooks = [h._replace(name=clean_name(h.name)) for h in hooks]
     refuse_escape(scope, host, project_dir, force)
-    data = load(scope, project_dir, host)
+    data = _load_to_write(scope, project_dir, host)
     path = settings_path(scope, project_dir, host)
     for h in hooks:
         event_list = _event_list(data, h.event, path)
@@ -581,7 +625,7 @@ def remove_hook(scope: str, event: str, name: str,
     """
     name = name.strip()
     refuse_escape(scope, host, project_dir, force)
-    data = load(scope, project_dir, host)
+    data = _load_to_write(scope, project_dir, host)
     hooks = data.get("hooks")
     if not isinstance(hooks, dict) or not isinstance(hooks.get(event), list):
         return 0
@@ -620,7 +664,7 @@ def remove_hook_by_name(scope: str, name: str, event: str | None = None,
     if event is not None:
         events: tuple[str, ...] = (event,)
     else:
-        present = load(scope, project_dir, host).get("hooks")
+        present = _load_to_write(scope, project_dir, host).get("hooks")
         events = tuple(present) if isinstance(present, dict) else ()
     return sum(remove_hook(scope, ev, name, project_dir, host, force=True)
                for ev in events)
@@ -761,6 +805,29 @@ def list_all_hooks(scope: str | None = None,
     return [{"host": hs} | row
             for hs in hookhost.resolve(host)
             for row in list_hooks(scope, project_dir, hs)]
+
+
+def unreadable(scope: str | None = None,
+               project_dir: Path | None = None,
+               host: str | None = None) -> list[dict]:
+    """The settings files :func:`list_all_hooks` would skip, asked for the
+    same scope and host: there, but not readable.
+
+    Rows are ``{host, scope, path, error}``. An absent file holds no hooks and
+    a corrupt one was read, so neither is here. Never prints: :func:`load`
+    has warned about each.
+    """
+    rows: list[dict] = []
+    for hs in hookhost.resolve(host):
+        for sc in _readable_scopes(scope, project_dir):
+            if sc == "project" and project_base(project_dir) is None:
+                continue
+            err = jsonstate.read_object(settings_path(sc, project_dir, hs),
+                                        jsonc=hookhost.jsonc(hs))[1]
+            if isinstance(err, jsonstate.Unreadable):
+                rows.append({"host": hs, "scope": sc, "path": str(err.path),
+                             "error": err.reason})
+    return rows
 
 
 class Place(NamedTuple):

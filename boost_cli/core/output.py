@@ -1593,7 +1593,7 @@ _CONFIRM_BYPASS_HINT = "pass -y or set BOOST_ASSUME_YES=1 to skip this prompt"
 
 
 def confirm(prompt: str, default: bool = False, quiet: bool = False,
-            hint: str | None = None) -> bool:
+            hint: str | None = None, interrupts: bool = False) -> bool:
     """Ask a yes/no question and return the answer as a bool.
 
     BOOST_ASSUME_YES forces True; non-TTY stdin and an empty answer return
@@ -1620,6 +1620,9 @@ def confirm(prompt: str, default: bool = False, quiet: bool = False,
     the default wording, and ``hint=""`` prints none: for a prompt no flag
     answers, where any bypass line would name something that changes nothing
     or advertise a blanket yes the caller means to keep out of sight.
+
+    ``interrupts`` raises Ctrl-C (or a SIGTERM) again once the hint is out,
+    for a caller that goes on to do something after a "no".
     """
     if typedvalue.env_flag("BOOST_ASSUME_YES"):
         return True
@@ -1636,10 +1639,12 @@ def confirm(prompt: str, default: bool = False, quiet: bool = False,
     suffix = " [Y/n] " if default else " [y/N] "
     try:
         answer = input(prompt + suffix).strip().lower()
-    except (EOFError, KeyboardInterrupt):
+    except (EOFError, KeyboardInterrupt) as e:
         print()
         if not quiet and hint:
             dim(hint)
+        if interrupts and isinstance(e, KeyboardInterrupt):
+            raise
         return False
     result = answer in ("y", "yes") if answer else default
     if not result and not quiet and hint:

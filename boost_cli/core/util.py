@@ -113,7 +113,9 @@ def remove_path(path) -> bool:
 
     Returns True when something was removed and False when the path did not
     exist. Raises ``OSError`` like the calls it wraps; a caller that must not
-    fail on a leftover catches it.
+    fail on a leftover catches it. That includes a path in a directory boost
+    may not search, where the predicates below answer False from Python 3.14
+    on: `boost untap` left the clone there and said nothing.
 
     The naive guard is ``if path.is_dir(): rmtree(path)``, and it is wrong in
     both directions, because every ``Path`` predicate except ``is_symlink``
@@ -151,6 +153,12 @@ def remove_path(path) -> bool:
     if path == Path():          # `Path()`, `Path("")` and `Path(".")` are one
         raise ValueError("remove_path() will not remove the working "
                          "directory; pass the path to remove")
+    try:
+        path.lstat()
+    except PermissionError:
+        raise
+    except (OSError, ValueError):
+        pass    # absent, or as good as: the predicates below say False
     if path.is_symlink() or path.is_file():
         path.unlink()
         return True
@@ -1081,6 +1089,17 @@ def sha256_matches(path: Path, recorded: str | None) -> bool:
     if not recorded:
         return False
     return any(sha256_dir(path, raw=raw) == recorded for raw in (False, True))
+
+
+def holds_tree(root: Path, part: Path) -> bool:
+    """Whether every file :func:`sha256_dir` reads in ``part`` is in ``root``
+    too, at the same path and with the content that hash sees."""
+    for f in _hashed_files(Path(part)):
+        twin = Path(root) / f.relative_to(part)
+        if not twin.is_file() or (hashed_bytes(twin.read_bytes())
+                                  != hashed_bytes(f.read_bytes())):
+            return False
+    return True
 
 
 def dir_size(path: Path) -> int:

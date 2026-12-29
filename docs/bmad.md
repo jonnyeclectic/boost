@@ -194,6 +194,12 @@ boost bmad uninstall                 # delete skills (quarantined ones too) + _b
                                       # unless you pass -y/--yes or set BOOST_ASSUME_YES=1
 ```
 
+`disable` and `enable` never replace a copy that differs. If you disable,
+reinstall and then enable, the reinstalled skill stays in use and the older one
+stays in quarantine. If you disable twice, `enable` restores the newer copy.
+Both name each copy they keep, `boost bmad status` counts them, and
+`boost bmad uninstall` deletes them.
+
 A global install records the release and the skills it copied. Reinstalling
 removes the recorded skills the new release no longer ships, and leaves any
 other `bmad-*` directory alone, since it may be yours. `bmad-build` and

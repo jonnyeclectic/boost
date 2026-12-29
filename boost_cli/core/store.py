@@ -731,7 +731,7 @@ def source_dir_for(entry: dict) -> Path:
         raise BoostError("source for %s vanished from tap %s" % (entry["name"], tap.name),
                         hint="run `boost update %s`" % util.shell_arg(tap.name))
     refuse_escape(tap, src / "SKILL.md", entry["name"])
-    _materialize_link_targets(tap.path, src)
+    materialize_link_targets(tap.path, src)
     return src
 
 
@@ -935,28 +935,27 @@ def plugin_lines(res) -> list[str]:
     return agentplugin.note_lines(res.name, plugin_declared(entry))
 
 
-def _materialize_link_targets(repo: Path, src: Path) -> None:
+def materialize_link_targets(repo: Path, src: Path) -> None:
     """Widen ``repo``'s cone to what ``src``'s links lead to, transitively.
 
-    A directory a link leads to is walked in turn once it is on disk, since
-    :func:`_copy_tree` copies it as its target and its own links obey the
-    same rule. Each path is fetched once, so a cycle of links ends.
+    In rounds, because a link says where it leads only once it is checked
+    out: ``helper.py -> ../../shared/a.py`` fetches ``a.py``, which may be a
+    link to ``../real/b.py``, and a linked directory may hold links of its
+    own. Each round fetches only paths no earlier one named, so it ends. A
+    skill whose links are all on disk, or that has none, costs no git call.
 
-    Only a directory that resolves inside ``repo`` is walked: ``os.walk``
-    follows its top, so a tap path that is itself a link to ``/`` (lexically
-    in the tap, so named above) walked the whole filesystem on install.
+    A path that is still missing may run through a directory that is itself
+    a link (``alias/x.py``). git tracks ``alias`` alone, so the pattern for
+    the path matched nothing, and git is asked for the link by name.
     """
     seen: set[str] = set()
-    todo = [src]
-    while todo:
-        new = [t for t in link_targets_to_fetch(repo, todo.pop(), src)
-               if t not in seen]
-        if not new:
-            continue
+    while new := [t for t in link_targets_to_fetch(repo, src)
+                  if t not in seen]:
         seen.update(new)
         gitutil.materialize_paths(repo, new)
-        todo += [repo / t for t in new if (repo / t).is_dir()
-                 and not catalog.escapes(repo, repo / t)]
+        missing = [t for t in new if not os.path.lexists(repo / t)]
+        if parents := gitutil.linked_parents(repo, missing):
+            gitutil.materialize_paths(repo, parents)
 
 
 def copy_view_sha(src: Path, within: Path | None) -> str:
@@ -975,19 +974,50 @@ def copy_view_sha(src: Path, within: Path | None) -> str:
         return util.sha256_dir(view)
 
 
+def _holds_link(src: Path) -> bool:
+    """Whether anything under ``src`` is a symlink."""
+    return any(Path(here, n).is_symlink()
+               for here, dirs, names in os.walk(src)
+               for n in (*dirs, *names))
+
+
 @contextlib.contextmanager
 def _copy_view(src: Path, within: Path | None) -> Iterator[Path]:
     """``src`` as :func:`_copy_tree` would land it: in place when it holds
     no link, else staged through ``_copy_tree`` itself."""
-    if not any(Path(here, n).is_symlink()
-               for here, dirs, names in os.walk(src)
-               for n in (*dirs, *names)):
+    if not _holds_link(src):
         yield src
         return
     with tempfile.TemporaryDirectory(prefix=util.TEMP_PREFIX) as tmp:
         view = Path(tmp) / "view"
         _copy_tree(src, view, within)
         yield view
+
+
+@contextlib.contextmanager
+def _short_view(src: Path, within: Path,
+                recorded: str | None) -> Iterator[Path | None]:
+    """The copy of ``src`` boost made when it fetched only the first place a
+    link leads to, if that is what the lock digest ``recorded`` names; else
+    None. Also None for a source with no link, or one that cannot be read:
+    the copy that follows says why.
+
+    For a repair with no copy left to compare (:func:`copied_at_head`). The
+    full source does not hash to such a row, so a pin said its tap had moved,
+    a project repair wrote files `verify` then called modified, and a lost
+    lock row was recorded as a local skill.
+    """
+    if not recorded or not _holds_link(src):
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix=util.TEMP_PREFIX) as tmp:
+        view = Path(tmp) / "view"
+        try:
+            _copy_tree(src, view, within, chains=False)
+            same = util.sha256_matches(view, recorded)
+        except OSError:
+            same = False
+        yield view if same else None
 
 
 @contextlib.contextmanager
@@ -1048,6 +1078,68 @@ def skill_source_sha(entry: dict) -> str:
     return copy_view_sha(src, source_bound(entry))
 
 
+def copied_at_head(entry: dict, lk: dict, copy: Path | None) -> bool:
+    """Whether ``copy``, intact, is part of catalog ``entry``'s source at the
+    commit lock row ``lk`` recorded, which its tap still sits on.
+
+    Asked when the two hash differently. boost once fetched only the first
+    place a link leads to, so a skill with a link to a link was installed
+    without that file, and its source now hashes with it. The tap did not
+    move: calling that upstream-moved named `boost update`, which changes
+    nothing until the tap does, and a pin refused the reinstall that fills
+    the copy in. Read from the files on disk, fetching none, so it answers
+    offline too. An edited copy, or one with a file the source lacks, is not
+    part of it.
+    """
+    if copy is None or not util.sha256_matches(copy, lk.get("sha256")):
+        return False
+    try:
+        repo = registry.get(str(entry.get("tap") or "")).path
+    except BoostError:
+        return False
+    head = gitutil.head_commit(repo)
+    src = repo / str(entry.get("rel_dir") or ".")
+    if not head or head != lk.get("commit") or catalog.escapes(repo, src):
+        return False
+    try:
+        with _copy_view(src, repo) as view:
+            return util.holds_tree(view, copy)
+    except OSError:
+        return False
+
+
+def is_short_copy(name: str, lk: dict) -> bool:
+    """Whether installed skill ``name`` lacks files `boost reinstall` would
+    add: boost once stopped at a link that leads to another link.
+
+    Only an intact copy of a tap still at the commit it came from
+    (:func:`copied_at_head`). Reads what is on disk and HEAD's trees and
+    fetches nothing, so a chain whose next link is not checked out answers
+    False: where that link leads cannot be read here, and it may dangle
+    upstream. False too for a quarantined skill, which a reinstall refuses,
+    and for anything unreadable. No git call unless a link leads to a link.
+    """
+    if lk.get("quarantined"):
+        return False
+    cat = {"tap": lk.get("tap"), "rel_dir": lk.get("source_dir")}
+    copy = copy_dir(name, lk)
+    try:
+        repo = registry.get(str(cat["tap"] or "")).path
+        src = repo / str(cat["rel_dir"] or ".")
+        if (all(_linked_places(repo, src).values())
+                or not copied_at_head(cat, lk, copy)):
+            return False
+        with _copy_view(src, repo) as view:
+            if not util.holds_tree(copy, view):
+                return True
+        return any(not os.path.lexists(repo / rel)
+                   and util.IGNORED.isdisjoint(Path(rel).parts)
+                   for rel in gitutil.files_at_head(
+                       repo, link_targets_to_fetch(repo, src)))
+    except (BoostError, OSError):
+        return False
+
+
 def source_exec_changed(entry: dict, lk: dict, copy: Path | None) -> bool:
     """Whether catalog ``entry``'s source has other exec bits than the install.
 
@@ -1083,10 +1175,9 @@ def _inside(path: str, root: str) -> bool:
         return False
 
 
-def link_targets_to_fetch(repo: Path, src: Path,
-                          skill: Path | None = None) -> list[str]:
+def link_targets_to_fetch(repo: Path, src: Path) -> list[str]:
     """Repo-relative paths ``src``'s symlinks lead to that the copy needs
-    fetched: a target not on disk, or any directory.
+    fetched: a path not on disk, or any directory.
 
     A tap checks out Markdown and each installed skill's own dir, so a link
     from the skill to a file elsewhere in the tap (``../../shared/helper.py``)
@@ -1097,43 +1188,36 @@ def link_targets_to_fetch(repo: Path, src: Path,
     unless that skill had been installed first and so widened it. The copy
     then depended on install order.
 
-    Only targets inside ``repo`` are named — a link out of the tap is never
-    followed, so there is nothing to fetch for it. Nor is one inside
-    ``skill`` (default ``src``), which is checked out already and copied as
-    the link it is, or a directory holding it, which the copy refuses as a
-    loop rather than widen the cone over it.
+    Read from the links on disk, through links to links, so a path beyond a
+    link that is not here yet is named once that link is
+    (:func:`materialize_link_targets`). The places left out are
+    :func:`_linked_places`'.
     """
-    root = os.path.abspath(repo)
-    own = os.path.abspath(skill if skill is not None else src)
-    found: list[str] = []
-    for here, dirs, names in os.walk(src):
-        dirs[:] = [d for d in dirs if d not in util.IGNORED]
-        for n in (*dirs, *names):
-            p = Path(here, n)
-            if not p.is_symlink():
-                continue
-            target = os.path.normpath(os.path.join(here, os.readlink(p)))
-            if (not _inside(target, root) or _inside(target, own)
-                    or _inside(own, target)):
-                continue
-            if Path(target).is_dir() or not Path(target).exists():
-                found.append(Path(os.path.relpath(target, root)).as_posix())
-    return found
+    return [rel for rel, real in _linked_places(repo, src).items()
+            if real and (Path(repo, rel).is_dir()
+                         or not os.path.lexists(Path(repo, rel)))]
 
 
-def _link_hops(root: str, link: str) -> Iterator[tuple[str, bool]]:
+#: How many links one chain is followed through. Linux gives up at 40 and
+#: macOS at 32, so no working link is longer. Needed because a link through
+#: itself (``x -> x/y``) names a new, longer path at every step.
+MAX_LINK_HOPS = 40
+
+
+def _link_hops(root: str, link: str, *,
+               on_disk: bool = False) -> Iterator[tuple[str, bool]]:
     """``(path, real)`` for each place in ``root`` that following ``link``
     passes through: the target as written, then every link met on the way to
     it, and each new target that makes. ``real`` marks the one with no link
-    left in it. Stops where the chain leaves ``root`` or comes back round,
-    and where a link met on the way leads to something not on disk: an
-    install does not fetch past the target as written, so its copy lacks
-    that file, and fetching it here would make `drift` report a tap move.
+    left in it, on disk or not. Stops where the chain leaves ``root`` or
+    comes back round, and after :data:`MAX_LINK_HOPS`. With ``on_disk``, also
+    where a link met on the way leads to something that is not here.
     """
     target = os.path.normpath(os.path.join(os.path.dirname(link),
                                            os.readlink(link)))
     seen: set[str] = set()
-    while _inside(target, root) and target not in seen:
+    while (_inside(target, root) and target not in seen
+           and len(seen) < MAX_LINK_HOPS):
         seen.add(target)
         at, parts = root, Path(os.path.relpath(target, root)).parts
         for i, part in enumerate(parts):
@@ -1143,28 +1227,28 @@ def _link_hops(root: str, link: str) -> Iterator[tuple[str, bool]]:
                 yield at, False
                 target = os.path.normpath(os.path.join(
                     os.path.dirname(at), os.readlink(at), *parts[i + 1:]))
-                if not os.path.lexists(target):
+                if on_disk and not os.path.lexists(target):
                     return
                 break
         else:
             yield target, True
 
 
-def link_closure(repo: Path, src: Path) -> list[str]:
-    """Every repo-relative path ``src``'s symlinks need in ``repo``, on disk
-    or not: what `boost compact` keeps for an installed skill.
+def _linked_places(repo: Path, src: Path, *,
+                   on_disk: bool = False) -> dict[str, bool]:
+    """Each repo-relative path ``src``'s symlinks pass through in ``repo``,
+    and whether it is free of links (:func:`_link_hops`).
 
-    :func:`link_targets_to_fetch` answers what to *download*, so it leaves
-    out a file that is already here, which is the very file a compact would
-    remove. A linked directory is walked for links of its own, and a link to
-    a link names every hop. The same targets are left out as there: one
-    inside ``src``, one holding ``src``, and anything outside ``repo``,
-    which is neither named nor walked.
+    A linked directory is walked for links of its own, under its real path,
+    never a link's. Left out: a path inside ``src``, which is checked out
+    already and copied as the link it is; a directory holding ``src``, which
+    the copy refuses as a loop rather than widen the cone over it; and
+    anything outside ``repo``, which is neither named nor walked.
     """
     root, own = os.path.abspath(repo), os.path.abspath(src)
     if catalog.escapes(repo, src):
-        return []
-    found: dict[str, None] = {}
+        return {}
+    found: dict[str, bool] = {}
     todo = [own]
     while todo:
         for here, dirs, names in os.walk(todo.pop()):
@@ -1173,16 +1257,31 @@ def link_closure(repo: Path, src: Path) -> list[str]:
                 link = os.path.join(here, n)
                 if not os.path.islink(link):  # noqa: FURB146
                     continue
-                for path, real in _link_hops(root, link):
+                for path, real in _link_hops(root, link, on_disk=on_disk):
                     if _inside(path, own) or _inside(own, path):
                         continue
                     rel = Path(os.path.relpath(path, root)).as_posix()
                     if rel in found:
                         continue
-                    found[rel] = None
+                    found[rel] = real
                     if real and os.path.isdir(path):  # noqa: FURB146
                         todo.append(path)
-    return list(found)
+    return found
+
+
+def link_closure(repo: Path, src: Path) -> list[str]:
+    """Every repo-relative path ``src``'s symlinks need in ``repo``: what
+    `boost compact` keeps for an installed skill.
+
+    :func:`link_targets_to_fetch` answers what to *download*, so it leaves
+    out a file that is already here, which is the very file a compact would
+    remove. This names it, and every link on the way to it. The first place
+    a link names is here either way; past it, a chain ends where its next
+    place is not on disk: compact works offline, and an
+    install fetched the whole chain, so only a copy from before it did has
+    one missing.
+    """
+    return list(_linked_places(repo, src, on_disk=True))
 
 
 #: :func:`link_agents`' default ``updated_at``: read the date from the lock.
@@ -2791,7 +2890,8 @@ _COPY_IGNORE = shutil.ignore_patterns(*sorted(util.IGNORED))
 
 
 def _copy_tree(src: Path, dst: Path, within: Path | None,
-               _copying: tuple[str, ...] = ()) -> list[str]:
+               _copying: tuple[str, ...] = (), *,
+               chains: bool = True) -> list[str]:
     """Copy ``src`` to ``dst`` without following a link out of ``within``.
 
     ``copytree`` with its default ``symlinks=False`` follows every link, so a
@@ -2816,6 +2916,9 @@ def _copy_tree(src: Path, dst: Path, within: Path | None,
     ``t/peer -> ../s``, and the copy recursed until the path was too long
     for the filesystem. Two links to one directory are not a loop, and each
     is copied.
+
+    ``chains`` False leaves out a link that leads through another link
+    outside the skill, as :func:`_short_view` needs.
     """
     src_real = os.path.realpath(src)
     copying = (*_copying, src_real)
@@ -2850,7 +2953,9 @@ def _copy_tree(src: Path, dst: Path, within: Path | None,
         rel = Path(os.path.relpath(p, src)).as_posix()
         target = os.path.realpath(p)
         shown = "%s → %s" % (rel, os.readlink(p))
-        if not Path(target).exists():
+        if not chains and root is not None and _is_chain(root, p, copying):
+            skipped.append("%s leads to another link" % shown)
+        elif not Path(target).exists():
             skipped.append("%s leads to nothing" % shown)
         elif root is not None and not _inside(target, root):
             skipped.append("%s leads outside the tap" % shown)
@@ -2865,10 +2970,18 @@ def _copy_tree(src: Path, dst: Path, within: Path | None,
             else:
                 skipped += ["%s/%s" % (rel, s) for s in
                             _copy_tree(Path(target), dst / rel, within,
-                                       copying)]
+                                       copying, chains=chains)]
         else:
             shutil.copy2(target, dst / rel)
     return skipped
+
+
+def _is_chain(root: str, link: Path, copying: tuple[str, ...]) -> bool:
+    """Whether ``link`` leads through another link in ``root``, one outside
+    each directory of ``copying``."""
+    at = os.path.join(os.path.realpath(link.parent), link.name)
+    return any(not real and not any(_inside(path, d) for d in copying)
+               for path, real in _link_hops(root, at))
 
 
 def _own_dirs(top: Path) -> None:
@@ -5107,6 +5220,14 @@ def uninstall_project(name: str, base=None) -> dict:
     escaped: list[str] = []
     gone = 0
     legal = project_skill_targets(resolved_base, name)
+    # Every copy, before the first is deleted: one boost cannot look at read
+    # as absent, so the rest went and the row with them, and nothing recorded
+    # the copy left behind. A directory's mode is this machine's, never
+    # something a commit brings, so refusing here lets no lock row block it.
+    for m in entry.get("materializations") or []:
+        path = scopes.resolve_in_base(resolved_base, m.get("path"))
+        if path in legal:
+            _require_reachable("uninstall", name, path)
     for m in entry.get("materializations") or []:
         row = str(m.get("path"))
         path = scopes.resolve_in_base(resolved_base, m.get("path"))
@@ -5461,7 +5582,8 @@ def _project_restorable(entry: dict, cat_entry: dict) -> bool:
             registry.get(cat_entry["tap"]).path) == locked_commit:
         return True
     locked_sha = entry.get("sha256")
-    return bool(locked_sha) and _skill_source_sha(cat_entry) == locked_sha
+    return (bool(locked_sha)
+            and _source_sha_for(cat_entry, locked_sha) == locked_sha)
 
 
 def _project_policy_violations(resolved_base: Path, name: str,
@@ -5495,9 +5617,11 @@ def _restore_project_copies(resolved_base: Path, name: str, entry: dict,
                          % (name, "; ".join(violations)))
     src = source_dir_for(cat_entry)
     _enforce_capability_policy(name, src / "SKILL.md")
-    _write_project_copies(resolved_base, name, src,
-                          registry.get(cat_entry["tap"]).path,
-                          *_project_dests(resolved_base, name, entry, missing))
+    within = registry.get(cat_entry["tap"]).path
+    dests, new_rows = _project_dests(resolved_base, name, entry, missing)
+    with _short_view(src, within, entry.get("sha256")) as short:
+        _write_project_copies(resolved_base, name, short or src,
+                              short or within, dests, new_rows)
 
 
 def _project_dests(resolved_base: Path, name: str, entry: dict,
@@ -6136,17 +6260,36 @@ def _row_landed(get, name: str, record: dict | None) -> bool:
         return False
 
 
-def _removal_refused(name: str, path: Path) -> BoostError:
+def _removal_refused(name: str, path: Path,
+                     verb: str = "uninstall") -> BoostError:
     """The named refusal for a removal under ``path`` that its dir forbids.
 
     Worded like every other refusal: a dotdir with no search bit is "not
     searchable" and needs ``u+wx``, where ``u+w`` changed nothing.
     """
     block = refusing_dir(path.parent)
-    return BoostError("cannot uninstall %s: %s"
-                      % (name, paths.not_writable(block, block)),
-                      hint="`%s`, then uninstall again"
-                      % paths.chmod_command(block))
+    return BoostError("cannot %s %s: %s"
+                      % (verb, name, paths.not_writable(block, block)),
+                      hint="`%s`, then %s again"
+                      % (paths.chmod_command(block), verb))
+
+
+def _require_reachable(verb: str, name: str, path: Path) -> None:
+    """Raise :func:`_removal_refused` when boost may not even look at ``path``.
+
+    Asked of every path before the first change. In a directory with no
+    search bit ``Path.exists`` and ``is_file`` raise on Python 3.12 and 3.13
+    but answer False from 3.14, where a file still in place read as already
+    gone and the removal was reported as done. A link is followed: what it
+    leads to is the file the removal would edit.
+    """
+    try:
+        path.stat()
+    except PermissionError:
+        raise _removal_refused(name, Path(os.path.realpath(path)),
+                               verb) from None
+    except OSError:
+        pass    # absent, or a link that leads nowhere
 
 
 @contextlib.contextmanager
@@ -6544,6 +6687,8 @@ def quarantine_materialized(kind: str, name: str, entry: dict) -> list[str]:
              for m in entry.get("quarantine_stash") or []}
     prior_full_text = {m.get("path"): m.get("full_text")
                        for m in entry.get("quarantine_stash") or []}
+    for m in entry.get("materializations") or []:
+        _require_reachable("quarantine", name, Path(m.get("path", "")))
     stash: list[dict] = []
     affected: list[str] = []
     for m in entry.get("materializations") or []:
@@ -6613,8 +6758,13 @@ def stale_quarantine_artifacts(name: str, entry: dict) -> bool:
     That is the signature of an interrupted quarantine (the stash persisted,
     the removal pass did not finish) — re-running
     :func:`quarantine_materialized` completes it without touching the stash.
+
+    Raises when boost may not look at one of them: "already quarantined" was
+    the answer there, with the file still live.
     """
     from . import rules
+    for m in entry.get("materializations") or []:
+        _require_reachable("quarantine", name, Path(m.get("path", "")))
     for m in entry.get("materializations") or []:
         p = Path(m.get("path", ""))
         if m.get("mode") == rules.MODE_CLAUDE:
@@ -10635,6 +10785,21 @@ def _skill_source_sha(cat_entry: dict) -> str | None:
         return None
 
 
+def _source_sha_for(cat_entry: dict, recorded: str | None) -> str | None:
+    """:func:`_skill_source_sha`, to compare with ``recorded``: that digest
+    itself when it names the copy an older boost made of this same source
+    (:func:`_short_view`)."""
+    sha = _skill_source_sha(cat_entry)
+    if sha is None or sha == recorded:
+        return sha
+    try:
+        with _short_view(source_dir_for(cat_entry), source_bound(cat_entry),
+                         recorded) as short:
+            return sha if short is None else recorded
+    except BoostError:
+        return sha
+
+
 def _source_text_sha(tap_name: str, cat_entry: dict) -> str | None:
     """sha256 of a rule/workflow's tap source text, or None if unreadable."""
     import hashlib
@@ -10734,7 +10899,8 @@ def reinstall_candidates(scope: str | None,
 
 
 def reinstall_pin_hold(kind: str, lk: dict, cat_entry: dict | None = None,
-                       src: Path | None = None) -> str | None:
+                       src: Path | None = None,
+                       copy: Path | None = None) -> str | None:
     """Why ``boost reinstall`` must not touch ``lk``, or ``None`` if it may.
 
     Reinstall exists to put the *same* content back, which a pin allows. What
@@ -10742,7 +10908,8 @@ def reinstall_pin_hold(kind: str, lk: dict, cat_entry: dict | None = None,
     changed since (the tap moved, `boost update` skipped it) used to install
     the new version under the old pin, and a commit-pinned one recorded a
     commit nobody pinned. The same guard `boost sync` applies to repair.
-    ``cat_entry`` is the tap source, ``src`` a local one.
+    ``cat_entry`` is the tap source, ``src`` a local one. ``copy`` is a
+    skill's installed copy: one :func:`copied_at_head` has not moved.
     """
     if not lk.get("pinned") and not lk.get("commit_pin"):
         return None
@@ -10752,13 +10919,15 @@ def reinstall_pin_hold(kind: str, lk: dict, cat_entry: dict | None = None,
             return ("commit-pinned at %s, and %s is now at %s"
                     % (str(lk["commit_pin"])[:12], cat_entry.get("tap"),
                        head[:12] or "an unreadable commit"))
-        sha = (_skill_source_sha(cat_entry) if kind == "skill"
+        sha = (_source_sha_for(cat_entry, lk.get("sha256")) if kind == "skill"
                else _source_text_sha(str(cat_entry.get("tap")), cat_entry))
     elif src is not None:
         sha = _local_source_sha(src)
     else:
         return None
-    if lk.get("pinned") and _pinned_repair_blocked(lk, sha):
+    if (_pinned_repair_blocked(lk, sha)
+            and not (cat_entry is not None
+                     and copied_at_head(cat_entry, lk, copy))):
         return ("pinned at v%s, and its source has changed since"
                 % lk.get("version", "0.0.0"))
     return None
@@ -10973,7 +11142,8 @@ def plan_missing_store(name: str) -> StoreRepair:
                 not cat_entry or entry.get("pinned") or entry.get("commit_pin")):
             return _uncloned_decline(name, tap_name)
         if cat_entry:
-            if _pin_blocks_repair(entry, lambda: _skill_source_sha(cat_entry)):
+            if _pin_blocks_repair(entry, lambda: _source_sha_for(
+                    cat_entry, entry.get("sha256"))):
                 msg = _declined(name, "tap", name)
                 return StoreRepair("declined", msg, msg, warning=warning)
             blocked = _policy_declined(name, cat_entry, warning)
@@ -11356,7 +11526,8 @@ def _record_unrecorded(name: str, why: str) -> str | None:
     have = util.sha256_dir(sdir)
     matches = [] if why == "adopt" else [
         e for e in catalog.find(name)
-        if e.get("kind", "skill") == "skill" and _skill_source_sha(e) == have]
+        if e.get("kind", "skill") == "skill"
+        and _source_sha_for(e, have) == have]
     linked, unseen, narrowed = _adoption_scope(name)
     now = util.now_iso()
     record: dict[str, object]

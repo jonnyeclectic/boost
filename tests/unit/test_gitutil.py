@@ -168,6 +168,17 @@ class TestUnpushed:
         _git("init", "-q", str(tmp_path / "new"), cwd=tmp_path)
         assert gitutil.unpushed(tmp_path / "new") == []
 
+    def test_another_branch_than_the_one_checked_out(self, tmp_path):
+        repo = self._clone(tmp_path, "origin")
+        _git("push", "-q", "origin", "HEAD", cwd=repo)
+        _git("checkout", "-q", "-b", "side", cwd=repo)
+        self._commit(repo, "on side")
+        _git("checkout", "-q", "-", cwd=repo)
+        assert gitutil.unpushed(repo) == []
+        assert [ln.split(" ", 1)[1] for ln in gitutil.unpushed(
+            repo, "refs/heads/side")] == ["on side"]
+        assert gitutil.unpushed(repo, "refs/heads/none") == []
+
     def test_a_git_that_cannot_list_them_is_an_error(self, tmp_path,
                                                      monkeypatch):
         # An empty list here would publish the commits without a word.
@@ -179,6 +190,64 @@ class TestUnpushed:
                 if "log" in args else args, **kw))
         with pytest.raises(BoostError):
             gitutil.unpushed(repo)
+
+
+class TestOwnCommits:
+    B = "boost/x"
+
+    def _commit(self, repo, subject, *names):
+        for name in names:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            with (repo / name).open("a", encoding="utf-8") as fh:
+                fh.write("x\n")
+        _git("add", "-A", cwd=repo)
+        _git("commit", "-q", "--allow-empty", "-m", subject, cwd=repo)
+        return _git_out("rev-parse", "HEAD", cwd=repo)
+
+    def _own(self, repo):
+        return gitutil.own_commits(repo, self.B, "add [it]", ["f", "d/g"])
+
+    def _repo(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        _git("init", "-q", "--bare", str(tmp_path / "o"), cwd=repo)
+        _git("remote", "add", "o", str(tmp_path / "o"), cwd=repo)
+        _git("push", "-q", "o", "HEAD:refs/heads/trunk", cwd=repo)
+        _git("checkout", "-q", "-b", self.B, cwd=repo)
+        return repo
+
+    def test_exact_subject_and_only_the_named_paths(self, tmp_path):
+        repo = self._repo(tmp_path)
+        one = self._commit(repo, "add [it]", "f")
+        self._commit(repo, "add [it]", "f", "secret")   # amended into
+        self._commit(repo, "add [it]")                  # touches nothing
+        self._commit(repo, "add [it] again", "f")
+        self._commit(repo, "mine", "d/g")
+        _git("mv", "secret", "d/g2", cwd=repo)
+        self._commit(repo, "add [it]")
+        two = self._commit(repo, "add [it]\n\na body", "f", "d/g")
+        _git("checkout", "-q", "-", cwd=repo)           # read from beside it
+        assert self._own(repo) == [two, one]
+
+    def test_pushed_is_not_landed_but_on_another_branch_is(self, tmp_path):
+        repo = self._repo(tmp_path)
+        one = self._commit(repo, "add [it]", "f")
+        _git("push", "-q", "o", self.B, cwd=repo)
+        assert self._own(repo) == [one]
+        _git("push", "-q", "o", self.B + ":refs/heads/trunk", cwd=repo)
+        assert self._own(repo) == []
+
+
+class TestCheckedOutAt:
+    def test_names_the_work_tree_that_holds_the_branch(self, tmp_path):
+        repo = _make_repo(tmp_path / "r")
+        _git("branch", "a/b", cwd=repo)
+        assert gitutil.checked_out_at(repo, "a/b") == ""
+        assert gitutil.checked_out_at(repo, "none") == ""
+        _git("worktree", "add", "-q", str(tmp_path / "w"), "a/b", cwd=repo)
+        assert (tmp_path / "w").samefile(gitutil.checked_out_at(repo, "a/b"))
+
+    def test_a_git_that_cannot_say_answers_empty(self, tmp_path):
+        assert gitutil.checked_out_at(tmp_path, "a/b") == ""
 
 
 class TestPushBranch:
