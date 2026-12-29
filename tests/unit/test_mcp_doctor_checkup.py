@@ -469,6 +469,14 @@ NOT_A_LINE = (
     "`git -C %s checkout -- %s` restores the committed cop%s, or ",
 )
 
+#: Templates of a line only `boost doctor` prints: ``checkup.short_copy_notes``.
+DOCTOR_ALONE = (
+    "%s installed without some of %s files, because an older boost did "
+    "not follow a link that leads to another link — `boost reinstall %s` "
+    "adds them",
+    "%d skills were",                                # its count
+)
+
 
 def _checkup_sources() -> set[str]:
     """Every ``"..." % args`` template in core/checkup, and every
@@ -527,7 +535,7 @@ class TestTheDescriptionNamesEveryLineTheChecksWrite:
         its line cannot reach the reply unnamed."""
         sources = _checkup_sources()
         unnamed = sorted(s for s in sources
-                         if s not in NOT_A_LINE
+                         if s not in NOT_A_LINE + DOCTOR_ALONE
                          and not any(f in s for f, _ in CHECKUP_LINES))
         assert unnamed == []
 
@@ -550,7 +558,8 @@ class TestTheDescriptionNamesEveryLineTheChecksWrite:
         stale = [f for f, _ in CHECKUP_LINES
                  if not any(f in s for s in sources)]
         assert stale == []
-        assert [s for s in NOT_A_LINE if s not in sources] == []
+        assert [s for s in NOT_A_LINE + DOCTOR_ALONE
+                if s not in sources] == []
 
     def test_its_ids_survive_a_second_collection_in_one_process(self):
         """mutmut lists the suite and then runs the clean tests in ONE
