@@ -1253,6 +1253,6 @@ def drop_copy(entry: Path) -> None:
 
 def prune_older(folder: Path) -> None:
     """Remove the ``older`` directories of ``folder`` that are empty."""
-    for d in [*quarantine_folders(folder)[1:], Path(folder) / OLDER]:
+    for d in (*quarantine_folders(folder)[1:], Path(folder) / OLDER):
         with contextlib.suppress(OSError):
             d.rmdir()

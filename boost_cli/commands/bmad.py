@@ -990,9 +990,9 @@ def _disable(scope, force: bool = False) -> int:
     for d in sorted(_skills_dir(scope).glob("bmad-*")):
         earlier = core.set_aside(d, qdir)
         moved += 1
-        for copy in [*([earlier] if earlier else []),
+        for copy in (*([earlier] if earlier else []),
                      *(e for e in old if e.name == d.name
-                       and not core.same_entry(e, qdir / d.name))]:
+                       and not core.same_entry(e, qdir / d.name))):
             out.warn("kept %s — an earlier copy of %s"
                      % (paths.tilde(copy), d.name))
     patch = {"startup": False, "disabled": True}
