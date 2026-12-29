@@ -1226,6 +1226,33 @@ def linked_parents(repo: Path, rels: Iterable[str]) -> list[str]:
     return found
 
 
+def files_at_head(repo: Path, rels: Iterable[str]) -> list[str]:
+    """The regular files HEAD holds at or under ``rels``, on disk or not.
+
+    Links and submodules are left out: what one leads to is not in the tree.
+    Offline: only trees are read, which a blobless clone has, and
+    ``GIT_NO_LAZY_FETCH`` keeps a clone without them from asking its remote.
+    Empty when git cannot say; no git call for no ``rels``.
+    """
+    wanted = list(dict.fromkeys(s for rel in rels for s in _spellings(rel)))
+    if not wanted:
+        return []
+    env = git_env() | {"GIT_NO_LAZY_FETCH": "1"}
+    found: list[str] = []
+    for batch in _argv_batches(wanted):
+        try:
+            proc = _exec(["git", *_RAW_PATHS, "-C", str(repo), "ls-tree", "-r",
+                          "-z", "HEAD", "--", *batch], cwd=None,
+                         timeout=ANCESTRY_TIMEOUT, env=env)
+        except subprocess.TimeoutExpired:
+            return []
+        for rec in (proc.stdout or "").split("\0"):
+            meta, _tab, path = rec.partition("\t")
+            if meta.startswith("100"):
+                found.append(path)
+    return found
+
+
 _CORE_IGNORECASE = re.compile(
     r"^\[core\][^\[]*?^\s*ignorecase\s*=\s*(true|yes|on|1)\s*$",
     re.IGNORECASE | re.MULTILINE | re.DOTALL)

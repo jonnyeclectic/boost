@@ -376,6 +376,29 @@ def notes(dups: list[store.ProjectDuplicate] | None = None
             if _layout_only(dup)]
 
 
+def short_copy_notes(skills: dict) -> list[tuple[str, str]]:
+    """``(check, message)`` naming the skills of the user lock's ``skills``
+    that an older boost copied without every file (:func:`store.is_short_copy`).
+
+    One line, whose command names them all, so it can be run as printed.
+    `boost sync` leaves such a copy as it is, and `boost update` completes it
+    only once its tap moves. An edited one is left out: a reinstall would
+    discard the edit, and doctor already names it.
+    """
+    short = [name for name, entry in sorted(skills.items())
+             if store.is_short_copy(name, entry)
+             and not integrity.skill_modified(name, entry)]
+    if not short:
+        return []
+    one = len(short) == 1
+    return [("short-copy", (
+        "%s installed without some of %s files, because an older boost did "
+        "not follow a link that leads to another link — `boost reinstall %s` "
+        "adds them" % ("1 skill was" if one else "%d skills were" % len(short),
+                       "its" if one else "their",
+                       " ".join(util.shell_arg(n) for n in short))))]
+
+
 #: How many skill names :func:`agent_notes` shows before "and N more": an
 #: upgrade leaves one link per installed skill, and the note is one line.
 _NOTE_NAMES = 4

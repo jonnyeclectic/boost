@@ -1108,6 +1108,38 @@ def copied_at_head(entry: dict, lk: dict, copy: Path | None) -> bool:
         return False
 
 
+def is_short_copy(name: str, lk: dict) -> bool:
+    """Whether installed skill ``name`` lacks files `boost reinstall` would
+    add: boost once stopped at a link that leads to another link.
+
+    Only an intact copy of a tap still at the commit it came from
+    (:func:`copied_at_head`). Reads what is on disk and HEAD's trees and
+    fetches nothing, so a chain whose next link is not checked out answers
+    False: where that link leads cannot be read here, and it may dangle
+    upstream. False too for a quarantined skill, which a reinstall refuses,
+    and for anything unreadable. No git call unless a link leads to a link.
+    """
+    if lk.get("quarantined"):
+        return False
+    cat = {"tap": lk.get("tap"), "rel_dir": lk.get("source_dir")}
+    copy = copy_dir(name, lk)
+    try:
+        repo = registry.get(str(cat["tap"] or "")).path
+        src = repo / str(cat["rel_dir"] or ".")
+        if (all(_linked_places(repo, src).values())
+                or not copied_at_head(cat, lk, copy)):
+            return False
+        with _copy_view(src, repo) as view:
+            if not util.holds_tree(copy, view):
+                return True
+        return any(not os.path.lexists(repo / rel)
+                   and util.IGNORED.isdisjoint(Path(rel).parts)
+                   for rel in gitutil.files_at_head(
+                       repo, link_targets_to_fetch(repo, src)))
+    except (BoostError, OSError):
+        return False
+
+
 def source_exec_changed(entry: dict, lk: dict, copy: Path | None) -> bool:
     """Whether catalog ``entry``'s source has other exec bits than the install.
 

@@ -1041,6 +1041,10 @@ def cmd_doctor(argv):
             rep.ok("skills", "%d skill%s quarantined, none active"
                    % (quarantined_skills, _s(quarantined_skills)))
 
+    # A note, not an issue: the skill works as it did when it was installed.
+    for check, message in checkup.short_copy_notes(skills):
+        rep.note(check, message, wrap=True)
+
     # Project-scoped skills committed into THIS repo — the governance blind spot
     # #212 left open. They don't touch the user store, so the loop above never
     # saw them; a vendored third-party skill that has drifted from its committed
