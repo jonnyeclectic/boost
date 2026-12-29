@@ -1585,6 +1585,94 @@ class TestOnboardPrResume:
             assert "git push failed: " in r.err
         assert _refs(rig.bare) == before
 
+    GENERIC = (f"hint: open its PR with `git checkout {BRANCH} && git push -u origin "
+               f"{BRANCH} && gh pr create --fill`, or check it out and rerun `boost "
+               "onboard --pr -f` to commit onto it, or delete it with `git "
+               f"branch -D {BRANCH}` and rerun")
+    OPEN = (f"hint: its pull request is already open: {URL} — merge it there, or "
+            f"add to it with `git checkout {BRANCH}`, a commit and `git push -u "
+            f"origin {BRANCH}`")
+    CLEAR = (f"delete the branch with `git branch -D {BRANCH}`, and with `git push "
+             f"origin --delete {BRANCH}` if origin still has it, then rerun"
+             )
+    MERGED = "hint: its pull request is merged: %s — pull that, %s" % (
+        URL, CLEAR)
+    CLOSED = "hint: its pull request was closed: %s — reopen it there, or %s" % (
+        URL, CLEAR)
+
+    def _refusal(self, boost, rig, hint):
+        """Beside the branch, the preview and the run refuse with ``hint``."""
+        before = rig.state()
+        rig.calls.clear()
+        for extra in (("--dry-run",), ()):
+            r = boost("onboard", "--repo", rig.repo, "--pr", *extra, expect=1)
+            assert "branch %s already exists in" % self.BRANCH in _flat(r.err)
+            assert _flat(r.err).endswith(hint)
+        assert rig.calls == [self.LIST] * 2
+        assert rig.state() == before
+
+    @pytest.mark.parametrize("state", ["OPEN", "MERGED", "CLOSED"])
+    def test_the_branch_exists_hint_knows_its_pull_request(
+            self, boost, rig, state):
+        rig.fail_at("gh")
+        rig.pr("0" * 40, rig.git("rev-parse", "HEAD"), state=state)
+        rig.git("checkout", "-q", rig.main)
+        self._refusal(boost, rig, getattr(self, state))
+
+    @pytest.mark.parametrize("state", ["OPEN", "MERGED", "CLOSED"])
+    def test_the_hint_after_a_merge_commit_or_an_amended_message(
+            self, boost, rig, state):
+        # Neither leaves a commit boost can call its own.
+        rig.fail_at("gh")
+        rig.git("commit", "-q", "--amend", "-m", "chore: reworded")
+        rig.pr(rig.git("rev-parse", "HEAD"), state=state)
+        rig.git("checkout", "-q", rig.main)
+        self._refusal(boost, rig, getattr(self, state))
+
+    def test_the_hint_names_the_open_one_of_several(self, boost, rig):
+        rig.fail_at("gh")
+        commits = [{"oid": rig.git("rev-parse", "HEAD")}]
+        rig.prs = json.dumps([
+            {"state": s, "url": u, "commits": commits} for s, u in (
+                ("CLOSED", "old"), ("MERGED", "mid"), ("OPEN", self.URL),
+                ("OPEN", "later"))])
+        rig.git("checkout", "-q", rig.main)
+        self._refusal(boost, rig, self.OPEN)
+
+    @pytest.mark.parametrize("state, hint", [
+        ("OPEN", OPEN), ("MERGED", GENERIC), ("CLOSED", GENERIC)])
+    def test_the_hint_never_deletes_a_commit_no_pull_request_holds(
+            self, boost, rig, state, hint):
+        rig.fail_at("gh")
+        rig.pr(rig.git("rev-parse", "HEAD"), state=state)
+        rig.git("commit", "-q", "--allow-empty", "-m", "more")
+        rig.git("checkout", "-q", rig.main)
+        self._refusal(boost, rig, hint)
+
+    @pytest.mark.parametrize("prs, rc", [
+        ("[]", 0), ("", 1),
+        ('[{"state": "OPEN", "url": "x", "commits": [{"oid": "0"}]}]', 0)])
+    def test_the_hint_with_no_pull_request_of_ours(self, boost, rig, prs, rc):
+        rig.main = rig.git("rev-parse", "--abbrev-ref", "HEAD")
+        rig.git("branch", self.BRANCH)
+        rig.prs, rig.list_rc = prs, rc
+        self._refusal(boost, rig, self.GENERIC)
+
+    def test_clearing_the_branch_as_advised_lets_a_rerun_through(
+            self, boost, rig):
+        rig.fail_at("gh")
+        rig.pr(rig.git("rev-parse", "HEAD"), state="CLOSED")
+        # A closed pull request's branch, cut again, would not fast-forward.
+        rig.git("checkout", "-q", rig.main)
+        rig.git("commit", "-q", "--allow-empty", "-m", "moved on")
+        rig.git("push", "-q", "origin", "HEAD")
+        self._refusal(boost, rig, self.CLOSED)
+        rig.git("branch", "-D", self.BRANCH)
+        rig.git("push", "-q", "origin", "--delete", self.BRANCH)
+        r = boost("onboard", "--repo", rig.repo, "--pr")
+        assert "opened PR " + self.URL in r.out
+        assert _refs(rig.bare)[self.REF] == rig.git("rev-parse", "HEAD")
+
     WF = ".github/workflows/boost-skill-inventory.yml"
     DECLINED = ("1 file differs and was left unchanged — `boost onboard -f` "
                 "to overwrite")

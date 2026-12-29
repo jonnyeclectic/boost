@@ -1087,7 +1087,8 @@ def _branch_prs(repo: Path) -> list[dict]:
     return prs
 
 
-def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
+def _onboard_resume(repo: Path, remote: str, own: list[str],
+                    prs: list[dict]) -> _Resume | None:
     """The steps left for ``own``, boost's commits on its branch, or None.
 
     A pull request is matched by commit, not by branch name: every fork boost
@@ -1095,10 +1096,8 @@ def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
     finishes the job even when merged or closed. After a squash merge the
     commit is on no other branch, and it would look unpublished for good.
     """
-    if not own:
-        return None
     url = ""
-    for pr in _branch_prs(repo):
+    for pr in prs:
         held = {c["oid"] for c in pr["commits"]}
         if own[0] in held:
             return None
@@ -1109,6 +1108,48 @@ def _onboard_resume(repo: Path, remote: str, own: list[str]) -> _Resume | None:
     push = not gitutil.is_ancestor(
         repo, tip, "refs/remotes/%s/%s" % (remote, _PR_BRANCH))
     return _Resume(push, url) if push or not url else None
+
+
+def _branch_exists_hint(repo: Path, remote: str, push_cmd: str,
+                        own: list[str], prs: list[dict]) -> str:
+    """What to do about boost's branch when nothing on it is left to finish.
+
+    With no pull request holding the branch, open one. An open one is there
+    to use; `gh pr create` would refuse a second. A merged or closed one that
+    holds the branch's tip leaves only the branch in the way, here and maybe
+    on the remote, whose copy would refuse the next run's push.
+    """
+    tip = gitutil.run(["-C", str(repo), "rev-parse",
+                       "refs/heads/" + _PR_BRANCH]).stdout.strip()
+    if not own:         # with no commit of boost's, nobody has asked gh yet
+        try:
+            prs = _branch_prs(repo)
+        except BoostError:
+            prs = []    # it cannot say, and the refusal stands either way
+    urls: dict[str, str] = {}
+    for pr in prs:
+        state = str(pr.get("state"))
+        held = {c["oid"] for c in pr["commits"]}
+        if held & ({tip, *own} if state == "OPEN" else {tip}):
+            urls.setdefault(state, str(pr.get("url") or ""))
+    if "OPEN" in urls:
+        return ("its pull request is already open: %s — merge it there, or "
+                "add to it with `git checkout %s`, a commit and `%s`"
+                % (urls["OPEN"], _PR_BRANCH, push_cmd))
+    clear = ("delete the branch with `git branch -D %s`, and with `git push "
+             "%s --delete %s` if %s still has it, then rerun"
+             % (_PR_BRANCH, util.shell_arg(remote), _PR_BRANCH, remote))
+    if "MERGED" in urls:
+        return ("its pull request is merged: %s — pull that, %s"
+                % (urls["MERGED"], clear))
+    if "CLOSED" in urls:
+        return ("its pull request was closed: %s — reopen it there, or %s"
+                % (urls["CLOSED"], clear))
+    return ("open its PR with `git checkout %s && %s && gh pr "
+            "create --fill`, or check it out and rerun `boost "
+            "onboard --pr -f` to commit onto it, or delete it "
+            "with `git branch -D %s` and rerun"
+            % (_PR_BRANCH, push_cmd, _PR_BRANCH))
 
 
 def _resume_steps(todo: _Resume, remote: str) -> list[str]:
@@ -1272,17 +1313,16 @@ def cmd_onboard(argv) -> int:
             tip = "refs/heads/" + _PR_BRANCH
             own = gitutil.own_commits(repo, _PR_BRANCH, _PR_SUBJECT,
                                       [rel for rel, _ in files])
-            if not (on_branch and pending):
-                resume = _onboard_resume(repo, remote, own)
+            prs: list[dict] = []
+            if own and not (on_branch and pending):
+                prs = _branch_prs(repo)
+                resume = _onboard_resume(repo, remote, own, prs)
             if not on_branch and not resume:
                 raise BoostError(
                     "branch %s already exists in %s"
                     % (_PR_BRANCH, _tilde(repo)),
-                    hint="open its PR with `git checkout %s && %s && gh pr "
-                         "create --fill`, or check it out and rerun `boost "
-                         "onboard --pr -f` to commit onto it, or delete it "
-                         "with `git branch -D %s` and rerun"
-                         % (_PR_BRANCH, push_cmd, _PR_BRANCH))
+                    hint=_branch_exists_hint(repo, remote, push_cmd, own,
+                                             prs))
             if not on_branch:
                 _require_checkout(repo, [rel for rel, _ in files])
         # `git add` refuses an ignored path, and by then the files are written
@@ -1379,7 +1419,8 @@ def cmd_onboard(argv) -> int:
             # Declining a file says nothing about the commit an earlier --pr
             # run left behind. The tree was clean, so publishing that commit
             # takes the declined file nowhere. ``own`` is empty without --pr.
-            todo = _onboard_resume(repo, remote, own)
+            todo = (_onboard_resume(repo, remote, own, _branch_prs(repo))
+                    if own else None)
             if todo:
                 out.info("finishing the earlier run: %s"
                          % ", then ".join(_resume_steps(todo, remote)))
