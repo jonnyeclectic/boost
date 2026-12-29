@@ -904,9 +904,12 @@ def cmd_policy(argv) -> int:
         out.table([(label, v) for _n, _k, label, v in violations],
                   headers=("ITEM", "VIOLATION"), whole=("ITEM",))  # `uninstall`
         print()
+        # `boost policy set` is refused while policy.json cannot be read.
+        fix = policy.repair_hint()
         out.err("%d policy violation(s) across %d installed item(s)"
                 % (len(violations), total),
-                hint="adjust with `boost policy set` or remove the offenders")
+                hint=fix + ", then re-run" if fix else
+                "adjust with `boost policy set` or remove the offenders")
         return 1
     out.ok("policy check passed (%s)" % summary)
     return 0

@@ -215,6 +215,17 @@ def unreadable_violation(action: str = "install") -> str | None:
     return corrupt_violation(action) or invalid_violation(action)
 
 
+def repair_hint() -> str:
+    """The step that lets boost read policy.json again, when it cannot be read.
+
+    "" when it reads, is absent, or was read and does not parse: a set moves
+    that last one aside, but it is refused over a file boost could not open.
+    """
+    err = check()
+    return (jsonstate.read_remedy(err, paths.shell_path)
+            if isinstance(err, jsonstate.Unreadable) else "")
+
+
 def _read_file() -> dict:
     """The raw contents of policy.json; ``{}`` when missing or unusable.
 
@@ -225,9 +236,12 @@ def _read_file() -> dict:
     data, err = jsonstate.read_object(paths.policy_path())
     if err is not None and not _WARNED_CORRUPT:
         _WARNED_CORRUPT = True
+        fix = repair_hint()
         output.warn("%s — reading the policy as defaults; installs are "
-                    "refused until it is repaired, and the next `boost policy "
-                    "set` moves it aside to policy.json.corrupt" % err,
+                    "refused until %s"
+                    % (err, "boost can read it: " + fix if fix else
+                       "it is repaired, and the next `boost policy set` moves "
+                       "it aside to policy.json.corrupt"),
                     stream=sys.stderr, wrap=True)
     return data or {}
 
