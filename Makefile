@@ -122,8 +122,8 @@ dist-check:
 # 0.000 passed.
 #
 # The floors are calibrated against a TWENTY-tap corpus, not the six it used to
-# be. Over the six (923 entries) BM25 scored 0.989 / 0.769 / 0.848 / 0.880;
-# over twenty it scores 0.846 / 0.484 / 0.603 / 0.656, which is what
+# be. Over the six (924 entries) BM25 scored 0.989 / 0.769 / 0.848 / 0.880;
+# over twenty it scores 0.846 / 0.473 / 0.599 / 0.654, which is what
 # tests/eval/baseline.json records at the current pins. Not the same golden
 # set: the six-repo row is name-graded and HISTORICAL, measured before every
 # row pinned an exemplar, and today's golden.jsonl cannot be scored over six
@@ -133,10 +133,10 @@ dist-check:
 # second set is what a real user sees, so flooring against the first was
 # measuring the corpus rather than the retrieval — three of the four old floors
 # fail outright once the corpus is realistic. The four floors sit a margin
-# under their measured values (7.8% / 17.3% / 13.7% / 11.6%), recall@k the
+# under their measured values (7.8% / 15.3% / 13.2% / 11.3%), recall@k the
 # tightest at 6.0 queries of 91: loose enough that a query or two cannot flake
 # the build, tight enough that a collapse fails it. That margin is not uniform
-# and never was -- it is a 2.21x spread, because the row moves with every
+# and never was -- it is a 1.96x spread, because the row moves with every
 # monthly refresh and the floors deliberately do not. So it is quoted rather
 # than asserted, and tests/unit/test_corpus_prose.py fails until the new
 # spread is written here. Regression-vs-baseline stays relaxed
@@ -157,7 +157,7 @@ eval:
 # pinned corpus: 50 questions that describe a problem instead of naming the
 # skill, graded by exemplar on every row. ADVISORY — ci.yml runs it with
 # continue-on-error and it is not in `check`. The floors sit ~10% under the
-# BM25 row tests/eval/baseline.json records (0.360 / 0.120 / 0.214 / 0.242 at
+# BM25 row tests/eval/baseline.json records (0.360 / 0.140 / 0.223 / 0.249 at
 # the current pins; tests/unit/test_corpus_prose.py holds this quote to it).
 # At 50 queries one query moves a metric by 0.02, one query of slack on hit@1,
 # so a required gate would go red on corpus movement a refresh brings. A

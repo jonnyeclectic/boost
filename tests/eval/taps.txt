@@ -15,13 +15,13 @@
 # distribution without a network with `--audit`.
 #
 # --- corpus size: written from the rows below by eval_corpus.py ---
-# total:   11,115 entries in 20 repos
-# sixrepo: 923 entries in the 6 repos above the scale
+# total:   11,313 entries in 20 repos
+# sixrepo: 924 entries in the 6 repos above the scale
 #          divider -- a historical baseline, not a subset that scores
-# largest: sickn33/antigravity-awesome-skills, 6,634 entries (59.7%)
-# next:    affaan-m/ECC, 1,852 entries (16.7%)
-# content: 6,095 distinct items; sickn33/antigravity-awesome-skills holds 34.6%
-#          of them, and the rows overstate the corpus 1.82x
+# largest: sickn33/antigravity-awesome-skills, 6,634 entries (58.6%)
+# next:    affaan-m/ECC, 2,014 entries (17.8%)
+# content: 6,191 distinct items; sickn33/antigravity-awesome-skills holds 34.1%
+#          of them, and the rows overstate the corpus 1.83x
 # scores:  tests/eval/baseline.json, re-baselined with every move
 # --- end corpus size ---
 #
@@ -122,27 +122,27 @@
 # shallow clone already carries the pinned commit. CI caches the materialised
 # corpus on the same digest, so a repo that disappears upstream stops being able
 # to redden every open pull request at once.
-anthropics/skills                       6e83444ffacecd38b93d1be8381967de84a427f6    20    20
-0xfurai/claude-code-subagents           6b76c35f3d8f68a44274a099e8c06ba451e60f62   140   140
-NeoLabHQ/context-engineering-kit        23e2428e809d77717f8acc9659c374a3a1fcb93e   268    90
+anthropics/skills                       719bc4d770751e89b8937629f83a2f87bcdef070    20    20
+0xfurai/claude-code-subagents           f321bc678f98aa925cde810c5b3db88089af4005   140   140
+NeoLabHQ/context-engineering-kit        e0c040c2b5c785d0a0b262e8567469884029ffca   269    91
 Aaronontheweb/dotnet-cursor-rules       9be2d201482bdafca8c687359f0ef0a71895d7af    11    11
 ChrisWiles/claude-code-showcase         a95518f0cb67e86230119da40429169bc4c35a6f    14    14
-LessUp/awesome-cursorrules-zh           43f7971be81a0a1594eb50c73cddb1dff88571f6   470   470
+LessUp/awesome-cursorrules-zh           3b027778178ef2fe211ad876e97ddc5da3898b73   470   470
 
 # --- scale: outside the six the floors were first measured on. NOT a
 #     "no golden targets" line -- golden.jsonl pins two repos below it and
 #     golden-natural.jsonl pins five, so this file has no tail that can be dropped ---
 aliarghyani/vue-cursor-rules            92609798e192312ce16edb78aa5424a8caaa415b    14    14
-affaan-m/ECC                            4adeee6732a12d1540f49a4d50a38ce8c97f9a53  1852  1656
+affaan-m/ECC                            72d0fe2643fa32c3f985304b926201df52b23c6e  2014  1698
 BagelHole/DevOps-Security-Agent-Skills  0365f57a079b1332f95cf26e31dd2d5332a8399f   163   163
 composio-community/awesome-codex-skills 0930e1373789d2eda449039f7ac154b33031de89   880   880
-first-fluke/oh-my-agent                 42313bacfc991f891d42246a00963bde19c7f509   327   209
+first-fluke/oh-my-agent                 0da8b6ddd64a07b9dd04011106889b841e74230f   362   262
 iktakahiro/python-fastapi-ddd-skill     aa498d4c81acae475e05528520009c275cbe554f     6     6
 langchain-ai/skills-benchmarks          9195f8c296f7076152cf5c698d6abd4f84853eb9    21    21
-minio/skills                            3876951916f8315d534cb73b07a7b019e47c02b4     5     5
-OneWave-AI/claude-skills                b2267d9171af4f56848d82992381b20b89b44056   233   230
+minio/skills                            849749317a9a5fbf6cae22b54e8107b320993137     5     5
+OneWave-AI/claude-skills                57e9c62bc97c0e941c79811f2a460bcb109bfa72   233   230
 quarkusio/quarkusdev-skills             b7c025b996bb4b9c3054740b242d1f368ae0eadd     5     5
 sickn33/antigravity-awesome-skills      782f68446a14547133838e57bb677ebbddfc0cec  6634  2109
 tuanhaviet22/magento-skills             32d21015bd8eb46b8351fc87a8988ddca44de0f7     5     5
-anthropics/claude-agent-sdk-python      c34ea6b06cd1bf820371297b8e82836fca0faa60     6     6
+anthropics/claude-agent-sdk-python      6194733ee06e0a032d1c34afaafe0363d23aeb1e     6     6
 eclosion-labs/terraform-cursor-plugin   bcaad7033598c7bbb4efd73483b49962bd3398d9    41    41
